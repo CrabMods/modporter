@@ -343,7 +343,10 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.guarded(projectDir, name, registeredRuleIds, "fabric.1192.refusal.non-lossless") { executeOwned(projectDir, write) }
+
+    private fun executeOwned(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
         val changes = mutableListOf<Change>()
@@ -454,6 +457,73 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             }
 
             // -----------------------------------------------------------------
+            // Bind the unmodified source call before rewriting nested Text factories.
+            val chatOwners = setOf("net.minecraft.entity.Entity", "net.minecraft.entity.player.PlayerEntity",
+                "net.minecraft.server.command.CommandOutput", "net.minecraft.server.MinecraftServer",
+                "net.minecraft.server.network.ServerPlayerEntity", "net.minecraft.server.command.ServerCommandSource")
+            for (call in cu.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "sendMessage" || call.arguments.size !in 1..2) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                val scope = call.scope.orElse(null)
+                val receiver = if (scope == null) {
+                    call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.fullyQualifiedName?.orElse(null)
+                } else {
+                    runCatching { scope.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+                }
+                val method = runCatching { call.resolve() }.getOrNull()
+                val owner = runCatching { method?.declaringType()?.qualifiedName }.getOrNull()
+                if (owner != null && owner !in chatOwners) continue // user or unrelated API
+                fun refuseChat(detail: String) = addUniqueRefusal("fabric.1192.chat.send-message", line,
+                    "[NON_LOSSLESS_FEATURE] sendMessage: $detail")
+                if (receiver == null || owner == null || method == null || sdkIdx == null || targetIdx == null) {
+                    refuseChat("unresolved receiver, declaration or SDK pair")
+                    continue
+                }
+                val overlay = call.arguments.size == 2
+                val sourceDescriptor = if (overlay) "(Lnet/minecraft/text/Text;Z)V" else "(Lnet/minecraft/text/Text;)V"
+                val selected = runCatching {
+                    !method.isStatic && method.returnType.isVoid && method.numberOfParams == call.arguments.size &&
+                        method.getParam(0).type.describe() == "net.minecraft.text.Text" &&
+                        (!overlay || method.getParam(1).type.describe() == "boolean")
+                }.getOrDefault(false)
+                if (!selected || owner in allTypes || !sdkIdx.publicInstanceMethod(owner, "sendMessage", sourceDescriptor)) {
+                    refuseChat("unproved source descriptor")
+                    continue
+                }
+                val feedback = owner == "net.minecraft.server.command.ServerCommandSource"
+                val targetOwner = if (overlay) "net.minecraft.server.network.ServerPlayerEntity" else owner
+                val (targetName, targetDescriptor) = when {
+                    overlay -> "sendMessage" to "(Lnet/minecraft/text/Text;Lnet/minecraft/network/MessageType;Ljava/util/UUID;)V"
+                    feedback -> "sendFeedback" to "(Lnet/minecraft/text/Text;Z)V"
+                    else -> "sendSystemMessage" to "(Lnet/minecraft/text/Text;Ljava/util/UUID;)V"
+                }
+                val projectReceiver = allTypes[receiver] as? ClassOrInterfaceDeclaration
+                val projectOwners = if (projectReceiver == null) emptyList() else
+                    listOf(projectReceiver) + resolver.collectHierarchyFqns(projectReceiver, sdkIdx)
+                        .mapNotNull { allTypes[it] as? ClassOrInterfaceDeclaration }
+                val targetArity = if (overlay) 3 else 2
+                if (projectOwners.any { cls -> cls.methods.any { it.nameAsString == targetName && it.parameters.size == targetArity } } ||
+                    !resolver.isSubtypeOf(receiver, targetOwner, sdkIdx) ||
+                    !targetIdx.publicInstanceMethod(targetOwner, targetName, targetDescriptor)) {
+                    refuseChat("missing exact target method or incompatible receiver")
+                    continue
+                }
+                val before = call.toString()
+                if (overlay) {
+                    val flag = call.arguments[1] as? BooleanLiteralExpr
+                    if (flag == null) {
+                        refuseChat("dynamic boolean requires an explicit MessageType mapping")
+                        continue
+                    }
+                    val type = typeScopeExpr(call, "net.minecraft.network.MessageType", false)
+                    call.arguments[1] = FieldAccessExpr(type, if (flag.value) "GAME_INFO" else "SYSTEM")
+                }
+                call.setName(targetName)
+                if (feedback) call.addArgument(BooleanLiteralExpr(false))
+                else call.addArgument(FieldAccessExpr(typeScopeExpr(call, "net.minecraft.util.Util", false), "NIL_UUID"))
+                mark("fabric.1192.chat.send-message", line, "Backport $owner#sendMessage$sourceDescriptor", before, call.toString())
+            }
+
             // 0. Strip dummy @Mixin PlayerEntity/AbstractClientPlayerEntity/ServerPlayerEntity super-only PlayerPublicKey ctors
             //    BEFORE non-lossless type scan so genuine cryptographic PlayerPublicKey uses still fail closed.
             // -----------------------------------------------------------------
@@ -915,30 +985,38 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 }
                 if ("net.minecraft.world.World" in directSupers) {
                     val isMixin = cls.annotations.any { ann ->
-                        resolver.resolveUnqualifiedType(ann.nameAsString, ann)?.replace('$', '.') == "org.spongepowered.asm.mixin.Mixin" ||
-                            ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+                        resolver.resolveQualifiedTypeFqn(ann.nameAsString, ann) == "org.spongepowered.asm.mixin.Mixin" ||
+                            ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
                     }
+                    val world = "net.minecraft.world.World"
+                    val expected = listOf("net.minecraft.world.MutableWorldProperties", "net.minecraft.util.registry.RegistryKey",
+                        "net.minecraft.util.registry.RegistryEntry", "java.util.function.Supplier", "boolean", "boolean", "long", "int")
+                    val descriptor = listOf("Lnet/minecraft/world/MutableWorldProperties;", "Lnet/minecraft/util/registry/RegistryKey;",
+                        "Lnet/minecraft/util/registry/RegistryEntry;", "Ljava/util/function/Supplier;", "Z", "Z", "J", "I")
                     for (ctor in cls.constructors) {
                         val superCall = ctor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt ?: continue
                         if (superCall.isThis || superCall.arguments.size != 8) continue
                         val line = superCall.begin.map { it.line }.orElse(1)
-                        val arg8 = superCall.arguments[7]
-                        if (isMixin) {
-                            val before = superCall.toString()
-                            superCall.arguments.removeAt(7)
-                            if (arg8 is NameExpr) {
-                                val paramIdx = ctor.parameters.indexOfFirst { it.nameAsString == arg8.nameAsString }
-                                if (paramIdx >= 0) {
-                                    val stillReferenced = ctor.body.findAll(NameExpr::class.java).any { it.nameAsString == arg8.nameAsString }
-                                    if (!stillReferenced) {
-                                        ctor.parameters.removeAt(paramIdx)
-                                    }
-                                }
-                            }
-                            mark("fabric.1192.world.mixin-super-ctor", line, "Drop trailing maxChainedNeighborUpdates argument from @Mixin World super constructor for 1.18.2", before, superCall.toString())
-                        } else {
-                            addUniqueRefusal("fabric.1192.world.mixin-super-ctor", line, "[NON_LOSSLESS_FEATURE] Custom non-Mixin World subclass '${cls.nameAsString}' passes 8th arg maxChainedNeighborUpdates absent in 1.18.2.")
+                        val last = superCall.arguments[7] as? NameExpr
+                        val forwarded = ctor.parameters.size >= 8 && expected.indices.all { index ->
+                            val parameter = ctor.parameters[index]
+                            !parameter.isVarArgs && resolver.resolveTypeFqn(parameter.type) == expected[index] &&
+                                (superCall.arguments[index] as? NameExpr)?.nameAsString == parameter.nameAsString
                         }
+                        val proven = isMixin && world !in allTypes && forwarded && last != null &&
+                            ctor.body.findAll(NameExpr::class.java).none { it !== last && it.nameAsString == last.nameAsString } &&
+                            sdkIdx?.accessibleConstructor(world, descriptor) == true &&
+                            targetIdx?.accessibleConstructor(world, descriptor.dropLast(1)) == true &&
+                            cls.constructors.none { other -> other !== ctor && other.parameters.size == ctor.parameters.size - 1 }
+                        if (!proven) {
+                            addUniqueRefusal("fabric.1192.world.mixin-super-ctor", line,
+                                "[NON_LOSSLESS_FEATURE] Unproved World constructor signature or non-discardable maxChainedNeighborUpdates.")
+                            continue
+                        }
+                        val before = superCall.toString()
+                        superCall.arguments.removeAt(7)
+                        ctor.parameters.removeAt(7)
+                        mark("fabric.1192.world.mixin-super-ctor", line, "Remove forwarded Mixin World limit", before, superCall.toString())
                     }
                 }
                 if ("net.fabricmc.fabric.api.datagen.v1.provider.FabricTagProvider" in directSupers) {
@@ -1229,12 +1307,13 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
             // -----------------------------------------------------------------
             // 6. Method calls: DimensionType, GameOptions, BlockArgumentParser, ChunkGenerator/NoiseConfig, Chat, ResourceManager, StringIdentifiable, Method Renames
             // -----------------------------------------------------------------
+            val streamHelpers = java.util.IdentityHashMap<ClassOrInterfaceDeclaration, String>()
             for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                 if (mc.parentNode.isEmpty) continue
                 val line = mc.begin.map { it.line }.orElse(1)
                 val sc = mc.scope.orElse(null)
-                val scType = sc?.let { resolver.resolveExprType(it, sdkIdx)?.replace('$', '.') }
-                    ?: mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
+                val scType = if (sc != null) resolver.resolveExprType(sc, sdkIdx)?.replace('$', '.')
+                    else mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.let { cls ->
                         resolver.collectHierarchyFqns(cls, sdkIdx).firstOrNull { it.startsWith("net.minecraft.") }
                     }
 
@@ -1396,29 +1475,6 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     }
                 }
 
-                // Entity/CommandOutput/MinecraftServer#sendMessage(Text) -> sendSystemMessage(Text, Util.NIL_UUID)
-                // ServerCommandSource#sendMessage(Text) -> sendFeedback(Text, false)
-                if (mc.nameAsString == "sendMessage" && mc.arguments.size == 1) {
-                    if (resolver.isSubtypeOf(scType, "net.minecraft.entity.Entity", sdkIdx) ||
-                        resolver.isSubtypeOf(scType, "net.minecraft.server.command.CommandOutput", sdkIdx) ||
-                        resolver.isSubtypeOf(scType, "net.minecraft.server.MinecraftServer", sdkIdx)
-                    ) {
-                        val before = mc.toString()
-                        val utilScope = typeScopeExpr(mc, "net.minecraft.util.Util", false)
-                        mc.setName("sendSystemMessage")
-                        mc.addArgument(FieldAccessExpr(utilScope, "NIL_UUID"))
-                        mark("fabric.1192.chat.send-message", line, "Backport ${scType?.substringAfterLast('.') ?: "Entity"}#sendMessage(Text) to sendSystemMessage(Text, Util.NIL_UUID)", before, mc.toString())
-                        continue
-                    }
-                    if (resolver.isSubtypeOf(scType, "net.minecraft.server.command.ServerCommandSource", sdkIdx)) {
-                        val before = mc.toString()
-                        mc.setName("sendFeedback")
-                        mc.addArgument(BooleanLiteralExpr(false))
-                        mark("fabric.1192.chat.send-message", line, "Backport ServerCommandSource#sendMessage(Text) to sendFeedback(Text, false)", before, mc.toString())
-                        continue
-                    }
-                }
-
                 // FabricDefaultAttributeRegistry.register(type, DefaultAttributeContainer) -> Builder in 1.18.2
                 if (mc.nameAsString == "register" && mc.arguments.size == 2 && sc != null &&
                     resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry"
@@ -1490,24 +1546,6 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                         addUniqueRefusal("fabric.1192.fapi.default-attribute-registry", line, "[NON_LOSSLESS_FEATURE] FabricDefaultAttributeRegistry.register(..., $attrArg) passes DefaultAttributeContainer; Fabric API 1.18.2 requires DefaultAttributeContainer.Builder.")
                         continue
                     }
-                }
-
-                // ServerPlayerEntity#sendMessage(Text, boolean overlay) -> sendMessage(Text, MessageType, Util.NIL_UUID)
-                if (mc.nameAsString == "sendMessage" && mc.arguments.size == 2 &&
-                    resolver.isSubtypeOf(scType, "net.minecraft.server.network.ServerPlayerEntity", sdkIdx)
-                ) {
-                    val boolArg = mc.arguments[1] as? BooleanLiteralExpr
-                    if (boolArg == null) {
-                        addUniqueRefusal("fabric.1192.chat.send-message", line, "[NON_LOSSLESS_FEATURE] ServerPlayerEntity#sendMessage(Text, boolean) with dynamic boolean '${mc.arguments[1]}' requires explicit MessageType mapping.")
-                    } else {
-                        val before = mc.toString()
-                        val msgTypeConst = if (boolArg.value) "GAME_INFO" else "SYSTEM"
-                        val mtScope = typeScopeExpr(mc, "net.minecraft.network.MessageType", false)
-                        val utilScope = typeScopeExpr(mc, "net.minecraft.util.Util", false)
-                        mc.setArguments(NodeList(mc.arguments[0].clone(), FieldAccessExpr(mtScope, msgTypeConst), FieldAccessExpr(utilScope, "NIL_UUID")))
-                        mark("fabric.1192.chat.send-message", line, "Backport ServerPlayerEntity#sendMessage(Text, ${boolArg.value}) to sendMessage(Text, MessageType.$msgTypeConst, Util.NIL_UUID)", before, mc.toString())
-                    }
-                    continue
                 }
 
                 // PlayerManager#broadcast(Text, boolean overlay) -> broadcast(Text, MessageType, Util.NIL_UUID)
@@ -1610,23 +1648,39 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == "net.minecraft.util.math.MathHelper" &&
                     (targetIdx == null || !targetIdx.hasMethod("net.minecraft.util.math.MathHelper", "stream"))
                 ) {
-                    val topCls = cu.types.filterIsInstance<ClassOrInterfaceDeclaration>().firstOrNull()
-                    if (topCls != null) {
-                        val before = mc.toString()
-                        if (topCls.methods.none { it.nameAsString == "__mpMathHelperStream" }) {
-                            topCls.addMember(StaticJavaParser.parseBodyDeclaration(MATH_HELPER_STREAM_BODY.trim()))
+                    val owner = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                    val fqn = owner?.fullyQualifiedName?.orElse(null)
+                    val anonymous = generateSequence(mc.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                        .takeWhile { it !== owner }.any {
+                            it is ObjectCreationExpr && it.anonymousClassBody.isPresent ||
+                                it is com.github.javaparser.ast.body.TypeDeclaration<*>
                         }
-                        val callArgs = NodeList<Expression>(mc.arguments[0].clone(), mc.arguments[1].clone(), mc.arguments[2].clone())
-                        if (mc.arguments.size == 4) {
-                            callArgs.add(mc.arguments[3].clone())
-                        } else {
-                            callArgs.add(StaticJavaParser.parseExpression("1"))
-                        }
-                        val helperCall = MethodCallExpr(null, "__mpMathHelperStream", callArgs)
-                        mc.replace(helperCall)
-                        mark("fabric.1192.math.helper-stream", line, "Backport MathHelper.stream(...) to exact 1.19.2 bytecode helper __mpMathHelperStream(...)", before, helperCall.toString())
+                    if (owner == null || fqn == null || owner.isInterface || anonymous ||
+                        owner.parentNode.orElse(null) !== cu ||
+                        !resolver.isSimpleNameSafeAt(mc, owner.nameAsString, fqn, false, false)) {
+                        addUniqueRefusal("fabric.1192.math.helper-stream", line, "Ambiguous lexical owner for MathHelper.stream")
                         continue
                     }
+                    val helper = streamHelpers.getOrPut(owner) {
+                        val used = cu.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                            .mapTo(mutableSetOf()) { it.identifier }
+                        val parents = resolver.collectHierarchyFqns(owner, sdkIdx)
+                        val fresh = generateSequence(0) { it + 1 }.map {
+                            if (it == 0) "__mpMathHelperStream" else "__mpMathHelperStream$it"
+                        }.first { candidate -> candidate !in used && parents.none { parent ->
+                            sdkIdx?.hasMethod(parent, candidate) == true ||
+                                (allTypes[parent] as? ClassOrInterfaceDeclaration)?.methods?.any { it.nameAsString == candidate } == true
+                        } }
+                        owner.addMember(StaticJavaParser.parseBodyDeclaration(MATH_HELPER_STREAM_BODY.trim()
+                            .replace("__mpMathHelperStream", fresh)))
+                        fresh
+                    }
+                    val before = mc.toString()
+                    mc.setScope(NameExpr(owner.nameAsString))
+                    mc.setName(helper)
+                    if (mc.arguments.size == 3) mc.addArgument(StaticJavaParser.parseExpression<Expression>("1"))
+                    mark("fabric.1192.math.helper-stream", line, "Backport MathHelper.stream on its lexical owner", before, mc.toString())
+                    continue
                 }
 
                 // Screen#clearAndInit() -> { clearChildren(); setFocused(null); init(); } (exact 1.19.2 bytecode)
@@ -1970,25 +2024,43 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                 }
                 if ("net.minecraft.block.AbstractBlock" in parents || "net.minecraft.block.Block" in parents) {
                     for (md in cls.methods) {
-                        if (md.nameAsString == "onStacksDropped" && md.parameters.size == 5) {
-                            val dropExpName = md.parameters[4].nameAsString
-                            val body = md.body.orElse(null)
-                            val line = md.begin.map { it.line }.orElse(1)
-                            val superCalls = body?.findAll(MethodCallExpr::class.java)?.filter {
-                                it.nameAsString == "onStacksDropped" && it.arguments.size == 5 && it.scope.map { s -> s is SuperExpr }.orElse(false)
-                            }.orEmpty()
-                            val nonSuperRefs = body?.findAll(NameExpr::class.java)?.filter { nr ->
-                                nr.nameAsString == dropExpName && superCalls.none { scCall -> nr.parentNode.orElse(null) === scCall }
-                            }.orEmpty()
-                            if (nonSuperRefs.isNotEmpty()) {
-                                addUniqueRefusal("fabric.1192.block.on-stacks-dropped", line, "[NON_LOSSLESS_FEATURE] AbstractBlock#onStacksDropped uses 1.19.2 parameter '$dropExpName' in custom logic.")
-                            } else {
-                                val before = md.declarationAsString
-                                md.parameters.removeAt(4)
-                                superCalls.forEach { it.arguments.removeAt(4) }
-                                mark("fabric.1192.block.on-stacks-dropped", line, "Backport 5-arg AbstractBlock#onStacksDropped override to 1.18.2 4-arg signature", before, md.declarationAsString)
-                            }
+                        if (md.nameAsString != "onStacksDropped" || md.parameters.size != 5) continue
+                        val dropExpName = md.parameters[4].nameAsString
+                        val body = md.body.orElse(null)
+                        val line = md.begin.map { it.line }.orElse(1)
+                        val owner = cls.extendedTypes.singleOrNull()?.let { resolver.resolveTypeFqn(it) }
+                        val params = listOf("net.minecraft.block.BlockState", "net.minecraft.server.world.ServerWorld",
+                            "net.minecraft.util.math.BlockPos", "net.minecraft.item.ItemStack", "boolean")
+                        val prefix = "(Lnet/minecraft/block/BlockState;Lnet/minecraft/server/world/ServerWorld;" +
+                            "Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/item/ItemStack;"
+                        val superCalls = body?.findAll(MethodCallExpr::class.java)?.filter {
+                            it.nameAsString == "onStacksDropped" && it.scope.orElse(null) is SuperExpr
+                        }.orEmpty()
+                        val forwarded = superCalls.all { call ->
+                            call.arguments.size == 5 && call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) === cls &&
+                                call.findAncestor(ObjectCreationExpr::class.java).isEmpty &&
+                                (call.scope.get() as SuperExpr).typeName.isEmpty &&
+                                params.indices.all { index ->
+                                    (call.arguments[index] as? NameExpr)?.nameAsString == md.parameters[index].nameAsString
+                                }
                         }
+                        val exact = owner != null && owner in setOf("net.minecraft.block.Block", "net.minecraft.block.AbstractBlock") &&
+                            owner !in allTypes && md.isPublic && !md.isStatic && md.type.isVoidType && body != null &&
+                            md.parameters.none { it.isVarArgs } && md.parameters.map { resolver.resolveTypeFqn(it.type) } == params &&
+                            cls.methods.none { it.nameAsString == md.nameAsString && it.parameters.size == 4 } &&
+                            sdkIdx?.publicInstanceMethod(owner, md.nameAsString, prefix + "Z)V") == true &&
+                            targetIdx?.publicInstanceMethod(owner, md.nameAsString, prefix + ")V") == true
+                        if (!exact || !forwarded || body?.findAll(NameExpr::class.java)?.any { ref ->
+                                ref.nameAsString == dropExpName && superCalls.none { it.arguments[4] === ref }
+                            } != false) {
+                            addUniqueRefusal("fabric.1192.block.on-stacks-dropped", line,
+                                "[NON_LOSSLESS_FEATURE] Unproved onStacksDropped signature or non-forwarded flag '$dropExpName'.")
+                            continue
+                        }
+                        val before = md.declarationAsString
+                        md.parameters.removeAt(4)
+                        superCalls.forEach { it.arguments.removeAt(4) }
+                        mark("fabric.1192.block.on-stacks-dropped", line, "Backport verified AbstractBlock override", before, md.declarationAsString)
                     }
                 }
             }

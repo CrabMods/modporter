@@ -36,7 +36,7 @@ data class RuleRefusal(val ruleId: String, val file: Path, val line: Int, val re
         require(ruleId.isNotBlank() && reason.isNotBlank())
     }
 
-    override fun toString() = "$file:$line [$ruleId] $reason"
+    override fun toString() = "${ReportPaths.file(file)}:$line [$ruleId] ${ReportPaths.text(reason)}"
 }
 
 /** The rule emitted an explicit default when the source did not establish an exact mapping. */

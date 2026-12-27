@@ -81,9 +81,94 @@ class Fabric1192MigrationTest {
         }
     }
 
+    private fun fixtureSdk(
+        sourceIndexOverride: Fabric1192SdkContext.BytecodeIndex? = null,
+        targetIndexOverride: Fabric1192SdkContext.BytecodeIndex? = null,
+        sourceModsOverride: Map<String, Fabric1192SdkContext.ModInfo> = emptyMap(),
+        targetModsOverride: Map<String, Fabric1192SdkContext.ModInfo> = emptyMap(),
+    ): Fabric1192SdkContext {
+        fun platform(mc: String) = listOf("fabricloader", "fabric-api", "fabric").associateWith { id ->
+            val version = if (id == "fabricloader") "0.16.10" else "0.77.0+$mc"
+            Fabric1192SdkContext.ModInfo(id, version, tempDir.resolve("$mc-platform.jar"))
+        }
+        return Fabric1192SdkContext(sourceIndexOverride = sourceIndexOverride, targetIndexOverride = targetIndexOverride,
+            sourceModsOverride = platform("1.19.2") + sourceModsOverride, targetModsOverride = platform("1.18.2") + targetModsOverride)
+    }
+
+    /** Exact descriptor fixtures, independent of any installed game SDK. */
+    private fun contractSdk(
+        sourceExtra: List<Path> = emptyList(),
+        targetExtra: List<Path> = emptyList(),
+        mods: Map<String, Fabric1192SdkContext.ModInfo> = emptyMap(),
+        missingChat: Boolean = false,
+    ): Fabric1192SdkContext {
+        fun api(source: Boolean): Path {
+            val pool = ClassPool(true)
+            val types = mutableListOf<javassist.CtClass>()
+            fun type(fqn: String) = pool.makeClass(fqn).also { types.add(it) }
+            val text = type("net.minecraft.text.Text")
+            text.addMethod(CtNewMethod.make("public static net.minecraft.text.Text literal(String s) { return null; }", text))
+            text.addMethod(CtNewMethod.make("public static net.minecraft.text.Text translatable(String s, Object a, Object b) { return null; }", text))
+            val screens = type(if (source) "net.minecraft.screen.ScreenTexts" else "net.minecraft.client.gui.screen.ScreenTexts")
+            screens.addField(CtField.make("public static final net.minecraft.text.Text DONE = null;", screens))
+            type("net.minecraft.network.MessageType")
+            val player = type("net.minecraft.server.network.ServerPlayerEntity")
+            val entity = type("net.minecraft.entity.Entity")
+            val server = type("net.minecraft.server.MinecraftServer")
+            val command = type("net.minecraft.server.command.ServerCommandSource")
+            for (owner in listOf(player, entity, server, command)) {
+                val method = when {
+                    source -> "sendMessage(net.minecraft.text.Text msg)"
+                    owner == command -> "sendFeedback(net.minecraft.text.Text msg, boolean broadcast)"
+                    missingChat -> "sendSystemMessage(net.minecraft.text.Text msg, String wrong)"
+                    else -> "sendSystemMessage(net.minecraft.text.Text msg, java.util.UUID id)"
+                }
+                owner.addMethod(CtNewMethod.make("public void $method {}", owner))
+            }
+            val rest = if (source) "boolean flag" else "net.minecraft.network.MessageType kind, java.util.UUID id"
+            player.addMethod(CtNewMethod.make("public void sendMessage(net.minecraft.text.Text msg, $rest) {}", player))
+            val serverWorld = type("net.minecraft.server.world.ServerWorld")
+            val players = CtNewMethod.make("public java.util.List getPlayers() { return null; }", serverWorld)
+            players.genericSignature = "()Ljava/util/List<Lnet/minecraft/server/network/ServerPlayerEntity;>;"
+            serverWorld.addMethod(players)
+            val block = type("net.minecraft.block.Block")
+            type("net.minecraft.block.BlockState")
+            type("net.minecraft.util.math.BlockPos")
+            type("net.minecraft.item.ItemStack")
+            val flag = if (source) ", boolean flag" else ""
+            block.addMethod(CtNewMethod.make("public void onStacksDropped(net.minecraft.block.BlockState s, " +
+                "net.minecraft.server.world.ServerWorld w, net.minecraft.util.math.BlockPos p, net.minecraft.item.ItemStack i$flag) {}", block))
+            val world = type("net.minecraft.world.World")
+            type("net.minecraft.world.MutableWorldProperties")
+            type("net.minecraft.util.registry.RegistryKey")
+            type("net.minecraft.util.registry.RegistryEntry")
+            val limit = if (source) ", int limit" else ""
+            world.addConstructor(CtNewConstructor.make("protected World(net.minecraft.world.MutableWorldProperties a, " +
+                "net.minecraft.util.registry.RegistryKey b, net.minecraft.util.registry.RegistryEntry c, " +
+                "java.util.function.Supplier d, boolean e, boolean f, long g$limit) {}", world))
+            val jar = Files.createTempFile(tempDir, "contracts-", ".jar")
+            JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                for (type in types) {
+                    out.putNextEntry(JarEntry(type.name.replace('.', '/') + ".class"))
+                    out.write(type.toBytecode())
+                    out.closeEntry()
+                }
+            }
+            return jar
+        }
+        return fixtureSdk(
+            sourceIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(api(true)) + sourceExtra),
+            targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(targetExtra + listOf(api(false))),
+            targetModsOverride = mods,
+        )
+    }
+
     @Test
     fun `refuse unbound CurseMaven file dependencies without publishing Gradle Java or metadata edits`() {
         val coordinates = listOf(
+            """compileOnly("curse.maven:compile-123:456")""",
+            """customMain("curse.maven:custom-123:456")""",
+            """compileOnly group: "curse.maven", name: "widget-123", version: "456" """.trim(),
             """modImplementation("curse.maven:label-12002:${'$'}{project.file_id}")""",
             """modApi include("curse.maven:wrapped-321:${'$'}{project.file_id}")""",
             """modImplementation(include("curse.maven:other-321:${'$'}fileId"))""",
@@ -103,7 +188,7 @@ class Fabric1192MigrationTest {
                 files.filter { Files.isRegularFile(it) }.toList().associateWith { Files.readAllBytes(it).toList() }
             }
             val before = snapshot()
-            val sdk = Fabric1192SdkContext(targetModsOverride = mapOf(
+            val sdk = fixtureSdk(targetModsOverride = mapOf(
                 "label" to Fabric1192SdkContext.ModInfo("label", "1.0", root.resolve("unrelated.jar")),
             ))
             val result = Fabric1192GradleBuildPass(sdk).apply(root)
@@ -138,11 +223,11 @@ class Fabric1192MigrationTest {
             }
         """.trimIndent()
         build.writeText(script)
-        val preview = Fabric1192GradleBuildPass(Fabric1192SdkContext()).analyze(root)
+        val preview = Fabric1192GradleBuildPass(fixtureSdk()).analyze(root)
         assertEquals(0, preview.errorCount, preview.refusals.toString())
         assertEquals(script, build.readText())
         build.writeText(script.replace("org.example:tool:1.0", "curse.maven:real-777:99"))
-        val blocked = Fabric1192GradleBuildPass(Fabric1192SdkContext()).analyze(root)
+        val blocked = Fabric1192GradleBuildPass(fixtureSdk()).analyze(root)
         assertEquals(1, blocked.refusals.count { it.reason.contains("curse.maven:real-777:99") })
     }
 
@@ -175,7 +260,7 @@ class Fabric1192MigrationTest {
                 "assets/synthdemo/lang/en_us.json" to """{"k":"v"}""",
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rBuild = Fabric1192GradleBuildPass(ctx).apply(proj)
         assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
@@ -232,7 +317,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -301,7 +386,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = contractSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -358,7 +443,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -395,17 +480,21 @@ class Fabric1192MigrationTest {
                 "com/synth/demo/WorldMixin.java" to """
                     package com.synth.demo;
                     import net.minecraft.world.World;
+                    import net.minecraft.world.MutableWorldProperties;
+                    import net.minecraft.util.registry.RegistryKey;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import java.util.function.Supplier;
                     import org.spongepowered.asm.mixin.Mixin;
                     @Mixin(World.class)
                     public abstract class WorldMixin extends World {
-                        protected WorldMixin(Object a, Object b, Object c, Object d, boolean e, boolean f, long g, int maxChained) {
+                        protected WorldMixin(MutableWorldProperties a, RegistryKey b, RegistryEntry c, Supplier d, boolean e, boolean f, long g, int maxChained) {
                             super(a, b, c, d, e, f, g, maxChained);
                         }
                     }
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = contractSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected api refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -426,8 +515,8 @@ class Fabric1192MigrationTest {
             mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"),
             mappingsLine = "mappings loom.officialMojangMappings()",
         )
-        val ctx = Fabric1192SdkContext(null)
-        val rBuild = Fabric1192GradleBuildPass(ctx).analyze(mojangProj)
+        val ctx = contractSdk()
+        val rBuild = Fabric1192GradleBuildPass(fixtureSdk()).analyze(mojangProj)
         assertTrue(rBuild.refusals.any { it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "Expected Mojang mapping refusal: ${rBuild.refusals}")
 
         val nonLosslessProj = tempDir.resolve("non-lossless-proj")
@@ -503,7 +592,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -561,7 +650,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -609,7 +698,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -664,7 +753,7 @@ class Fabric1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val ctxNoSdk = Fabric1192SdkContext(null)
+        val ctxNoSdk = fixtureSdk()
         val rBuild = Fabric1192GradleBuildPass(ctxNoSdk).apply(gradleProj)
         assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
         val rResSplit = Fabric1192ResourceAndValidationPass(ctxNoSdk).apply(gradleProj)
@@ -724,8 +813,7 @@ class Fabric1192MigrationTest {
         val dstJar = tempDir.resolve("dst-1182.jar")
         writeJar(dstJar, listOf(regEntry18, sap18, to18, ebf18, items18).map { it.name to it.toBytecode() })
 
-        val sdkCtx = Fabric1192SdkContext(
-            sdkPair = null,
+        val sdkCtx = fixtureSdk(
             sourceIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(srcJar)),
             targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(dstJar)),
         )
@@ -810,7 +898,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -875,7 +963,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -920,7 +1008,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).apply(proj)
         assertEquals(0, rApi.errorCount, "Unexpected refusals: ${rApi.refusals}")
         val rRes = Fabric1192ResourceAndValidationPass(ctx).apply(proj)
@@ -954,13 +1042,13 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rApi = Fabric1192TypedApiPass(ctx).analyze(proj)
         assertTrue(rApi.refusals.any { it.file.fileName.toString() == "StaticPoiImport.java" && it.reason.contains("PointOfInterestTypes") }, "${rApi.refusals}")
         assertTrue(rApi.refusals.any { it.file.fileName.toString() == "StaticPoiFqn.java" && it.reason.contains("PointOfInterestTypes") }, "${rApi.refusals}")
 
         // Validation pass directly also rejects lingering static imports/references in analyze()
-        val valCtx = Fabric1192SdkContext(null)
+        val valCtx = fixtureSdk()
         val rVal = Fabric1192ResourceAndValidationPass(valCtx).analyze(proj)
         assertTrue(rVal.refusals.any { it.ruleId == "fabric.1192.validate-no-1192-only-imports" && it.reason.contains("PointOfInterestTypes") }, "${rVal.refusals}")
     }
@@ -989,7 +1077,7 @@ class Fabric1192MigrationTest {
         val beforeCleanA = projA.resolve("src/main/java/com/synth/demo/Clean.java").readText()
         val beforeFmjA = projA.resolve("src/main/resources/fabric.mod.json").readText()
 
-        val ctxA = Fabric1192SdkContext(null)
+        val ctxA = fixtureSdk()
         assertEquals(0, Fabric1192GradleBuildPass(ctxA).apply(projA).errorCount)
         assertTrue(ctxA.stagedWrites.isNotEmpty(), "Pass 1 should stage writes in memory without flushing")
         assertEquals(beforePropsA, projA.resolve("gradle.properties").readText(), "Pass 1 must not flush to disk before Pass 3")
@@ -1021,7 +1109,7 @@ class Fabric1192MigrationTest {
         val beforeCleanB = projB.resolve("src/main/java/com/synth/demo/Clean.java").readText()
         val beforeFmjB = projB.resolve("src/main/resources/fabric.mod.json").readText()
 
-        val ctxB = Fabric1192SdkContext(null)
+        val ctxB = fixtureSdk()
         assertEquals(0, Fabric1192GradleBuildPass(ctxB).apply(projB).errorCount)
         assertEquals(0, Fabric1192TypedApiPass(ctxB).apply(projB).errorCount)
         val rResB = Fabric1192ResourceAndValidationPass(ctxB).apply(projB)
@@ -1043,7 +1131,7 @@ class Fabric1192MigrationTest {
             ),
         )
         val beforeCleanC = projC.resolve("src/main/java/com/synth/demo/Clean.java").readText()
-        val ctxC = Fabric1192SdkContext(null)
+        val ctxC = fixtureSdk()
         assertEquals(0, Fabric1192GradleBuildPass(ctxC).analyze(projC).errorCount)
         assertEquals(0, Fabric1192TypedApiPass(ctxC).analyze(projC).errorCount)
         val rResC = Fabric1192ResourceAndValidationPass(ctxC).analyze(projC)
@@ -1091,7 +1179,7 @@ class Fabric1192MigrationTest {
             """.trimIndent() + "\n"
         )
         val beforeNoObj = noObjDepProj.resolve("src/main/java/com/synth/demo/SpawnDemo.java").readText()
-        val ctxNoObj = Fabric1192SdkContext(null)
+        val ctxNoObj = fixtureSdk()
         val rNoObj = Fabric1192TypedApiPass(ctxNoObj).apply(noObjDepProj)
         assertTrue(rNoObj.refusals.any { it.ruleId == "fabric.1192.fapi.spawn-restriction" && it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "${rNoObj.refusals}")
         assertEquals(beforeNoObj, noObjDepProj.resolve("src/main/java/com/synth/demo/SpawnDemo.java").readText())
@@ -1103,8 +1191,7 @@ class Fabric1192MigrationTest {
         writeJar(missingTargetJar, listOf(dummyCls.name to dummyCls.toBytecode()))
         val missingSdkProj = tempDir.resolve("spawn-missing-sdk")
         writeSyntheticProject(missingSdkProj, mapOf("com/synth/demo/SpawnDemo.java" to spawnJava))
-        val ctxMissingSdk = Fabric1192SdkContext(
-            sdkPair = null,
+        val ctxMissingSdk = fixtureSdk(
             targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(missingTargetJar)),
         )
         val rMissingSdk = Fabric1192TypedApiPass(ctxMissingSdk).apply(missingSdkProj)
@@ -1128,8 +1215,7 @@ class Fabric1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val ctxOk = Fabric1192SdkContext(
-            sdkPair = null,
+        val ctxOk = fixtureSdk(
             targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(okTargetJar)),
         )
         assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
@@ -1169,7 +1255,7 @@ class Fabric1192MigrationTest {
             ),
         )
         val beforeTagFmj = badTagProj.resolve("src/main/resources/fabric.mod.json").readText()
-        val ctxBadTag = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val ctxBadTag = fixtureSdk(targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
         val rBadTag = Fabric1192ResourceAndValidationPass(ctxBadTag).apply(badTagProj)
         assertTrue(rBadTag.refusals.any { it.ruleId == "fabric.1192.datapack-tags" && it.reason.contains("minecraft:suspicious_gravel") }, "${rBadTag.refusals}")
         assertEquals(beforeTagFmj, badTagProj.resolve("src/main/resources/fabric.mod.json").readText())
@@ -1183,7 +1269,7 @@ class Fabric1192MigrationTest {
                 "data/c/tags/items/gravel.json" to """{"replace":false,"values":["minecraft:gravel","minecraft:diamond",{"id":"minecraft:suspicious_gravel","required":false}]}""",
             ),
         )
-        val ctxOkTag = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val ctxOkTag = fixtureSdk(targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
         val rOkTag = Fabric1192ResourceAndValidationPass(ctxOkTag).apply(okTagProj)
         assertEquals(0, rOkTag.errorCount, "Valid/optional tag entries should pass: ${rOkTag.refusals}")
 
@@ -1194,7 +1280,7 @@ class Fabric1192MigrationTest {
             """{"schemaVersion":1,"id":"sodiumaddon","version":"1.0.0","depends":{"minecraft":"~1.19.2","sodium":"*"}}"""
         )
         val beforeSodiumFmj = sodiumProj.resolve("src/main/resources/fabric.mod.json").readText()
-        val ctxSodium = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val ctxSodium = fixtureSdk(targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
         val rSodium = Fabric1192ResourceAndValidationPass(ctxSodium).apply(sodiumProj)
         assertTrue(rSodium.refusals.any { it.ruleId == "fabric.1192.mod-json" && it.reason.contains("sodium") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${rSodium.refusals}")
         assertEquals(beforeSodiumFmj, sodiumProj.resolve("src/main/resources/fabric.mod.json").readText())
@@ -1226,7 +1312,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctxOk = Fabric1192SdkContext(null)
+        val ctxOk = fixtureSdk()
         assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
         assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
         val okJava = okProj.resolve("src/main/java/com/synth/demo/ClientMixin.java").readText()
@@ -1257,7 +1343,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctxBad = Fabric1192SdkContext(null)
+        val ctxBad = fixtureSdk()
         val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.mixin.mc-start-integrated-server" && it.reason.contains("saveLoader") }, "${rBad.refusals}")
     }
@@ -1305,7 +1391,7 @@ class Fabric1192MigrationTest {
         okProj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"sleepdemo","version":"${'$'}{version}","entrypoints":{"main":["com.synth.demo.Outer\u0024Inner"]},"depends":{"minecraft":"1.19.2","fabric":"*"}}"""
         )
-        val ctxOk = Fabric1192SdkContext(null)
+        val ctxOk = fixtureSdk()
         assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
         assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
         val mainJava = okProj.resolve("src/main/java/com/synth/demo/ClientMainMixin.java").readText()
@@ -1330,7 +1416,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctxBad = Fabric1192SdkContext(null)
+        val ctxBad = fixtureSdk()
         val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
         assertTrue(rBad.refusals.any { it.reason.contains("ApiServices") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rBad.refusals}")
     }
@@ -1360,7 +1446,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctxOk = Fabric1192SdkContext(null)
+        val ctxOk = fixtureSdk()
         assertEquals(0, Fabric1192TypedApiPass(ctxOk).apply(okProj).errorCount)
         assertEquals(0, Fabric1192ResourceAndValidationPass(ctxOk).apply(okProj).errorCount)
         val okJava = okProj.resolve("src/main/java/com/synth/demo/FogMixin.java").readText()
@@ -1389,7 +1475,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctxBad = Fabric1192SdkContext(null)
+        val ctxBad = fixtureSdk()
         val rBad = Fabric1192TypedApiPass(ctxBad).analyze(badProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.mixin.background-renderer-apply-fog" && it.reason.contains("tickDelta") }, "${rBad.refusals}")
     }
@@ -1411,7 +1497,7 @@ class Fabric1192MigrationTest {
                 jos.closeEntry()
             }
         }
-        val sdkCtx = Fabric1192SdkContext(null, targetIndexOverride = Fabric1192SdkContext.BytecodeIndex(listOf(dstJar)))
+        val sdkCtx = contractSdk(targetExtra = listOf(dstJar))
 
         val proj = tempDir.resolve("m5-rules-proj")
         writeSyntheticProject(
@@ -1446,11 +1532,15 @@ class Fabric1192MigrationTest {
                     package com.synth.demo;
                     import net.minecraft.server.world.ServerWorld;
                     import net.minecraft.world.World;
+                    import net.minecraft.world.MutableWorldProperties;
+                    import net.minecraft.util.registry.RegistryKey;
+                    import net.minecraft.util.registry.RegistryEntry;
+                    import java.util.function.Supplier;
                     import org.spongepowered.asm.mixin.Mixin;
                     @Mixin(ServerWorld.class)
                     public abstract class ServerWorldExtraMixin extends World {
                         private final Object extra;
-                        protected ServerWorldExtraMixin(Object a, Object b, Object c, Object d, boolean e, boolean f, long g, int maxChained, Object extra) {
+                        protected ServerWorldExtraMixin(MutableWorldProperties a, RegistryKey b, RegistryEntry c, Supplier d, boolean e, boolean f, long g, int maxChained, Object extra) {
                             super(a, b, c, d, e, f, g, maxChained);
                             this.extra = extra;
                         }
@@ -1507,7 +1597,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val rNeg = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(negProj)
+        val rNeg = Fabric1192TypedApiPass(fixtureSdk()).analyze(negProj)
         assertTrue(rNeg.refusals.any { it.reason.contains("GameEvent.Emitter") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNeg.refusals}")
         assertTrue(rNeg.refusals.any { it.reason.contains("shouldPreviewChat") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNeg.refusals}")
 
@@ -1535,7 +1625,7 @@ class Fabric1192MigrationTest {
         val clientFile = splitProj.resolve("src/client/java/com/synth/demo/ClientSide.java")
         Files.createDirectories(clientFile.parent)
         clientFile.writeText("package com.synth.demo; import net.minecraft.text.Text; public class ClientSide { Text t() { return Text.translatable(\"k\"); } }\n")
-        val splitCtx = Fabric1192SdkContext(null)
+        val splitCtx = fixtureSdk()
         assertEquals(0, Fabric1192GradleBuildPass(splitCtx).apply(splitProj).errorCount)
         assertEquals(0, Fabric1192TypedApiPass(splitCtx).apply(splitProj).errorCount)
         assertEquals(0, Fabric1192ResourceAndValidationPass(splitCtx).apply(splitProj).errorCount)
@@ -1563,7 +1653,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val rLmBad = Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(lmBadProj)
+        val rLmBad = Fabric1192TypedApiPass(fixtureSdk()).analyze(lmBadProj)
         assertTrue(rLmBad.refusals.any { it.ruleId == "fabric.1192.mixin.lightmap-lvt-capture" && it.reason.contains("CAPTURE_FAILHARD") }, "${rLmBad.refusals}")
 
         val lmOkProj = tempDir.resolve("m5-lightmap-lvt-ok")
@@ -1586,7 +1676,7 @@ class Fabric1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        assertEquals(0, Fabric1192TypedApiPass(Fabric1192SdkContext(null)).analyze(lmOkProj).errorCount)
+        assertEquals(0, Fabric1192TypedApiPass(fixtureSdk()).analyze(lmOkProj).errorCount)
     }
 
     @Test
@@ -1664,7 +1754,7 @@ class Fabric1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val ctx = Fabric1192SdkContext(null)
+        val ctx = fixtureSdk()
         val rBuild = Fabric1192GradleBuildPass(ctx).apply(groovyProj)
         assertEquals(0, rBuild.errorCount, "Unexpected build refusals: ${rBuild.refusals}")
         val rTyped = Fabric1192TypedApiPass(ctx).apply(groovyProj)
@@ -1717,7 +1807,7 @@ class Fabric1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val ktsCtx = Fabric1192SdkContext(null)
+        val ktsCtx = fixtureSdk()
         assertEquals(0, Fabric1192GradleBuildPass(ktsCtx).apply(ktsProj).errorCount)
         assertEquals(0, Fabric1192ResourceAndValidationPass(ktsCtx).apply(ktsProj).errorCount)
         val ktsOut = ktsProj.resolve("build.gradle.kts").readText()
@@ -1732,7 +1822,7 @@ class Fabric1192MigrationTest {
         val brokenBuild = "plugins {\n    id 'fabric-loom' version '1.0.1'\ndependencies {\n    mappings \"net.fabricmc:yarn:1.19.2+build.28:v2\"\n}\n"
         badBraceProj.resolve("build.gradle").writeText(brokenBuild)
         val propsBefore = badBraceProj.resolve("gradle.properties").readText()
-        val badCtx = Fabric1192SdkContext(null)
+        val badCtx = fixtureSdk()
         val rBad = Fabric1192GradleBuildPass(badCtx).apply(badBraceProj)
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.1192.loom-plugin" && it.reason.contains("Unbalanced braces") }, "${rBad.refusals}")
         assertEquals(0, Fabric1192ResourceAndValidationPass(badCtx).apply(badBraceProj).errorCount)
@@ -1873,7 +1963,7 @@ class Fabric1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val posCtx = Fabric1192SdkContext(null, sourceIndexOverride = sourceIdx, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val posCtx = contractSdk(listOf(srcJar), listOf(dstJar), baseTargetMods)
         val rB = Fabric1192GradleBuildPass(posCtx).apply(posProj)
         assertEquals(0, rB.errorCount, "Build refusals: ${rB.refusals}")
         val rT = Fabric1192TypedApiPass(posCtx).apply(posProj)
@@ -1938,7 +2028,7 @@ class Fabric1192MigrationTest {
                 "data/synthdemo/recipes/bad_create.json" to """{"type":"create:compacting"}""",
             ),
         )
-        val negCtx = Fabric1192SdkContext(null, sourceIndexOverride = sourceIdx, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val negCtx = fixtureSdk(sourceIndexOverride = sourceIdx, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
         val rNegT = Fabric1192TypedApiPass(negCtx).analyze(negProj)
         assertTrue(rNegT.refusals.any { it.reason.contains("net.minecraft.registry") && it.reason.contains("[UNSUPPORTED_LOADER_API]") }, "${rNegT.refusals}")
         assertTrue(rNegT.refusals.any { it.reason.contains("SimpleInventory.stacks") && it.reason.contains("[NON_LOSSLESS_FEATURE]") }, "${rNegT.refusals}")
@@ -1953,8 +2043,237 @@ class Fabric1192MigrationTest {
             mapOf("com/synth/demo/Stub.java" to "package com.synth.demo; public class Stub {}"),
             extraResources = mapOf("data/synthdemo/recipes/bad_create.json" to """{"type":"create:compacting"}"""),
         )
-        val negRecipeCtx = Fabric1192SdkContext(null, targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
+        val negRecipeCtx = fixtureSdk(targetIndexOverride = targetIdx, targetModsOverride = baseTargetMods)
         val rNegR = Fabric1192ResourceAndValidationPass(negRecipeCtx).analyze(negRecipeProj)
         assertTrue(rNegR.refusals.any { it.ruleId == "fabric.1192.datapack-recipes" && it.reason.contains("create:compacting") && it.reason.contains("[MISSING_TARGET_SDK]") }, "${rNegR.refusals}")
+    }
+
+
+    @Test
+    fun selectedChatOverloadsAndUnresolvedReceiversAreNeverCaptured() {
+        val root = tempDir.resolve("overloads")
+        val original = """
+            package com.synth.demo;
+            import net.minecraft.entity.Entity;
+            import net.minecraft.server.network.ServerPlayerEntity;
+            class Custom extends Entity {
+                void sendMessage(String value) {}
+                void example() { this.sendMessage("audit"); sendMessage("implicit"); }
+            }
+            class Other extends ServerPlayerEntity {
+                void sendMessage(String value, boolean overlay) {}
+                void example() { this.sendMessage("audit", false); }
+            }
+        """.trimIndent()
+        writeSyntheticProject(root, mapOf("com/synth/demo/Custom.java" to original))
+        val sdk = contractSdk()
+        val result = Fabric1192TypedApiPass(sdk).apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(0, Fabric1192ResourceAndValidationPass(sdk).apply(root).errorCount)
+        val file = root.resolve("src/main/java/com/synth/demo/Custom.java")
+        assertEquals(original, file.readText())
+        for ((index, receiver) in listOf("unknown", "this").withIndex()) {
+            val source = """
+                package com.synth.demo;
+                import net.minecraft.entity.Entity;
+                import net.minecraft.text.Text;
+                class Custom extends Entity {
+                    void example(Text value) { $receiver.sendMessage(value); }
+                }
+            """.trimIndent()
+            file.writeText(source)
+            val blocked = Fabric1192TypedApiPass(contractSdk(missingChat = index == 1)).apply(root)
+            assertTrue(blocked.refusals.any { it.ruleId == "fabric.1192.chat.send-message" })
+            assertEquals(source, file.readText())
+        }
+    }
+
+    @Test
+    fun streamHelperIsFreshQualifiedAndOwnedBySecondClass() {
+        val root = tempDir.resolve("helpers")
+        val java = """
+            import net.minecraft.util.math.MathHelper;
+            class First {}
+            class Second {
+                static java.util.stream.IntStream __mpMathHelperStream(int a, int b, int c, int d) {
+                    return java.util.stream.IntStream.empty();
+                }
+                Object a() { return MathHelper.stream(1, 2, 3); }
+                Object b() { return MathHelper.stream(4, 5, 6, 7); }
+            }
+        """.trimIndent()
+        writeSyntheticProject(root, mapOf("First.java" to java))
+        val sdk = fixtureSdk()
+        assertEquals(0, Fabric1192TypedApiPass(sdk).apply(root).errorCount)
+        assertEquals(0, Fabric1192ResourceAndValidationPass(sdk).apply(root).errorCount)
+        val file = root.resolve("src/main/java/First.java")
+        val output = file.readText()
+        assertTrue(output.contains("Second.__mpMathHelperStream1(1, 2, 3, 1)"), output)
+        assertTrue(output.contains("Second.__mpMathHelperStream1(4, 5, 6, 7)"), output)
+        assertTrue(output.substringAfter("class Second").contains("private static java.util.stream.IntStream __mpMathHelperStream1("))
+        assertTrue(output.contains("return java.util.stream.IntStream.empty();"))
+        file.writeText(java.replace("class Second {", "class Outer { class Second {") + "}")
+        val denied = Fabric1192TypedApiPass(fixtureSdk()).apply(root)
+        assertTrue(denied.refusals.any { it.ruleId == "fabric.1192.math.helper-stream" })
+    }
+
+    @Test
+    fun computedDiscardedArgumentsAndWrongDescriptorsBlockPublication() {
+        val block = """
+            import net.minecraft.block.Block;
+            import net.minecraft.block.BlockState;
+            import net.minecraft.item.ItemStack;
+            import net.minecraft.server.world.ServerWorld;
+            import net.minecraft.util.math.BlockPos;
+            class Example extends Block {
+                boolean auditAndDecide() { return true; }
+                public void onStacksDropped(BlockState s, ServerWorld w, BlockPos p, ItemStack i, boolean flag) {
+                    super.onStacksDropped(s, w, p, i, auditAndDecide());
+                }
+            }
+        """.trimIndent()
+        val world = """
+            import net.minecraft.world.World;
+            import net.minecraft.world.MutableWorldProperties;
+            import net.minecraft.util.registry.RegistryKey;
+            import net.minecraft.util.registry.RegistryEntry;
+            import java.util.function.Supplier;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(World.class) abstract class Example extends World {
+                static int audit() { return 4; }
+                Example(MutableWorldProperties a, RegistryKey b, RegistryEntry c, Supplier d, boolean e, boolean f, long g, int limit) {
+                    super(a, b, c, d, e, f, g, audit());
+                }
+            }
+        """.trimIndent()
+        val cases = listOf(block, block.replace(", auditAndDecide()", ", false"),
+            block.replace(", auditAndDecide()", ", flag").replace("ItemStack i", "Object i"),
+            world, world.replace(", audit()", ", limit").replace("RegistryKey b", "Object b"))
+        for ((index, source) in cases.withIndex()) {
+            val root = tempDir.resolve("discard-$index")
+            writeSyntheticProject(root, mapOf("Example.java" to source))
+            val sdk = contractSdk()
+            val result = Fabric1192TypedApiPass(sdk).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == if (index < 3) "fabric.1192.block.on-stacks-dropped"
+                else "fabric.1192.world.mixin-super-ctor" }, result.refusals.toString())
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(source, root.resolve("src/main/java/Example.java").readText())
+        }
+    }
+
+    @Test
+    fun curseConstantsAreBoundOnlyInProjectDependencyCalls() {
+        val root = tempDir.resolve("constants")
+        writeSyntheticProject(root, emptyMap())
+        val build = root.resolve("build.gradle")
+        val base = """
+            def artifact = "curse.maven:widget-123:456"
+            buildscript { dependencies { classpath "curse.maven:build-12:34" } }
+            dependencies {
+                mappings "net.fabricmc:yarn:1.19.2+build.28:v2"
+                testImplementation artifact
+                add("testRuntimeOnly", artifact)
+                println(artifact)
+            }
+        """.trimIndent()
+        build.writeText(base)
+        assertEquals(0, Fabric1192GradleBuildPass(fixtureSdk()).analyze(root).errorCount)
+        for (line in listOf("modImplementation artifact", "compileOnly(artifact)", "add('compileOnly', artifact)",
+                "def dep = artifact\n    include(modApi(dep))")) {
+            val script = base.replace("println(artifact)", line)
+            build.writeText(script)
+            val result = Fabric1192GradleBuildPass(fixtureSdk()).apply(root)
+            assertTrue(result.refusals.any { "curse.maven:widget-123:456" in it.reason }, result.refusals.toString())
+            assertEquals(script, build.readText())
+        }
+    }
+
+    @Test
+    fun dependencyRangesRequireSourceAndTargetWitnesses() {
+        val root = tempDir.resolve("ranges")
+        writeSyntheticProject(root, emptyMap())
+        val file = root.resolve("src/main/resources/fabric.mod.json")
+        fun binding(id: String, version: String) = Fabric1192SdkContext.ModInfo(id, version, tempDir.resolve("provider.jar"))
+        fun run(range: String, blocked: Boolean) {
+            val text = """{"id":"demo","depends":{$range}}"""
+            file.writeText(text)
+            val sdk = fixtureSdk(
+                sourceModsOverride = mapOf("lib" to binding("lib", "2.0"), "fabric-command-api-v2" to binding("fabric-command-api-v2", "2.2")),
+                targetModsOverride = mapOf("lib" to binding("lib", "1.0"), "fabric-command-api-v1" to binding("fabric-command-api-v1", "1.1")),
+            )
+            val result = Fabric1192ResourceAndValidationPass(sdk).apply(root)
+            assertEquals(blocked, result.errorCount > 0, "$range ${result.refusals}")
+            if (blocked) assertEquals(text, file.readText())
+        }
+        for (range in listOf(
+            """"minecraft":">1.18.2 <=1.19.2"""", """"minecraft":"~1.18.2"""",
+            """"minecraft":["~1.19.2","bad"]""", """"lib":">=2"""", """"lib":"<2"""",
+            """"lib":[]""", """"lib":">2 <1"""", """"fabric-command-api-v2":">=2"""",
+            """"unknown":"*"""", """"java":">=21"""", """"fabricloader":"<0.14"""",
+        )) run(range, true)
+        run(""""minecraft":["1.18.2","1.19.2"],"lib":["1.x","^2.0"],"fabric-command-api-v2":">=1"""", false)
+        assertTrue("fabric-command-api-v1" in file.readText())
+        assertFalse("fabric-command-api-v2" in file.readText())
+    }
+
+    @Test
+    fun malformedRequiredInputsRefuseByPathBeforeAnyWrite() {
+        for ((index, case) in listOf(
+            "demo.mixins.json" to null,
+            "demo.mixins.json" to "{",
+            "demo.mixins.json" to """{"mixins":{}}""",
+            "data/demo/tags/items/item.json" to "{",
+            "data/demo/tags/items/item.json" to """{"values":["#synthdemo:missing"]}""",
+            "data/demo/tags/items/item.json" to """{"values":[{"id":true}]}""",
+            "data/demo/recipes/example.json" to "{",
+            "data/demo/recipes/example.json" to """{"type":[]}""",
+        ).withIndex()) {
+            val root = tempDir.resolve("invalid-$index")
+            val (path, body) = case
+            val resources = mutableMapOf<String, String>()
+            if (body != null) resources[path] = body
+            if (path.endsWith("mixins.json")) resources["fabric.mod.json"] = """{"id":"demo","mixins":["$path"]}"""
+            writeSyntheticProject(root, emptyMap(), extraResources = resources)
+            val sdk = fixtureSdk()
+            val props = root.resolve("gradle.properties")
+            val before = props.readText()
+            Fabric1192GradleBuildPass(sdk).apply(root)
+            val result = Fabric1192ResourceAndValidationPass(sdk).apply(root)
+            assertTrue(result.refusals.any { it.file == root.resolve("src/main/resources/$path") }, result.refusals.toString())
+            assertEquals(before, props.readText())
+            assertTrue(sdk.stagedWrites.isEmpty())
+        }
+    }
+
+
+    @Test
+    fun aliasVersionComesFromTheLockedProviderOnEachSide() {
+        val root = tempDir.resolve("alias")
+        writeSyntheticProject(root, emptyMap())
+        val fmj = root.resolve("src/main/resources/fabric.mod.json")
+        val original = """{"id":"demo","depends":{"minecraft":"~1.19.2","lib":">=2"}}"""
+        fmj.writeText(original)
+        fun provider(version: String): Path {
+            val jar = tempDir.resolve("provider-$version.jar")
+            JarOutputStream(Files.newOutputStream(jar)).use { zip ->
+                zip.putNextEntry(JarEntry("fabric.mod.json"))
+                zip.write("""{"id":"provider","version":"$version","provides":["lib"]}""".toByteArray())
+                zip.closeEntry()
+            }
+            return jar
+        }
+        val reader = Fabric1192SdkContext()
+        val old = provider("1.0")
+        val current = provider("2.0")
+        val source = reader.bindings(listOf(current))
+        assertEquals("2.0", source.getValue("lib").version)
+        for (jars in listOf(listOf(old), listOf(old, current), emptyList())) {
+            val sdk = fixtureSdk(sourceModsOverride = source, targetModsOverride = reader.bindings(jars))
+            assertTrue(Fabric1192ResourceAndValidationPass(sdk).apply(root).errorCount > 0)
+            assertEquals(original, fmj.readText())
+        }
+        val sdk = fixtureSdk(sourceModsOverride = source, targetModsOverride = reader.bindings(listOf(current)))
+        assertEquals(0, Fabric1192ResourceAndValidationPass(sdk).apply(root).errorCount)
+        assertTrue("~1.18.2" in fmj.readText())
     }
 }

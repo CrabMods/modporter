@@ -5,6 +5,9 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportPaths
+import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
@@ -12,7 +15,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
@@ -23,7 +25,6 @@ import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single Fabric 1.19.2 -> Fabric 1.18.2 `--sdk-lock` run.
@@ -37,38 +38,66 @@ internal class Fabric1192SdkContext(
     private val targetIndexOverride: BytecodeIndex? = null,
     private val targetModsOverride: Map<String, ModInfo>? = null,
     val deferFlush: Boolean = true,
+    private val sourceModsOverride: Map<String, ModInfo>? = null,
+    private val beforeMove: (Path, Boolean) -> Unit = { _, _ -> },
+    private val afterMove: (Path) -> Unit = {},
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
-    val stagedWrites: LinkedHashMap<Path, String> = linkedMapOf()
+    private lateinit var projectFiles: Fabric1192ProjectFiles
+    private val pending = linkedMapOf<Path, String>()
+    val stagedWrites: Map<Path, String> get() = pending
+
+    fun bindProject(root: Path) {
+        if (pending.isEmpty()) projectFiles = Fabric1192ProjectFiles(root)
+        else projectFiles.checked(root)
+    }
+
+    fun guarded(root: Path, pass: String, rules: Set<String>, rule: String, run: () -> PassResult): PassResult {
+        return try {
+            bindProject(root)
+            val result = run()
+            result.copy(refusals = result.refusals.map { it.copy(reason = ReportPaths.text(it.reason)) })
+        } catch (error: InvalidProjectInput) {
+            recordRefusal()
+            PassResult(pass, emptyList(), registeredRuleIds = rules,
+                refusals = listOf(RuleRefusal(rule, error.file, 1, error.message ?: "Invalid project input")))
+        }
+    }
+
+    fun discardWrites() = pending.clear()
     var hasPriorRefusal: Boolean = false
 
     fun stageWrite(path: Path, content: String) {
-        stagedWrites[path.toAbsolutePath().normalize()] = content
+        val owned = projectFiles.checked(path)
+        if (!hasPriorRefusal) pending[owned] = content
     }
 
     fun readEffectiveText(path: Path): String {
-        val norm = path.toAbsolutePath().normalize()
+        val norm = projectFiles.checked(path)
         return stagedWrites[norm] ?: norm.readText()
     }
 
     fun recordRefusal() {
         hasPriorRefusal = true
-        stagedWrites.clear()
+        discardWrites()
     }
 
     fun flushStagedWrites() {
         if (hasPriorRefusal) {
-            stagedWrites.clear()
+            discardWrites()
             return
         }
-        for ((path, content) in stagedWrites) {
-            path.writeText(content)
+        try {
+            projectFiles.publish(pending, beforeMove, afterMove)
+        } catch (failure: Throwable) {
+            recordRefusal()
+            throw failure
         }
-        stagedWrites.clear()
+        discardWrites()
     }
 
-    class BytecodeIndex(jars: List<Path>) {
+    class BytecodeIndex(val jars: List<Path>) {
         private val pool = ClassPool(false).apply {
             appendSystemPath()
         }
@@ -324,6 +353,13 @@ internal class Fabric1192SdkContext(
             return false
         }
 
+        fun accessibleConstructor(owner: String, parameters: List<String>): Boolean {
+            val descriptor = parameters.joinToString("", "(", ")V")
+            return getClass(owner)?.declaredConstructors?.any {
+                it.signature == descriptor && (javassist.Modifier.isProtected(it.modifiers) || javassist.Modifier.isPublic(it.modifiers))
+            } == true
+        }
+
         fun hasProtectedConstructor(ownerFqn: String, arity: Int): Boolean {
             val ct = getClass(ownerFqn) ?: return false
             var foundProtected = false
@@ -379,6 +415,15 @@ internal class Fabric1192SdkContext(
                 if (f != null) return remapDescriptor(f.signature)
             }
             return null
+        }
+
+        fun publicInstanceMethod(owner: String, name: String, descriptor: String): Boolean {
+            val selected = findAllMethodSigs(owner, name).singleOrNull {
+                !it.isStatic && it.descriptor == descriptor
+            } ?: return false
+            return getClass(selected.owner)?.declaredMethods?.any {
+                it.name == name && it.signature == descriptor && javassist.Modifier.isPublic(it.modifiers)
+            } == true
         }
 
         fun hasMethod(ownerFqn: String, methodName: String, descriptor: String? = null): Boolean {
@@ -457,16 +502,18 @@ internal class Fabric1192SdkContext(
         BytecodeIndex(listOf(pair.target) + pair.targetClasspath)
     }
 
+    internal fun bindings(jars: List<Path>): Map<String, ModInfo> =
+        jars.flatMap(::readFabricModInfos).groupBy { it.id }.mapNotNull { (id, entries) ->
+            // An alias inherits its provider version. Never choose the first of conflicting versions.
+            entries.distinct().singleOrNull()?.let { id to it }
+        }.toMap()
+
+    val sourceModsById: Map<String, ModInfo> by lazy {
+        sourceModsOverride ?: bindings(sdkPair?.sourceClasspath.orEmpty())
+    }
+
     val targetModsById: Map<String, ModInfo> by lazy {
-        targetModsOverride?.let { return@lazy it }
-        val pair = sdkPair ?: return@lazy emptyMap()
-        val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
-            for (info in readFabricModInfos(jar)) {
-                map.putIfAbsent(info.id, info)
-            }
-        }
-        map
+        targetModsOverride ?: bindings(sdkPair?.targetClasspath.orEmpty())
     }
 
     val targetYarnVersion: String? by lazy {
@@ -476,13 +523,14 @@ internal class Fabric1192SdkContext(
 
     private fun parseModInfosFromJson(text: String, jar: Path): List<ModInfo> {
         val obj = runCatching { Json.parseToJsonElement(text).jsonObject }.getOrNull() ?: return emptyList()
-        val id = obj["id"]?.jsonPrimitive?.content ?: return emptyList()
-        val version = obj["version"]?.jsonPrimitive?.content ?: return emptyList()
+        fun field(key: String) = (obj[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+        val id = field("id") ?: return emptyList()
+        val version = field("version") ?: return emptyList()
         val out = mutableListOf(ModInfo(id, version, jar))
         val provides = obj["provides"] as? JsonArray
         if (provides != null) {
             for (el in provides) {
-                val alias = (el as? JsonPrimitive)?.content
+                val alias = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
                 if (!alias.isNullOrBlank()) out.add(ModInfo(alias, version, jar))
             }
         }
@@ -530,8 +578,8 @@ internal class Fabric1192SdkContext(
     }
 
     fun createSourceSolver(info: Fabric1192ProjectLayout.ProjectInfo): CombinedTypeSolver? {
-        val pair = sdkPair ?: return null
-        return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
+        val jars = sdkPair?.let { listOf(it.source) + it.sourceClasspath } ?: sourceIndexOverride?.jars ?: return null
+        return buildSolver(info, jars)
     }
 
     private fun buildSolver(info: Fabric1192ProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {

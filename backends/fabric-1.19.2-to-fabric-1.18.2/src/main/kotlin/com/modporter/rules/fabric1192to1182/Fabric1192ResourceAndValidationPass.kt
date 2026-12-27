@@ -22,7 +22,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -48,15 +47,16 @@ internal class Fabric1192ResourceAndValidationPass(
         "fabric.1192.validate-no-1192-only-imports",
     )
 
+    private val resourceId = Regex("""(?:[a-z0-9_.-]+:)?[a-z0-9_./-]+""")
+    private fun isBoolean(value: JsonElement) = value is JsonPrimitive && !value.isString && value.booleanOrNull != null
+
     private val prettyJson = Json { prettyPrint = true }
 
-    private val builtinPlatformDepIds = setOf(
-        "minecraft",
-        "java",
-        "fabricloader",
-        "fabric",
-        "fabric-api",
-    )
+    private fun compatible(id: String, range: JsonElement, source: Boolean): Boolean {
+        val mods = if (source) sdk.sourceModsById else sdk.targetModsById
+        val version = if (id == "java") "17" else mods[id]?.version ?: return false
+        return Fabric1192Predicates.accepts(range, version)
+    }
 
     private val forbidden1192Types = setOf(
         "net.minecraft.util.math.random.Random",
@@ -77,7 +77,10 @@ internal class Fabric1192ResourceAndValidationPass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.guarded(projectDir, name, registeredRuleIds, "fabric.1192.mod-json") { executeOwned(projectDir, write) }
+
+    private fun executeOwned(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
         val changes = mutableListOf<Change>()
@@ -100,84 +103,49 @@ internal class Fabric1192ResourceAndValidationPass(
                 refusals.add(RuleRefusal("fabric.1192.mod-json", fmj, 1, "Invalid fabric.mod.json"))
             } else {
                 val depends = parsed["depends"] as? JsonObject
+                if ("depends" in parsed && depends == null) {
+                    refusals.add(RuleRefusal("fabric.1192.mod-json", fmj, 1, "Expected a dependency object"))
+                }
                 if (depends != null) {
-                    val updatedDepEntries = linkedMapOf<String, JsonElement>()
-                    updatedDepEntries.putAll(depends)
-                    var dependsModified = false
-
-                    if (depends.containsKey("minecraft")) {
-                        val oldMc = depends["minecraft"]
-                        val needsUpdate = when (oldMc) {
-                            is JsonPrimitive -> oldMc.content.contains("1.19") && !oldMc.content.contains("1.18.2")
-                            is JsonArray -> oldMc.any { (it as? JsonPrimitive)?.content?.contains("1.19") == true } &&
-                                oldMc.none { (it as? JsonPrimitive)?.content?.contains("1.18.2") == true }
-                            else -> false
-                        }
-                        if (needsUpdate) {
-                            updatedDepEntries["minecraft"] = JsonPrimitive("~1.18.2")
-                            changes.add(
-                                Change(
-                                    fmj,
-                                    1,
-                                    "Update fabric.mod.json minecraft dependency to ~1.18.2",
-                                    "minecraft=$oldMc",
-                                    "minecraft=\"~1.18.2\"",
-                                    Confidence.HIGH,
-                                    "fabric.1192.mod-json",
-                                )
-                            )
-                            accepted.add("fabric.1192.mod-json")
-                            dependsModified = true
-                        }
+                    val updatedDepEntries = depends.toMutableMap()
+                    fun reject(message: String) {
+                        refusals.add(RuleRefusal("fabric.1192.mod-json", fmj, 1, message))
                     }
-
-                    if (updatedDepEntries.containsKey("fabric-command-api-v2")) {
-                        val oldRange = updatedDepEntries.remove("fabric-command-api-v2")!!
-                        if (!updatedDepEntries.containsKey("fabric-command-api-v1")) {
-                            updatedDepEntries["fabric-command-api-v1"] = oldRange
-                        }
-                        changes.add(
-                            Change(
-                                fmj,
-                                1,
-                                "Backport fabric.mod.json dependency fabric-command-api-v2 to fabric-command-api-v1",
-                                "fabric-command-api-v2=$oldRange",
-                                "fabric-command-api-v1=$oldRange",
-                                Confidence.HIGH,
-                                "fabric.1192.mod-json",
-                            )
-                        )
-                        accepted.add("fabric.1192.mod-json")
-                        dependsModified = true
-                    }
-
-                    if (updatedDepEntries.containsKey("fabric-loot-api-v2")) {
-                        refusals.add(
-                            RuleRefusal(
-                                "fabric.1192.mod-json",
-                                fmj,
-                                1,
-                                "[NON_LOSSLESS_FEATURE] Required fabric.mod.json dependency 'fabric-loot-api-v2' does not exist in Fabric API 1.18.2."
-                            )
-                        )
-                    }
-
-                    if (sdk.sdkPair != null || sdk.targetModsById.isNotEmpty()) {
-                        for (depId in updatedDepEntries.keys) {
-                            if (depId in builtinPlatformDepIds || depId == "fabric-loot-api-v2") continue
-                            if (depId !in sdk.targetModsById) {
-                                refusals.add(
-                                    RuleRefusal(
-                                        "fabric.1192.mod-json",
-                                        fmj,
-                                        1,
-                                        "[MISSING_TARGET_SDK] Required fabric.mod.json dependency '$depId' has no target 1.18.2 SDK JAR in --sdk-lock."
-                                    )
-                                )
+                    for ((id, range) in depends) {
+                        if (id == "minecraft") {
+                            val replacement = Fabric1192Predicates.minecraft(range)
+                            if (replacement == null) {
+                                reject("Minecraft predicate is incompatible or unproved for this route")
+                            } else if (replacement != range) {
+                                updatedDepEntries[id] = replacement
+                                changes.add(Change(fmj, 1, "Retarget Minecraft dependency", "minecraft=$range",
+                                    "minecraft=$replacement", Confidence.HIGH, "fabric.1192.mod-json"))
+                                accepted.add("fabric.1192.mod-json")
                             }
+                            continue
+                        }
+                        if (id == "fabric-loot-api-v2") {
+                            reject("[NON_LOSSLESS_FEATURE] Required '$id' does not exist in Fabric API 1.18.2.")
+                            continue
+                        }
+                        val targetId = if (id == "fabric-command-api-v2") "fabric-command-api-v1" else id
+                        if (!compatible(id, range, source = true) || !compatible(targetId, range, source = false)) {
+                            reject("[MISSING_TARGET_SDK] Unproved source or target version predicate for '$id' -> '$targetId'.")
+                            continue
+                        }
+                        if (targetId != id) {
+                            if (targetId in depends && depends[targetId] != range) {
+                                reject("Conflicting command API predicates for '$targetId'")
+                                continue
+                            }
+                            updatedDepEntries.remove(id)
+                            updatedDepEntries[targetId] = range
+                            changes.add(Change(fmj, 1, "Backport command API dependency", "$id=$range",
+                                "$targetId=$range", Confidence.HIGH, "fabric.1192.mod-json"))
+                            accepted.add("fabric.1192.mod-json")
                         }
                     }
-
+                    val dependsModified = updatedDepEntries != depends
                     if (dependsModified) {
                         val updatedRoot = JsonObject(parsed + ("depends" to JsonObject(updatedDepEntries)))
                         var rendered = prettyJson.encodeToString(JsonObject.serializer(), updatedRoot) + "\n"
@@ -193,8 +161,12 @@ internal class Fabric1192ResourceAndValidationPass(
 
         // 2. Mixin config compatibilityLevel -> JAVA_17
         for (decl in info.mixinDeclarations) {
-            val cfgPath = decl.configPath ?: continue
-            val obj = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(cfgPath)).jsonObject }.getOrNull() ?: continue
+            val cfgPath = decl.configPath
+            val obj = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(cfgPath)).jsonObject }.getOrNull()
+            if (obj == null) {
+                refusals.add(RuleRefusal("fabric.1192.mixin-compat-level", cfgPath, 1, "Invalid declared Mixin config"))
+                continue
+            }
             val oldCompat = (obj["compatibilityLevel"] as? JsonPrimitive)?.content
             if (oldCompat != null && oldCompat != "JAVA_17") {
                 val updated = JsonObject(obj + ("compatibilityLevel" to JsonPrimitive("JAVA_17")))
@@ -253,66 +225,81 @@ internal class Fabric1192ResourceAndValidationPass(
         }
 
         // 3b. Validate non-optional minecraft:* datapack tag references against target 1.18.2 SDK registry IDs
-        val targetIdx = sdk.targetIndex
-        if (targetIdx != null) {
-            val blockIds = targetIdx.vanillaBlockIds()
-            val itemIds = targetIdx.vanillaItemIds()
-            val entityIds = targetIdx.vanillaEntityTypeIds()
-            val biomeIds = targetIdx.vanillaBiomeIds()
-            val vanillaTags = targetIdx.vanillaTags()
-
-            for (resRoot in info.resourceRoots) {
-                val dataRoot = resRoot.resolve("data")
-                if (!dataRoot.isDirectory()) continue
-                val tagFiles = Files.walk(dataRoot).use { stream ->
-                    stream.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
+        val dataFiles = info.resourceRoots.flatMap { resRoot ->
+            val dataRoot = resRoot.resolve("data")
+            if (!dataRoot.isDirectory()) emptyList() else Files.walk(dataRoot).use { stream ->
+                stream.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList().map {
+                    dataRoot.relativize(it).toString().replace('\\', '/') to it
                 }
-                for (tagFile in tagFiles) {
-                    val rel = dataRoot.relativize(tagFile).toString().replace('\\', '/')
-                    val parts = rel.split('/')
-                    if (parts.size < 4 || parts[1] != "tags") continue
-                    val category = if (parts[2] == "worldgen" && parts.size >= 5) "${parts[2]}/${parts[3]}" else parts[2]
-                    val allowedIds: Set<String> = when (category) {
-                        "blocks" -> blockIds
-                        "items" -> itemIds
-                        "entity_types" -> entityIds
-                        "worldgen/biome" -> biomeIds
-                        else -> emptySet()
+            }
+        }
+        val resourcePaths = dataFiles.mapTo(hashSetOf()) { it.first }
+        val targetIdx = sdk.targetIndex
+        run {
+            val blockIds = targetIdx?.vanillaBlockIds().orEmpty()
+            val itemIds = targetIdx?.vanillaItemIds().orEmpty()
+            val entityIds = targetIdx?.vanillaEntityTypeIds().orEmpty()
+            val biomeIds = targetIdx?.vanillaBiomeIds().orEmpty()
+            val vanillaTags = targetIdx?.vanillaTags().orEmpty()
+
+            for ((rel, tagFile) in dataFiles) {
+                val parts = rel.split('/')
+                if (parts.size < 4 || parts[1] != "tags") continue
+                val category = if (parts[2] == "worldgen" && parts.size >= 5) "${parts[2]}/${parts[3]}" else parts[2]
+                val allowedIds: Set<String> = when (category) {
+                    "blocks" -> blockIds
+                    "items" -> itemIds
+                    "entity_types" -> entityIds
+                    "worldgen/biome" -> biomeIds
+                    else -> emptySet()
+                }
+                val doc = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(tagFile)).jsonObject }.getOrNull()
+                val values = doc?.get("values") as? JsonArray
+                val replace = doc?.get("replace")
+                if (values == null || (replace != null && !isBoolean(replace))) {
+                    refusals.add(RuleRefusal("fabric.1192.datapack-tags", tagFile, 1, "Invalid tag JSON or values array"))
+                    continue
+                }
+                for (entry in values) {
+                    val id = (if (entry is JsonObject) entry["id"] else entry) as? JsonPrimitive
+                    val flag = (entry as? JsonObject)?.get("required")
+                    if (id == null || !id.isString || !resourceId.matches(id.content.removePrefix("#")) ||
+                        (flag != null && !isBoolean(flag))) {
+                        refusals.add(RuleRefusal("fabric.1192.datapack-tags", tagFile, 1, "Malformed tag entry"))
+                        continue
                     }
-                    val doc = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(tagFile)).jsonObject }.getOrNull() ?: continue
-                    val values = doc["values"] as? JsonArray ?: continue
-                    for (entry in values) {
-                        val (rawId, required) = when (entry) {
-                            is JsonPrimitive -> entry.content to true
-                            is JsonObject -> (entry["id"]?.jsonPrimitive?.content ?: continue) to
-                                (entry["required"]?.jsonPrimitive?.booleanOrNull ?: true)
-                            else -> continue
+                    val rawId = id.content
+                    val required = flag != JsonPrimitive(false)
+                    if (!required) continue
+                    if (info.modId != null && rawId.startsWith("#${info.modId}:")) {
+                        val requiredPath = "${info.modId}/tags/$category/${rawId.substringAfter(':')}.json"
+                        if (requiredPath !in resourcePaths) {
+                            refusals.add(RuleRefusal("fabric.1192.datapack-tags", tagFile, 1,
+                                "Missing required local tag '$requiredPath'"))
                         }
-                        if (!required) continue
-                        if (rawId.startsWith("#minecraft:")) {
-                            val tagPath = "$category/${rawId.removePrefix("#minecraft:")}"
-                            if (vanillaTags.isNotEmpty() && tagPath !in vanillaTags) {
-                                refusals.add(
-                                    RuleRefusal(
-                                        "fabric.1192.datapack-tags",
-                                        tagFile,
-                                        1,
-                                        "[NON_LOSSLESS_FEATURE] Datapack tag references unknown Minecraft 1.18.2 tag '$rawId' in '$category'."
-                                    )
+                    } else if (rawId.startsWith("#minecraft:")) {
+                        val tagPath = "$category/${rawId.removePrefix("#minecraft:")}"
+                        if (vanillaTags.isNotEmpty() && tagPath !in vanillaTags) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.1192.datapack-tags",
+                                    tagFile,
+                                    1,
+                                    "[NON_LOSSLESS_FEATURE] Datapack tag references unknown Minecraft 1.18.2 tag '$rawId' in '$category'."
                                 )
-                            }
-                        } else if (rawId.startsWith("minecraft:")) {
-                            val idPath = rawId.removePrefix("minecraft:")
-                            if (allowedIds.isNotEmpty() && idPath !in allowedIds) {
-                                refusals.add(
-                                    RuleRefusal(
-                                        "fabric.1192.datapack-tags",
-                                        tagFile,
-                                        1,
-                                        "[NON_LOSSLESS_FEATURE] Datapack tag references unknown Minecraft 1.18.2 $category ID '$rawId'."
-                                    )
+                            )
+                        }
+                    } else if (rawId.startsWith("minecraft:")) {
+                        val idPath = rawId.removePrefix("minecraft:")
+                        if (allowedIds.isNotEmpty() && idPath !in allowedIds) {
+                            refusals.add(
+                                RuleRefusal(
+                                    "fabric.1192.datapack-tags",
+                                    tagFile,
+                                    1,
+                                    "[NON_LOSSLESS_FEATURE] Datapack tag references unknown Minecraft 1.18.2 $category ID '$rawId'."
                                 )
-                            }
+                            )
                         }
                     }
                 }
@@ -323,33 +310,35 @@ internal class Fabric1192ResourceAndValidationPass(
         }
 
         // 3c. Validate unguarded datapack recipes do not require unported third-party recipe serializer namespaces
-        if (sdk.sdkPair != null || sdk.targetModsById.isNotEmpty()) {
+        run {
             val ownModId = info.modId
-            for (resRoot in info.resourceRoots) {
-                val dataRoot = resRoot.resolve("data")
-                if (!dataRoot.isDirectory()) continue
-                val recipeFiles = Files.walk(dataRoot).use { stream ->
-                    stream.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
+            for ((rel, rf) in dataFiles) {
+                val parts = rel.split('/')
+                if (parts.size < 3 || parts[1] != "recipes") continue
+                val doc = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(rf)).jsonObject }.getOrNull()
+                val type = doc?.get("type") as? JsonPrimitive
+                if (doc == null || type == null || !type.isString || !resourceId.matches(type.content) ||
+                    listOf("fabric:load_conditions", "conditions").any { key ->
+                        key in doc && (doc[key] as? JsonArray)?.let { entries ->
+                            entries.isNotEmpty() && entries.all { it is JsonObject && it.isNotEmpty() }
+                        } != true
+                    }) {
+                    refusals.add(RuleRefusal("fabric.1192.datapack-recipes", rf, 1, "Invalid recipe JSON, type or conditions"))
+                    continue
                 }
-                for (rf in recipeFiles) {
-                    val rel = dataRoot.relativize(rf).toString().replace('\\', '/')
-                    val parts = rel.split('/')
-                    if (parts.size < 3 || parts[1] != "recipes") continue
-                    val doc = runCatching { Json.parseToJsonElement(sdk.readEffectiveText(rf)).jsonObject }.getOrNull() ?: continue
-                    if ("fabric:load_conditions" in doc || "conditions" in doc) continue
-                    val rawType = (doc["type"] as? JsonPrimitive)?.content ?: continue
-                    if (':' !in rawType) continue
-                    val ns = rawType.substringBefore(':')
-                    if (ns == "minecraft" || ns == "fabric" || ns == ownModId || ns in sdk.targetModsById) continue
-                    refusals.add(
-                        RuleRefusal(
-                            "fabric.1192.datapack-recipes",
-                            rf,
-                            1,
-                            "[MISSING_TARGET_SDK] Datapack recipe declares external recipe type '$rawType' whose mod namespace '$ns' is not in target 1.18.2 SDK."
-                        )
+                if ("fabric:load_conditions" in doc || "conditions" in doc) continue
+                val rawType = type.content
+                if (':' !in rawType) continue
+                val ns = rawType.substringBefore(':')
+                if (ns == "minecraft" || ns == "fabric" || ns == ownModId || ns in sdk.targetModsById) continue
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.1192.datapack-recipes",
+                        rf,
+                        1,
+                        "[MISSING_TARGET_SDK] Datapack recipe declares external recipe type '$rawType' whose mod namespace '$ns' is not in target 1.18.2 SDK."
                     )
-                }
+                )
             }
             if (refusals.none { it.ruleId == "fabric.1192.datapack-recipes" }) {
                 accepted.add("fabric.1192.datapack-recipes")
@@ -357,7 +346,7 @@ internal class Fabric1192ResourceAndValidationPass(
         }
 
         // 4. Validate zero 1.19.2-only imports or qualified/static references remain across staged outputs (both analyze() and apply())
-        if (!sdk.hasPriorRefusal) {
+        if (!sdk.hasPriorRefusal && refusals.isEmpty()) {
             val updatedInfo = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
             val parser = JavaParser(
                 ParserConfiguration()
@@ -432,7 +421,7 @@ internal class Fabric1192ResourceAndValidationPass(
             if (write) {
                 sdk.flushStagedWrites()
             } else {
-                sdk.stagedWrites.clear()
+                sdk.discardWrites()
             }
         }
 

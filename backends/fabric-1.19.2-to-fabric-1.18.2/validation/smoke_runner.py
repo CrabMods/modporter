@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -214,6 +215,123 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
+def _read_descriptor(root: Path) -> dict:
+    path = root / "src/main/resources/fabric.mod.json"
+    if not path.is_file():
+        raise ValueError("Missing source Fabric descriptor")
+    descriptor = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(descriptor, dict) or descriptor.get("schemaVersion") != 1:
+        raise ValueError("Expected a Fabric schema 1 descriptor")
+    return descriptor
+
+
+def _archive_contract(source: Path, ported: Path) -> tuple[str, dict, set[str]]:
+    original = _read_descriptor(source)
+    target = _read_descriptor(ported)
+    for key in ("id", "version", "entrypoints"):
+        if not original.get(key) or original[key] != target.get(key):
+            raise ValueError(f"Missing or changed Fabric {key}")
+    props = {}
+    properties = source / "gradle.properties"
+    if properties.is_file():
+        for line in properties.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep:
+                props[key.strip()] = value.strip()
+    version = original["version"]
+    if version in ("${version}", "${mod_version}"):
+        version = props.get("mod_version") or props.get("version")
+    base = props.get("archives_base_name") or props.get("archivesBaseName")
+    if not base or not version or any("$" in value for value in (version, base)):
+        raise ValueError("Unproved archive name or version")
+    target["version"] = version
+    expected = original.get("depends", {}).get("minecraft")
+    if isinstance(expected, list) and len(expected) == 1:
+        expected = expected[0]
+    if expected in ("1.19.2", "=1.19.2", "~1.19.2"):
+        expected = expected.removesuffix("1.19.2") + "1.18.2"
+    if not expected or target.get("depends", {}).get("minecraft") != expected:
+        raise ValueError("Missing or stale Minecraft dependency")
+    classes = set()
+    entries = original["entrypoints"]
+    if not isinstance(entries, dict) or not any(entries.get(key) for key in ("main", "client", "server")):
+        raise ValueError("No runtime entrypoint")
+    for group in entries.values():
+        if not isinstance(group, list):
+            raise ValueError("Invalid entrypoint group")
+        for entry in group:
+            value = entry.get("value") if isinstance(entry, dict) else entry
+            if not isinstance(value, str) or not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*(?:::[\w$]+)?", value):
+                raise ValueError("Unproved entrypoint class")
+            classes.add(value.split("::")[0].replace(".", "/") + ".class")
+    return f"{base}-{version}.jar", target, classes
+
+
+def _class_identity(data: bytes) -> bytes:
+    """Read this_class, not an arbitrary string or reference to the expected class."""
+    offset = 0
+
+    def take(size: int) -> bytes:
+        nonlocal offset
+        offset += size
+        if offset > len(data):
+            raise ValueError("Truncated classfile")
+        return data[offset - size:offset]
+
+    def u2() -> int:
+        return int.from_bytes(take(2), "big")
+
+    if take(4) != b"\xca\xfe\xba\xbe":
+        raise ValueError("Invalid entrypoint classfile")
+    u2()  # minor
+    if not 45 <= u2() <= 61:
+        raise ValueError("Entrypoint requires a different Java release")
+    count = u2()
+    strings, classes = {}, {}
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4,
+             15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    index = 1
+    while index < count:
+        tag = take(1)[0]
+        if tag == 1:
+            strings[index] = take(u2())
+        elif tag == 7:
+            classes[index] = u2()
+        elif tag in sizes:
+            take(sizes[tag])
+        else:
+            raise ValueError("Invalid classfile constant")
+        index += 2 if tag in (5, 6) else 1
+    u2()  # access flags
+    name_index = classes.get(u2())
+    take(10)  # at least superclass and four table counts
+    if name_index not in strings:
+        raise ValueError("Invalid entrypoint identity")
+    return strings[name_index]
+
+
+def _verify_archive(built: Path, contract: tuple[str, dict, set[str]]) -> None:
+    filename, descriptor, classes = contract
+    if built.name != filename:
+        raise ValueError("Unexpected production archive identity")
+    with zipfile.ZipFile(built) as jar:
+        names = jar.namelist()
+        if len(names) != len(set(names)) or "fabric.mod.json" not in names or jar.testzip() is not None:
+            raise ValueError("Missing, duplicate or corrupt archive members")
+        stale = {"mods.toml", "neoforge.mods.toml", "quilt.mod.json", "mcmod.info", "fabric.mod.json"}
+        if any(name != "fabric.mod.json" and name.replace("\\", "/").split("/")[-1].lower() in stale for name in names):
+            raise ValueError("Unexpected secondary loader descriptor")
+        actual = json.loads(jar.read("fabric.mod.json"))
+        if not isinstance(actual, dict) or any(actual.get(key) != descriptor[key] for key in
+                                              ("schemaVersion", "id", "version", "entrypoints", "depends")):
+            raise ValueError("Packaged Fabric metadata does not match the migration")
+        for name in classes:
+            if name not in names:
+                raise ValueError("Missing entrypoint class")
+            if _class_identity(jar.read(name)) != name.removesuffix(".class").encode():
+                raise ValueError("Invalid or misnamed entrypoint class")
+
+
 def _cli_env(base_env: dict[str, str]) -> dict[str, str]:
     env = base_env.copy()
     existing = env.get("JAVA_TOOL_OPTIONS", "").strip()
@@ -317,8 +435,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
-        raise RuntimeError(f"Port report recorded errors in {report_path}")
+        raise RuntimeError("Port report recorded errors or skipped inputs")
 
+    contract = _archive_contract(input_dir, ported_dir)
     env17 = _gradle_env(os.environ, jdk17_home, gradle_home)
     subprocess.run(
         [
@@ -337,11 +456,9 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     built_jars = _find_built_jars(ported_dir)
-    if not built_jars:
-        raise RuntimeError(f"No built production JAR produced in {ported_dir / 'build' / 'libs'}")
-    for built in built_jars:
-        if not zipfile.is_zipfile(built):
-            raise RuntimeError(f"Built artifact is not a valid ZIP archive: {built}")
+    if len(built_jars) != 1:
+        raise RuntimeError("Expected exactly one production archive")
+    _verify_archive(built_jars[0], contract)
 
     result_payload = {
         "passed": True,
@@ -350,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
         "report": report_path.relative_to(work).as_posix(),
         "project": ported_dir.relative_to(work).as_posix(),
         "built": [p.relative_to(work).as_posix() for p in built_jars],
+        "archiveSha256": _sha256(built_jars[0]),
     }
     args.result.parent.mkdir(parents=True, exist_ok=True)
     args.result.write_text(json.dumps(result_payload, indent=2) + "\n", encoding="utf-8", newline="\n")

@@ -8,7 +8,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
@@ -25,7 +24,7 @@ internal object Fabric1192ProjectLayout {
     data class MixinDeclaration(
         val configName: String,
         val environment: String,
-        val configPath: Path?,
+        val configPath: Path,
         val packageName: String?,
         val required: Boolean,
         val commonMixins: List<String>,
@@ -58,13 +57,8 @@ internal object Fabric1192ProjectLayout {
             path.toAbsolutePath().normalize().relativeTo(root.toAbsolutePath().normalize()).toString().replace('\\', '/')
     }
 
-    private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
-    )
-    private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
-
     fun parseProperties(projectDir: Path, textProvider: (Path) -> String = { it.readText() }): Map<String, String> {
-        val propsFile = projectDir.resolve("gradle.properties")
+        val propsFile = Fabric1192ProjectFiles(projectDir).checked(projectDir.resolve("gradle.properties"))
         if (!propsFile.isRegularFile()) return emptyMap()
         val result = linkedMapOf<String, String>()
         for (raw in textProvider(propsFile).lineSequence()) {
@@ -76,11 +70,6 @@ internal object Fabric1192ProjectLayout {
         }
         return result
     }
-
-    fun stripBuildComments(buildText: String): String =
-        buildText
-            .replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
-            .replace(Regex("""//[^\r\n]*"""), "")
 
     fun detectMappingMode(buildText: String?, isKotlinDsl: Boolean = false): MappingMode {
         if (buildText == null) return MappingMode.UNKNOWN
@@ -125,8 +114,10 @@ internal object Fabric1192ProjectLayout {
 
     fun inspect(projectDir: Path, textProvider: (Path) -> String = { it.readText() }): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val groovyBuild = root.resolve("build.gradle")
-        val ktsBuild = root.resolve("build.gradle.kts")
+        val files = Fabric1192ProjectFiles(root)
+        val groovyBuild = files.checked(root.resolve("build.gradle"))
+        val ktsBuild = files.checked(root.resolve("build.gradle.kts"))
+        files.checked(root.resolve("gradle/wrapper/gradle-wrapper.properties"))
         val isKotlinDsl = !groovyBuild.isRegularFile() && ktsBuild.isRegularFile()
         val buildText = when {
             groovyBuild.isRegularFile() -> textProvider(groovyBuild)
@@ -150,44 +141,90 @@ internal object Fabric1192ProjectLayout {
                 javaRels.add("src/client/java")
                 resRels.add("src/client/resources")
             }
-            val strippedBuild = stripBuildComments(buildText)
-            for (m in SRC_DIR_PLUS_EQ.findAll(strippedBuild)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
+            for ((i, token) in code.withIndex()) {
+                if (token.kind != Fabric1192GradleDsl.Kind.IDENT ||
+                    token.text !in setOf("srcDir", "srcDirs", "setSrcDirs") || dsl.isInsideExcludedBlock(i)) continue
+                val build = if (isKotlinDsl) ktsBuild else groovyBuild
+                val scope = code.getOrNull(i - 2)?.text.takeIf { code.getOrNull(i - 1)?.text == "." }
+                    ?: dsl.enclosingChain(i).firstOrNull { it.headerName in setOf("java", "resources") }?.headerName
+                val args = code.subList(i + 1, dsl.statementEndIdx(i))
+                    .takeWhile { it.text != "}" && it.text != ";" }
+                val literals = args.filter { it.kind == Fabric1192GradleDsl.Kind.STRING }
+                if (literals.isEmpty() || args.withIndex().any { (index, tok) ->
+                        tok.text == "+" && (index != 0 || args.getOrNull(1)?.text != "=")
+                    } || args.any { it.kind != Fabric1192GradleDsl.Kind.STRING &&
+                        it.kind != Fabric1192GradleDsl.Kind.NEWLINE &&
+                        it.text !in setOf("+", "=", "[", "]", "(", ")", ",", "listOf", "file", "setOf") }) {
+                    throw InvalidProjectInput(build, "Unproved Gradle source root expression")
+                }
+                for (lit in literals) {
+                    val rel = lit.unquoted
+                    if ('$' in rel || '\\' in rel || lit.isMultilineString) throw InvalidProjectInput(build, "Dynamic Gradle source root")
+                    files.resolve(root, rel, build)
+                    when (scope) {
+                        "java" -> javaRels.add(rel)
+                        "resources" -> resRels.add(rel)
+                        else -> throw InvalidProjectInput(build, "Unproved Gradle source root owner")
+                    }
                 }
             }
         }
 
-        val existingJava = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
-        val existingRes = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val build = if (isKotlinDsl) ktsBuild else groovyBuild
+        val existingJava = javaRels.map { files.resolve(root, it, build) }.filter { it.isDirectory() }
+        val existingRes = resRels.map { files.resolve(root, it, build) }.filter { it.isDirectory() }
+        (existingJava + existingRes).distinct().forEach(files::checkTree)
         val javaRoots = existingJava.ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = existingRes.ifEmpty { listOf(root.resolve("src/main/resources")) }
 
-        val fabricModJson = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val descriptors = resRoots.map { files.checked(it.resolve("fabric.mod.json")) }.distinct().filter { it.isRegularFile() }
+        if (descriptors.size > 1) throw InvalidProjectInput(descriptors[1], "Ambiguous Fabric descriptors")
+        val fabricModJson = descriptors.singleOrNull()
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
 
         if (fabricModJson != null) {
-            val obj = runCatching { Json.parseToJsonElement(textProvider(fabricModJson)).jsonObject }.getOrNull()
-            modId = obj?.get("id")?.jsonPrimitive?.content
-            val mixinArray = obj?.get("mixins") as? JsonArray
-            if (mixinArray != null) {
+            fun requiredObject(path: Path): JsonObject = try {
+                Json.parseToJsonElement(textProvider(files.checked(path))).jsonObject
+            } catch (e: Exception) {
+                throw InvalidProjectInput(path, "Missing, unreadable or malformed required JSON object")
+            }
+            fun string(value: kotlinx.serialization.json.JsonElement?, path: Path): String =
+                (value as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+                    ?: throw InvalidProjectInput(path, "Expected a non-empty string in Mixin metadata")
+            val obj = requiredObject(fabricModJson)
+            modId = (obj["id"] as? JsonPrimitive)?.content
+            if ("mixins" in obj) {
+                val mixinArray = obj["mixins"] as? JsonArray
+                    ?: throw InvalidProjectInput(fabricModJson, "Expected a mixins array")
                 for (el in mixinArray) {
-                    val (cfgName, env) = when (el) {
-                        is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
-                            (el["environment"]?.jsonPrimitive?.content ?: "*")
-                        else -> continue
+                    val cfgName = string(if (el is JsonObject) el["config"] else el, fabricModJson)
+                    val env = (el as? JsonObject)?.get("environment")?.let { string(it, fabricModJson) } ?: "*"
+                    if (env !in setOf("*", "client", "server")) throw InvalidProjectInput(fabricModJson, "Invalid Mixin environment")
+                    val candidates = resRoots.map { files.resolve(it, cfgName, fabricModJson) }.distinct()
+                    val matches = candidates.filter { it.isRegularFile() }
+                    val cfgPath = matches.singleOrNull()
+                        ?: throw InvalidProjectInput(candidates.first(), "Missing or ambiguous declared Mixin config")
+                    val cfgObj = requiredObject(cfgPath)
+                    if (cfgObj.keys.none { it in setOf("mixins", "client", "server", "plugin", "compatibilityLevel") }) {
+                        throw InvalidProjectInput(cfgPath, "Missing Mixin configuration fields")
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(textProvider(p)).jsonObject }.getOrNull() }
-                    val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
-                    val req = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true
-                    val common = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    val client = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
-                    val server = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty()
+                    cfgObj["plugin"]?.let { string(it, cfgPath) }
+                    val pkg = cfgObj["package"]?.let { string(it, cfgPath) }
+                    cfgObj["compatibilityLevel"]?.let { string(it, cfgPath) }
+                    val req = cfgObj["required"]?.let {
+                        (it as? JsonPrimitive)?.takeUnless { v -> v.isString }?.booleanOrNull
+                            ?: throw InvalidProjectInput(cfgPath, "Expected boolean Mixin required flag")
+                    } ?: true
+                    fun names(key: String): List<String> {
+                        if (key !in cfgObj) return emptyList()
+                        val entries = cfgObj[key] as? JsonArray
+                            ?: throw InvalidProjectInput(cfgPath, "Expected Mixin class array")
+                        return entries.map { string(it, cfgPath) }
+                    }
+                    val common = names("mixins")
+                    val client = names("client")
+                    val server = names("server")
                     mixins.add(MixinDeclaration(cfgName, env, cfgPath, pkg, req, common, client, server))
                 }
             }
@@ -209,9 +246,12 @@ internal object Fabric1192ProjectLayout {
 
     fun isFabricProject(projectDir: Path): Boolean {
         val root = projectDir.toAbsolutePath().normalize()
-        val hasBuild = root.resolve("build.gradle").isRegularFile() || root.resolve("build.gradle.kts").isRegularFile()
-        if (!hasBuild) return false
-        val info = inspect(root)
-        return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+        return try {
+            val info = inspect(root)
+            info.buildGradleText != null && (info.fabricModJson != null || info.buildGradleText.contains("fabric-loom"))
+        } catch (_: InvalidProjectInput) {
+            // The selected route must report invalid metadata as a blocking pass, never a skip.
+            true
+        }
     }
 }

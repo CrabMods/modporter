@@ -6,7 +6,16 @@ import kotlin.io.path.*
 
 /** Copy project inputs, without carrying previous Gradle outputs or Minecraft worlds into a new port. */
 object ProjectCopy {
+    /** Junctions need not report isSymbolicLink on Windows. Do not follow any reparse tag. */
+    fun isLinkedInput(path: Path, attrs: BasicFileAttributes): Boolean =
+        attrs.isSymbolicLink || attrs.isOther ||
+            (path.fileSystem.separator == "\\" &&
+                ((Files.getAttribute(path, "dos:attributes", LinkOption.NOFOLLOW_LINKS) as Int) and 0x400) != 0)
+
     fun copy(source: Path, destination: Path) {
+        require(!isLinkedInput(source, Files.readAttributes(source, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS))) {
+            "Linked project root needs an explicit source copy"
+        }
         val root = source.toRealPath()
         val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
@@ -14,6 +23,7 @@ object ProjectCopy {
         val generated = setOf(".git", ".gradle", "build", "out", "run", "run-client", "run-server", "runs")
         Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
             override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                require(!isLinkedInput(dir, attrs)) { "Linked project directory needs an explicit source copy" }
                 val parentBuild = dir.parent == root || dir.parent?.resolve("build.gradle")?.isRegularFile() == true ||
                     dir.parent?.resolve("build.gradle.kts")?.isRegularFile() == true
                 if (dir != root && parentBuild && dir.name in generated) return FileVisitResult.SKIP_SUBTREE
@@ -22,7 +32,7 @@ object ProjectCopy {
                 return FileVisitResult.CONTINUE
             }
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
-                require(!attrs.isSymbolicLink) { "Linked project input needs an explicit source copy: $file" }
+                require(!isLinkedInput(file, attrs)) { "Linked project input needs an explicit source copy" }
                 if (file.parent == root && file.name == ".git") return FileVisitResult.CONTINUE
                 Files.copy(file, target.resolve(root.relativize(file)), StandardCopyOption.REPLACE_EXISTING)
                 return FileVisitResult.CONTINUE

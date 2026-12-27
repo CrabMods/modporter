@@ -18,6 +18,34 @@ class ReportGeneratorTest {
     lateinit var tempDir: Path
 
     @Test
+    fun unixWindowsAndPreviewRootsAreRedactedEverywhere() {
+        val unix = "/tmp/modporter-preview-private/project/src/main/Widget.java"
+        val windows = """C:\Users\Secret User\workspace\src\main\Widget.java"""
+        val unc = """\\private-host\private-share\workspace\Widget.java"""
+        val file = tempDir.resolve("sensitive-root/src/main/Widget.java")
+        val refusal = RuleRefusal("rule", file, 3, "Cannot verify '$unix' or '$windows' or '$unc'")
+        val pass = PassResult("Metadata", listOf(
+            Change(file, 2, "Check $windows", unix, unc, Confidence.MEDIUM, "rule")
+        ), errors = listOf("Unreadable $windows"), skipped = listOf("Skipped $unix"),
+            notes = listOf(ReportNote("Validation", "Source $unc")), refusals = listOf(refusal),
+            fallbacks = listOf(RuleFallback("fallback", Path.of(windows), 5, "From $unix")))
+        val result = PipelineResult(listOf(pass), dryRun = true)
+        val markdown = tempDir.resolve("safe.md")
+        val json = tempDir.resolve("safe.json")
+        ReportGenerator().generate(result, markdown)
+        ReportGenerator().generateRuleReport(result, json)
+        for (output in listOf(markdown.readText(), json.readText(), refusal.toString())) {
+            for (privatePart in listOf("modporter-preview-private", "Secret User", "private-host", "private-share",
+                    "sensitive-root", "/tmp/", "C:", "Users")) {
+                assertTrue(privatePart !in output, "Host detail in report")
+            }
+            assertTrue("src/main/Widget.java" in output, output)
+        }
+        assertEquals("https://example.org/a", ReportPaths.text("https://example.org/a"))
+        assertEquals("src/main/Widget.java", ReportPaths.file(Path.of("src/main/Widget.java")))
+    }
+
+    @Test
     fun ruleRefusalRemainsVisibleWhenNothingWasChanged() {
         val result = PipelineResult(listOf(PassResult("Callback migration", emptyList(), refusals = listOf(
             RuleRefusal("legacy-callback", Path.of("src/Mod.java"), 14, "cannot prove the original callback")

@@ -146,37 +146,63 @@ internal class Fabric1192GradleBuildPass(
             return false
         }
 
-        private val MOD_CONFIGURATIONS = setOf(
-            "modImplementation", "modApi", "modCompileOnly", "modCompileOnlyApi", "modRuntimeOnly",
-            "modLocalRuntime", "implementation", "api", "runtimeOnly", "include",
-        )
+        private fun testConfiguration(name: String): Boolean =
+            name == "classpath" || Regex("""(?:^test|Test)(?:$|[A-Z])""").containsMatchIn(name)
 
-        // CurseMaven descriptors are arbitrary labels. The SDK pair binds JAR paths and digests,
-        // so neither a matching mod ID nor a version string proves a project/file ID binding.
-        private fun curseFileDependency(statement: List<Fabric1192GradleDsl.Token>): Fabric1192GradleDsl.Token? {
+        // Bind declarations in script/dependency scope only. Do not scan strings in buildscript,
+        // project paths, logging calls, test configurations or the trailing dependency closure.
+        private fun rememberCoordinate(
+            statement: List<Fabric1192GradleDsl.Token>,
+            constants: MutableMap<String, String>,
+        ) {
+            val eq = statement.indexOfFirst { it.kind == Fabric1192GradleDsl.Kind.EQ }
+            if (eq < 1) return
+            val lhs = statement.take(eq)
+            val key = when (lhs.first().text) {
+                "val", "var", "def" -> lhs.getOrNull(1)?.text ?: return
+                else -> lhs.last().text
+            }
+            if (lhs.size > 1 && lhs.first().text !in setOf("def", "val", "var", "String", "final", "ext")) return
+            val parts = statement.drop(eq + 1).filterNot { it.text == "+" }
+            val value = parts.joinToString("") { token ->
+                if (token.kind == Fabric1192GradleDsl.Kind.STRING) token.unquoted else constants[token.text].orEmpty()
+            }
+            // Conflicting assignments cannot disprove an earlier unbound dependency.
+            if ("curse.maven:" !in constants[key].orEmpty() && value.isNotEmpty()) constants[key] = value
+        }
+
+        private fun curseFileDependency(
+            statement: List<Fabric1192GradleDsl.Token>,
+            constants: Map<String, String>,
+        ): String? {
             val tokens = statement.filterNot { it.kind == Fabric1192GradleDsl.Kind.NEWLINE }
+                .takeWhile { it.kind != Fabric1192GradleDsl.Kind.LBRACE }
             var i = 0
-            fun consumeCall(): String? {
-                val callee = tokens.getOrNull(i) ?: return null
-                if (callee.kind != Fabric1192GradleDsl.Kind.IDENT ||
-                    (callee.text !in MOD_CONFIGURATIONS && callee.text != "add")) return null
-                i++
-                if (tokens.getOrNull(i)?.kind == Fabric1192GradleDsl.Kind.LPAREN) i++
-                return callee.text
-            }
-
-            // Loom allows both include(modApi(...)) and modImplementation include(...).
-            do {
-                val configuration = consumeCall() ?: return null
-                if (configuration == "add") {
-                    val name = tokens.getOrNull(i++) ?: return null
-                    if (name.kind != Fabric1192GradleDsl.Kind.STRING || name.unquoted !in MOD_CONFIGURATIONS ||
-                        tokens.getOrNull(i++)?.kind != Fabric1192GradleDsl.Kind.COMMA) return null
+            while (i < tokens.size) {
+                val token = tokens[i++]
+                if (token.kind == Fabric1192GradleDsl.Kind.STRING) {
+                    val expanded = Regex("""\$\{?(?:project\.)?(\w+)\}?""").replace(token.unquoted) {
+                        constants[it.groupValues[1]] ?: it.value
+                    }
+                    if ("curse.maven:" in expanded) return expanded
+                    if (expanded == "curse.maven" && tokens.getOrNull(i - 3)?.text == "group") return "curse.maven:<map>"
+                    continue
                 }
-            } while (tokens.getOrNull(i)?.kind == Fabric1192GradleDsl.Kind.IDENT)
-            return tokens.getOrNull(i)?.takeIf {
-                it.kind == Fabric1192GradleDsl.Kind.STRING && it.unquoted.startsWith("curse.maven:")
+                if (token.kind != Fabric1192GradleDsl.Kind.IDENT) continue
+                val name = token.text
+                constants[name]?.takeIf { "curse.maven:" in it }?.let { return it }
+                if (testConfiguration(name) || name in setOf("println", "print", "logger", "because", "files", "fileTree")) return null
+                if (name == "project" && tokens.getOrNull(i)?.text != ".") return null
+                if (name == "add") {
+                    if (tokens.getOrNull(i)?.text == "(") i++
+                    val config = tokens.getOrNull(i++) ?: return null
+                    if (config.kind == Fabric1192GradleDsl.Kind.STRING && testConfiguration(config.unquoted)) return null
+                }
             }
+            val literal = tokens.joinToString("") {
+                if (it.kind == Fabric1192GradleDsl.Kind.STRING) it.unquoted else constants[it.text].orEmpty()
+            }
+            return literal.takeIf { "curse.maven:" in it }
         }
 
         private fun expandLineRemovalSpan(src: String, startOffset: Int, endOffset: Int): Pair<Int, Int> {
@@ -217,7 +243,10 @@ internal class Fabric1192GradleBuildPass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.guarded(projectDir, name, registeredRuleIds, "fabric.1192.loom-plugin") { executeOwned(projectDir, write) }
+
+    private fun executeOwned(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1192ProjectLayout.inspect(root, sdk::readEffectiveText)
         val changes = mutableListOf<Change>()
@@ -504,18 +533,39 @@ internal class Fabric1192GradleBuildPass(
                 // 3d. Dependencies strictly inside project dependencies { ... } blocks
                 val yarnVer = sdk.targetYarnVersion
                 val yarnCoordRx = Regex("""^net\.fabricmc:yarn:1\.19\.2\+build\.\d+(:v2)?$""")
+                val scriptConstants = info.properties.toMutableMap()
+                for (block in dsl.topLevelBlocksNamed("ext")) {
+                    for (start in dsl.directStatementStartsIn(block)) {
+                        rememberCoordinate(code.subList(start, dsl.statementEndIdx(start)), scriptConstants)
+                    }
+                }
+                for (start in dsl.topLevelStatementStarts()) {
+                    rememberCoordinate(code.subList(start, dsl.statementEndIdx(start)), scriptConstants)
+                }
                 for (depBlock in dsl.projectDependencyBlocks()) {
+                    val constants = scriptConstants.toMutableMap()
                     for (stmtStart in dsl.directStatementStartsIn(depBlock)) {
                         val stmtEnd = dsl.statementEndIdx(stmtStart)
                         val stmt = code.subList(stmtStart, stmtEnd)
-                        if (stmt.isEmpty() || hasTopLevelAssignment(stmt)) continue
-
-                        val curseFile = curseFileDependency(stmt)
+                        if (stmt.isEmpty()) continue
+                        if (hasTopLevelAssignment(stmt)) {
+                            rememberCoordinate(stmt, constants)
+                            continue
+                        }
+                        val callee = stmt.first().text
+                        val configuration = if (callee == "add") {
+                            val argument = stmt.drop(1).firstOrNull { it.kind == Fabric1192GradleDsl.Kind.IDENT ||
+                                it.kind == Fabric1192GradleDsl.Kind.STRING }
+                            if (argument?.kind == Fabric1192GradleDsl.Kind.STRING) argument.unquoted
+                            else argument?.let { constants[it.text] }.orEmpty()
+                        } else callee
+                        if (testConfiguration(configuration)) continue
+                        val curseFile = curseFileDependency(stmt, constants)
                         if (curseFile != null) {
                             refusals.add(RuleRefusal(
-                                "fabric.1192.dependency-coord", buildFile, curseFile.line,
+                                "fabric.1192.dependency-coord", buildFile, stmt.first().line,
                                 "[MISSING_TARGET_SDK] No verified Fabric 1.18.2 project/file binding for " +
-                                    "CurseMaven dependency '${curseFile.unquoted}'. Verify or port the required dependency first."
+                                    "CurseMaven dependency '$curseFile'. Verify or port the required dependency first."
                             ))
                             continue
                         }
