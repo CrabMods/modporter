@@ -8,6 +8,10 @@ import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.report.ReportGenerator
 import com.modporter.rules.fabric1211toneoforge1211.Fabric1211ProjectFiles.Step
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
@@ -231,9 +235,21 @@ class Fabric1211PublicationTest {
             val json = temp.resolve("$index.json")
             ReportGenerator().generate(result, md)
             ReportGenerator().generateRuleReport(result, json)
-            listOf(md.readText(), json.readText()).onEach {
-                assertTrue("$resources/$mixin" in it)
+            val markdown = md.readText()
+            val encoded = json.readText()
+            // ReportGenerator renders native paths. JSON also escapes the Windows separator.
+            val expected = Path.of(resources, mixin).toString()
+            assertEquals("$resources/$mixin", expected.replace(java.io.File.separatorChar, '/'))
+            assertTrue("- **$expected:3** - Edit" in markdown.lines())
+            val passes = Json.parseToJsonElement(encoded).jsonObject.getValue("passes").jsonArray
+            val fixture = passes.single { it.jsonObject.getValue("pass").jsonPrimitive.content == "fixture" }
+            val decision = fixture.jsonObject.getValue("refusals").jsonArray.single().jsonObject
+            assertEquals("refuse", decision.getValue("ruleId").jsonPrimitive.content)
+            assertEquals("4", decision.getValue("line").jsonPrimitive.content)
+            assertEquals(expected, decision.getValue("file").jsonPrimitive.content)
+            listOf(markdown, encoded).onEach {
                 assertFalse("CANARY" in it || name in it || temp.toString() in it)
+                assertFalse(temp.toString().replace("\\", "\\\\") in it)
             }
         }
         assertEquals(reports.first(), reports.last())
