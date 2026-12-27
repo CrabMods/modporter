@@ -2,47 +2,48 @@
   "schema": "modporter.protocol-baseline.v1",
   "routes": {
     "fabric-1.20.1-to-fabric-1.21.1": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/fabric1201to1211/Fabric1201GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/fabric1201to1211/Fabric1201ProjectLayout.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "fabric-1.21.1-to-fabric-26.1.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/fabric1211to2612/Fabric2612GradleAndResourcePass.kt",
-        "kotlin/com/modporter/rules/fabric1211to2612/Fabric2612ProjectLayout.kt",
-        "kotlin/com/modporter/rules/fabric1211to2612/Fabric2612YarnToOfficialPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "fabric-1.21.1-to-neoforge-1.21.1": {
-      "tier": "LEGACY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/fabric1211toneoforge1211/FabricToNeoForge1211GradlePass.kt",
-        "kotlin/com/modporter/rules/fabric1211toneoforge1211/FabricToNeoForge1211MappingPass.kt",
-        "kotlin/com/modporter/rules/fabric1211toneoforge1211/FabricToNeoForge1211ProjectLayout.kt"
-      ],
+      "informational": {
+        "tier": "LEGACY",
+        "formats": [
+          ".kt"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "forge-1.12.2-to-forge-1.16.5": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge1122to1165/CartesianSharedRuntimeIntent.kt",
-        "kotlin/com/modporter/rules/forge1122to1165/Forge1122FeatureProducerSource.kt",
-        "kotlin/com/modporter/rules/forge1122to1165/Forge1122ProjectMetadata.kt",
-        "kotlin/com/modporter/rules/forge1122to1165/Forge1122SdkContext.kt",
-        "kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".java",
+          ".kt",
+          ".tsv"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/rules/forge1122to1165/Forge1122EntityPositionPass.kt#Forge1122EntityPositionPass",
         "kotlin/com/modporter/rules/forge1122to1165/Forge1122LegacyConfigOwnershipPass.kt#Forge1122LegacyConfigOwnershipPass",
@@ -59,68 +60,67 @@
       "fallbacks": []
     },
     "forge-1.16.5-to-forge-1.18.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge1165to1182/Forge1165JavaLayout.kt",
-        "kotlin/com/modporter/rules/forge1165to1182/Forge1165SdkContext.kt",
-        "kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182FmlValidationPass.kt",
-        "kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".tsv",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "forge-1.18.2-to-forge-1.19.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge1182to1192/Forge1182JavaLayout.kt",
-        "kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192ValidationPass.kt",
-        "kotlin/com/modporter/rules/forge1182to1192/Forge1192RuntimeContracts.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".tsv",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "forge-1.19.2-to-forge-1.20.1": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge1192to1201/Forge1192JavaLayout.kt",
-        "kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ValidationPass.kt",
-        "kotlin/com/modporter/rules/forge1192to1201/Forge1201RuntimeContracts.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".tsv",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "forge-1.20.1-to-forge-1.19.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge1201to1192/Forge1192BackportRuntimeContracts.kt",
-        "kotlin/com/modporter/rules/forge1201to1192/Forge1201BackportJavaLayout.kt",
-        "kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ValidationPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".tsv",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     },
     "forge-1.20.1-to-neoforge-1.21.1": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/core/transforms/build/BuildSrcPlugins.kt",
-        "kotlin/com/modporter/core/transforms/build/BuildSystemLegacyPlantCompat.kt",
-        "kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt",
-        "kotlin/com/modporter/core/transforms/build/ForgeGradleKotlinModule.kt",
-        "kotlin/com/modporter/core/transforms/build/GradleDependencyNotations.kt",
-        "kotlin/com/modporter/core/transforms/build/GradleJavaVersionMigration.kt",
-        "kotlin/com/modporter/core/transforms/structural/DatagenIngredientValues.kt",
-        "kotlin/com/modporter/core/transforms/structural/LegacyClientSpawnFactories.kt",
-        "kotlin/com/modporter/core/transforms/structural/LegacyPlantInventoryImplementations.kt",
-        "kotlin/com/modporter/resources/ResourceMigrator.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".json",
+          ".kt",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/core/transforms/ast/AstTransformPass.kt#AstTransformPass",
         "kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt#BuildSystemPass",
@@ -135,16 +135,15 @@
       ]
     },
     "forge-1.7.10-to-forge-1.8.9": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/legacy/Forge1710To189GradleBuild.kt",
-        "kotlin/com/modporter/rules/legacy/Forge1710To189GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/legacy/Forge1710To189JavaLayout.kt",
-        "kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt",
-        "kotlin/com/modporter/rules/legacy/LegacyGradleLibraries.kt",
-        "kotlin/com/modporter/rules/legacy/LegacyScalaPackets.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".rules",
+          ".tsv"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/rules/legacy/Forge1710SrgNamesPass.kt#Forge1710SrgNamesPass",
         "kotlin/com/modporter/rules/legacy/Forge1710To189BlockCallbacksPass.kt#Forge1710To189BlockCallbacksPass",
@@ -161,13 +160,15 @@
       "fallbacks": []
     },
     "forge-1.8.9-to-forge-1.12.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/forge189to1122/Forge189JavaLayout.kt",
-        "kotlin/com/modporter/rules/forge189to1122/Forge189To1122GradleBuildPass.kt",
-        "kotlin/com/modporter/rules/forge189to1122/Forge189To1122TypedApiPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".kt",
+          ".rules",
+          ".tsv"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/rules/forge189to1122/Forge189HookContracts.kt#Forge189HookContracts",
         "kotlin/com/modporter/rules/forge189to1122/Forge189To1122AsmRemapPass.kt#Forge189To1122AsmRemapPass",
@@ -180,11 +181,15 @@
       "fallbacks": []
     },
     "neoforge-1.21.1-to-forge-1.20.1": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211ToForge1201BuildPass.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".json",
+          ".kt",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211BackportEnchantments.kt#Neo1211BackportEnchantments",
         "kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211BackportNetworking.kt#Neo1211BackportNetworking",
@@ -199,24 +204,17 @@
       "fallbacks": []
     },
     "neoforge-1.21.1-to-neoforge-26.1.2": {
-      "tier": "SHADOW_ONLY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612BuildLogic.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612BuildPass.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Datagen.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Dependencies.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612InputContracts.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612LegacyClock.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612LegacyPlantCompat.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612MixinRefmaps.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612ModMetadata.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Packaging.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612PublicRuntime.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612ResourcesPass.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612RetainedResources.kt",
-        "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612StaticFieldWrites.kt"
-      ],
+      "informational": {
+        "tier": "SHADOW_ONLY",
+        "formats": [
+          ".java",
+          ".json",
+          ".kt",
+          ".tsv",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/platforms/neoforge/NeoForgeSourceClasspath.kt#NeoForgeSourceClasspath",
         "kotlin/com/modporter/rules/neoforge1211to2612/Neo2612AccessTransformerPass.kt#Neo2612AccessTransformerPass",
@@ -234,13 +232,16 @@
       "fallbacks": []
     },
     "neoforge-26.1.2-to-neoforge-1.21.1": {
-      "tier": "LEGACY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "java/com/modporter/rules/neoforge2612to1211/NeoBackportGradleWrapper.java",
-        "kotlin/com/modporter/rules/neoforge2612to1211/Neo2612To1211BuildPass.kt",
-        "kotlin/com/modporter/rules/neoforge2612to1211/NeoBackportGatherData.kt"
-      ],
+      "informational": {
+        "tier": "LEGACY",
+        "formats": [
+          ".java",
+          ".json",
+          ".kt",
+          ".tsv.gz"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [
         "kotlin/com/modporter/rules/neoforge2612to1211/Neo2612SourceClasspath.kt#Neo2612SourceClasspath",
         "kotlin/com/modporter/rules/neoforge2612to1211/Neo2612To1211ApiPass.kt#Neo2612To1211ApiPass",
@@ -252,11 +253,14 @@
       "fallbacks": []
     },
     "neoforge-26.2-to-neoforge-26.1.2": {
-      "tier": "LEGACY",
-      "gradle": "BESPOKE",
-      "scannerCandidates": [
-        "kotlin/com/modporter/rules/neoforge262to2612/Neo262To2612BuildPass.kt"
-      ],
+      "informational": {
+        "tier": "LEGACY",
+        "formats": [
+          ".json",
+          ".kt"
+        ]
+      },
+      "adopted": [],
       "missingRegistrations": [],
       "fallbacks": []
     }

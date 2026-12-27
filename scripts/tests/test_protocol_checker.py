@@ -12,7 +12,6 @@ import check_protocol as protocol
 import check_components
 import ci_scope
 import components
-import rule_inventory
 from scripts.tests.test_unified_rule_v2 import make_rule_set, rl_rule
 
 
@@ -28,11 +27,6 @@ PROVIDER = '''class Provider : RulePackProvider {
 GRADLE = '''class GradlePass : Pass {
     override val registeredRuleIds = setOf("build")
     fun migrate(text: String) = GradleDslParser.parse(text)
-}'''
-CUSTOM = '''class CustomPass : Pass {
-    private val customAstHandlers = mapOf("pilot.custom" to ::rewrite)
-    override val registeredRuleIds = customAstHandlers.keys
-    private fun rewrite() = Unit
 }'''
 
 
@@ -55,7 +49,6 @@ class ProtocolTest(unittest.TestCase):
         self.live = self.main / "resources/rules/pilot.unified-v2.json"
         self.provider = self.main / "kotlin/example/Provider.kt"
         self.gradle = self.provider.with_name("GradlePass.kt")
-        self.custom = self.provider.with_name("CustomPass.kt")
         self.table = make_rule_set([rl_rule(id="pilot.type")], route_id=ROUTE,
                                    src=SOURCE, dst=TARGET, pack_id="pilot")
         edge = {"id": ROUTE, "from": SOURCE, "to": TARGET, "status": "EXPERIMENTAL",
@@ -72,9 +65,12 @@ class ProtocolTest(unittest.TestCase):
         write(self.live, self.table)
         self.floor("LIVE_UNIFIED")
 
-    def floor(self, tier):
-        rows = {} if tier is None else {ROUTE: dict(tier=tier, gradle="SHARED", missingRegistrations=[],
-                                                    fallbacks=[], scannerCandidates=[])}
+    def floor(self, tier, parser=True):
+        adopted = ["GradleDslParser"] if parser else []
+        if tier == "LIVE_UNIFIED":
+            adopted.append("UnifiedRulePassAdapter")
+        rows = {} if tier is None else {ROUTE: dict(informational=dict(tier=tier, formats=[".kt"]),
+                                                    adopted=adopted, missingRegistrations=[], fallbacks=[])}
         write(self.base, dict(schema=protocol.SCHEMA, routes=rows))
 
     def check(self, ok, error=None):
@@ -99,7 +95,10 @@ class ProtocolTest(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             self.assertEqual(0, protocol.main(self.root))
-        self.assertEqual(1, json.loads(out.getvalue())["tiers"]["LIVE_UNIFIED"])
+        report = json.loads(out.getvalue())
+        self.assertEqual(1, report["tiers"]["LIVE_UNIFIED"])
+        self.assertEqual({"routes": 1, "failedRoutes": 0}, report["new_route_required"])
+        self.assertEqual(0, report["required_black_box"]["failedRoutes"])
 
     def test_shadow_promotion_and_live_demotion(self):
         self.floor("SHADOW_ONLY")
@@ -107,20 +106,47 @@ class ProtocolTest(unittest.TestCase):
         self.shadow_only()
         self.assertEqual("SHADOW_ONLY", self.check(True)["tier"])
         self.floor("LIVE_UNIFIED")
-        self.check(False, "tier below LIVE_UNIFIED")
+        self.check(False, "adopted UnifiedRulePassAdapter")
         self.shadow.unlink()
-        self.assertEqual("LEGACY", self.check(False, "tier below LIVE_UNIFIED")["tier"])
+        self.assertEqual("LEGACY", self.check(False, "adopted UnifiedRulePassAdapter")["tier"])
         self.floor("SHADOW_ONLY")
-        self.check(False, "tier below SHADOW_ONLY")
+        self.assertEqual("LEGACY", self.check(True)["tier"])
 
-    def test_new_legacy_and_new_shadow_fail(self):
+    def test_new_routes_require_parser_but_allow_any_internal_format(self):
         self.floor(None)
         self.shadow_only()
-        self.check(False, "tier below LIVE_UNIFIED")
+        self.assertEqual("SHADOW_ONLY", self.check(True)["tier"])
         self.shadow.unlink()
-        self.check(False, "tier below LIVE_UNIFIED")
+        self.assertEqual("LEGACY", self.check(True)["tier"])
+        write(self.gradle, GRADLE.replace("GradleDslParser", "PrivateParser"))
+        row = self.check(False, "new route requires shared GradleDslParser")
+        self.assertTrue(row["new_route_required"])
+        self.assertFalse(row["required_black_box"])
+        self.floor("LEGACY", parser=False)
+        self.assertFalse(self.check(True)["newRoute"])
         self.floor("LEGACY")
-        self.check(True)
+        self.check(False, "adopted GradleDslParser regressed")
+
+    def test_grandfathering_cannot_waive_boundary_checks(self):
+        self.shadow_only()
+        self.floor("SHADOW_ONLY", parser=False)
+        legacy = GRADLE.replace("GradleDslParser.parse(text)", 'Regex("dependencies")')
+        write(self.gradle, legacy)
+        self.assertEqual("BESPOKE", self.check(True)["gradle"])
+        for change, reason in [(legacy + "\nm.acceptFallback(reason)", "unauthorized fallback"),
+                               (legacy.replace("registeredRuleIds", "other"), "missing registeredRuleIds"),
+                               (legacy.replace('setOf("build")', 'setOf("build","build")'), "duplicate rule ID")]:
+            write(self.gradle, change)
+            self.assertTrue(self.check(False, reason)["required_black_box"])
+
+    def test_new_route_still_requires_registration_and_forbids_fallbacks(self):
+        self.floor(None)
+        self.shadow_only()
+        self.shadow.unlink()
+        write(self.gradle, GRADLE.replace("registeredRuleIds", "other") + "\nm.acceptFallback(reason)")
+        row = self.check(False, "unauthorized fallback")
+        self.assertIn("missing registeredRuleIds", row["required_black_box"])
+        self.assertFalse(row["new_route_required"])
 
     def test_imports_comments_test_code_and_detached_adapter_are_not_live(self):
         write(self.main.parent / "test/kotlin/Provider.kt", PROVIDER)
@@ -153,16 +179,13 @@ class ProtocolTest(unittest.TestCase):
             write(self.gradle, code)
             self.check(False, "missing registeredRuleIds")
 
-    def test_duplicate_literal_id_and_new_scanner_on_indebted_route(self):
+    def test_duplicate_literal_id_and_new_scanner_on_shared_route(self):
         write(self.gradle, GRADLE.replace('setOf("build")', 'setOf("build", "build")'))
         self.check(False, "duplicate rule ID")
-        write(self.gradle, GRADLE + "\nfun tokenizeGradle() = Unit")
-        data = protocol.read(self.base)
-        data["routes"][ROUTE].update(gradle="BESPOKE", scannerCandidates=["kotlin/example/GradlePass.kt"])
-        write(self.base, data)
+        write(self.gradle, GRADLE)
         self.check(True)
         write(self.gradle.with_name("NewGradleScanner.kt"), 'val pattern = Regex("dependencies")')
-        self.check(False, "new scanner")
+        self.check(False, "adopted GradleDslParser regressed")
 
     def test_orphan_backend_fails(self):
         write(self.root / "backends/orphan/src/main/kotlin/Pass.kt", GRADLE)
@@ -176,18 +199,14 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual([], plan["tasks"])
         self.assertEqual([], plan["routes"])
 
-    def test_inventory_reproduces_field_and_method_collision(self):
-        # The wire form can omit parameters for a field. Both signature readers still give it ().
-        owner = "net.minecraft.inventory.InventoryBasic"
-        rules = []
-        for source, extra in [("field_94051_e", {}), ("hasCustomInventoryName", {"parameters": []})]:
-            rule = rl_rule(id=source, kind="MEMBER_RENAME",
-                           source=dict(owner=owner, member=source, namespace="mcp-srg", **extra),
-                           target=dict(owner=owner, member="hasCustomName", namespace="mcp-srg", **extra))
-            rule_inventory.validate_unified_v2(dict(self.table, rules=[rule]))
-            rules.append(rule)
-        with self.assertRaisesRegex(ValueError, "AMBIGUOUS_TARGET"):
-            rule_inventory.validate_unified_v2(dict(self.table, rules=rules))
+    def test_legacy_internal_tables_are_informational(self):
+        self.shadow_only()
+        self.shadow.unlink()
+        self.floor("LEGACY", parser=False)
+        for name in ["old.rules", "names.tsv", "types.json"]:
+            write(self.main / "resources" / name, "{}")
+        row = self.check(True)
+        self.assertEqual([".json", ".kt", ".rules", ".tsv"], row["informational"]["formats"])
 
     def test_fallback_apis_and_negative_controls(self):
         write(self.gradle, GRADLE + '\n// RuleFallback()\nval label = "acceptFallback()"\n')
@@ -201,19 +220,16 @@ class ProtocolTest(unittest.TestCase):
         for code in [GRADLE.replace("GradleDslParser.parse(text)", 'Regex("plugins")'),
                      GRADLE + "\nfun tokenizeGradleDsl() = Unit", GRADLE.replace("GradleDslParser", "Local")]:
             write(self.gradle, code)
-            self.check(False, "Gradle parser regression")
+            self.check(False, "adopted GradleDslParser regressed")
 
-    def test_custom_handlers_must_be_bound_and_registered_in_both_directions(self):
-        write(self.custom, CUSTOM)
-        self.check(False, "CUSTOM_AST registration mismatch")
+    def test_optional_v2_keeps_schema_checks_without_prescribing_handler_syntax(self):
         self.table["rules"] += [rl_rule(id="pilot.custom", kind="CUSTOM_AST",
                                         source={"owner": "example.Legacy"}, rewriteTemplate="rewrite")]
         write(self.live, self.table)
-        self.assertEqual(1, self.check(True)["customHandlers"])
-        for code in [CUSTOM.replace("fun rewrite", "fun other"), CUSTOM.replace("pilot.custom", "other"),
-                     CUSTOM.replace("customAstHandlers.keys", 'setOf("other")'), ""]:
-            write(self.custom, code)
-            self.check(False)
+        self.assertEqual(1, self.check(True)["customAst"])
+        self.table["rules"][-1]["guards"] = []
+        write(self.live, self.table)
+        self.check(False, "invalid unified-v2 rules")
 
     def test_no_host_paths_in_scorecard_on_failure(self):
         for path in [r"S:\private\mod", "/home/build/private/mod"]:

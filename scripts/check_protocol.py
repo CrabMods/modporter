@@ -1,4 +1,4 @@
-"""Read-only, whole-catalog protocol v1 audit. No JVM, Git checkout or baseline writes."""
+"""Option 1. Audit the pipeline boundary without prescribing a backend rule engine."""
 from collections import Counter
 import json
 from pathlib import Path
@@ -11,6 +11,8 @@ from rules import LEGACY, check_descriptor
 
 ROOT = Path(__file__).resolve().parents[1]
 TIERS = ("LEGACY", "SHADOW_ONLY", "LIVE_UNIFIED")
+SHARED_COMPONENTS = {"GradleDslParser", "UnifiedRulePassAdapter"}
+FORMATS = (".java", ".json", ".kt", ".ktfrag", ".rules", ".tsv", ".tsv.gz")
 SCHEMA = "modporter.protocol-baseline.v1"
 SOURCE = {".kt", ".ktfrag", ".java"}
 # Keep offsets so that resource and registration literals can be checked in the original.
@@ -77,22 +79,32 @@ def baseline(root):
     fields(doc, {"schema", "routes"})
     require(doc["schema"] == SCHEMA and isinstance(doc["routes"], dict) and safe(doc), "invalid baseline")
     for item in doc["routes"].values():
-        fields(item, {"tier", "gradle", "missingRegistrations", "fallbacks", "scannerCandidates"})
-        require(item["tier"] in TIERS and item["gradle"] in ("SHARED", "BESPOKE", "UNVERIFIED"),
-                "invalid baseline tier")
-        for key in ("missingRegistrations", "fallbacks", "scannerCandidates"):
+        fields(item, {"informational", "adopted", "missingRegistrations", "fallbacks"})
+        info = item["informational"]
+        fields(info, {"tier", "formats"})
+        require(info["tier"] in TIERS and isinstance(info["formats"], list)
+                and set(info["formats"]) <= set(FORMATS), "invalid internal format inventory")
+        for key in ("adopted", "missingRegistrations", "fallbacks"):
             values = item[key]
             require(isinstance(values, list) and all(isinstance(v, str) and v for v in values)
                     and values == sorted(set(values)), "invalid exception list")
         require(set(item["fallbacks"]) <= {"legacy-enchantment-post-hurt"}, "unknown fallback")
+        require(set(item["adopted"]) <= SHARED_COMPONENTS, "unknown shared component")
+        require(info["tier"] != "LIVE_UNIFIED" or "UnifiedRulePassAdapter" in item["adopted"],
+                "live adoption must be protected")
     return doc["routes"]
 
 
 def scan(root, main):
     sources, missing, scanners, fallbacks, errors = {}, [], [], [], []
+    formats = set()
     shared = False
     for path in sorted(main.rglob("*")):
-        if path.suffix not in SOURCE or not path.is_file():
+        if not path.is_file():
+            continue
+        if path.name.endswith(FORMATS):
+            formats.add(".tsv.gz" if path.name.endswith(".tsv.gz") else path.suffix)
+        if path.suffix not in SOURCE:
             continue
         text = path.read_text(encoding="utf-8-sig")
         code = mask(text)
@@ -111,7 +123,7 @@ def scan(root, main):
             if SCANNER.search(code):
                 scanners.append(rel)
     gradle = "BESPOKE" if scanners else "SHARED" if shared else "UNVERIFIED"
-    return sources, sorted(missing), sorted(scanners), shared, gradle, fallbacks, errors
+    return sources, sorted(missing), sorted(scanners), shared, gradle, fallbacks, errors, sorted(formats)
 
 
 def binding(provider, resource):
@@ -134,25 +146,6 @@ def binding(provider, resource):
     return False
 
 
-def custom_ids(sources):
-    """CUSTOM_AST handlers use a literal ID in the pass's own registration and handler map."""
-    handlers = []
-    for text, code in sources.values():
-        for match in re.finditer(r'\bcustomAstHandlers\s*=\s*mapOf\s*\(', code):
-            # The v1 convention is a flat literal map of bound function references.
-            end = code.find(")", match.end())
-            entries = text[match.end():end].strip().rstrip(",").split(",")
-            require(end >= 0 and REGISTRATION.search(code), "missing custom registration")
-            for entry in entries:
-                pair = re.fullmatch(r'\s*"([^"]+)"\s+to\s+::(\w+)\s*', entry)
-                require(pair and re.search(r'\bfun\s+' + re.escape(pair[2]) + r'\s*\(', code),
-                        "unbound custom handler")
-                handlers.append(pair[1])
-            require(re.search(r'\bregisteredRuleIds\b[^=\n]*=\s*customAstHandlers\.keys\b', code),
-                    "missing custom IDs")
-    return handlers
-
-
 def audit_route(root, catalog, key, floor, seen):
     edge = catalog.routes[key]
     main = root / catalog.owners[key] / "src/main"
@@ -160,7 +153,7 @@ def audit_route(root, catalog, key, floor, seen):
     check_descriptor(spec)
     require(safe(spec) and spec["id"] == key and spec["packs"] == edge["rulePacks"] and spec["packs"],
             "registration mismatch")
-    sources, missing, scanners, shared, gradle, fallbacks, errors = scan(root, main)
+    sources, missing, scanners, shared, gradle, fallbacks, errors, formats = scan(root, main)
     names = Counter(path.name for path in sources)
     if any(names[name] != 1 for name in spec["directionSpecific"]):
         errors.append("missing or ambiguous directional implementation")
@@ -179,8 +172,6 @@ def audit_route(root, catalog, key, floor, seen):
     declared = {name for name, role in spec["tables"].items() if role == "unified-v2"}
     if declared != {path.name for path in live}:
         errors.append("unified resource inventory mismatch")
-    if live and doc.is_file():
-        errors.append("shadow and runtime tables coexist")
     documents.extend(live)
     ids, custom, wired = set(), set(), set()
     for path in documents:
@@ -213,33 +204,34 @@ def audit_route(root, catalog, key, floor, seen):
             if rule["kind"] == "CUSTOM_AST":
                 custom.add(rid)
     literals = list(literal_registrations(sources))
+    if any(not value.strip() for value in literals):
+        errors.append("blank rule ID in pass registration")
     if len(literals) != len(set(literals)) or set(literals) & (seen | ids):
         errors.append("duplicate rule ID in pass registration")
     seen.update(ids)
     seen.update(literals)
     tier = "LIVE_UNIFIED" if wired == set(providers) else "SHADOW_ONLY" if documents else "LEGACY"
-    try:
-        handlers = custom_ids(sources)
-    except ValueError:
-        handlers = []
-        errors.append("invalid CUSTOM_AST handler binding or registeredRuleIds")
-    if Counter(handlers) != Counter(sorted(custom)):
-        errors.append("CUSTOM_AST registration mismatch")
-    if floor is None:
-        floor = dict(tier="LIVE_UNIFIED", gradle="SHARED", missingRegistrations=[], fallbacks=[], scannerCandidates=[])
-    if TIERS.index(tier) < TIERS.index(floor["tier"]):
-        errors.append(f"tier below {floor['tier']}")
-    if (gradle != "SHARED" and gradle != floor["gradle"]) or set(scanners) - set(floor["scannerCandidates"]):
-        errors.append("Gradle parser regression or new scanner")
-    if set(missing) - set(floor["missingRegistrations"]):
+    # Compare explicit commitments, never the relative ordering of internal formats.
+    new_route = floor is None
+    existing = floor or {}
+    adopted = set(existing.get("adopted", []))
+    if "UnifiedRulePassAdapter" in adopted and tier != "LIVE_UNIFIED":
+        errors.append("adopted UnifiedRulePassAdapter missing from production")
+    if "GradleDslParser" in adopted and gradle != "SHARED":
+        errors.append("adopted GradleDslParser regressed")
+    if set(missing) - set(existing.get("missingRegistrations", [])):
         errors.append("missing registeredRuleIds")
-    if set(fallbacks) - set(floor["fallbacks"]):
+    if set(fallbacks) - set(existing.get("fallbacks", [])):
         errors.append("fallback debt increased")
-    return dict(id=key, tier=tier, minimumTier=floor["tier"], registered=True, rules=len(ids),
+    required = sorted(set(errors))
+    day_one = ["new route requires shared GradleDslParser"] if new_route and gradle != "SHARED" else []
+    return dict(id=key, tier=tier, registered=True, rules=len(ids), newRoute=new_route,
+                required_black_box=required, new_route_required=day_one, adopted=sorted(adopted),
+                informational=dict(formats=formats, baseline=existing.get("informational")),
                 literalRegistrations=len(literals),
                 gradle=gradle, parserUsed=shared, scannerCandidates=scanners,
                 missingRegistrations=missing, fallbacks=fallbacks, customAst=len(custom),
-                customHandlers=len(handlers), errors=sorted(set(errors)))
+                errors=required + day_one)
 
 
 def audit(root=ROOT):
@@ -267,11 +259,17 @@ def audit(root=ROOT):
                 require(safe(row), "unsafe diagnostic")
             except BAD_INPUT as exc:
                 # Never echo untrusted JSON, host paths or exceptions in the scorecard.
-                row = dict(id=key, registered=False, errors=["invalid registration or rule data: " + type(exc).__name__])
+                failure = ["invalid registration or rule data: " + type(exc).__name__]
+                row = dict(id=key, registered=False, required_black_box=failure, new_route_required=[], errors=failure)
             rows.append(row)
     except BAD_INPUT as exc:
         errors.append("invalid baseline or catalog: " + type(exc).__name__)
-    return dict(schema="modporter.protocol-scorecard.v1", ok=not errors and all(not r["errors"] for r in rows),
+    return dict(schema="modporter.protocol-scorecard.v1", policy="black-box-io",
+                ok=not errors and all(not r["errors"] for r in rows),
+                required_black_box=dict(failedRoutes=sum(bool(r["required_black_box"]) for r in rows),
+                                        catalogErrors=len(errors)),
+                new_route_required=dict(routes=sum(bool(r.get("newRoute")) for r in rows),
+                                        failedRoutes=sum(bool(r["new_route_required"]) for r in rows)),
                 backends=len(rows), rules=sum(r.get("rules", 0) for r in rows),
                 tiers={t: sum(r.get("tier") == t for r in rows) for t in TIERS},
                 errors=errors, routes=rows)
