@@ -75,15 +75,7 @@ internal class NeoForgeToFabricGradleBuildPass(
                     "[UNSUPPORTED_LOADER_API] Kotlin DSL Gradle build script '${ktsFile.fileName}' has no lossless Groovy Fabric Loom conversion; migrate build scripts explicitly."
                 )
             )
-            sdk.finalizePass(root, write, refusals, isFinalPass = false)
-            return PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                refusals = refusals,
-                acceptedMatches = accepted,
-                registeredRuleIds = registeredRuleIds,
-            )
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
         }
         val buildText = info.buildGradleText.orEmpty()
         if (buildText.contains("net.neoforged.gradle.userdev") && !buildText.contains("net.neoforged.moddev")) {
@@ -98,15 +90,7 @@ internal class NeoForgeToFabricGradleBuildPass(
                     "NeoForge coremods (META-INF/coremods.json) have no lossless Fabric equivalent; migrate to Mixin explicitly."
                 )
             )
-            sdk.finalizePass(root, write, refusals, isFinalPass = false)
-            return PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                refusals = refusals,
-                acceptedMatches = accepted,
-                registeredRuleIds = registeredRuleIds,
-            )
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
         }
 
         val modId = info.primaryModId
@@ -206,7 +190,7 @@ internal class NeoForgeToFabricGradleBuildPass(
             info.accessTransformers(info.parsedToml).onEach { sdk.rememberOriginal(root, it) }
         } catch (ex: Exception) {
             refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", info.modsToml ?: root, 1,
-                "Cannot establish access transformer ownership: ${ex.message}"))
+                "Cannot establish access transformer ownership (${ex.javaClass.simpleName})."))
             emptyList()
         }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
@@ -227,15 +211,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         if (refusals.isNotEmpty() || modId.isNullOrBlank() || modVersion.isNullOrBlank() || modGroup.isNullOrBlank() ||
             targetYarn == null || targetLoader == null || targetFabricApi == null
         ) {
-            sdk.finalizePass(root, write, refusals, isFinalPass = false)
-            return PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                refusals = refusals,
-                acceptedMatches = accepted,
-                registeredRuleIds = registeredRuleIds,
-            )
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
         }
         val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: modId
 
@@ -452,16 +428,7 @@ tasks.withType(JavaCompile).configureEach {
         )
         accepted.add("neo2fabric.gradle.build-script")
         sdk.stageWrite(root, outBuild, newBuild)
-        sdk.finalizePass(root, write, refusals, isFinalPass = false)
-
-        return PassResult(
-            passName = name,
-            changes = changes,
-            notes = notes,
-            refusals = refusals,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
-        )
+        return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
     }
 
     private fun stripGroovyComments(src: String): String {

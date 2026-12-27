@@ -120,15 +120,7 @@ internal class NeoForgeToFabricResourcePass(
                     msg
                 )
             )
-            sdk.finalizePass(root, write, refusals, isFinalPass = true)
-            return PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                refusals = refusals,
-                acceptedMatches = accepted,
-                registeredRuleIds = registeredRuleIds,
-            )
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = true)
         }
 
         // 1. Access transformers -> *.accesswidener (lossless only; else explicit refusal!)
@@ -137,10 +129,8 @@ internal class NeoForgeToFabricResourcePass(
             info.accessTransformers(parsed).onEach { sdk.rememberOriginal(root, it) }
         } catch (ex: Exception) {
             refusals.add(RuleRefusal("neo2fabric.res.refuse-access-transformer", info.modsToml ?: root, 1,
-                "Cannot establish access transformer ownership: ${ex.message}"))
-            sdk.finalizePass(root, write, refusals, isFinalPass = true)
-            return PassResult(passName = name, changes = changes, notes = notes, refusals = refusals,
-                acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+                "Cannot establish access transformer ownership (${ex.javaClass.simpleName})."))
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = true)
         }
         var accessWidenerName: String? = null
         val activeJavaFiles = sdk.effectiveJavaFiles(root, info.allJavaFiles)
@@ -721,16 +711,7 @@ internal class NeoForgeToFabricResourcePass(
             }
         }
 
-        sdk.finalizePass(root, write, refusals, isFinalPass = true)
-
-        return PassResult(
-            passName = name,
-            changes = changes,
-            notes = notes,
-            refusals = refusals,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
-        )
+        return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = true)
     }
 
     // Format 15 and 34 use the same flat string dictionaries. This proof does not

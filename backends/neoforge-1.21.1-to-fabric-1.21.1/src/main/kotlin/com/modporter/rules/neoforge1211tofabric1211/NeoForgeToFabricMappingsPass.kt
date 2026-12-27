@@ -27,6 +27,8 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
@@ -653,39 +655,72 @@ internal class NeoForgeToFabricMappingsPass(
                 return null
             }
 
+            // The patched no-arg overload is absent from vanilla mapping jars. Prove
+            // the static import independently, checking every enclosing Java type.
             val tabOwner = "net.minecraft.world.item.CreativeModeTab"
             val builderImports = cu.imports.filter { it.isStatic && (it.isAsterisk || it.name.identifier == "builder") }
             val tabImports = builderImports.filter {
                 it.nameAsString == if (it.isAsterisk) tabOwner else "$tabOwner.builder"
             }
-            val importedBuilders = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
-            if (tabImports.isNotEmpty()) {
-                for (call in cu.findAll(MethodCallExpr::class.java)) {
-                    if (call.scope.isPresent || call.nameAsString != "builder") continue
-                    val owner = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
-                    // A local declaration wins over a static import. Never retarget its calls.
-                    if (owner != null && owner.methods.any { it.nameAsString == "builder" && it.parameters.isEmpty() } &&
-                        call.arguments.isEmpty() && call.findAncestor(ObjectCreationExpr::class.java).isEmpty) continue
-                    if (builderImports.size != 1 || owner == null || owner.parentNode.orElse(null) !is CompilationUnit ||
-                        owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
-                        owner.methods.any { it.nameAsString == "builder" } ||
-                        call.findAncestor(ObjectCreationExpr::class.java).isPresent ||
-                        call.arguments.isNotEmpty() || call.typeArguments.isPresent || isShadowedByValue("net", call) ||
-                        "net" in explicitImports || "net" in localTopLevelNames ||
-                        tabImports.any { !it.isAsterisk && (it.comment.isPresent || it.allContainedComments.isNotEmpty()) } ||
-                        table.mapClass(tabOwner) != "net.minecraft.item.ItemGroup"
-                    ) {
-                        refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile, call.begin.map { it.line }.orElse(1),
-                            "Cannot prove the unique static CreativeModeTab.builder() binding."))
-                        continue
-                    }
-                    importedBuilders.add(call)
+            val tabCalls = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+            val localBuilders = Collections.newSetFromMap(IdentityHashMap<MethodCallExpr, Boolean>())
+            val builderValues = Collections.newSetFromMap(IdentityHashMap<Expression, Boolean>())
+            for (call in cu.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "builder") continue
+                val scope = call.scope.orElse(null)
+                val imported = scope == null && tabImports.isNotEmpty()
+                val qualified = scope != null && resolveStaticTypeChain(scope) == tabOwner
+                if (!imported && !qualified) continue
+                val declaration = runCatching { call.resolve() }.getOrNull()
+                val owner = declaration?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
+                val enclosing = call.findAncestor(TypeDeclaration::class.java).orElse(null)
+                val own = enclosing?.methods?.filter { it.nameAsString == "builder" }.orEmpty()
+                if ((owner != null && owner != tabOwner) ||
+                    (imported && own.singleOrNull()?.parameters?.isEmpty() == true && call.arguments.isEmpty())
+                ) {
+                    // Do not let the general static-import mapping pass reclaim this call.
+                    localBuilders.add(call)
+                    continue
+                }
+                val plainImport = enclosing is ClassOrInterfaceDeclaration &&
+                    enclosing.parentNode.orElse(null) is CompilationUnit && enclosing.extendedTypes.isEmpty() &&
+                    enclosing.implementedTypes.isEmpty() && own.isEmpty() &&
+                    call.findAncestor(ObjectCreationExpr::class.java).isEmpty
+                if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
+                    (declaration != null && (owner != tabOwner || !declaration.isStatic || declaration.numberOfParams != 0)) ||
+                    (imported && (builderImports.size != 1 || (!plainImport && owner != tabOwner) ||
+                        isShadowedByValue("net", call) || "net" in explicitImports || "net" in localTopLevelNames)) ||
+                    (qualified && owner == null && cu.findAll(TypeDeclaration::class.java).any { it.nameAsString == "CreativeModeTab" }) ||
+                    table.mapClass(tabOwner) != "net.minecraft.item.ItemGroup"
+                ) {
+                    refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile, call.begin.map { it.line }.orElse(1),
+                        "Cannot prove the unique static CreativeModeTab.builder() binding."))
+                    continue
+                }
+                tabCalls.add(call)
+                checkBuilderUses(call, builderValues, javaFile, refusals)
+            }
+            val singleTabImports = tabImports.filterNot { it.isAsterisk }
+            for (imp in singleTabImports) {
+                if (imp.comment.isPresent || imp.allContainedComments.isNotEmpty()) {
+                    refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile, imp.begin.map { it.line }.orElse(1),
+                        "Cannot remove a commented creative tab builder import."))
+                }
+            }
+            for (ref in cu.findAll(MethodReferenceExpr::class.java)) {
+                if (ref.identifier != "builder") continue
+                val name = ref.scope.toString()
+                if (name == tabOwner || resolveDeclaredTypeSimple(name) == tabOwner ||
+                    runCatching { ref.resolve().declaringType().qualifiedName }.getOrNull() == tabOwner
+                ) {
+                    refusals.add(RuleRefusal("neo2fabric.map.refuse-tab-order", javaFile, ref.begin.map { it.line }.orElse(1),
+                        "Cannot verify ordering uses of a creative tab builder method reference."))
                 }
             }
 
             fun resolveMojangOwners(expr: Expression?): List<String> {
                 if (expr == null) return emptyList()
-                if (expr is MethodCallExpr && expr in importedBuilders) return listOf("$tabOwner.Builder")
+                if (expr in builderValues) return listOf("$tabOwner.Builder")
                 resolveStaticTypeChain(expr)?.let { chain ->
                     if (isMojangNs(chain)) return listOf(chain)
                 }
@@ -849,23 +884,10 @@ internal class NeoForgeToFabricMappingsPass(
                     }
                 }
                 // Detect NeoForge CreativeModeTab.builder() -> FabricItemGroup.builder()
-                if (oldName == "builder" && call.arguments.isEmpty()) {
-                    if (call in importedBuilders || (scopeExpr != null && resolveStaticTypeChain(scopeExpr) == tabOwner)) {
-                        var link = call
-                        while (true) {
-                            val next = link.parentNode.orElse(null) as? MethodCallExpr ?: break
-                            if (next.scope.orElse(null) !== link || next.nameAsString == "build") break
-                            if (next.nameAsString in setOf("withTabsBefore", "withTabsAfter")) {
-                                refusals.add(RuleRefusal("neo2fabric.map.refuse-tab-order", javaFile,
-                                    next.begin.map { it.line }.orElse(1),
-                                    "FabricItemGroup.builder() cannot preserve NeoForge's ${next.nameAsString} ordering constraint."))
-                                break
-                            }
-                            link = next
-                        }
-                        plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "creative-tab-builder"))
-                        continue
-                    }
+                if (call in localBuilders) continue
+                if (call in tabCalls) {
+                    plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "creative-tab-builder"))
+                    continue
                 }
                 // Detect EntityType.Builder.build(String id) -> build() (0-arg FabricEntityType.Builder.build)
                 // Avoids spurious vanilla DFU `[main/ERROR]: No data fixer registered for <id>` on Fabric
@@ -1459,7 +1481,7 @@ internal class NeoForgeToFabricMappingsPass(
                     }
                     "creative-tab-builder" -> {
                         val fabricGroup = "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup"
-                        if (vp.call in importedBuilders) {
+                        if (vp.call.scope.isEmpty) {
                             vp.call.setScope(Java21Parser.parseExpression(fabricGroup))
                         } else {
                             vp.call.setScope(NameExpr("FabricItemGroup"))
@@ -1513,9 +1535,17 @@ internal class NeoForgeToFabricMappingsPass(
             val staticFieldRenames = linkedMapOf<String, String>()
             val wildcardUsedMojangPkgs = mutableSetOf<String>()
 
-            if (importedBuilders.isNotEmpty()) {
-                // ItemGroup has no public no-argument builder. Keep wildcard imports for other members.
-                tabImports.filterNot { it.isAsterisk }.forEach { it.remove() }
+            // All unqualified uses were classified on the original tree. Any
+            // unresolved overload vetoes publication. Wildcards may supply other members.
+            if (refusals.isEmpty()) {
+                for (imp in singleTabImports) {
+                    val line = imp.begin.map { it.line }.orElse(1)
+                    imp.remove()
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Remove obsolete creative tab builder import", imp.nameAsString,
+                        "", Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                    accepted.add("neo2fabric.map.vanilla-patch-helper")
+                }
             }
             for (imp in cu.imports) {
                 val fqn = imp.nameAsString
@@ -1754,16 +1784,57 @@ internal class NeoForgeToFabricMappingsPass(
             }
         }
 
-        sdk.finalizePass(root, write, refusals, isFinalPass = false)
+        return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
+    }
 
-        return PassResult(
-            passName = name,
-            changes = changes,
-            notes = notes,
-            refusals = refusals,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
-        )
+    // A build() consumes the builder. Every other path must stay in a known
+    // fluent chain or a local whose entire set of uses can be checked by identity.
+    private fun checkBuilderUses(
+        root: MethodCallExpr,
+        values: MutableSet<Expression>,
+        file: Path,
+        refusals: MutableList<RuleRefusal>,
+    ) {
+        val pending = ArrayDeque<Expression>()
+        pending.add(root)
+        fun refuse(node: Node, reason: String) {
+            refusals.add(RuleRefusal("neo2fabric.map.refuse-tab-order", file, node.begin.map { it.line }.orElse(1), reason))
+        }
+        while (pending.isNotEmpty()) {
+            val value = pending.removeFirst()
+            if (!values.add(value)) continue
+            val parent = value.parentNode.orElse(null)
+            when {
+                parent is EnclosedExpr -> pending.add(parent)
+                parent is MethodCallExpr && parent.scope.orElse(null) === value -> when (parent.nameAsString) {
+                    "withTabsBefore", "withTabsAfter" -> refuse(parent,
+                        "FabricItemGroup.builder() cannot preserve NeoForge's ${parent.nameAsString} ordering constraint.")
+                    "build" -> if (parent.arguments.isNotEmpty()) refuse(parent, "Unsupported creative tab build overload.")
+                    "title", "icon", "displayItems", "backgroundTexture", "hideTitle", "noScrollBar", "alignedRight" ->
+                        pending.add(parent)
+                    else -> refuse(parent, "Unknown creative tab builder operation '${parent.nameAsString}'.")
+                }
+                parent is VariableDeclarator && parent.initializer.orElse(null) === value &&
+                    parent.parentNode.orElse(null) is VariableDeclarationExpr -> {
+                    val declaration = parent.parentNode.get().parentNode.orElse(null)
+                    val block = declaration?.parentNode?.orElse(null)
+                    if (declaration !is ExpressionStmt || block !is BlockStmt) {
+                        refuse(parent, "Cannot bound the scope of this creative tab builder alias.")
+                        continue
+                    }
+                    for (use in block.findAll(NameExpr::class.java)) {
+                        if (use.nameAsString != parent.nameAsString) continue
+                        val binding = runCatching { use.resolve() }.getOrNull()
+                        if (binding == null) refuse(use, "Unresolved creative tab builder alias.")
+                        if (binding is JavaParserVariableDeclaration && binding.variableDeclarator === parent) pending.add(use)
+                    }
+                }
+                parent is BinaryExpr && parent.operator in setOf(BinaryExpr.Operator.EQUALS, BinaryExpr.Operator.NOT_EQUALS) &&
+                    (parent.left.isNullLiteralExpr || parent.right.isNullLiteralExpr) -> Unit
+                parent is ExpressionStmt && parent.parentNode.orElse(null) is BlockStmt -> Unit
+                else -> refuse(value, "Creative tab builder escapes before all ordering uses can be verified.")
+            }
+        }
     }
 
     private fun collectMixinMappings(

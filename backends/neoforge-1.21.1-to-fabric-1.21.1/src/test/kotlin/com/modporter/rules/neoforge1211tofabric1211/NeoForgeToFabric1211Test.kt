@@ -1,5 +1,8 @@
 package com.modporter.rules.neoforge1211tofabric1211
 
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
@@ -171,6 +174,218 @@ class NeoForgeToFabric1211Test {
         "tiny\t2\t0\tofficial\tintermediary\nc\tcuq\tnet/minecraft/class_1799\n",
         "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1799\tnet/minecraft/item/ItemStack\n",
     )
+
+    @Test
+    fun nestedHandlersRefuseDirectCallsAndReferencesAcrossUnitsBeforeRewriting() {
+        val demo = "com/example/demo/Demo.java"
+        for ((index, probe) in listOf(
+            "static void probe() { Hooks.setup(null); }",
+            "static void probe() { Demo.Hooks.screens(null); }",
+            "static void probe() { setup(null); }",
+            "static void probe() { accept(Demo.Hooks::setup); }",
+            "static void probe() { accept(Demo.Hooks::screens); }",
+        ).withIndex()) {
+            val project = tempDir.resolve("caller-$index")
+            val files = mutableMapOf(demo to nestedClientSource())
+            if (index == 0) {
+                files[demo] = nestedClientSource().replace("class Demo {", "class Demo { $probe")
+            } else {
+                val event = if ("setup" in probe) "fml.event.lifecycle.FMLClientSetupEvent"
+                    else "neoforge.client.event.RegisterMenuScreensEvent"
+                val staticImport = if (index == 2) "import static com.example.demo.Demo.Hooks.setup;" else ""
+                files["com/example/demo/Probe.java"] = """
+                    package com.example.demo;
+                    $staticImport
+                    class Probe {
+                        static void accept(java.util.function.Consumer<net.neoforged.$event> callback) {}
+                        $probe
+                    }
+                """.trimIndent()
+            }
+            writeNeoForgeProject(project, files)
+            val before = snapshotProjectTree(project)
+            val result = migration(project)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == "neo2fabric.api.refuse-unmapped-event"
+            }, "$probe: $result")
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
+    @Test
+    fun unrelatedSetupMethodsDoNotBlockNestedHandlerMigration() {
+        val project = tempDir.resolve("unrelated-setup")
+        writeNeoForgeProject(project, mapOf(
+            "com/example/demo/Demo.java" to nestedClientSource(),
+            "com/example/demo/Other.java" to """
+                package com.example.demo;
+                class Other {
+                    static void setup(Object x) {}
+                    static void probe() { Other.setup(null); }
+                }
+            """.trimIndent()
+        ))
+        val result = migration(project)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(project.resolve("src/main/java/com/example/demo/Other.java").readText().contains("Other.setup(null);"))
+    }
+
+    @Test
+    fun memberEnumBuilderWinsEvenAlongsideARealStaticImportUse() {
+        for (mixed in listOf(false, true)) {
+            val project = tempDir.resolve("enum-$mixed")
+            val file = "com/example/demo/Tabs.java"
+            val real = if (mixed) "Object tab = builder().title(\"real\").build();" else ""
+            writeNeoForgeProject(project, mapOf(file to """
+                package com.example.demo;
+                import static net.minecraft.world.item.CreativeModeTab.builder;
+                class Tabs {
+                    enum Kind { ONE; static int builder(){return 7;} int value(){return builder();} }
+                    $real
+                }
+            """.trimIndent()))
+            val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val java = project.resolve("src/main/java").resolve(file).readText()
+            assertTrue(java.contains("return builder();"), java)
+            assertEquals(if (mixed) 1 else 0, java.split("FabricItemGroup.builder()").size - 1, java)
+            assertFalse("import static net.minecraft" in java, java)
+        }
+    }
+
+    @Test
+    fun refusesParenthesizedOrderingAliasesAndBuilderEscapes() {
+        for ((index, code) in listOf(
+            "(builder()).withTabsBefore(key);",
+            "var b = (builder()); var c = (b); (c).withTabsAfter(key);",
+            "var b = builder(); b.build(); b.withTabsBefore(key);",
+            "var b = builder(); use(b);",
+            "return builder();",
+            "var b = builder(); return (java.util.function.Supplier<Object>) () -> b;",
+            "var b = builder(); b = another();",
+            "use(CreativeModeTab::builder);"
+        ).withIndex()) {
+            val project = tempDir.resolve("order-$index")
+            val body = if (code.startsWith("return")) code else "$code return null;"
+            writeNeoForgeProject(project, mapOf("com/example/demo/Tabs.java" to """
+                package com.example.demo;
+                import net.minecraft.world.item.CreativeModeTab;
+                import static net.minecraft.world.item.CreativeModeTab.builder;
+                class Tabs { Object tab() { $body } }
+            """.trimIndent()))
+            val before = snapshotProjectTree(project)
+            val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "neo2fabric.map.refuse-tab-order" }, "$code: $result")
+            assertEquals(0, result.changeCount)
+            assertEquals(before, snapshotProjectTree(project))
+        }
+        val project = tempDir.resolve("escaped-field")
+        writeNeoForgeProject(project, mapOf("com/example/demo/Tabs.java" to """
+            package com.example.demo;
+            import static net.minecraft.world.item.CreativeModeTab.builder;
+            class Tabs { Object field = builder().title("outside"); }
+        """.trimIndent()))
+        val before = snapshotProjectTree(project)
+        val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+        assertTrue(result.refusals.any { it.ruleId == "neo2fabric.map.refuse-tab-order" })
+        assertEquals(before, snapshotProjectTree(project))
+    }
+
+    @Test
+    fun safeBuilderAliasesMapOnlyTheBoundLocal() {
+        val project = tempDir.resolve("safe-alias")
+        val file = "com/example/demo/Tabs.java"
+        writeNeoForgeProject(project, mapOf(file to """
+            package com.example.demo;
+            import static net.minecraft.world.item.CreativeModeTab.builder;
+            class Tabs {
+                Object tab() { var b = (builder()); var c = b; return (c).title("ok").build(); }
+                void unrelated(Other b) { b.withTabsAfter(key); }
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(testSdk(tabMappings())).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val java = project.resolve("src/main/java").resolve(file).readText()
+        assertTrue("(c).displayName(\"ok\").build()" in java, java)
+        assertTrue("b.withTabsAfter(key)" in java, java)
+    }
+
+    private fun migration(project: Path): PipelineResult {
+        val sdk = testSdk(tabMappings(), deferFlushToFinalPass = true)
+        return Pipeline(listOf(
+            NeoForgeToFabricGradleBuildPass(sdk), NeoForgeToFabricMappingsPass(sdk),
+            NeoForgeToFabricApiPass(sdk), NeoForgeToFabricResourcePass(sdk)
+        )).run(project)
+    }
+
+    private fun reports(result: PipelineResult, label: String): Pair<String, String> {
+        val md = tempDir.resolve("$label.md")
+        val json = tempDir.resolve("$label.json")
+        ReportGenerator().apply {
+            generate(result, md)
+            generateRuleReport(result, json)
+        }
+        return md.readText() to json.readText()
+    }
+
+    @Test
+    fun reportsArePortableAcrossDisjointRootsIncludingOwnershipExceptions() {
+        fun run(label: String, veto: Boolean): Pair<String, String> {
+            val project = tempDir.resolve("private-$label").resolve("project")
+            writeNeoForgeProject(project, mapOf("com/example/demo/Demo.java" to nestedClientSource()),
+                modsTomlExtra = if (!veto) "" else """
+                    [[accessTransformers]]
+                    file="${project.toUri()}password=PRIVATE_CANARY"
+                """.trimIndent())
+            val properties = project.resolve("gradle.properties")
+            properties.writeText(properties.readText() + "org.gradle.java.home=$project\npassword=PRIVATE_CANARY\n")
+            val result = migration(project)
+            assertEquals(veto, result.totalErrors > 0, result.toString())
+            assertTrue(result.passResults.flatMap { it.changes }.all { !it.file.isAbsolute })
+            val output = reports(result, label)
+            for (text in output.toList()) {
+                assertFalse("private-" in text || "PRIVATE_CANARY" in text || tempDir.toString() in text, text)
+                if (veto) assertTrue("src/main/resources/META-INF/neoforge.mods.toml" in text, text)
+            }
+            return output
+        }
+        for (veto in listOf(true, false)) assertEquals(run("first-$veto", veto), run("second-$veto", veto))
+    }
+
+    @Test
+    fun lateRefusalDiscardsCountsAndPreservesRuleIdentities() {
+        val project = tempDir.resolve("late-veto")
+        writeNeoForgeProject(project, mapOf("com/example/demo/Demo.java" to nestedClientSource()),
+            accessTransformer = "public net.minecraft.world.item.Item *\n")
+        val before = snapshotProjectTree(project)
+        val result = migration(project)
+        assertTrue(result.passResults.last().refusals.any { it.ruleId == "neo2fabric.res.refuse-access-transformer" }, result.toString())
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all { it.changes == 0 && it.hiddenChanges == 0 })
+        val (markdown, json) = reports(result, "late")
+        assertTrue("**Total changes**: 0" in markdown)
+        assertTrue("neo2fabric.gradle.build-script" in json && "neo2fabric.res.refuse-access-transformer" in json)
+        assertEquals(before, snapshotProjectTree(project))
+    }
+
+    @Test
+    fun deferredChangesBecomeVisibleOnlyAfterPublication() {
+        val project = tempDir.resolve("committed")
+        writeNeoForgeProject(project, mapOf("com/example/demo/Demo.java" to nestedClientSource()))
+        val before = snapshotProjectTree(project)
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        val build = NeoForgeToFabricGradleBuildPass(sdk).apply(project)
+        val api = NeoForgeToFabricApiPass(sdk).apply(project)
+        assertEquals(0, build.changeCount + api.changeCount)
+        assertEquals(before, snapshotProjectTree(project))
+        val end = NeoForgeToFabricResourcePass(sdk).apply(project)
+        assertTrue(end.refusals.isEmpty(), end.refusals.toString())
+        val changes = (build.changes + api.changes + end.changes)
+        assertEquals(1, changes.count { it.ruleId == "neo2fabric.gradle.build-script" })
+        assertTrue(changes.any { it.ruleId == "neo2fabric.api.event-bridge" })
+        assertTrue(changes.any { it.file.toString().replace('\\', '/') == "src/main/resources/fabric.mod.json" })
+    }
 
     @Test
     fun refusesEaterHooksAndReflectiveLoaderLookupsBeforeWriting() {
@@ -1554,8 +1769,8 @@ class NeoForgeToFabric1211Test {
                 package com.example.demo;
                 import static net.minecraft.world.item.CreativeModeTab.$member;
                 public class Tabs {
-                    Object one = builder().title("first");
-                    Object two = builder().title("second");
+                    Object one = builder().title("first").build();
+                    Object two = builder().title("second").build();
                     Object three = Other.builder();
                 }
             """.trimIndent()))

@@ -5,6 +5,10 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
@@ -777,6 +781,9 @@ internal class NeoForgeToFabricSdkContext(
         return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
     }
 
+    fun projectSourceSolver(info: NeoForgeToFabricProjectLayout.ProjectInfo): CombinedTypeSolver =
+        buildSolver(info, emptyList())
+
     private fun buildSolver(info: NeoForgeToFabricProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {
         val solver = CombinedTypeSolver(ReflectionTypeSolver(true))
         val cfg = ParserConfiguration()
@@ -817,6 +824,8 @@ internal class NeoForgeToFabricSdkContext(
     private val autoAccessWidenerEntries = ConcurrentHashMap<Path, MutableSet<String>>()
     private val stagedWrites = ConcurrentHashMap<Path, LinkedHashMap<Path, String>>()
     private val stagedDeletes = ConcurrentHashMap<Path, LinkedHashSet<Path>>()
+    private val stagedChanges = mutableMapOf<Path, MutableList<Change>>()
+    private val stagedNotes = mutableMapOf<Path, MutableList<ReportNote>>()
     private val originals = mutableMapOf<Path, MutableMap<Path, OriginalFile>>()
     private val refusedProjects = ConcurrentHashMap.newKeySet<Path>()
 
@@ -880,6 +889,8 @@ internal class NeoForgeToFabricSdkContext(
         synchronized(stagedWrites) {
             stagedWrites.remove(root)
             stagedDeletes.remove(root)
+            stagedChanges.remove(root)
+            stagedNotes.remove(root)
             originals.remove(root)
         }
     }
@@ -921,18 +932,59 @@ internal class NeoForgeToFabricSdkContext(
         return out.sorted()
     }
 
-    fun finalizePass(project: Path, write: Boolean, passRefusals: List<RuleRefusal>, isFinalPass: Boolean) {
-        val root = project.toAbsolutePath().normalize()
-        if (passRefusals.isNotEmpty() || hasPriorRefusal(root)) {
+    /**
+     * Only the publishing pass can attest to edits. Keep match counts and
+     * refusals on the pass that checked them, even when publication is vetoed.
+     */
+    fun finishPass(
+        root: Path,
+        write: Boolean,
+        pass: Pass,
+        changes: List<Change>,
+        notes: List<ReportNote>,
+        refusals: List<RuleRefusal>,
+        accepted: List<String>,
+        isFinalPass: Boolean,
+    ): PassResult = synchronized(stagedWrites) {
+        val result = PassResult(pass.name, emptyList(), registeredRuleIds = pass.registeredRuleIds,
+            acceptedMatches = accepted, refusals = refusals.map {
+                it.copy(file = reportPath(root, it.file), reason = reportText(it.reason))
+            })
+        if (refusals.isNotEmpty() || hasPriorRefusal(root)) {
             markRefusal(root)
-            return
+            return@synchronized result
         }
-        if (write && (isFinalPass || !deferFlushToFinalPass)) {
-            flushStagedToDisk(root)
-        } else if (!write && isFinalPass) {
-            clearStaged(root)
+        val edits = changes.map {
+            it.copy(file = reportPath(root, it.file), description = reportText(it.description),
+                before = reportText(it.before), after = reportText(it.after))
         }
+        val decisions = notes.map { it.copy(text = reportText(it.text)) }
+        if (!write) {
+            if (isFinalPass) clearStaged(root)
+            return@synchronized result.copy(changes = edits, notes = decisions)
+        }
+        val pending = stagedChanges.getOrPut(root) { mutableListOf() }
+        pending.addAll(edits)
+        val pendingNotes = stagedNotes.getOrPut(root) { mutableListOf() }
+        pendingNotes.addAll(decisions)
+        if (deferFlushToFinalPass && !isFinalPass) return@synchronized result
+        flushStagedToDisk(root)
+        result.copy(changes = pending, notes = pendingNotes,
+            registeredRuleIds = pass.registeredRuleIds + pending.map { it.ruleId })
     }
+
+    private fun reportPath(root: Path, file: Path): Path {
+        val target = root.resolve(file).normalize()
+        return if (target == root || !target.startsWith(root)) Path.of(".") else root.relativize(target)
+    }
+
+    // Source excerpts, metadata and diagnostics are untrusted. Withhold the
+    // whole excerpt when it may contain a host location or credential.
+    private val privateText = Regex(
+        """(?i)file:|[\\]|(?:^|[^\p{L}\d_./-])/(?=\S)|[a-z]:/|password|secret|token\s*[:=]|api[_-]?key|credential"""
+    )
+    private fun reportText(text: String): String =
+        if (privateText.containsMatchIn(text)) "[private detail omitted]" else text.take(320)
 
     fun flushStagedToDisk(project: Path, beforePublish: (Path) -> Unit = {}) {
         val root = project.toAbsolutePath().normalize()

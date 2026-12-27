@@ -29,6 +29,7 @@ import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -330,10 +331,17 @@ internal class NeoForgeToFabricApiPass(
         for (javaFile in sdk.effectiveJavaFiles(root, info.allJavaFiles)) {
             val text = sdk.readEffectiveText(root, javaFile) ?: continue
             val res = parser.parse(text)
-            if (!res.isSuccessful || res.result.isEmpty) continue
+            if (!res.isSuccessful || res.result.isEmpty) {
+                refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, 1,
+                    "Cannot check subscriber call sites in an unparseable compilation unit."))
+                continue
+            }
             val cu = res.result.get()
             units.add(ParsedUnit(javaFile, cu))
         }
+
+        // Inspect pristine units, before constructors, listener registrations or datagen are removed.
+        val referencedHandlers = referencedNestedHandlers(units, info)
 
         // =========================================================================
         // PHASE 0: Pre-generated build-time datagen exclusion (strictly guarded!)
@@ -507,15 +515,7 @@ internal class NeoForgeToFabricApiPass(
                     msg
                 )
             )
-            sdk.finalizePass(root, write, refusals, isFinalPass = false)
-            return PassResult(
-                passName = name,
-                changes = changes,
-                notes = notes,
-                refusals = refusals,
-                acceptedMatches = accepted,
-                registeredRuleIds = registeredRuleIds,
-            )
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
         }
         val defaultModIdExpr = "\"$defaultModId\""
 
@@ -1474,6 +1474,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                 val bridgeName = "modPorterRegister${td.nameAsString}"
                 val bridgeOwner = if (!td.isPublic && td.parentNode.orElse(null) !is CompilationUnit && handlers.isNotEmpty()) {
                     if (commonOwner == null || td.parentNode.orElse(null) !== commonOwner ||
+                        handlers.any { it in referencedHandlers } ||
                         !canBridgeClientSubscriber(u, commonOwner, td, subAnn, handlers, bridgeName, defaultModId) ||
                         td.nameAsString in configHandlersByClass
                     ) {
@@ -1713,16 +1714,7 @@ public final class ModPorterServerHolder implements ModInitializer {
             }
         }
 
-        sdk.finalizePass(root, write, refusals, isFinalPass = false)
-
-        return PassResult(
-            passName = name,
-            changes = changes,
-            notes = notes,
-            refusals = refusals,
-            acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
-        )
+        return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
     }
 
     private fun isBuildTimeOnlyDatagenUnit(cu: CompilationUnit): Boolean {
@@ -2695,6 +2687,45 @@ public final class ModPorterServerHolder implements ModInitializer {
         return literal?.asString()
     }
 
+    private fun referencedNestedHandlers(
+        units: List<ParsedUnit>,
+        info: NeoForgeToFabricProjectLayout.ProjectInfo,
+    ): Set<MethodDeclaration> {
+        val handlers = units.flatMap { unit ->
+            unit.cu.findAll(ClassOrInterfaceDeclaration::class.java).filter { type ->
+                !type.isPublic && type.parentNode.orElse(null) !is CompilationUnit &&
+                    type.annotations.any { it.nameAsString == "EventBusSubscriber" }
+            }.flatMap { type ->
+                type.methods.filter { it.annotations.any { ann -> ann.nameAsString == "SubscribeEvent" } }
+            }
+        }.groupBy { it.nameAsString }
+        if (handlers.isEmpty()) return emptySet()
+
+        // The event types disappear on Fabric. Without a proved independent binding even
+        // an unresolved reference could require the original descriptor.
+        val referenced = java.util.Collections.newSetFromMap(IdentityHashMap<MethodDeclaration, Boolean>())
+        val solver = JavaSymbolSolver(sdk.projectSourceSolver(info))
+        fun record(name: String, resolveOwner: () -> String) {
+            val candidates = handlers[name] ?: return
+            val owner = runCatching(resolveOwner).getOrNull()
+            for (method in candidates) {
+                val type = method.parentNode.get() as ClassOrInterfaceDeclaration
+                val target = type.fullyQualifiedName.orElse(null)
+                if (owner == null || target == null || owner.replace('$', '.') == target) referenced.add(method)
+            }
+        }
+        for (unit in units) {
+            solver.inject(unit.cu)
+            for (call in unit.cu.findAll(MethodCallExpr::class.java)) {
+                if (call.arguments.size == 1) record(call.nameAsString) { call.resolve().declaringType().qualifiedName }
+            }
+            for (ref in unit.cu.findAll(MethodReferenceExpr::class.java)) {
+                record(ref.identifier) { ref.resolve().declaringType().qualifiedName }
+            }
+        }
+        return referenced
+    }
+
     private fun canBridgeClientSubscriber(
         unit: ParsedUnit,
         owner: ClassOrInterfaceDeclaration,
@@ -2719,7 +2750,7 @@ public final class ModPorterServerHolder implements ModInitializer {
             args["bus"].toString() != "EventBusSubscriber.Bus.MOD") return false
         if (subscriberModId(owner, args["modid"] ?: return false) != modId) return false
         return handlers.all { method ->
-            val type = method.parameters.singleOrNull()?.typeAsString ?: return@all false
+            val type = method.parameters.singleOrNull()?.takeUnless { it.isVarArgs }?.typeAsString ?: return@all false
             val eventOwner = when (type) {
                 "FMLClientSetupEvent" -> "net.neoforged.fml.event.lifecycle.FMLClientSetupEvent"
                 "RegisterMenuScreensEvent" -> "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent"
