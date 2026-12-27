@@ -18,6 +18,8 @@
     "LegacyClientBaseApiCompat.kt",
     "LegacyEffectComponentSurfaces.kt",
     "PlayerInteractCancellation.kt",
+    "LegacyWorldStateReads.kt",
+    "LegacyMixinTargetMigrations.kt",
     "BuildSystemPass.kt",
     "StructuralRefactorPass.kt",
     "TextReplacementPass.kt"

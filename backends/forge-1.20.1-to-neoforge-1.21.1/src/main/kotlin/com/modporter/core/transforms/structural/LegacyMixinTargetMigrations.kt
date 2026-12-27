@@ -25,6 +25,7 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
@@ -643,6 +644,13 @@ internal fun StructuralRefactorPass.migrateExtendedInjectorDescriptors(source: S
         val name = selector.value.substring(0, open)
         val legacy = selector.value.substring(open)
         if (!LegacyMembers.declaresMethod(target, name, legacy)) continue
+        if (name == "load" && legacy == "(Lnet/minecraft/nbt/CompoundTag;)V" &&
+            TargetMembers.inheritsFrom(target, "net.minecraft.world.level.block.entity.BlockEntity")
+        ) {
+            val plan = parsed.blockEntityLoadReturn(target, method, injector.annotation, selector) ?: return source
+            edits += plan
+            continue
+        }
         val legacyParameters = TargetMembers.parameterTypes(legacy)
         val overloads = TargetMembers.methodDescriptors(target, name)
         val extended = overloads.filter { candidate ->
@@ -685,6 +693,46 @@ internal fun StructuralRefactorPass.migrateExtendedInjectorDescriptors(source: S
         edits += parameterEdit
     }
     return applyMixinEdits(source, edits) ?: source
+}
+
+/** Only the NBT hook moved. An invocation, slice or ordinal inside the old body has no such proof. */
+private fun MixinSource.blockEntityLoadReturn(
+    target: String,
+    method: MethodDeclaration,
+    inject: AnnotationExpr,
+    selector: StringLiteralExpr
+): List<MixinEdit>? {
+    val native = "(Lnet/minecraft/nbt/CompoundTag;Lnet/minecraft/core/HolderLookup\$Provider;)V"
+    if ("\\u" in source || '\r' in source.replace("\r\n", "") ||
+        text(selector) != javaString(selector.value) || TargetMembers.hasMethod(target, "load") ||
+        TargetMembers.methodDescriptors(target, "loadAdditional").singleOrNull() != native
+    ) return null
+    val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+    if (owner.parentNode.orElse(null) !== unit || owner.typeParameters.isNotEmpty() ||
+        owner.getMethodsByName(method.nameAsString).size != 1 || method.typeParameters.isNotEmpty() ||
+        method.isStatic || !method.isPrivate || !method.type.isVoidType || method.body.isEmpty ||
+        method.parameters.size != 2 || method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() } ||
+        descriptor(method.parameters[0].type) != "Lnet/minecraft/nbt/CompoundTag;" ||
+        descriptor(method.parameters[1].type) != "Lorg/spongepowered/asm/mixin/injection/callback/CallbackInfo;"
+    ) return null
+    val at = singleAt(inject) ?: return null
+    if (!at.isSingleMemberAnnotationExpr || at.singleString("value")?.value != "RETURN" ||
+        !inject.isNormalAnnotationExpr || inject.asNormalAnnotationExpr().pairs.size != 2 ||
+        method.annotations.size != 1 || annotation(owner.annotations, MIXIN)?.isSingleMemberAnnotationExpr != true
+    ) return null
+    val imports = unit.imports.filterNot { it.isAsterisk }
+    if (unit.imports.any { it.isAsterisk } || imports.any { it.name.identifier == "net" } ||
+        imports.groupingBy { it.name.identifier }.eachCount().any { it.value > 1 } ||
+        unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "net" } ||
+        unit.findAll(MethodCallExpr::class.java).any { it.nameAsString == method.nameAsString } ||
+        unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString }
+    ) return null
+    val taken = unit.findAll(SimpleName::class.java).map { it.asString() }.toSet()
+    val parameter = uniqueName("modporterProvider", taken)
+    return listOf(
+        replace(selector, javaString("loadAdditional$native")) ?: return null,
+        insertBefore(method.parameters[1], "net.minecraft.core.HolderLookup.Provider $parameter, ") ?: return null
+    )
 }
 
 // ---------------------------------------------------------------------------------------------

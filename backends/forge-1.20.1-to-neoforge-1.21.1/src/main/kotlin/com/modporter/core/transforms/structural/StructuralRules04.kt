@@ -2086,6 +2086,7 @@ internal fun StructuralRefactorPass.migrateVanilla121ApiSource(
     result = RecipeInputBounds.migrate(result, projectRecipeInputPositions)
     result = RecipeWrapperHandlers.migrate(result)
     result = PlayerInteractCancellation.migrate(result)
+    result = LegacyWorldStateReads.migrate(result)
     result = migrateMobEffectHolderLookups(result)
     result = migrateChunkHolderResultAccess(result)
     result = migrateItemCapabilityOptionalAccess(result)
