@@ -666,6 +666,113 @@ class Fabric2612MigrationTest {
         }
     }
 
+    @Test
+    fun `blank pose local binds only to one direct GUI assignment and preserves 3D locals`() {
+        for (mixed in listOf(false, true)) {
+            val root = tempDir.resolve("blank-matrix-$mixed")
+            val extra = if (mixed) "matrix = world;" else ""
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Draw.java" to """
+                package demo;
+                import com.mojang.blaze3d.vertex.PoseStack;
+                import net.minecraft.client.gui.GuiGraphics;
+                class Draw {
+                    void draw(GuiGraphics gui, PoseStack world) {
+                        PoseStack matrix;
+                        matrix = gui.pose();
+                        $extra
+                        matrix.pushPose();
+                        matrix.translate(1, 2, 3);
+                        world.pushPose();
+                    }
+                    void other(PoseStack world) { PoseStack matrix; matrix = world; matrix.pushPose(); }
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext()).apply(root)
+            if (mixed) {
+                assertTrue(result.refusals.any { "single GUI matrix assignment" in it.reason })
+                assertEquals(before, projectContents(root))
+            } else {
+                assertEquals(0, result.errorCount)
+                val out = root.resolve("src/main/java/demo/Draw.java").readText()
+                assertTrue("Matrix3x2fStack matrix;" in out && "matrix.translate(1, 2);" in out, out)
+                assertTrue("matrix.pushMatrix();" in out && "world.pushPose();" in out && "matrix.pushPose();" in out, out)
+            }
+        }
+    }
+
+    @Test
+    fun `normalized sprite codec and pixel names migrate only on verified owners`() {
+        for (unknown in listOf(false, true)) {
+            val root = tempDir.resolve("sprite-accessor-$unknown")
+            val returned = if (unknown) "choose()" else "TYPE"
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Atlas.java" to """
+                package demo;
+                import net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry;
+                import net.minecraft.client.renderer.texture.atlas.SpriteSource;
+                import net.minecraft.client.renderer.texture.atlas.SpriteSourceType;
+                import com.mojang.blaze3d.platform.NativeImage;
+                import com.mojang.serialization.MapCodec;
+                class Atlas {
+                    static class Source implements SpriteSource {
+                        static final SpriteSourceType TYPE = new SpriteSourceType(MapCodec.unit(new Source()));
+                        public SpriteSourceType type() { return $returned; }
+                        void recolor(NativeImage image) { image.applyToAllPixels(color -> color ^ 255); }
+                    }
+                    static class Other {
+                        int type() { return 9; }
+                        void applyToAllPixels(int value) {}
+                        void local() { this.applyToAllPixels(7); }
+                    }
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext()).apply(root)
+            if (unknown) {
+                assertTrue(result.refusals.any { "sprite type accessor" in it.reason }, result.toString())
+                assertEquals(before, projectContents(root))
+            } else {
+                assertEquals(0, result.errorCount, result.toString())
+                val out = root.resolve("src/main/java/demo/Atlas.java").readText()
+                assertTrue("MapCodec<? extends SpriteSource> codec()" in out && "return CODEC;" in out, out)
+                assertTrue("img.setPixelABGR(px, py, color ^ 255);" in out, out)
+                assertTrue("this.applyToAllPixels(7);" in out && "int type()" in out, out)
+            }
+        }
+    }
+
+    @Test
+    fun `official texture binding is removed only for proven GUI rendering`() {
+        for (custom in listOf(false, true)) {
+            val root = tempDir.resolve("binding-$custom")
+            val buffer = if (custom) "com.mojang.blaze3d.vertex.BufferBuilder buffer;" else ""
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Painter.java" to """
+                package demo;
+                import net.minecraft.client.gui.GuiGraphics;
+                import net.minecraft.client.Minecraft;
+                import net.minecraft.resources.ResourceLocation;
+                class Painter {
+                    $buffer
+                    void draw(GuiGraphics gui, Minecraft mc, ResourceLocation id) {
+                        mc.getTextureManager().bindForSetup(id);
+                        this.bindForSetup(id);
+                    }
+                    void bindForSetup(ResourceLocation id) {}
+                }
+            """.trimIndent()))
+            val before = projectContents(root)
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext()).apply(root)
+            if (custom) {
+                assertTrue(result.refusals.any { "texture binding" in it.reason }, result.toString())
+                assertEquals(before, projectContents(root))
+            } else {
+                assertEquals(0, result.errorCount, result.toString())
+                val out = root.resolve("src/main/java/demo/Painter.java").readText()
+                assertTrue("getTextureManager().bindForSetup" !in out && "this.bindForSetup(id);" in out, out)
+            }
+        }
+    }
+
     private fun context(): MigrationContext {
         val route = requireNotNull(com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-26.1.2"))
         return MigrationContext(route, com.modporter.platforms.PlatformProfiles.get(route.source),
@@ -829,6 +936,61 @@ class Fabric2612MigrationTest {
         kotlin.test.assertFailsWith<IllegalStateException> { passes.last().apply(root) }
         assertEquals(before, projectContents(root))
         assertEquals(PublicationStatus.COMMITTED, Pipeline(passes).run(root).publication)
+    }
+
+    @Test
+    fun `read-only gradle properties aborts publication cleanly and same-dir retry succeeds`() {
+        val root = stagedFixture()
+        val props = root.resolve("gradle.properties")
+        val before = projectContents(root)
+        val posix = "posix" in root.fileSystem.supportedFileAttributeViews()
+        if (posix) {
+            Files.setPosixFilePermissions(props, java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--"))
+        } else {
+            assertTrue(props.toFile().setReadOnly())
+        }
+        val pipeline = Pipeline(Fabric2612RulePackProvider().create(context(), PipelineOptions()))
+        try {
+            val failed = pipeline.run(root)
+            assertEquals(PublicationStatus.DISCARDED, failed.publication)
+            assertEquals(0, failed.committedChanges)
+            assertTrue(failed.passResults.last().errors.any { "gradle.properties" in it }, failed.passResults.last().errors.toString())
+            assertEquals(before, projectContents(root))
+            assertFalse(Files.exists(root.resolve("src/main/java/com/synth/demo/modporter_compat/GuiTintState.java")))
+        } finally {
+            if (posix) {
+                Files.setPosixFilePermissions(props, java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--"))
+            } else {
+                props.toFile().setWritable(true)
+            }
+        }
+        val retry = pipeline.run(root)
+        assertEquals(0, retry.totalErrors, retry.passResults.flatMap { it.errors + it.refusals.map { r -> r.toString() } }.toString())
+        assertEquals(PublicationStatus.COMMITTED, retry.publication)
+        assertEquals(retry.plannedChanges, retry.committedChanges)
+        assertTrue(Files.isRegularFile(root.resolve("src/main/java/com/synth/demo/modporter_compat/GuiTintState.java")))
+    }
+
+    @Test
+    fun `concurrent external edit between planning and validation flush is never clobbered`() {
+        val root = stagedFixture()
+        val hud = root.resolve("src/main/java/demo/Hud.java")
+        val sdk = Fabric2612SdkContext(deferFlush = true)
+        val batch = com.modporter.core.pipeline.EditBatch()
+        sdk.begin(root, batch)
+        val p1 = Fabric2612YarnToOfficialPass(sdk).apply(root)
+        val p2 = Fabric2612VanillaAndFabricApiPass(sdk).apply(root)
+        val p3 = Fabric2612GradleAndResourcePass(sdk).apply(root)
+        assertEquals(0, p1.errorCount + p2.errorCount + p3.errorCount)
+        val externalContent = hud.readText() + "\n// concurrent external edit\n"
+        hud.writeText(externalContent)
+        val p4 = Fabric2612ValidationPass(sdk).apply(root)
+        assertEquals(PublicationStatus.DISCARDED, batch.status)
+        assertEquals(0, batch.status.committedChanges(p2.plannedChanges + p3.plannedChanges))
+        assertTrue(p4.errors.any { "concurrent modification" in it.lowercase() }, p4.errors.toString())
+        assertEquals(externalContent, hud.readText())
+        assertFalse(Files.exists(root.resolve("src/main/java/com/synth/demo/modporter_compat/GuiTintState.java")))
+        sdk.finish()
     }
 
     private fun writeProject(root: Path, mappings: String, javaFiles: Map<String, String>) {

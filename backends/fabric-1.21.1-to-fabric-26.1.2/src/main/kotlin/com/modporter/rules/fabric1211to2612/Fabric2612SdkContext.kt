@@ -6,7 +6,11 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.EditBatch
+import com.modporter.core.pipeline.FileBaseline
+import com.modporter.core.pipeline.FilePublishPlan
+import com.modporter.core.pipeline.FilePublishTransaction
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PublishOutcome
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -15,15 +19,11 @@ import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
-import java.nio.file.attribute.PosixFileAttributeView
-import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a Fabric 1.21.1 (Yarn or Official) -> unobfuscated Fabric 26.1.2 run.
@@ -279,6 +279,7 @@ internal class Fabric2612SdkContext(
     private val generatedMixinPackages = ConcurrentHashMap<Path, String>()
     private val stagedWrites = ConcurrentHashMap<Path, MutableMap<Path, String>>()
     private val stagedExecutables = ConcurrentHashMap<Path, MutableSet<Path>>()
+    private val baselineFiles = ConcurrentHashMap<Path, ConcurrentHashMap<Path, FileBaseline>>()
     private val priorRefusal = ConcurrentHashMap<Path, Boolean>()
 
     // A provider invocation can have a distinct Gradle root and Java module.
@@ -321,6 +322,7 @@ internal class Fabric2612SdkContext(
         generatedMixinPackages.remove(norm)
         stagedWrites.remove(norm)
         stagedExecutables.remove(norm)
+        baselineFiles.remove(norm)
         priorRefusal.remove(norm)
     }
 
@@ -334,7 +336,24 @@ internal class Fabric2612SdkContext(
     fun readText(project: Path, file: Path): String {
         val normProj = key(project)
         val normFile = file.toAbsolutePath().normalize()
-        return stagedWrites[normProj]?.get(normFile) ?: normFile.readText()
+        stagedWrites[normProj]?.get(normFile)?.let { return it }
+        val bytes = Files.readAllBytes(normFile)
+        baselineFiles.computeIfAbsent(normProj) { ConcurrentHashMap() }
+            .putIfAbsent(normFile, FileBaseline.Present(FilePublishTransaction.sha256(bytes)))
+        return bytes.toString(UTF_8)
+    }
+
+    private fun recordBaselineIfMissing(root: Path, file: Path) {
+        val map = baselineFiles.computeIfAbsent(root) { ConcurrentHashMap() }
+        if (map.containsKey(file)) return
+        when {
+            Files.notExists(file, NOFOLLOW_LINKS) -> map.putIfAbsent(file, FileBaseline.Absent)
+            !Files.isSymbolicLink(file) && Files.isRegularFile(file, NOFOLLOW_LINKS) -> {
+                runCatching { Files.readAllBytes(file) }.getOrNull()?.let { bytes ->
+                    map.putIfAbsent(file, FileBaseline.Present(FilePublishTransaction.sha256(bytes)))
+                }
+            }
+        }
     }
 
     fun fileExists(project: Path, file: Path): Boolean {
@@ -367,17 +386,30 @@ internal class Fabric2612SdkContext(
         // Refusal vetoes publication, not analysis. Later passes must see the
         // complete plan, including valid changes from the refusing pass.
         val writes = stagedWrites.computeIfAbsent(root) { linkedMapOf() }
-        for ((path, content) in localWrites) writes[path.toAbsolutePath().normalize()] = content
+        for ((path, content) in localWrites) {
+            val norm = path.toAbsolutePath().normalize()
+            recordBaselineIfMissing(root, norm)
+            writes[norm] = content
+        }
         if (!write) return
         val execs = stagedExecutables.computeIfAbsent(root) { linkedSetOf() }
-        for (path in localExecs) execs.add(path.toAbsolutePath().normalize())
+        for (path in localExecs) {
+            val norm = path.toAbsolutePath().normalize()
+            recordBaselineIfMissing(root, norm)
+            execs.add(norm)
+        }
         if (!deferFlush) {
             try {
-                preflight(root)?.let { throw java.io.IOException(it) }
-                flushStagedInternal(root)
+                when (val outcome = flushStagedInternal(root)) {
+                    PublishOutcome.Committed -> Unit
+                    is PublishOutcome.Discarded -> throw java.io.IOException(outcome.error)
+                    is PublishOutcome.RolledBack -> throw java.io.IOException(outcome.error)
+                    is PublishOutcome.PartialOrUnknown -> throw java.io.IOException(outcome.errors.joinToString("; "))
+                }
             } finally {
                 stagedWrites.remove(root)
                 stagedExecutables.remove(root)
+                baselineFiles.remove(root)
             }
         }
     }
@@ -387,63 +419,36 @@ internal class Fabric2612SdkContext(
         val batch = publication ?: EditBatch()
         try {
             val blocked = hasPriorRefusal(root) || result.errorCount != 0 || result.skipped.isNotEmpty()
-            val conflict = if (blocked) null else preflight(root)
+            val conflict = if (blocked) null else FilePublishTransaction.preflight(buildPublishPlan(root))
             val checked = if (conflict == null) result else result.copy(errors = result.errors + conflict)
             return when {
                 !write -> batch.preview().track(checked)
                 blocked || conflict != null -> batch.discard(checked)
-                else -> batch.commit(checked) { flushStagedInternal(root) }
+                else -> batch.commitTransaction(checked) { flushStagedInternal(root) }
             }
         } finally {
             resetProjectState(root)
         }
     }
 
-    /** Check the entire plan before creating even the first parent directory. */
-    private fun preflight(root: Path): String? {
+    private fun buildPublishPlan(root: Path): FilePublishPlan {
         val base = buildRoot ?: root
-        val writes = stagedWrites[root].orEmpty()
-        val targets = writes.keys + stagedExecutables[root].orEmpty()
-        if (base.toRealPath() != base) return "Linked project root cannot be published."
-        for (path in targets) {
-            if (!path.startsWith(base) || path == base) return "Planned destination escapes the project."
-            fun blocked(reason: String) = "Cannot publish " + base.relativize(path) + ": " + reason
-            var parent = base
-            for (part in base.relativize(path.parent)) {
-                parent = parent.resolve(part)
-                if (parent in targets || (!Files.notExists(parent, NOFOLLOW_LINKS) &&
-                        !Files.isDirectory(parent, NOFOLLOW_LINKS))) return blocked("blocked or linked parent")
-                if (Files.isDirectory(parent, NOFOLLOW_LINKS) && !Files.isWritable(parent))
-                    return blocked("parent is not writable")
-            }
-            if (Files.notExists(path, NOFOLLOW_LINKS)) {
-                if (path !in writes) return blocked("missing executable")
-            } else if (!Files.isRegularFile(path, NOFOLLOW_LINKS) || !Files.isWritable(path)) {
-                return blocked("destination is linked, obstructed or not writable")
-            }
+        val writes = linkedMapOf<Path, ByteArray>()
+        for ((path, content) in stagedWrites[root].orEmpty()) {
+            writes[path] = content.toByteArray(UTF_8)
         }
-        return null
+        val execs = linkedSetOf<Path>().apply { addAll(stagedExecutables[root].orEmpty()) }
+        val baselines = baselineFiles[root]?.toMap().orEmpty()
+        return FilePublishPlan(
+            root = base,
+            writes = writes,
+            executables = execs,
+            expectedBaselines = baselines,
+        )
     }
 
-    private fun flushStagedInternal(root: Path) {
-        for ((path, content) in stagedWrites[root].orEmpty()) {
-            Files.createDirectories(path.parent)
-            path.writeText(content)
-        }
-        for (path in stagedExecutables[root].orEmpty()) {
-            val view = Files.getFileAttributeView(path, PosixFileAttributeView::class.java, NOFOLLOW_LINKS)
-            if (view != null) {
-                val perms = view.readAttributes().permissions().toMutableSet()
-                if (perms.add(PosixFilePermission.OWNER_EXECUTE)) {
-                    perms.add(PosixFilePermission.GROUP_EXECUTE)
-                    perms.add(PosixFilePermission.OTHERS_EXECUTE)
-                    Files.setPosixFilePermissions(path, perms)
-                }
-            } else if (!Files.isExecutable(path) && !path.toFile().setExecutable(true, false)) {
-                throw java.io.IOException("Cannot set launcher execute permission")
-            }
-        }
-    }
+    private fun flushStagedInternal(root: Path): PublishOutcome =
+        FilePublishTransaction().execute(buildPublishPlan(root))
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
         generatedJava.computeIfAbsent(key(project)) { linkedMapOf() }[item.relPath] = item

@@ -210,6 +210,7 @@ data class PipelineResult(
 
     val plannedChanges get() = passResults.sumOf { it.plannedChanges }
     val committedChanges: Int? get() = publication?.committedChanges(plannedChanges)
+    val recoveryBackupDirs: List<Path> get() = passResults.mapNotNull { it.recoveryBackupDir }.distinct()
 
     // Existing successful apply receipts consume the original report format.
     internal val reportPublication get() = publication?.takeUnless { it == PublicationStatus.COMMITTED }
@@ -252,6 +253,9 @@ data class PipelineResult(
             appendLine("  Publication: $outcome")
             appendLine("  Planned changes: $plannedChanges")
             appendLine("  Committed changes: ${committedChanges ?: "unknown"}")
+            for (backupDir in recoveryBackupDirs) {
+                appendLine("  Recovery backup: $backupDir")
+            }
         }
         appendLine("  Total skipped: $totalSkipped")
         appendLine("  Total errors: $totalErrors")

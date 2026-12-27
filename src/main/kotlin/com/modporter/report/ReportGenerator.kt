@@ -27,6 +27,14 @@ class ReportGenerator {
         else "<external>/" + path.fileName
     }
 
+    private fun displayRecoveryDir(dir: Path, reportRoot: Path?): String {
+        val normalized = dir.toAbsolutePath().normalize()
+        if (reportRoot != null && normalized.startsWith(reportRoot)) {
+            return reportRoot.relativize(normalized).toString().replace('\\', '/')
+        }
+        return "<tmpdir>/${normalized.fileName}"
+    }
+
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
             schemaVersion = 1,
@@ -57,7 +65,13 @@ class ReportGenerator {
             if (pass == null || state == null) element
             else element.jsonObject.withPublication(if (result.dryRun) PublicationStatus.PREVIEW else state, pass.plannedChanges)
         }
-        val detailed = JsonObject(root + ("passes" to JsonArray(passes))).withPublication(outcome, result.plannedChanges)
+        val reportRoot = result.passResults.firstNotNullOfOrNull { it.batch?.reportRoot }
+        val baseDetailed = JsonObject(root + ("passes" to JsonArray(passes))).withPublication(outcome, result.plannedChanges)
+        val detailed = if (result.recoveryBackupDirs.isEmpty()) baseDetailed else JsonObject(
+            baseDetailed + ("recoveryBackups" to JsonArray(
+                result.recoveryBackupDirs.map { JsonPrimitive(displayRecoveryDir(it, reportRoot)) }
+            ))
+        )
         outputPath.writeText(json.encodeToString(JsonObject.serializer(), detailed))
     }
 
@@ -86,6 +100,10 @@ class ReportGenerator {
                 appendLine("**Publication**: $outcome")
                 appendLine("**Planned changes**: ${result.plannedChanges}")
                 appendLine("**Committed changes**: ${result.committedChanges ?: "unknown"}")
+                val reportRoot = result.passResults.firstNotNullOfOrNull { it.batch?.reportRoot }
+                for (backupDir in result.recoveryBackupDirs) {
+                    appendLine("**Recovery backup**: `${displayRecoveryDir(backupDir, reportRoot)}`")
+                }
                 appendLine("Rule counts and validation notes describe the planned edits.")
             }
             appendLine("**Total skipped**: ${result.totalSkipped}")

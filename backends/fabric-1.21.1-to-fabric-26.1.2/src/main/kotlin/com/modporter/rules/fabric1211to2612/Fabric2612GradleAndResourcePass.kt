@@ -175,7 +175,7 @@ internal class Fabric2612GradleAndResourcePass(
         val buildFile = root.resolve("build.gradle").takeIf { it.isRegularFile() }
             ?: root.resolve("build.gradle.kts")
         val isKtsBuild = buildFile.fileName.toString().endsWith(".kts")
-        val origBuildText = if (buildFile.isRegularFile()) buildFile.readText() else ""
+        val origBuildText = if (buildFile.isRegularFile()) readStaged(buildFile) else ""
         // Strip single-line // comments and block /* */ comments when checking whether a gradle.properties key is actually referenced
         val activeBuildText = origBuildText
             .replace(Regex("""/\*.*?\*/""", setOf(RegexOption.DOT_MATCHES_ALL)), "")
@@ -193,7 +193,7 @@ internal class Fabric2612GradleAndResourcePass(
         }
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
-            val orig = propsFile.readText()
+            val orig = readStaged(propsFile)
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             val outLines = mutableListOf<String>()
             var changed = false
@@ -279,7 +279,7 @@ internal class Fabric2612GradleAndResourcePass(
         // 3b. settings.gradle[.kts] pluginManagement loom plugin ID/version
         val settingsFile = listOf(root.resolve("settings.gradle.kts"), root.resolve("settings.gradle")).firstOrNull { it.isRegularFile() }
         if (settingsFile != null) {
-            val origSettings = settingsFile.readText()
+            val origSettings = readStaged(settingsFile)
             var updatedSettings = origSettings
             val settingsLoomWithVer = Regex("""(?m)id\s*\(?\s*(['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)\1\s*\)?(?:\s+version\s+(?:(['"])[^'"]+\2|[A-Za-z_][A-Za-z0-9_]*(?=\s*(?://.*)?$))|\.version\(\s*(['"])[^'"]+\3\s*\))""")
             val settingsLoomIdOnly = Regex("""(id\s*\(?\s*['"])(?:net\.fabricmc\.fabric-loom-remap|fabric-loom)(['"]\s*\)?)""")
@@ -754,7 +754,7 @@ internal class Fabric2612GradleAndResourcePass(
         // 5. fabric.mod.json depends: fabricloader, minecraft, java
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
+            val orig = readStaged(fmj)
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (deps != null) {
@@ -1117,7 +1117,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
             return Fabric2612Mappings.OFFICIAL_1211_TO_2612_INTERNAL[step1] ?: dynamicInternalMoves[step1] ?: step1
         }
         for (awFile in awFiles) {
-            val raw = awFile.readText()
+            val raw = readStaged(awFile)
             val nl = if (raw.contains("\r\n")) "\r\n" else "\n"
             val lines = raw.split(Regex("""\r?\n"""))
             if (lines.isEmpty()) continue
@@ -1446,7 +1446,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.toList()
                 }
                 for (rf in recipeFiles) {
-                    val orig = runCatching { rf.readText() }.getOrNull() ?: continue
+                    val orig = runCatching { readStaged(rf) }.getOrNull() ?: continue
                     val parsedEl = runCatching { Json.parseToJsonElement(orig) }.getOrNull() as? JsonObject ?: continue
                     val migrated = migrateVanillaRecipeJson(parsedEl, rf, refusals) ?: continue
                     if (migrated != parsedEl) {
@@ -1471,7 +1471,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.toList()
                     }
                     for (tf in tagFiles) {
-                        val orig = runCatching { tf.readText() }.getOrNull() ?: continue
+                        val orig = runCatching { readStaged(tf) }.getOrNull() ?: continue
                         val parsedEl = runCatching { Json.parseToJsonElement(orig) }.getOrNull() as? JsonObject ?: continue
                         val values = parsedEl["values"] as? JsonArray ?: continue
                         var tagChanged = false

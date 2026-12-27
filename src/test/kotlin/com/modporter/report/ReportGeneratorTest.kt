@@ -254,6 +254,54 @@ class ReportGeneratorTest {
     }
 
     @Test
+    fun rolledBackAndPartialRecoveryReportsPreserveOutcomeAndAvoidHostPathLeaks() {
+        val rolledBatch = EditBatch()
+        val early = rolledBatch.track(fallback())
+        val rolled = rolledBatch.commitTransaction(PassResult("Writer", emptyList())) {
+            PublishOutcome.RolledBack("Publishing edits failed (AccessDeniedException: gradle.properties). All completed writes were rolled back cleanly.")
+        }
+        val rolledResult = PipelineResult(listOf(early, rolled), false)
+        assertEquals(PublicationStatus.ROLLED_BACK, rolledResult.publication)
+        assertEquals(0, rolledResult.committedChanges)
+        val (rolledMd, rolledRaw) = render(rolledResult)
+        assertTrue("**Publication**: ROLLED_BACK" in rolledMd && "**Committed changes**: 0" in rolledMd)
+        assertTrue("Applied Fallbacks" !in rolledMd && "## Selected Fallbacks" in rolledMd)
+        val rolledJson = Json.parseToJsonElement(rolledRaw).jsonObject
+        assertEquals("ROLLED_BACK", rolledJson.getValue("publication").jsonPrimitive.content)
+        assertEquals("0", rolledJson.getValue("committedChanges").jsonPrimitive.content)
+
+        val backupDir = tempDir.resolve("modporter-recovery-test123")
+        val partialBatch = EditBatch()
+        val early2 = partialBatch.track(fallback())
+        val partial = partialBatch.commitTransaction(PassResult("Writer", emptyList())) {
+            PublishOutcome.PartialOrUnknown(
+                errors = listOf(
+                    "Publishing edits failed (AccessDeniedException: gradle.properties).",
+                    "Rollback did not complete cleanly: Failed to roll back Alpha.java",
+                    "Recovery backup retained at <tmpdir>/${backupDir.fileName} (contains manifest.json and original file copies)."
+                ),
+                recoveryBackupDir = backupDir,
+            )
+        }
+        val partialResult = PipelineResult(listOf(early2, partial), false)
+        assertEquals(PublicationStatus.PARTIAL_OR_UNKNOWN, partialResult.publication)
+        assertEquals(null, partialResult.committedChanges)
+        assertEquals(listOf(backupDir), partialResult.recoveryBackupDirs)
+        assertTrue("Recovery backup: $backupDir" in partialResult.summary())
+        val (partialMd, partialRaw) = render(partialResult)
+        assertTrue("**Publication**: PARTIAL_OR_UNKNOWN" in partialMd)
+        assertTrue("**Recovery backup**: `<tmpdir>/modporter-recovery-test123`" in partialMd)
+        assertTrue(tempDir.toString() !in partialMd && tempDir.toString() !in partialRaw)
+        val partialJson = Json.parseToJsonElement(partialRaw).jsonObject
+        assertEquals("PARTIAL_OR_UNKNOWN", partialJson.getValue("publication").jsonPrimitive.content)
+        assertEquals("null", partialJson.getValue("committedChanges").toString())
+        assertEquals(
+            "<tmpdir>/modporter-recovery-test123",
+            partialJson.getValue("recoveryBackups").jsonArray.single().jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `report contains errors section`() {
         val reportPath = tempDir.resolve("report.md")
         ReportGenerator().generate(sampleResult(), reportPath)

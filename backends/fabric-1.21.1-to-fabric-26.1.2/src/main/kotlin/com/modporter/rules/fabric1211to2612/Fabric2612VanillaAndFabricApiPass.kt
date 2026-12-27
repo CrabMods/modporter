@@ -4,10 +4,12 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.NodeList
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
@@ -24,6 +26,7 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
@@ -469,11 +472,29 @@ internal class Fabric2612VanillaAndFabricApiPass(
             }
             // 3b. Local variables initialized from GuiGraphics.pose() (or another Matrix3x2fStack expr)
             for (vd in cu.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java).toList()) {
-                val init = vd.initializer.orElse(null) ?: continue
-                if (r.resolveTypeFqn(vd.type) == poseFqn && isMatrix2dScope(init)) {
-                    vd.setType(matrixType())
-                    hitRules.add("fabric.h2.gui-graphics-extractor")
-                }
+                if (r.resolveTypeFqn(vd.type) != poseFqn) continue
+                val init = vd.initializer.orElse(null)
+                if (init == null) {
+                    // A blank local can receive its pose later. Only accept a direct,
+                    // unambiguous assignment in the declaration's own block.
+                    val declaration = vd.parentNode.orElse(null) as? VariableDeclarationExpr ?: continue
+                    val stmt = declaration.parentNode.orElse(null) as? ExpressionStmt ?: continue
+                    val block = stmt.parentNode.orElse(null) as? BlockStmt ?: continue
+                    val writes = block.statements.dropWhile { it !== stmt }.flatMap { it.findAll(AssignExpr::class.java) }
+                        .filter { (it.target as? NameExpr)?.nameAsString == vd.nameAsString &&
+                            it.findAncestor(TypeDeclaration::class.java).orElse(null) === vd.findAncestor(TypeDeclaration::class.java).orElse(null) }
+                    if (writes.none { isMatrix2dScope(it.value) }) continue
+                    val assignment = writes.singleOrNull()
+                    val statement = assignment?.parentNode?.orElse(null) as? ExpressionStmt
+                    if (assignment == null || assignment.operator != AssignExpr.Operator.ASSIGN ||
+                        statement?.parentNode?.orElse(null) !== block || declaration.variables.size != 1) {
+                        refusals.add(RuleRefusal("fabric.h2.gui-graphics-extractor", file, vd.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Cannot prove a single GUI matrix assignment for " + vd.nameAsString + "."))
+                        continue
+                    }
+                } else if (!isMatrix2dScope(init)) continue
+                vd.setType(matrixType())
+                hitRules.add("fabric.h2.gui-graphics-extractor")
             }
             // 3c. Only private methods have a closed set of Java callers in this nest.
             // Bind calls to the original signatures before changing any overload.
@@ -1126,14 +1147,16 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                 }
                 for (td in cu.findAll(TypeDeclaration::class.java)) {
-                    val implementsSpriteSource = td.findAll(ClassOrInterfaceType::class.java).any {
-                        it.nameAsString == "SpriteSource"
-                    }
-                    if (!implementsSpriteSource) continue
+                    val owner = td as? ClassOrInterfaceDeclaration ?: continue
+                    if (owner.implementedTypes.none {
+                            r.resolveTypeFqn(it) == "net.minecraft.client.renderer.texture.atlas.SpriteSource"
+                        }) continue
+                    var migratedCodec = false
                     for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
                         for (v in fd.variables) {
                             if (v.nameAsString == "TYPE" && v.typeAsString in setOf("SpriteSourceType", "AtlasSourceType")) {
                                 v.setType("MapCodec<${td.nameAsString}>")
+                                migratedCodec = true
                                 v.setName("CODEC")
                                 v.setInitializer(parseExpr("MapCodec.unit(new ${td.nameAsString}())"))
                                 hitRules.add("fabric.h2.sprite-source-registry")
@@ -1141,7 +1164,15 @@ internal class Fabric2612VanillaAndFabricApiPass(
                         }
                     }
                     for (md in td.members.filterIsInstance<MethodDeclaration>()) {
-                        if (md.nameAsString == "getType" && md.typeAsString in setOf("SpriteSourceType", "AtlasSourceType") && md.parameters.isEmpty()) {
+                        // The SDK-backed Yarn pass has already normalized getType to type.
+                        if (md.nameAsString in setOf("getType", "type") &&
+                            md.typeAsString in setOf("SpriteSourceType", "AtlasSourceType") && md.parameters.isEmpty()) {
+                            val returned = md.body.orElse(null)?.statements?.singleOrNull() as? ReturnStmt
+                            if (!migratedCodec || (returned?.expression?.orElse(null) as? NameExpr)?.nameAsString != "TYPE") {
+                                refusals.add(RuleRefusal("fabric.h2.sprite-source-registry", file, md.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] Cannot bind the sprite type accessor to its migrated codec."))
+                                continue
+                            }
                             md.setType("MapCodec<? extends SpriteSource>")
                             md.setName("codec")
                             md.setBody(parseBlk("{ return CODEC; }"))
@@ -1199,16 +1230,29 @@ internal class Fabric2612VanillaAndFabricApiPass(
                 }
                 // Replace NativeImage.apply(lambda) with explicit ARGB->ABGR pixel loop (only on NativeImage receiver!)
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                    if (mc.nameAsString != "apply" || mc.arguments.size != 1) continue
+                    if (mc.nameAsString !in setOf("apply", "applyToAllPixels") || mc.arguments.size != 1) continue
                     val scope = mc.scope.orElse(null) ?: continue
-                    val lambda = mc.getArgument(0) as? LambdaExpr ?: continue
                     val scopeFqn = r.resolveExprType(scope) ?: continue
                     if (scopeFqn != "com.mojang.blaze3d.platform.NativeImage") continue
-                    val stmt = mc.parentNode.orElse(null) as? ExpressionStmt ?: continue
-                    val block = stmt.parentNode.orElse(null) as? BlockStmt ?: continue
-                    val idx = block.statements.indexOf(stmt)
-                    if (idx < 0) continue
-                    val paramName = lambda.parameters.firstOrNull()?.nameAsString ?: continue
+                    val lambda = mc.getArgument(0) as? LambdaExpr
+                    if (lambda == null || lambda.parameters.size != 1 || !lambda.body.isExpressionStmt) {
+                        refusals.add(RuleRefusal("fabric.h2.sprite-source-registry", file, mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Native image pixel conversion requires a single expression lambda."))
+                        continue
+                    }
+                    val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
+                    val block = stmt?.parentNode?.orElse(null) as? BlockStmt
+                    val names = setOf("img", "px", "py", "argb")
+                    val method = mc.findAncestor(MethodDeclaration::class.java).orElse(null)
+                    if (block == null || method == null || method.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                            .any { it.asString() in names }) {
+                        refusals.add(RuleRefusal("fabric.h2.sprite-source-registry", file, mc.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Pixel loop needs a block and unambiguous temporary names."))
+                        continue
+                    }
+                    val idx = block.statements.indexOfFirst { it === stmt }
+                    check(idx >= 0)
+                    val paramName = lambda.parameters.single().nameAsString
                     val bodyExpr = lambda.body.toString().removeSuffix(";").trim()
                     val imgDecl = parseStmt("var img = $scope;")
                     val loopStmt = parseStmt(
@@ -1954,7 +1998,15 @@ internal class Fabric2612VanillaAndFabricApiPass(
                     }
                 }
                 val isRemovedRenderSystem = scopeFqn == "com.mojang.blaze3d.systems.RenderSystem" && mc.nameAsString in removedRenderSystemCalls
-                val isRemovedBindTexture = scopeFqn == "net.minecraft.client.renderer.texture.TextureManager" && mc.nameAsString == "bindTexture"
+                val isRemovedBindTexture = scopeFqn == "net.minecraft.client.renderer.texture.TextureManager" &&
+                    mc.nameAsString in setOf("bindTexture", "bindForSetup") && mc.arguments.size == 1
+                val guiBinding = isRemovedBindTexture && mc.findAncestor(MethodDeclaration::class.java)
+                    .map { method -> method.parameters.any { r.resolveTypeFqn(it.type) in guiTypes } }.orElse(false)
+                if (isRemovedBindTexture && (usesCustomBufferRender || !guiBinding || mc.parentNode.orElse(null) !is ExpressionStmt)) {
+                    refusals.add(RuleRefusal("fabric.h2.render-system-cleanup", file, mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Cannot prove an isolated GUI texture binding outside custom buffer rendering."))
+                    continue
+                }
                 if (isRemovedRenderSystem || isRemovedBindTexture) {
                     val stmt = mc.parentNode.orElse(null) as? ExpressionStmt ?: continue
                     replaceStatementWithNoop(stmt)

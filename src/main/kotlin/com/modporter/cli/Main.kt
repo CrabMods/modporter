@@ -172,7 +172,20 @@ class PortCommand : CliktCommand(
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 
-        writeMigrationReports(result, report, ruleReport)
+        try {
+            writeMigrationReports(result, report, ruleReport)
+        } catch (e: java.io.IOException) {
+            if (!dryRun && result.totalErrors == 0 && result.totalSkipped == 0 &&
+                (result.publication == null || result.publication == com.modporter.core.pipeline.PublicationStatus.COMMITTED)
+            ) {
+                echo(
+                    "Publication outcome: COMMITTED_REPORT_FAILED " +
+                        "(project edits committed; writing external report failed: ${e.javaClass.simpleName}: ${e.message})",
+                    err = true
+                )
+            }
+            throw e
+        }
 
         failOnBlockingMigrationResult(result)
     }

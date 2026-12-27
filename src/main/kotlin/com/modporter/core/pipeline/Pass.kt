@@ -44,20 +44,30 @@ data class RuleFallback(val ruleId: String, val file: Path, val line: Int, val r
 
 /** State of a group of edits that an individual backend publishes together. */
 enum class PublicationStatus {
-    STAGED, DISCARDED, COMMITTED, PREVIEW, PARTIAL_OR_UNKNOWN;
+    STAGED, DISCARDED, ROLLED_BACK, COMMITTED, PREVIEW, PARTIAL_OR_UNKNOWN;
 
     /** Counts edit records, not files. An interrupted write can change even its first file. */
     fun committedChanges(planned: Int): Int? = when (this) {
         COMMITTED -> planned
-        STAGED, DISCARDED, PREVIEW -> 0
+        STAGED, DISCARDED, ROLLED_BACK, PREVIEW -> 0
         PARTIAL_OR_UNKNOWN -> null
     }
+}
+
+/** Outcome reported by a transactional file publisher. */
+sealed interface PublishOutcome {
+    data object Committed : PublishOutcome
+    data class Discarded(val error: String) : PublishOutcome
+    data class RolledBack(val error: String) : PublishOutcome
+    data class PartialOrUnknown(val errors: List<String>, val recoveryBackupDir: Path? = null) : PublishOutcome
 }
 
 /** One per staged operation. Earlier results observe the outcome of the final writer. */
 class EditBatch {
     internal var reportRoot: Path? = null
     var status: PublicationStatus = PublicationStatus.STAGED
+        private set
+    var recoveryBackupDir: Path? = null
         private set
 
     fun track(result: PassResult): PassResult {
@@ -89,6 +99,37 @@ class EditBatch {
         return track(result)
     }
 
+    fun commitTransaction(result: PassResult, publish: () -> PublishOutcome): PassResult {
+        check(status == PublicationStatus.STAGED && result.errorCount == 0 && result.skipped.isEmpty())
+        status = PublicationStatus.PARTIAL_OR_UNKNOWN
+        val outcome = try {
+            publish()
+        } catch (e: Exception) {
+            if (e !is java.io.IOException && e !is SecurityException) throw e
+            return track(result.copy(errors = result.errors +
+                "Publishing edits failed. Files may be partially written. (${e.javaClass.simpleName})"))
+        }
+        return when (outcome) {
+            PublishOutcome.Committed -> {
+                status = PublicationStatus.COMMITTED
+                track(result)
+            }
+            is PublishOutcome.Discarded -> {
+                status = PublicationStatus.DISCARDED
+                track(result.copy(errors = result.errors + outcome.error))
+            }
+            is PublishOutcome.RolledBack -> {
+                status = PublicationStatus.ROLLED_BACK
+                track(result.copy(errors = result.errors + outcome.error))
+            }
+            is PublishOutcome.PartialOrUnknown -> {
+                status = PublicationStatus.PARTIAL_OR_UNKNOWN
+                recoveryBackupDir = outcome.recoveryBackupDir
+                track(result.copy(errors = result.errors + outcome.errors))
+            }
+        }
+    }
+
     fun preview(): EditBatch {
         check(status == PublicationStatus.STAGED)
         status = PublicationStatus.PREVIEW
@@ -115,6 +156,7 @@ data class PassResult(
     // Keep the constructor and copy ABI used by existing backend components.
     internal var batch: EditBatch? = null
     val publication: PublicationStatus? get() = batch?.status
+    val recoveryBackupDir: Path? get() = batch?.recoveryBackupDir
     val plannedChanges get() = changes.size + hiddenRuleChanges.values.sum()
 
     /** Keep the publication decision and all rule observations across confidence filtering. */
