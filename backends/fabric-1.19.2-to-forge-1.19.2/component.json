@@ -1,0 +1,74 @@
+{
+  "module": "backend-fabric-to-forge-1192",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 29,
+  "routes": [
+    {
+      "id": "fabric-1.19.2-to-forge-1.19.2",
+      "from": "fabric@1.19.2",
+      "to": "forge@1.19.2",
+      "rulePacks": [
+        "fabric1192-forge1192"
+      ],
+      "validationProfile": "forge-1.19.2-fabric-port",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental for pinned Java 17 Loom projects. Linux JVM compilation and runtime matrix pending."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1192-forge1192",
+      "revision": 1,
+      "from": "fabric@1.19.2",
+      "to": "forge@1.19.2",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.fabricmc.api.",
+        "net.fabricmc.fabric.api.",
+        "net.fabricmc.loader.",
+        "fabric.mod.json",
+        "fabric-loom"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.19.2",
+      "loaderRange": ">=0.14.21",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    },
+    {
+      "platform": "forge@1.19.2",
+      "javaRelease": 17,
+      "mappingMode": "mojang-mapped",
+      "loaderVersion": "43.5.0",
+      "gradleVersion": "8.8",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "[6.0,6.2)",
+      "minecraftRange": "[1.19.2,1.20)",
+      "loaderRange": "[43,)",
+      "dataPackFormat": 10,
+      "resourcePackFormat": 9,
+      "gradleDistributionSha256": "a4b4158601f8636cdeeab09bd76afb640030bb5b144aafe261a5e8af027dc612"
+    }
+  ],
+  "providers": {
+    "fabric1192-forge1192": "com.modporter.rules.fabric1192toforge1192.FabricToForge1192RulePackProvider"
+  },
+  "smoke": {
+    "fabric-1.19.2-to-forge-1.19.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

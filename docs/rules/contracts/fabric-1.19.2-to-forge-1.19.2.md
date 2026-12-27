@@ -1,0 +1,31 @@
+# Fabric 1.19.2 to Forge 1.19.2
+
+**EXPERIMENTAL. Linux JVM compilation, JUnit, the converted-mod build and the runtime matrix are pending the next VM stage.** This review establishes no Strict, release, client or reverse-route acceptance.
+
+The [component](../../../backends/fabric-1.19.2-to-forge-1.19.2/component.json) declares API 1 (PROTOCOL_V1) and pack `fabric1192-forge1192` revision 1. The settings loop includes `:backend-fabric-to-forge-1192` from that declaration. The backend convention generates `META-INF/services/com.modporter.rules.RulePackProvider` from the provider map. The [pipeline](../pipelines/fabric-1.19.2-to-forge-1.19.2.json) lists the implementations. Every relationship below is directional. Loader lifecycle, side and registration timing require a separate reverse review.
+
+## Project admission
+
+The [fixture](../../../backends/fabric-1.19.2-to-forge-1.19.2/src/test/resources/loom) defines the supported single-project Groovy syntax. Require Java 17, Minecraft 1.19.2, Loader 0.16.10, Loom 1.8.13, checksummed Gradle 8.10.2 and official mappings or Yarn 1.19.2+build.28. The optional aggregate Fabric API must be 0.77.0+1.19.2. Check the entire plugin, settings, properties and dependency declarations, including any archive binding and resource expansion. Refuse additional plugins, sources, build logic, catalogs, composed expressions, unknown dependencies and conflicting versions.
+
+Require Fabric schema 1, one common class, at most one distinct client class, a Forge-compatible id, name, license, a version bound to the build, and exact game and compatible loader dependencies. Reject duplicate keys, unsupported Fabric modules, adapters, extra entrypoints, side restrictions, Mixins, access wideners, nested jars and occupied targets. Copy the id and escaped metadata into JavaFML, bound to Minecraft [1.19.2] and Forge [43.5.0,44). Write resource pack format 9. The target build uses ForgeGradle [6.0,6.2), official mappings, Forge 43.5.0, Java 17 and checksummed Gradle 8.8.
+
+## Reviewed Java relationships
+
+| Proven source shape | Forge 43 output and limits |
+| --- | --- |
+| Exact descriptor path, class, imported initializer and public no-argument method | A common `@Mod` constructor invokes the initializer. A separate physical-client subscriber on the mod bus enqueues client initialization during setup. |
+| Inline server starting, started, stopping and stopped callbacks | Corresponding server lifecycle events on the game bus. Bind the server inside the listener. |
+| Start or end tick on the matching side | Phase-guarded server or client tick event. World ticks, nested callbacks and phased registrations refuse. |
+| Direct, unconsumed `Registry.register(Registry.ITEM, …)` with a unique literal key in the mod namespace and bare item construction | Evaluate the id and item once in order. A mod-bus RegisterEvent supplies the captured value for ForgeRegistries.Keys.ITEMS. Reject consumed registrations, dynamic keys and unsupported item settings. |
+| Static final FabricItemGroupBuilder.build with a literal id and a vanilla icon supplier | CreativeModeTab with the namespace and path in its label and lazy makeIcon. Assign a proven custom or enumerated vanilla tab through Item.Properties.tab. The 1.19.2 source uses item settings for membership. |
+| Fresh PacketByteBufs buffer and direct sends in Mojang-named methods | FriendlyByteBuf and direction-specific vanilla custom payload packets. Capture typed parameters, unambiguous local static factories or an inline buffer once, left to right, before resolving the connection. Reject receivers, negotiation, ambiguous factories, other scopes and unknown arguments. Peer compatibility remains unverified. |
+| Unconsumed literal key mapping and three-argument tooltip callback | RegisterKeyMappingsEvent on the client mod bus and ItemTooltipEvent on the game bus. Dynamic key construction and unknown signatures refuse. |
+
+Yarn support covers only the enumerated item, group, key, literal tooltip and unused mapped callback arguments. JavaParser checks explicit ownership, initializer shape, local declarations and generated names in each unit. Callback bindings are local to one listener. Reparse generated units and compare the ordered comment tokens. Unrelated helper units remain byte-identical. Unknown loader references, shadowed owners, conflicting declarations and lost comments veto the project.
+
+## Publication and evidence
+
+One project-scoped pass plans every output in memory. Preview and apply independently examine every source and recheck the inputs and output paths. A semantic refusal reports its rule, file, line and reason with zero accepted edits and no filesystem mutation. After admission, stage replacements beside their targets and retain backups through publication. Only the parsed, converted Fabric descriptor is retired, last. I/O failures trigger rollback and report any restoration failures. Multiple files cannot be published as one crash-atomic filesystem operation.
+
+The [JUnit suite](../../../backends/fabric-1.19.2-to-forge-1.19.2/src/test/kotlin/com/modporter/rules/fabric1192toforge1192/FabricToForge1192Test.kt) checks discovery, conversion, lexical counterexamples and whole-tree identity on refusal. The [smoke runner](../../../backends/fabric-1.19.2-to-forge-1.19.2/validation/smoke_runner.py) requires positive per-rule evidence and a built target jar. The Linux stage must still compile the backend, run the tests and exercise the converted fixture and real mods. Check server boot, registration, world save and reopen, packet peers, client input, creative tabs, tooltips and diagnostics under the [Strict procedure](../../BENCHMARKING.md).

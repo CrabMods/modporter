@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "route_fixture",
+  "version": "${version}",
+  "name": "Route \"Fixture\"",
+  "description": "A two-sided mod.\nExercises both event buses.",
+  "authors": ["Sample Author"],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["org.example.Bootstrap"],
+    "client": ["org.example.ClientHooks"]
+  },
+  "depends": {
+    "minecraft": "1.19.2",
+    "fabricloader": ">=0.16.10",
+    "java": ">=17",
+    "fabric-api": "*"
+  }
+}
