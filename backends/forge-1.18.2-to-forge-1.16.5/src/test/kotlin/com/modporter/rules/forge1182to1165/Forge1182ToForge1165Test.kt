@@ -23,6 +23,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
+import java.util.jar.Manifest
 
 class Forge1182ToForge1165Test {
     @TempDir
@@ -89,7 +90,11 @@ class Forge1182ToForge1165Test {
         return HexFormat.of().formatHex(digest.digest())
     }
 
-    private fun makeSdkPair(statusDescriptor: String = "Lnet/minecraftforge/fml/VersionChecker\$Status;"): SdkPair {
+    private fun makeSdkPair(
+        statusDescriptor: String = "Lnet/minecraftforge/fml/VersionChecker\$Status;",
+        mixinVersions: Pair<String, String>? = null,
+        imcTargetElement: String = "net/minecraftforge/fml/InterModComms\$IMCMessage",
+    ): SdkPair {
         val result = "net.minecraftforge.fml.VersionChecker\$CheckResult"
         val components = listOf(
             "status" to "Lnet/minecraftforge/fml/VersionChecker\$Status;",
@@ -98,6 +103,12 @@ class Forge1182ToForge1165Test {
             "url" to "Ljava/lang/String;",
         )
         val sdkDir = Files.createDirectories(tempDir.resolve("sdk-${System.nanoTime()}"))
+        val event = "net.minecraftforge.fml.event.lifecycle.InterModProcessEvent"
+        fun imcEvent(element: String) = event to classBytes(
+            event,
+            methods = listOf("getIMCStream" to "()Ljava/util/stream/Stream;"),
+            signatures = mapOf("getIMCStream" to "()Ljava/util/stream/Stream<L$element;>;"),
+        )
         val movedSrc = buildSyntheticJar(
             sdkDir.resolve("source-1182.jar"),
             listOf(
@@ -521,9 +532,11 @@ class Forge1182ToForge1165Test {
                     ),
                 ),
                 "net.minecraft.client.renderer.entity.EntityRenderer" to classBytes("net.minecraft.client.renderer.entity.EntityRenderer"),
+                imcEvent("net/minecraftforge/fml/InterModComms\$IMCMessage"),
                 "net.minecraftforge.fml.InterModComms\$IMCMessage" to classBytes(
                     "net.minecraftforge.fml.InterModComms\$IMCMessage",
                     methods = listOf("messageSupplier" to "()Ljava/util/function/Supplier;"),
+                    signatures = mapOf("messageSupplier" to "()Ljava/util/function/Supplier<*>;"),
                 ),
                 "net.minecraft.server.level.ServerPlayer" to classBytes(
                     "net.minecraft.server.level.ServerPlayer",
@@ -1404,9 +1417,11 @@ class Forge1182ToForge1165Test {
                     "net.minecraftforge.fml.ExtensionPoint",
                     fields = listOf("DISPLAYTEST" to "Ljava/lang/Object;"),
                 ),
+                imcEvent(imcTargetElement),
                 "net.minecraftforge.fml.InterModComms\$IMCMessage" to classBytes(
                     "net.minecraftforge.fml.InterModComms\$IMCMessage",
                     methods = listOf("getMessageSupplier" to "()Ljava/util/function/Supplier;"),
+                    signatures = mapOf("getMessageSupplier" to "<T:Ljava/lang/Object;>()Ljava/util/function/Supplier<TT;>;"),
                 ),
                 "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent" to classBytes("net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent"),
                 "net.minecraftforge.fml.client.registry.RenderingRegistry" to classBytes("net.minecraftforge.fml.client.registry.RenderingRegistry"),
@@ -1536,6 +1551,20 @@ class Forge1182ToForge1165Test {
                 "net.minecraftforge.fml.RegistryObject" to classBytes("net.minecraftforge.fml.RegistryObject"),
             ),
         )
+        fun mixinLibrary(side: String, version: String?): String {
+            if (version == null) return "[]"
+            val file = sdkDir.resolve("$side-runtime.jar")
+            val manifest = Manifest()
+            manifest.mainAttributes.putValue("Manifest-Version", "1.0")
+            manifest.mainAttributes.putValue("Implementation-Version", "$version+test")
+            val type = "org.spongepowered.asm.mixin.MixinEnvironment"
+            JarOutputStream(Files.newOutputStream(file), manifest).use {
+                it.putNextEntry(JarEntry(type.replace('.', '/') + ".class"))
+                it.write(classBytes(type))
+                it.closeEntry()
+            }
+            return """[{"path":"${file.fileName}","sha256":"${sha256(file)}"}]"""
+        }
         val lockFile = sdkDir.resolve("sdk.json")
         Files.writeString(
             lockFile,
@@ -1545,8 +1574,8 @@ class Forge1182ToForge1165Test {
               "route": "forge-1.18.2-to-forge-1.16.5",
               "source": { "path": "source-1182.jar", "sha256": "${sha256(movedSrc)}" },
               "target": { "path": "target-1165.jar", "sha256": "${sha256(movedTgt)}" },
-              "sourceClasspath": [],
-              "targetClasspath": []
+              "sourceClasspath": ${mixinLibrary("source", mixinVersions?.first)},
+              "targetClasspath": ${mixinLibrary("target", mixinVersions?.second)}
             }
             """.trimIndent(),
         )
@@ -5399,6 +5428,120 @@ class Forge1182ToForge1165Test {
         assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).isGameFocused()" in out, out)
         assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).currentScreen" in out, out)
         assertTrue("LogicalSidedProvider.INSTANCE.<MinecraftServer>get(null).playerDataManager" in out, out)
+    }
+
+    @Test
+    fun declaredMixinConfigsUseLockedRuntimeAndPreserveExplicitMinimum() {
+        val root = Files.createDirectories(tempDir.resolve("src/main/resources"))
+        Files.writeString(tempDir.resolve("build.gradle"), """
+            mixin {
+                add sourceSets.main, 'sample.refmap.json'
+                config 'mixins.client.json'
+                config "sample_mixins.json"
+                // config "unused_mixins.json"
+            }
+        """.trimIndent())
+        val client = root.resolve("mixins.client.json")
+        val custom = root.resolve("sample_mixins.json")
+        val unrelated = root.resolve("unused_mixins.json")
+        Files.writeString(client, """{"package":"demo.mixins","client":["Hooks"],"refmap":"sample.refmap.json"}""")
+        val declared = """{"package":"demo.mixins","mixins":["Hooks"],"minVersion":"0.8","compatibilityLevel":"JAVA_17","required":true}"""
+        Files.writeString(custom, declared)
+        Files.writeString(unrelated, declared)
+        val sdk = makeSdkPair(mixinVersions = "0.8.5" to "0.8.4")
+        val pass = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(sdk))
+        val result = pass.apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        assertTrue(""""minVersion": "0.8.4"""" in Files.readString(client))
+        assertFalse("compatibilityLevel" in Files.readString(client))
+        assertTrue("sample.refmap.json" in Files.readString(client))
+        assertEquals(declared.replace("JAVA_17", "JAVA_8"), Files.readString(custom))
+        assertEquals(declared, Files.readString(unrelated))
+        assertTrue(pass.apply(tempDir).changes.none { it.ruleId == Forge1182ToForge1165GradleBuildPass.RULE_MIXIN_CONFIG })
+    }
+
+    @Test
+    fun declaredMixinRefusesMissingOrUnexpectedRuntimeWithoutWriting() {
+        val root = Files.createDirectories(tempDir.resolve("src/main/resources"))
+        val config = root.resolve("sample_mixins.json")
+        val source = """{"package":"demo","client":["Hook"],"compatibilityLevel":"JAVA_17"}"""
+        Files.writeString(config, source)
+        val build = tempDir.resolve("build.gradle")
+        val original = "mixin {\n config 'sample_mixins.json'\n}\nminecraft 'net.minecraftforge:forge:1.18.2-40.3.0'"
+        Files.writeString(build, original)
+        for (versions in listOf(null, "0.8.5" to "0.8.3", "0.8.6" to "0.8.4")) {
+            val sdk = makeSdkPair(mixinVersions = versions)
+            val result = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(sdk)).apply(tempDir)
+            assertTrue(result.errors.any { "paired Mixin" in it }, result.errors.toString())
+            assertEquals(source, Files.readString(config))
+            assertEquals(original, Files.readString(build))
+        }
+    }
+
+    @Test
+    fun declaredMixinRefusesConflictsAndRuntimeExtensionsAtomically() {
+        val root = Files.createDirectories(tempDir.resolve("src/main/resources"))
+        Files.writeString(tempDir.resolve("build.gradle"), "mixin {\n config 'a_mixins.json'\n config 'b_mixins.json'\n}")
+        val good = root.resolve("a_mixins.json")
+        val bad = root.resolve("b_mixins.json")
+        val original = """{"package":"demo","client":["Hook"]}"""
+        Files.writeString(good, original)
+        val sdk = makeSdkPair(mixinVersions = "0.8.5" to "0.8.4")
+        for (prop in listOf(
+            """"minVersion":"0.8","minVersion":"0.8.5"""", """"minVersion":"0.9"""",
+            """"compatibilityLevel":"JAVA_21"""", """"plugin":"demo.Plugin"""", """"client":42""",
+        )) {
+            val invalid = original.dropLast(1) + ",$prop}"
+            Files.writeString(bad, invalid)
+            val result = Forge1182ToForge1165GradleBuildPass(Forge1182BackportSdkContext(sdk)).apply(tempDir)
+            assertTrue(result.errors.any { "NON_LOSSLESS_FEATURE" in it }, result.errors.toString())
+            assertEquals(original, Files.readString(good))
+            assertEquals(invalid, Files.readString(bad))
+        }
+    }
+
+    @Test
+    fun imcStreamProvesLambdaOwnerWithoutChangingUnrelatedStreams() {
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Messages.java")
+        Files.writeString(file, """
+            package demo;
+            import net.minecraftforge.fml.event.lifecycle.InterModProcessEvent;
+            import java.util.stream.Stream;
+            class Messages {
+                Stream<Messages> getIMCStream() { return null; }
+                java.util.function.Supplier<?> messageSupplier() { return null; }
+                void read(InterModProcessEvent event, Messages other) {
+                    event.getIMCStream().map(msg -> msg.messageSupplier().get()).count();
+                    other.getIMCStream().map(msg -> msg.messageSupplier().get()).count();
+                    event.getIMCStream().map(msg -> other.messageSupplier().get()).count();
+                }
+            }
+        """.trimIndent())
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair())).apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val output = Files.readString(file)
+        assertTrue("event.getIMCStream().map(msg -> msg.getMessageSupplier().get()).count()" in output, output)
+        assertTrue("other.getIMCStream().map(msg -> msg.messageSupplier().get()).count()" in output, output)
+        assertTrue("msg -> other.messageSupplier().get()" in output, output)
+    }
+
+    @Test
+    fun imcStreamRefusesDifferentTargetGenericElementBeforeWriting() {
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Messages.java")
+        val input = """
+            package demo;
+            import net.minecraftforge.fml.event.lifecycle.InterModProcessEvent;
+            class Messages {
+                void read(InterModProcessEvent event) {
+                    event.getIMCStream().map(m -> m.messageSupplier().get()).count();
+                }
+            }
+        """.trimIndent()
+        Files.writeString(file, input)
+        val sdk = makeSdkPair(imcTargetElement = "java/lang/Object")
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(sdk)).apply(tempDir)
+        assertTrue(result.errors.any { "MISSING_TARGET_SDK" in it && "getIMCStream" in it }, result.errors.toString())
+        assertEquals(input, Files.readString(file))
     }
 
     @Test

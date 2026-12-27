@@ -1601,6 +1601,57 @@ internal object Forge1182SemanticRewriters {
         }
     }
 
+    // JavaParser may erase the element type in a chained map. Prove it from the two
+    // SDK signatures and the direct lambda binding, without inferring from a parameter name.
+    private fun rewriteImcStreamSuppliers(
+        cu: CompilationUnit,
+        rel: Path,
+        source: Forge1182BackportSdkIndex,
+        target: Forge1182BackportSdkIndex,
+        resolveOwner: (Expression) -> String?,
+        changes: MutableList<Change>,
+        errors: MutableList<String>,
+    ) {
+        val event = "net.minecraftforge.fml.event.lifecycle.InterModProcessEvent"
+        val message = "net.minecraftforge.fml.InterModComms\$IMCMessage"
+        val signature = "()Ljava/util/stream/Stream<L${message.replace('.', '/')};>;"
+        fun verified(index: Forge1182BackportSdkIndex, accessor: String): Boolean {
+            val stream = index.findMethodByArity(event, "getIMCStream", 0).singleOrNull() ?: return false
+            val getter = index.declaredMethods(message).singleOrNull { it.name == accessor } ?: return false
+            val supplierSignature = if (accessor == "messageSupplier") "()Ljava/util/function/Supplier<*>;"
+                else "<T:Ljava/lang/Object;>()Ljava/util/function/Supplier<TT;>;"
+            return stream.isPublic && !stream.isStatic && stream.desc == "()Ljava/util/stream/Stream;" &&
+                stream.signature == signature && getter.isPublic && !getter.isStatic &&
+                getter.desc == "()Ljava/util/function/Supplier;" && getter.signature == supplierSignature
+        }
+        for (map in cu.findAll(MethodCallExpr::class.java)) {
+            if (map.nameAsString != "map") continue
+            val lambda = map.arguments.singleOrNull() as? LambdaExpr ?: continue
+            val param = lambda.parameters.singleOrNull() ?: continue
+            if (!param.type.isUnknownType) continue
+            val body = lambda.expressionBody.orElse(null) as? MethodCallExpr ?: continue
+            if (body.nameAsString != "get" || body.arguments.isNotEmpty() || body.typeArguments.isPresent) continue
+            val call = body.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (call.nameAsString != "messageSupplier" || call.arguments.isNotEmpty()) continue
+            val receiver = call.scope.orElse(null) as? NameExpr ?: continue
+            if (receiver.nameAsString != param.nameAsString) continue
+            val stream = map.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (stream.nameAsString != "getIMCStream" || stream.arguments.isNotEmpty()) continue
+            val scope = stream.scope.orElse(null) ?: continue
+            if (resolveOwner(scope) != event) continue
+            val line = call.begin.map { it.line }.orElse(1)
+            if (call.typeArguments.isPresent || !verified(source, "messageSupplier") || !verified(target, "getMessageSupplier")) {
+                errors += "$rel:$line: [MISSING_TARGET_SDK] cannot verify paired getIMCStream element and IMCMessage supplier"
+                continue
+            }
+            call.setName("getMessageSupplier")
+            changes += Change(
+                rel, line, "Backport Forge IMC stream message supplier", "messageSupplier", "getMessageSupplier",
+                Confidence.HIGH, RULE_IMC_MESSAGE,
+            )
+        }
+    }
+
     private fun rewriteExtensionPointsAndImc(
         cu: CompilationUnit,
         rel: Path,
@@ -1659,6 +1710,9 @@ internal object Forge1182SemanticRewriters {
         }
 
         // InterModComms.IMCMessage record accessors -> 1.16.5 get*()
+        val errorsBeforeImc = errors.size
+        rewriteImcStreamSuppliers(cu, rel, sourceIndex, targetIndex, resolveOwner, changes, errors)
+        if (errors.size != errorsBeforeImc) return
         val imcCls = "net.minecraftforge.fml.InterModComms\$IMCMessage"
         if (targetIndex.has(imcCls)) {
             for (mr in cu.findAll(MethodReferenceExpr::class.java)) {

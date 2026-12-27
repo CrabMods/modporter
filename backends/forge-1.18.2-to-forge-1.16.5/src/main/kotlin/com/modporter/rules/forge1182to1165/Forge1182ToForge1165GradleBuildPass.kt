@@ -4,9 +4,15 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.platforms.SourceMask
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.jar.JarFile
 
 /**
  * Retargets Forge 1.18.2 Gradle builds (ForgeGradle 5/6, Java 17, official/parchment mappings)
@@ -167,7 +173,21 @@ internal class Forge1182ToForge1165GradleBuildPass(
             }
         }
 
-        for (root in Forge1182BackportJavaLayout.resourceRoots(project)) {
+        val roots = Forge1182BackportJavaLayout.resourceRoots(project)
+        val declared = if (Files.isRegularFile(buildFile)) declaredMixinConfigs(Files.readString(buildFile)) else emptyList()
+        for (resource in declared.distinct()) {
+            val valid = resource.split('/').none { it.isEmpty() || it == "." || it == ".." }
+            if (!valid || declared.count { it == resource } != 1 ||
+                roots.count { Files.isRegularFile(it.resolve(resource), java.nio.file.LinkOption.NOFOLLOW_LINKS) } != 1
+            ) {
+                errors += "[AMBIGUOUS_TARGET] missing or ambiguous Mixin configuration '$resource'"
+            }
+        }
+        val mixinVersions by lazy {
+            val pair = sdkContext.sdkPair
+            mixinVersion(listOf(pair.source) + pair.sourceClasspath) to mixinVersion(listOf(pair.target) + pair.targetClasspath)
+        }
+        for (root in roots) {
             val modsToml = root.resolve("META-INF/mods.toml")
             if (Files.isRegularFile(modsToml)) {
                 val before = Files.readString(modsToml, UTF_8)
@@ -188,19 +208,31 @@ internal class Forge1182ToForge1165GradleBuildPass(
             Files.walk(root).use { stream ->
                 stream.filter {
                     Files.isRegularFile(it) && (
-                        it.fileName.toString().endsWith(".mixins.json") ||
+                        root.relativize(it).joinToString("/") in declared ||
+                            it.fileName.toString().endsWith(".mixins.json") ||
                             (it.fileName.toString().startsWith("mixins.") && it.fileName.toString().endsWith(".json"))
                         )
                 }.sorted().forEach { mixinFile ->
                     val before = Files.readString(mixinFile, UTF_8)
-                    val after = rewriteMixinConfig(before)
+                    val resource = root.relativize(mixinFile).joinToString("/")
+                    val after = if (resource in declared) {
+                        val rel = project.relativize(mixinFile)
+                        try {
+                            rewriteDeclaredMixinConfig(before, mixinVersions)
+                        } catch (e: IllegalArgumentException) {
+                            errors += "$rel: [NON_LOSSLESS_FEATURE] ${e.message}"
+                            return@forEach
+                        }
+                    } else {
+                        rewriteMixinConfig(before)
+                    }
                     if (after != before) {
                         changes += Change(
                             project.relativize(mixinFile),
                             1,
-                            "Update Mixin configuration compatibilityLevel to JAVA_8",
-                            "JAVA_17",
-                            "JAVA_8",
+                            "Backport Mixin configuration for Java 8 and the Forge 1.16.5 Mixin runtime",
+                            "Source Mixin metadata",
+                            "Target Mixin metadata",
                             Confidence.HIGH,
                             RULE_MIXIN_CONFIG,
                         )
@@ -500,6 +532,67 @@ internal class Forge1182ToForge1165GradleBuildPass(
         text = lines.joinToString(nl)
         if (source.endsWith("\n") && !text.endsWith("\n")) text += nl
         return text
+    }
+
+    // Only literal MixinGradle declarations establish ownership of nonstandard resource names.
+    private fun declaredMixinConfigs(build: String): List<String> {
+        val code = SourceMask.mask(build)
+        val text = SourceMask.mask(build, literals = false)
+        val blocks = Regex("""(?m)^[ \t]*mixin\s*\{([^{}]*)}""")
+        val config = Regex("""(?m)^[ \t]*(config)\s+(['"])([\w./-]+\.json)\2[ \t]*;?[ \t]*$""")
+        return blocks.findAll(code).flatMap { block ->
+            val body = requireNotNull(block.groups[1]).range
+            config.findAll(text.substring(body)).filter {
+                code.startsWith("config", body.first + requireNotNull(it.groups[1]).range.first)
+            }.map { it.groupValues[3] }
+        }.toList()
+    }
+
+    private fun mixinVersion(jars: List<Path>): String? = jars.mapNotNull { path ->
+        JarFile(path.toFile(), false).use { jar ->
+            if (jar.getEntry("org/spongepowered/asm/mixin/MixinEnvironment.class") == null) return@use null
+            jar.manifest?.mainAttributes?.getValue("Implementation-Version")?.substringBefore('+').orEmpty()
+        }
+    }.singleOrNull()
+
+    private fun rewriteDeclaredMixinConfig(source: String, versions: Pair<String?, String?>): String {
+        val obj = Json.parseToJsonElement(source) as? JsonObject
+            ?: throw IllegalArgumentException("Expected a Mixin configuration object")
+        // Never collapse conflicting keys, including escaped spellings, when serializing the object.
+        val keys = Regex(""""((?:[^"\\]|\\.)*)"\s*:""").findAll(source).map { it.groupValues[1] }.toList()
+        require(keys.none { '\\' in it } && keys.distinct().size == keys.size) { "Ambiguous Mixin configuration keys" }
+        require("parent" !in obj && "plugin" !in obj) { "Cannot verify inherited or plugin-defined Mixin requirements" }
+        fun string(key: String): String? {
+            val value = obj[key] ?: return null
+            require(value is JsonPrimitive && value.isString) { "Invalid Mixin $key" }
+            return value.content
+        }
+        val name = Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*""")
+        require(string("package")?.matches(name) == true) { "Missing or invalid Mixin package" }
+        val lists = listOfNotNull(obj["mixins"], obj["client"], obj["server"])
+        require(lists.all { list ->
+            list is JsonArray && list.all { it is JsonPrimitive && it.isString && name.matches(it.content) }
+        } && lists.any { it is JsonArray && it.isNotEmpty() }) { "Invalid or missing Mixin classes" }
+        val level = string("compatibilityLevel")
+        val minimum = string("minVersion")
+        require(level == null || level == "JAVA_8" || level.matches(Regex("""JAVA_1[1-7]"""))) {
+            "Unsupported Mixin compatibilityLevel $level"
+        }
+        require(minimum == null || minimum.matches(Regex("""0\.[78](?:\.[0-5])?"""))) {
+            "Unsupported Mixin minVersion $minimum"
+        }
+        require(versions == ("0.8.5" to "0.8.4")) { "Cannot verify paired Mixin runtime versions" }
+        val updated = obj.toMutableMap()
+        if (level != null && level != "JAVA_8") updated["compatibilityLevel"] = JsonPrimitive("JAVA_8")
+        // A missing floor is constrained to the actual locked runtime, never an assumed earlier API.
+        if (minimum == null || minimum == versions.first) updated["minVersion"] = JsonPrimitive(versions.second)
+        if (JsonObject(updated) == obj) return source
+        val text = rewriteMixinConfig(source)
+        val result = if (minimum == null) {
+            text.replaceFirst("{", """{"minVersion": "${versions.second}",""")
+        } else text
+        require(Json.parseToJsonElement(result) == JsonObject(updated)) { "Ambiguous Mixin metadata rewrite" }
+        return result
     }
 
     internal fun rewriteMixinConfig(source: String): String {
