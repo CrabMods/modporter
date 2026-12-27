@@ -2504,4 +2504,119 @@ class Forge1165To1122RulesTest {
         assertEquals(0, result.totalErrors)
         assertEquals(source, dir.resolve("src/main/java/demo/Example.java").readText())
     }
+
+    @Test
+    fun authoredFilesAndEditedShimsSurviveAcrossSuccessAndAtomicRefusal() {
+        val authoredJavaPath = "src/main/java/demo/AuthoredUtility.java"
+        val authoredJava = "package demo;\npublic final class AuthoredUtility { public static final String NOTE = \"keep\"; }\n"
+        val authoredResourcePath = "src/main/resources/assets/samplemod/notes.txt"
+        val authoredResource = "authored-resource-v1\n"
+        val lookalikePath = "src/main/java/demo/ModporterLegacyNotes.java"
+        val lookalike = "package demo; /* Preserves 1.12.2 permissive ResourceLocation casing */ class ModporterLegacyNotes { int custom; }\n"
+        val realResPath = "src/main/java/demo/ModporterLegacyResourceLocations.java"
+        val realRes = forwardShim("demo", "ResourceLocations")
+        val realRegPath = "src/main/java/demo/ModporterModBusRegistrations.java"
+        val realReg = forwardRegistrar("demo", "samplemod")
+
+        val successFiles = auditFiles("package demo; class Example {}") + mapOf(
+            authoredJavaPath to authoredJava,
+            authoredResourcePath to authoredResource,
+            lookalikePath to lookalike,
+            realResPath to realRes,
+            realRegPath to realReg,
+        )
+        val (okDir, okResult) = runPipeline(successFiles)
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString())
+        assertFalse(okDir.resolve(realResPath).exists())
+        assertFalse(okDir.resolve(realRegPath).exists())
+        assertEquals(authoredJava, okDir.resolve(authoredJavaPath).readText())
+        assertEquals(authoredResource, okDir.resolve(authoredResourcePath).readText())
+        assertEquals(lookalike, okDir.resolve(lookalikePath).readText())
+
+        // An edited shim containing 1.16.5 APIs must refuse atomically without mutating or pruning any file.
+        val editedWorldPath = "src/main/java/demo/ModporterLegacyWorldCompat.java"
+        val editedWorld = forwardShim("demo", "WorldCompat").substringBeforeLast('}') + "    public int authoredMarker;\n}\n"
+        val editedWorldFiles = successFiles + (editedWorldPath to editedWorld)
+        val (refusedWorldDir, refusedWorldResult) = runPipeline(editedWorldFiles)
+        assertTrue(refusedWorldResult.totalErrors > 0)
+        assertTrue(
+            refusedWorldResult.passResults.flatMap { it.errors }.any { editedWorldPath in it },
+            refusedWorldResult.passResults.flatMap { it.errors }.joinToString(),
+        )
+        assertUnchanged(refusedWorldDir, editedWorldFiles)
+
+        // An unverified ModporterLegacy* file with rewritable 1.16.5 APIs must also refuse atomically without edits.
+        val rewritableHelper = """
+            package demo;
+            import net.minecraft.util.text.StringTextComponent;
+            class ModporterLegacyNotes { Object msg() { return new StringTextComponent("authored"); } }
+        """.trimIndent() + "\n"
+        val rewritableHelperFiles = successFiles + (lookalikePath to rewritableHelper)
+        val (refusedHelperDir, refusedHelperResult) = runPipeline(rewritableHelperFiles)
+        assertTrue(refusedHelperResult.totalErrors > 0)
+        assertTrue(
+            refusedHelperResult.passResults.flatMap { it.errors }.any { "unverified forward helper" in it },
+            refusedHelperResult.passResults.flatMap { it.errors }.joinToString(),
+        )
+        assertUnchanged(refusedHelperDir, rewritableHelperFiles)
+
+        // An authored line inside META-INF/accesstransformer.cfg must refuse atomically with zero disk writes.
+        val atPath = "src/main/resources/META-INF/accesstransformer.cfg"
+        val authoredAt = "public net.minecraft.entity.Entity field_70146_Z\npublic net.minecraft.world.World authored_custom_field\n"
+        val authoredAtFiles = successFiles + (atPath to authoredAt)
+        val (refusedAtDir, refusedAtResult) = runPipeline(authoredAtFiles)
+        assertTrue(refusedAtResult.totalErrors > 0)
+        assertTrue(
+            refusedAtResult.passResults.flatMap { it.errors }.any { "accesstransformer.cfg" in it },
+            refusedAtResult.passResults.flatMap { it.errors }.joinToString(),
+        )
+        assertUnchanged(refusedAtDir, authoredAtFiles)
+    }
+
+    @Test
+    fun setMotionEvaluatesAllArgumentsBeforeMutationInAllContexts() {
+        val source = """
+            package demo;
+            import net.minecraft.entity.Entity;
+            public class Example implements Runnable {
+                String trace = "";
+                double step(String tag, double value) { trace += tag; return value; }
+                double fail3() { trace += "3"; throw new IllegalStateException("third"); }
+                public void run() {
+                    Entity e = new Entity();
+                    try {
+                        e.setMotion(step("1", 10), step("2", 20), fail3());
+                        throw new AssertionError("missing third-arg throw");
+                    } catch (IllegalStateException ok) {}
+                    if (!"123".equals(trace) || e.motionX != 1 || e.motionY != 2 || e.motionZ != 3) {
+                        throw new AssertionError("third:" + trace + ":" + e.motionX + "," + e.motionY + "," + e.motionZ);
+                    }
+                    trace = "";
+                    Entity absent = null;
+                    try {
+                        absent.setMotion(step("x", 4), step("y", 5), step("z", 6));
+                        throw new AssertionError("missing npe");
+                    } catch (NullPointerException ok) {}
+                    if (!"xyz".equals(trace)) throw new AssertionError("null-receiver:" + trace);
+                    boolean flag = true;
+                    if (flag) e.setMotion(e.getMotion().z, e.getMotion().y, e.getMotion().x);
+                    else throw new AssertionError("else");
+                    if (e.motionX != 3 || e.motionY != 2 || e.motionZ != 1) throw new AssertionError("if-branch");
+                    Runnable lambda = () -> e.setMotion(e.getMotion().y, e.getMotion().z, e.getMotion().x);
+                    lambda.run();
+                    if (e.motionX != 2 || e.motionY != 1 || e.motionZ != 3) throw new AssertionError("lambda");
+                }
+            }
+        """.trimIndent()
+        val (dir, result) = runPipeline(auditFiles(source))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        val example = dir.resolve("src/main/java/demo/Example.java")
+        val stub = dir.resolve("Entity.java")
+        Files.writeString(stub, "package net.minecraft.entity; public class Entity { public double motionX=1, motionY=2, motionZ=3; }")
+        val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+        assertEquals(0, compiler.run(null, null, null, "--release", "8", "-d", dir.toString(), stub.toString(), example.toString()))
+        java.net.URLClassLoader(arrayOf(dir.toUri().toURL())).use { loader ->
+            (loader.loadClass("demo.Example").getDeclaredConstructor().newInstance() as Runnable).run()
+        }
+    }
 }
