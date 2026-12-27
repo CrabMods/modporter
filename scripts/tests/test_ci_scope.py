@@ -164,25 +164,29 @@ class ScopeTest(unittest.TestCase):
             git.assert_called_with("merge-base", "dest", "new")
             gh.assert_not_called()
 
-    def test_restored_archive_checks_workflow_digest_and_embedded_producer(self):
+    def test_restored_zip_checks_workflow_digest_archive_checksum_and_embedded_files(self):
         def pack(files):
             stream = io.BytesIO()
             with zipfile.ZipFile(stream, "w") as target:
                 for name, value in files.items():
                     target.writestr(name, value)
             return stream.getvalue()
-        digest = sha256(b"cli").hexdigest()
-        name = "modporter-1.2.3-all.jar"
-        binary = pack({name: b"cli", "SHA256SUMS": f"{digest}  {name}"})
-        def attempt(root, producer=digest, corrupt=False, expired=False):
-            lock = json.dumps(dict(version="1.2.3", producerSha256=producer))
-            bundle = pack({"modporter-1.2.3-components.zip": pack({"components.lock.json": lock})})
-            artifacts = [dict(id=i, name=f"modporter-{kind}-ubuntu", expired=expired,
-                              digest="sha256:" + sha256(blob).hexdigest())
-                         for i, (kind, blob) in enumerate([("package", binary), ("components", bundle)])]
-            responses = [json.dumps(dict(artifacts=artifacts)), b"wrong" if corrupt else binary, bundle]
+        name = "modporter-1.2.3-components.zip"
+        def attempt(root, tamper=False, corrupt=False, expired=False, bad_checksum=False):
+            files = {k:b"cli" for k in ["modporter", "modporter.cmd", "core/modporter.jar", "sdk/scripts/zip_sdk.py"]}
+            lock = json.dumps(dict(api=1, format=1, version="1.2.3", components={},
+                                   files={k:sha256(v).hexdigest() for k,v in files.items()}))
+            if tamper:
+                files["modporter"] = b"changed"
+            archive = pack({"components.lock.json": lock, **files})
+            digest = "0"*64 if bad_checksum else sha256(archive).hexdigest()
+            bundle = pack({name:archive, name+".sha256":f"{digest}  {name}"})
+            artifacts = [dict(id=1, name="modporter-components-ubuntu", expired=expired,
+                              digest="sha256:" + sha256(bundle).hexdigest())]
+            responses = [json.dumps(dict(artifacts=artifacts)), b"wrong" if corrupt else bundle]
             with patch.object(ci, "gh", side_effect=responses):
                 ci.restore("owner/repo", 1, "ubuntu", root)
+            return archive
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "build.gradle.kts").write_text('version = "1.2.3"\n')
@@ -190,11 +194,14 @@ class ScopeTest(unittest.TestCase):
                 attempt(root, expired=True)
             with self.assertRaisesRegex(ValueError, "digest"):
                 attempt(root, corrupt=True)
-            with self.assertRaisesRegex(ValueError, "producer"):
-                attempt(root, producer="invalid")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                attempt(root, bad_checksum=True)
+            with self.assertRaisesRegex(ValueError, "Changed ZIP entry"):
+                attempt(root, tamper=True)
             self.assertFalse((root / "build").exists())
-            attempt(root)
-            self.assertEqual((root / "build/libs" / name).read_bytes(), b"cli")
+            archive = attempt(root)
+            self.assertEqual((root / "build/distributions" / name).read_bytes(), archive)
+            self.assertFalse((root / "build/libs").exists())
 
     def test_forge1192_validation_ownership_and_ci_rule_scope_steps(self):
         catalog = components.load(ROOT)
@@ -211,11 +218,14 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(checks.native_routes(plan), [route], path)
             self.assertEqual(plan["scans"], ["forge1192"], path)
             self.assertEqual(plan["tasks"], [], path)
-            self.assertTrue(ci.unchanged_package([path]), path)
+            self.assertEqual(ci.unchanged_package([path]), path != "scripts/prepare_forge1192_sdk.py", path)
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'forge1192')", ci_text)
         self.assertIn("python -B scripts/verify_forge1192_rule_scope.py\n", ci_text)
-        self.assertIn("python -B scripts/verify_forge1192_rule_scope.py --jar $jars[0].FullName", ci_text)
+        self.assertIn("forge1192", checks.SCANS.values())
+        distribution = (ROOT / "scripts/component_distribution.py").read_text(encoding="utf-8")
+        self.assertIn("for route, scan in SCANS.items()", distribution)
+        self.assertIn('f"scripts/verify_{scan}_rule_scope.py", "--jar", str(path)', distribution)
 
     def test_neo1211_backport_rule_scope_and_ci_wiring(self):
         catalog = components.load(ROOT)
@@ -231,4 +241,7 @@ class ScopeTest(unittest.TestCase):
         ci_text = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertIn("contains(fromJSON(steps.scope.outputs.scans), 'neo1211_backport')", ci_text)
         self.assertIn("python -B scripts/verify_neo1211_backport_rule_scope.py\n", ci_text)
-        self.assertIn("python -B scripts/verify_neo1211_backport_rule_scope.py --jar $jars[0].FullName", ci_text)
+        self.assertIn("neo1211_backport", checks.SCANS.values())
+        distribution = (ROOT / "scripts/component_distribution.py").read_text(encoding="utf-8")
+        self.assertIn("for route, scan in SCANS.items()", distribution)
+        self.assertIn('f"scripts/verify_{scan}_rule_scope.py", "--jar", str(path)', distribution)

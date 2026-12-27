@@ -11,6 +11,7 @@ import sys
 import zipfile
 
 import check_components
+import zip_consumer
 from components import require
 from release_scope import git
 
@@ -29,6 +30,10 @@ def successful_ancestor(runs, repo, branch, head):
 
 
 def unchanged_package(paths):
+    paths = tuple(paths)
+    # SDK providers are runtime inputs of the ZIP, even under validation/.
+    if any(p.startswith("scripts/prepare_") or p.endswith(("/prepare_sdk.py", "/smoke_runner.py")) for p in paths):
+        return False
     # Only files outside the Gradle build and packaged resources can qualify.
     return all(p.startswith(("docs/", "examples/", "skills/", "scripts/tests/", "src/test/"))
                or check_components.validation_owners(p)
@@ -58,20 +63,18 @@ def restore(repo, run_id, host, root=Path(".")):
         require(art["digest"] == "sha256:" + hashlib.sha256(data).hexdigest(), "CI artifact digest mismatch")
         return zipfile.ZipFile(io.BytesIO(data))
     version, = re.findall(r'^version = "(\d+\.\d+\.\d+)"$', (root / "build.gradle.kts").read_text("utf8"), re.M)
-    jar, bundle = f"modporter-{version}-all.jar", f"modporter-{version}-components.zip"
-    with download("package") as package, download("components") as components:
-        require(sorted(package.namelist()) == ["SHA256SUMS", jar] and components.namelist() == [bundle],
-                "Unexpected CI package files")
-        binary, archive = package.read(jar), components.read(bundle)
-        digest = hashlib.sha256(binary).hexdigest()
-        require(package.read("SHA256SUMS").decode("ascii").split() == [digest, jar], "Wrong JAR checksum")
-        with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            lock = json.loads(z.read("components.lock.json"))
-            require(lock["version"] == version and lock["producerSha256"] == digest, "Wrong component producer")
-    for target, content in [(root / "build/libs" / jar, binary), (root / "build/distributions" / bundle, archive)]:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-    print(f"Reused CI {run_id} for {host}, producer {digest}")
+    bundle = f"modporter-{version}-components.zip"
+    with download("components") as components:
+        require(sorted(components.namelist()) == [bundle, bundle + ".sha256"], "Unexpected CI ZIP files")
+        archive = components.read(bundle)
+        digest = hashlib.sha256(archive).hexdigest()
+        require(components.read(bundle + ".sha256").decode("ascii").split() == [digest, bundle],
+                "Wrong ZIP checksum")
+        zip_consumer.inspect(io.BytesIO(archive), version)
+    target = root / "build/distributions" / bundle
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(archive)
+    print(f"Reused CI {run_id} for {host}, ZIP {digest}")
 
 
 def select(host, base_sha, repo, branch, dispatch, checks_only=False):

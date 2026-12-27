@@ -131,7 +131,7 @@ def plan(changes, catalog, previous=None):
         routes.update(catalog.smoke)
         modules.update(catalog.modules)
     if package:
-        tasks.update({":shadowJar", ":componentZip"})
+        tasks.update({":componentZip"})
     if not tools and any(not Path("scripts/tests", s).is_file() for s in scripts):
         tools = True
     check = []
@@ -165,7 +165,7 @@ def compute(base=None, head=None):
         paths.remove(build)
     result = plan(paths, catalog, components.at(git, rev))
     if version_bump:
-        result["tasks"] = sorted(set(result["tasks"]) | {":shadowJar", ":componentZip"})
+        result["tasks"] = sorted(set(result["tasks"]) | {":componentZip"})
     return result
 
 
@@ -182,7 +182,7 @@ def main():
         components.require(git("rev-parse", args.head+"^{commit}") == git("rev-parse", "HEAD"), "Check out --head first")
     selected = compute(args.base, args.head)
     if args.package:
-        selected["tasks"] = sorted(set(selected["tasks"]) | {":shadowJar", ":componentZip"})
+        selected["tasks"] = sorted(set(selected["tasks"]) | {":componentZip"})
     print(json.dumps(selected, indent=2), flush=True)
     if not args.run:
         return

@@ -99,20 +99,25 @@ def _find_189_sdk(source_sdk_dir: Path) -> tuple[Path, list[Path]]:
     return src_candidates[0], libs
 
 
-def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path, java8: Path, java17: Path, env: dict):
-    work = work.resolve()
-    check(not work.exists(), f"A clean 1.12.2 workspace is required: {work}")
-    work.mkdir(parents=True)
+def isolated_environment(work, env):
     clean_env = {k: v for k, v in env.items()
                  if k not in {"_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
                               "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
                  and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
     clean_env.update(HOME=str(work), USERPROFILE=str(work), TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+    return clean_env
+
+
+def prepare_pair(work, source_sdk_dir, inputs_dir, java8, env):
+    work = work.resolve()
+    check(not work.exists(), f"A clean 1.12.2 workspace is required: {work}")
+    work.mkdir(parents=True)
+    clean_env = isolated_environment(work, env)
     check('JAVA_VERSION="1.8.' in (java8.parent.parent / "release").read_text(encoding="utf-8"),
           "Expected Java 8 for ForgeGradle 3")
 
     inputs_dir = inputs_dir.resolve()
-    for name in (GRADLE_49_ARCHIVE, BIGTREES_ARCHIVE):
+    for name in (GRADLE_49_ARCHIVE,):
         if not (inputs_dir / name).is_file():
             fetch_archive(inputs_dir, name)
         verify_archive(inputs_dir / name, name)
@@ -130,6 +135,21 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     staged_target = shutil.copyfile(target_jar, sdk_dir / "target" / "forge-1.12.2-14.23.5.2860-named.jar")
     sdk = sdk_dir / "sdk.json"
     pin_sdk(sdk, staged_source, staged_target, staged_libs, [], route="forge-1.8.9-to-forge-1.12.2")
+
+    return sdk
+
+
+def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path, java8: Path, java17: Path, env: dict):
+    sdk = prepare_pair(work, source_sdk_dir, inputs_dir, java8, env)
+    work = work.resolve()
+    inputs_dir = inputs_dir.resolve()
+    target_home = work / "gradle-1.12.2"
+    clean_env = isolated_environment(work, env)
+    if not (inputs_dir / BIGTREES_ARCHIVE).is_file():
+        fetch_archive(inputs_dir, BIGTREES_ARCHIVE)
+    verify_archive(inputs_dir, BIGTREES_ARCHIVE)
+    staged_source, = (sdk.parent / "source").glob("*.jar")
+    staged_target, = (sdk.parent / "target").glob("*.jar")
 
     fixture_zip = inputs_dir / BIGTREES_ARCHIVE
     _extract_zip(fixture_zip, work / "upstream")

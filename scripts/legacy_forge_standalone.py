@@ -26,10 +26,12 @@ def check(value, message):
         raise ValueError(message)
 
 
-def fetch(cache, *, sdk_only=False):
+def fetch(cache, *, sdk_only=False, include_fixture=True):
     """Cache raw public input bytes by digest. Keep all generated Forge state per run."""
     metadata = json.loads(PIN_FILE.read_bytes())
     check(metadata["schema"] == "modporter.legacy-inputs.v1", "Unknown input manifest")
+    if not include_fixture:
+        metadata["inputs"].pop("fixture.zip", None)
     if sdk_only:
         # The next route needs only the named 1.8.9 SDK. Skip the 1.7.10 game,
         # ForgeGradle 1.2, the old fixture and its Gradle distribution.
@@ -79,8 +81,8 @@ def invoke(command, cwd, env, output):
         subprocess.run(command, cwd=cwd, env=env, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=600)
 
 
-def prepare(work, cache, *, sdk_only=False):
-    metadata = fetch(cache, sdk_only=sdk_only)
+def prepare(work, cache, *, sdk_only=False, include_fixture=True):
+    metadata = fetch(cache, sdk_only=sdk_only, include_fixture=include_fixture)
     for name, record in metadata["inputs"].items():
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -169,11 +171,15 @@ def _export_189_sdk(export_dir: Path, target_sdk: Path, source_classpath: list[P
         shutil.copyfile(lib, libs_dir / lib.name)
 
 
-def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *, sdk_only=False):
+def prepare_pair(work, cache, java8, env):
+    return run_legacy(work, cache, None, java8, None, env, pair_only=True)
+
+
+def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *, sdk_only=False, pair_only=False):
     work = work.resolve()
     check(not work.exists(), "A clean legacy workspace is required")
     work.mkdir(parents=True)
-    metadata = prepare(work, cache.resolve(), sdk_only=sdk_only)
+    metadata = prepare(work, cache.resolve(), sdk_only=sdk_only, include_fixture=not pair_only)
     env = {k: v for k, v in env.items() if k not in {"_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
                                                    "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
            and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
@@ -192,6 +198,10 @@ def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *,
             if sdk_only:
                 check(export_189_sdk_dir is not None, "SDK-only bootstrap needs an export destination")
                 return None
+            if pair_only:
+                lock = work / "sdk.json"
+                pin_sdk(lock, source, target, [work / p for p in metadata["sourceClasspath"]], [])
+                return lock
             return build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, local.server_port)
         finally:
             local.shutdown()
