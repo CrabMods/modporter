@@ -41,9 +41,11 @@ internal class PublicationFailure(val errors: List<String>, cause: Exception) : 
 internal class ProjectTransaction(
     private val beforePublish: (Path) -> Unit = {},
     private val deleteBackup: (Path) -> Unit = { Files.delete(it) },
+    private val beforeUndo: (Path) -> Unit = {},
 ) {
     fun publish(
-        root: Path, inputs: Map<Path, ReviewedFile>, outputs: Map<Path, String?>, verifyPlan: () -> Unit,
+        root: Path, inputs: Map<Path, ReviewedFile>, outputs: Map<Path, String?>,
+        verifyPlan: (Map<Path, ReviewedFile>, List<Path>) -> Unit,
     ): List<ReportNote> {
         // Exclusive create is the project lock. Never reuse or remove another
         // writer's staging directory, even after a crash or incomplete recovery.
@@ -80,10 +82,13 @@ internal class ProjectTransaction(
             Files.delete(probe)
             // Staging can take time. Repeat the full review under the lock,
             // then check each original again on both sides of the atomic move.
-            verifyPlan()
+            verifyPlan(published, created)
             for (path in outputs.keys.sortedBy { outputs[it] == null }) {
                 current = path
                 beforePublish(path)
+                // Retirement is the last destructive step. Include edits and
+                // additions made while the earlier outputs were being linked.
+                if (outputs.getValue(path) == null) verifyPlan(published, created)
                 if (Files.notExists(path.parent, NOFOLLOW_LINKS)) {
                     require(path.parent.parent.toRealPath() == path.parent.parent)
                     created.add(Files.createDirectory(path.parent))
@@ -129,9 +134,27 @@ internal class ProjectTransaction(
                     errors.add("Recovery failed at ${relative(path)} (${error.javaClass.simpleName})")
                 }
             }
-            for ((path, replacement) in published.entries.reversed()) recover(path) {
-                replacement.verify(path)
-                Files.delete(path)
+            for ((index, entry) in published.entries.reversed().withIndex()) {
+                val (path, replacement) = entry
+                val undo = work.resolve("$index-${path.fileName}.undo")
+                recover(path) {
+                    replacement.verify(path)
+                    require(Files.notExists(undo, NOFOLLOW_LINKS))
+                    beforeUndo(path)
+                    Files.move(path, undo, ATOMIC_MOVE)
+                    // A save can win between the live check and the move.
+                    // Only unlink a verified publication in private storage.
+                    try {
+                        replacement.verify(undo)
+                    } catch (changed: Exception) {
+                        recover(undo) {
+                            Files.createLink(path, undo)
+                            Files.delete(undo)
+                        }
+                        throw changed
+                    }
+                    Files.delete(undo)
+                }
             }
             for ((path, backup) in backups.entries.reversed()) recover(backup) {
                 // Restore the actual moved file, including any intervening edit.

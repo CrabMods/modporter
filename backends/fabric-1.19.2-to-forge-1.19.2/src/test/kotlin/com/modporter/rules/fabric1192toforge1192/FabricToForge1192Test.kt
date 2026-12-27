@@ -23,6 +23,7 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Base64
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -337,6 +338,57 @@ class FabricToForge1192Test {
         assertFalse("yarn_mappings" in root.read("gradle.properties"))
     }
 
+    @Test fun pinnedLoomPropertyAndScopedRepositoriesSurviveTheGroovyConversion() {
+        val root = project()
+        root.put("gradle.properties", root.read("gradle.properties") + "\nloom_version=1.8.13\n")
+        root.change("build.gradle", "'1.8.13'", "\"\${loom_version}\"")
+        root.change("build.gradle", "expand(version: project.version)", "expand version: project.version")
+        root.change("settings.gradle", "maven { url", "maven {\n            name = \"Fabric\"\n            url")
+        root.change("settings.gradle", "gradlePluginPortal()", "mavenCentral()\n        gradlePluginPortal()")
+        root.change("settings.gradle", "'route-fixture'", "\"other-project\"")
+        for (path in listOf("build.gradle", "settings.gradle")) {
+            root.put(path, root.read(path).replace("\r\n", "\n").replace("\n", "\r\n"))
+        }
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.toString())
+        assertFalse("loom_version" in root.read("gradle.properties"))
+        val build = root.read("build.gradle")
+        val settings = root.read("settings.gradle")
+        LoomBuild.verifyForgeBuild(build, context.target, archive = true)
+        LoomBuild.verifyForgeSettings(settings, "other-project")
+        for (bad in listOf(build + "}", build.replace("finalizedBy", "doLast { } \nfinalizedBy"))) {
+            assertFailsWith<IllegalArgumentException> { LoomBuild.verifyForgeBuild(bad, context.target, archive = true) }
+        }
+        for (bad in listOf(settings + "/*", settings.replace("gradlePluginPortal()", "mavenCentral()"))) {
+            assertFailsWith<IllegalArgumentException> { LoomBuild.verifyForgeSettings(bad, "other-project") }
+        }
+    }
+
+    @Test fun unbalancedOrMisplacedGradleStatementsVetoTheWholePlan() {
+        for (path in listOf("build.gradle", "settings.gradle")) {
+            val root = project()
+            root.put(path, root.read(path) + "\n}")
+            refuse(root, "gradle")
+            assertTrue("UNMATCHED_CLOSING_BRACE" in pass().analyze(root).refusals.single().reason)
+        }
+        for ((path, old, new) in listOf(
+            Triple("build.gradle", "plugins {", "plugins { ->"),
+            Triple("build.gradle", "id 'fabric-loom'", "id 'fabric-loom' /* hidden */"),
+            Triple("build.gradle", "'1.8.13'", "\"\${other}\""),
+            Triple("build.gradle", "dependencies {", "dependencies { }\ndependencies {"),
+            Triple("build.gradle", "mappings loom.officialMojangMappings()", "other { mappings loom.officialMojangMappings() }"),
+            Triple("build.gradle", "expand(version: project.version)", "expand(version: project.version) { }"),
+            Triple("settings.gradle", "repositories {", "repositories { ->"),
+            Triple("settings.gradle", "gradlePluginPortal()", "gradlePluginPortal();"),
+            Triple("settings.gradle", "maven { url", "maven { name = 'Other'\nurl"),
+            Triple("settings.gradle", "'route-fixture'", "\"\${project.name}\""),
+        )) {
+            val root = project()
+            root.change(path, old, new)
+            refuse(root, "gradle")
+        }
+    }
+
     @Test fun ambiguousBuildsAndConflictingWrapperProofRefuseBeforeWriting() {
         for (extra in listOf("plugins { id 'java' }", "apply plugin: 'shadow'", "loom { splitEnvironmentSourceSets() }",
             "dependencies { modImplementation libs.fabric }", "tasks.register('surprise')", "mappings 'net.fabricmc:yarn:1.19.2'")) {
@@ -541,6 +593,66 @@ class FabricToForge1192Test {
             assertEquals(if (replaceIdentity) original else original + " ", root.read(target))
             val key = Path.of(target).toString()
             assertEquals(before - key, tree(root).mapValues { it.value.first } - key)
+        }
+    }
+
+    @Test fun retirementRechecksNewRecipesAndEditsToReviewedData() {
+        val recipe = "src/main/resources/data/example/recipes/late.json"
+        val conditional = """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["optional"]}]}"""
+        for (existing in listOf(false, true)) {
+            val root = project()
+            Files.createDirectories(root.resolve(recipe).parent)
+            if (existing) root.put(recipe, """{"type":"example:plain"}""")
+            val before = tree(root).mapValues { it.value.first }
+            val descriptor = root.read(json)
+            val transaction = ProjectTransaction(beforePublish = { path ->
+                if (path == root.resolve(json)) {
+                    assertTrue(Files.exists(root.resolve(bridge)) && Files.exists(root.resolve(toml)))
+                    root.put(recipe, conditional)
+                }
+            })
+            val result = FabricToForgeProject(context, transaction).apply(root)
+            assertTrue(result.errors.single().contains(if (existing) recipe else json), result.toString())
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            assertEquals(descriptor, root.read(json))
+            assertEquals(conditional, root.read(recipe))
+            val key = Path.of(recipe).toString()
+            assertEquals(before - key, tree(root).mapValues { it.value.first } - key)
+        }
+    }
+
+    @Test fun rollbackReturnsTheEditorsReplacementAndRetainsTheOriginalBackup() {
+        for (sameBytes in listOf(false, true)) {
+            val root = project()
+            val original = root.read(main)
+            val descriptor = root.read(json)
+            val editor = Files.createTempFile(temp, "editor-", ".java")
+            val transaction = ProjectTransaction(
+                beforePublish = { path ->
+                    if (path == root.resolve(json)) throw IOException("Retirement refused")
+                },
+                beforeUndo = { path ->
+                    if (path == root.resolve(main)) {
+                        val published = Files.readString(path)
+                        assertTrue(published != original)
+                        Files.writeString(editor, if (sameBytes) published else "// saved by editor")
+                        val save = Files.createLink(root.resolve("save.tmp"), editor)
+                        Files.move(save, path, REPLACE_EXISTING)
+                    }
+                },
+            )
+            val result = FabricToForgeProject(context, transaction).apply(root)
+            assertTrue(result.errors.first().contains(json) && result.errors.any { it.contains(main) })
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            assertEquals(descriptor, root.read(json))
+            assertTrue(Files.isSameFile(editor, root.resolve(main)))
+            assertEquals(Files.readString(editor), root.read(main))
+            assertTrue(Files.notExists(root.resolve(bridge)) && Files.notExists(root.resolve(toml)))
+            val backup = Files.list(root.resolve(".modporter-f2f-1192")).use { it.toList().single() }
+            assertTrue(backup.fileName.toString().endsWith("-Bootstrap.java.bak"))
+            assertEquals(original, Files.readString(backup))
+            assertTrue(result.errors.any { it.contains(backup.fileName.toString()) })
+            assertFalse(result.errors.any { it.contains(root.toString()) })
         }
     }
 

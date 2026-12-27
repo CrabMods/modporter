@@ -32,7 +32,7 @@ internal class ProjectPlan(private val root: Path) {
 
     private var layout: Set<String>? = null
 
-    fun inspect() {
+    fun inspect(added: Set<Path> = emptySet()) {
         rule = "layout"
         file = root
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Expected physical project directory" }
@@ -60,6 +60,9 @@ internal class ProjectPlan(private val root: Path) {
                         continue
                     }
                     require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Non-regular input" }
+                    // Only new, individually verified publications may occupy
+                    // reserved outputs. Never skip an entire directory tree.
+                    if (path in added) continue
                     when {
                         rel.startsWith("gradle/") -> require(rel in setOf(
                             "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"
@@ -83,8 +86,11 @@ internal class ProjectPlan(private val root: Path) {
                 }
             }
         }
-        require(layout == null || layout == seen) { "Source layout changed during analysis" }
-        layout = seen
+        val original = layout
+        if (original == null) layout = seen else {
+            val additions = added.map { root.relativize(it).joinToString("/").lowercase() }
+            require(seen == original + additions) { "Source layout changed during analysis" }
+        }
     }
 
     // No loader predicate has a reviewed 1.19.2 mapping on this route. Inspect
@@ -150,15 +156,17 @@ internal class ProjectPlan(private val root: Path) {
         changes += Change(reportFile, line, "Fabric to Forge 1.19.2 $id", before, after, Confidence.HIGH, "f2f.1192.$id")
     }
 
-    fun verify() {
-        inspect()
+    fun verify(published: Map<Path, ReviewedFile> = emptyMap(), created: List<Path> = emptyList()) {
+        inspect((published.keys - inputs.keys) + created)
         for ((path, original) in inputs) {
             file = path
-            original.verify(path)
+            (published[path] ?: original).verify(path)
         }
         for (path in outputs.keys - inputs.keys) {
             file = path
-            require(Files.notExists(path, NOFOLLOW_LINKS)) { "New output collision" }
+            val replacement = published[path]
+            if (replacement != null) replacement.verify(path)
+            else require(Files.notExists(path, NOFOLLOW_LINKS)) { "New output collision" }
         }
     }
 

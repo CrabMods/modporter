@@ -13,6 +13,8 @@ import zipfile
 
 ROUTE = "fabric-1.19.2-to-forge-1.19.2"
 BACKEND = Path(__file__).resolve().parents[1]
+MOD = b"Lnet/minecraftforge/fml/common/Mod;"
+SUBSCRIBER = b"Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;"
 
 
 def digest(path):
@@ -53,6 +55,7 @@ class ClassReader:
         self.stream = BytesIO(data)
         self.utf = {}
         self.classes = {}
+        self.numeric = {}
 
     def take(self, size):
         value = self.stream.read(size)
@@ -89,6 +92,8 @@ class ClassReader:
             elif tag == 7:
                 self.classes[index] = self.number()
             elif tag in sizes:
+                if tag in (3, 4, 5, 6):
+                    self.numeric[index] = tag
                 self.take(sizes[tag])
             else:
                 raise ValueError("Unknown constant pool tag")
@@ -103,37 +108,64 @@ class ClassReader:
                 self.take(6)
                 for _ in self.attributes():
                     pass
-        visible = [body for name, body in self.attributes() if name == b"RuntimeVisibleAnnotations"]
-        if self.stream.read(1) or len(visible) > 1:
-            raise ValueError("Trailing class data or duplicate annotation attribute")
-        if not visible:
-            return {}
-        self.stream = BytesIO(visible[0])
-        annotations = {}
-        for _ in range(self.number()):
-            descriptor = self.string()
-            if descriptor in annotations:
-                raise ValueError("Duplicate class annotation")
-            values = {}
-            for _ in range(self.number()):
-                name = self.string()
-                if name in values:
-                    raise ValueError("Duplicate annotation element")
-                values[name] = self.element()
-            annotations[descriptor] = values
+        bodies = {}
+        for name, body in self.attributes():
+            if name in (b"RuntimeVisibleAnnotations", b"RuntimeInvisibleAnnotations"):
+                if name in bodies:
+                    raise ValueError("Duplicate annotation attribute")
+                bodies[name] = body
         if self.stream.read(1):
-            raise ValueError("Trailing annotation data")
+            raise ValueError("Trailing class data")
+        annotations = {}
+        for name, body in bodies.items():
+            self.stream = BytesIO(body)
+            seen = set()
+            for _ in range(self.number()):
+                descriptor, values = self.annotation(0)
+                if descriptor in seen:
+                    raise ValueError("Duplicate class annotation")
+                seen.add(descriptor)
+                if descriptor in (MOD, SUBSCRIBER):
+                    if name != b"RuntimeVisibleAnnotations":
+                        raise ValueError("Forge annotations must be runtime-visible")
+                    annotations[descriptor] = values
+            if self.stream.read(1):
+                raise ValueError("Trailing annotation data")
         return annotations
 
-    def element(self, array=False):
+    def annotation(self, depth):
+        descriptor = self.string()
+        values = {}
+        for _ in range(self.number()):
+            name = self.string()
+            if name in values:
+                raise ValueError("Duplicate annotation element")
+            values[name] = self.element(depth)
+        return descriptor, values
+
+    def element(self, depth):
+        # JVMS 4.7.16.1. Consume every element, including nested unrelated
+        # annotations, but only a top-level annotation can identify an owner.
+        if depth > 64:
+            raise ValueError("Excessive annotation nesting")
         tag = self.take(1)
         if tag == b"s":
             return self.string()
         if tag == b"e":
             return self.string(), self.string()
-        if tag == b"[" and not array:
-            return [self.element(array=True) for _ in range(self.number())]
-        raise ValueError("Unsupported entrypoint annotation element")
+        if tag == b"[":
+            return [self.element(depth + 1) for _ in range(self.number())]
+        if tag == b"@":
+            self.annotation(depth + 1)
+        elif tag == b"c":
+            self.string()
+        elif tag in b"BCDFIJSZ":
+            expected = {b"D": 6, b"F": 4, b"J": 5}.get(tag, 3)
+            if self.numeric.get(self.number()) != expected:
+                raise ValueError("Incorrect numeric annotation constant")
+        else:
+            raise ValueError("Unknown annotation element tag")
+        return None
 
 
 def check_entrypoints(built, fabric, mod_id):
@@ -145,19 +177,28 @@ def check_entrypoints(built, fabric, mod_id):
         raise ValueError("Ambiguous entrypoints or inconsistent descriptor id")
     expected = {
         main: {},
-        bridge: {b"Lnet/minecraftforge/fml/common/Mod;": {b"value": mod_id.encode()}},
-        client: {b"Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;": {
+        bridge: {MOD: {b"value": mod_id.encode()}},
+        client: {SUBSCRIBER: {
             b"modid": mod_id.encode(),
             b"value": [(b"Lnet/minecraftforge/api/distmarker/Dist;", b"CLIENT")],
             b"bus": (b"Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber$Bus;", b"MOD"),
         }},
     }
-    for owner, annotations in expected.items():
-        name = owner + ".class"
-        if built.namelist().count(name) != 1:
-            raise ValueError(f"Missing or duplicate entrypoint class {owner}")
-        if ClassReader(built.read(name)).annotations(owner) != annotations:
+    seen = set()
+    for entry in built.infolist():
+        if not entry.filename.endswith(".class"):
+            continue
+        owner = entry.filename.removesuffix(".class")
+        if owner in seen:
+            raise ValueError(f"Duplicate class {owner}")
+        seen.add(owner)
+        annotations = ClassReader(built.read(entry)).annotations(owner)
+        if MOD in annotations and owner != bridge:
+            raise ValueError(f"Unexpected Forge @Mod owner {owner}")
+        if owner in expected and annotations != expected[owner]:
             raise ValueError(f"Incorrect Forge annotations on {owner}")
+    if not expected.keys() <= seen:
+        raise ValueError("Missing entrypoint class")
 
 
 def main():
