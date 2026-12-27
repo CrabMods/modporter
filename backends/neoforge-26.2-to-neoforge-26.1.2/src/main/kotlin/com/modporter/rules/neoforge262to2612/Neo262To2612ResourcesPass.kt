@@ -122,10 +122,21 @@ class Neo262To2612ResourcesPass internal constructor(
     ): JsonObject? {
         val entries = linkedMapOf<String, JsonElement>()
         var changed = false
+        // Some packs spell both data bounds as the same decimal token. Match the
+        // complete pair lexically. Numeric coercion would also accept 107.10.
+        val min = pack["min_format"] as? JsonPrimitive
+        val max = pack["max_format"] as? JsonPrimitive
+        val decimalBounds = min != null && !min.isString && min == max &&
+            min.content in setOf(SOURCE_DATA_VERSION, TARGET_DATA_VERSION) &&
+            "pack_format" !in pack && "supported_formats" !in pack
         for ((key, value) in pack) {
             when (key) {
                 "pack_format", "min_format", "max_format" -> {
-                    val mapped = mapFormatElement(value)
+                    val mapped = if (decimalBounds && key != "pack_format") {
+                        Json.parseToJsonElement(TARGET_DATA_VERSION)
+                    } else {
+                        mapFormatElement(value)
+                    }
                     if (mapped == null) {
                         refusals += RuleRefusal(
                             RULE_PACK_MCMETA_REFUSED,
@@ -319,6 +330,11 @@ class Neo262To2612ResourcesPass internal constructor(
     }
 
     companion object {
+        private const val SOURCE_DATA_VERSION =
+            "${Neo262To2612Rules.SOURCE_DATA_FORMAT_MAJOR}.${Neo262To2612Rules.SOURCE_DATA_FORMAT_MINOR}"
+        private const val TARGET_DATA_VERSION =
+            "${Neo262To2612Rules.TARGET_DATA_FORMAT_MAJOR}.${Neo262To2612Rules.TARGET_DATA_FORMAT_MINOR}"
+
         const val RULE_PACK_MCMETA = "neoforge-26.2-to-neoforge-26.1.2.resources.pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.2-to-neoforge-26.1.2.resources.access-transformer-type-rename"

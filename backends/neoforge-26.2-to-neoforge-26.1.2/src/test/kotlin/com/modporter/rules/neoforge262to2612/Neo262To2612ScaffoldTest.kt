@@ -212,6 +212,203 @@ class Neo262To2612ScaffoldTest {
         assertEquals(Neo262To2612BuildPass.RULE_WRAPPER_REFUSED, res.refusals.single().ruleId)
     }
 
+    private val coreLibProperties = "minecraft_version=26.2\ncorelib_version=2.1.12\n"
+    private val coreLibScript = """
+        dependencies {
+            shadow "de.maxhenkel.corelib:corelib:${'$'}{corelib_version}+${'$'}{minecraft_version}:api"
+            runtimeOnly "de.maxhenkel.corelib:corelib:${'$'}{corelib_version}+${'$'}{minecraft_version}"
+            compileOnly "de.maxhenkel.corelib:corelib:${'$'}{corelib_version}+${'$'}{minecraft_version}:javadoc"
+        }
+    """.trimIndent()
+    private val coreLibColors = """
+        package example;
+        import de.maxhenkel.corelib.FontColorUtils;
+        import net.minecraft.network.chat.TextColor;
+        class Palette {
+            int foreground() { return FontColorUtils.getFontColor(TextColor.BLACK); }
+            TextColor ordinary() { return TextColor.GOLD; }
+        }
+    """.trimIndent()
+
+    @Test
+    fun bindsCoreLibColorsBeforeGeneralTextColorExpansion(@TempDir dir: Path) {
+        dir.resolve("gradle.properties").writeText(coreLibProperties)
+        dir.resolve("build.gradle").writeText(coreLibScript)
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Palette.java")
+        file.writeText(coreLibColors)
+        val pass = Neo262To2612ApiPass(context())
+        val result = pass.apply(dir)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(1, result.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_CORELIB_FONT_COLOR })
+        val after = file.readText()
+        assertTrue(after.contains("FontColorUtils.getFontColor(net.minecraft.ChatFormatting.BLACK)"), after)
+        assertTrue(after.contains("TextColor.fromLegacyFormat(ChatFormatting.GOLD)"), after)
+        val again = pass.apply(dir)
+        assertTrue(again.refusals.isEmpty() && again.changes.isEmpty())
+        file.writeText(coreLibColors.replace("de.maxhenkel.corelib", "example.other"))
+        val other = pass.apply(dir)
+        assertTrue(other.refusals.isEmpty())
+        assertTrue(file.readText().contains("FontColorUtils.getFontColor(TextColor.fromLegacyFormat(ChatFormatting.BLACK))"))
+    }
+
+    @Test
+    fun coreLibColorRequiresUniqueChatWildcardWithoutProjectShadow(@TempDir dir: Path) {
+        dir.resolve("gradle.properties").writeText(coreLibProperties)
+        dir.resolve("build.gradle").writeText(coreLibScript)
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("Palette.java")
+        val source = coreLibColors.replace("chat.TextColor;", "chat.*;")
+        val pass = Neo262To2612ApiPass(context())
+        file.writeText(source)
+        assertTrue(pass.apply(dir).refusals.isEmpty())
+        assertTrue(file.readText().contains("FontColorUtils.getFontColor(net.minecraft.ChatFormatting.BLACK)"))
+        for (other in listOf("import other.*;", "import other.TextColor;")) {
+            val ambiguous = source.replace("import net.minecraft.network.chat.*;", "import net.minecraft.network.chat.*;\n$other")
+            file.writeText(ambiguous)
+            assertTrue(pass.apply(dir).refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR })
+            assertEquals(ambiguous, file.readText())
+        }
+        file.writeText(source)
+        pkg.resolve("Other.java").writeText("package example; class TextColor {}")
+        assertTrue(pass.apply(dir).refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR })
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun refusesUnsupportedCoreLibBindingsAndDynamicColorsAtomically(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Palette.java")
+        val props = dir.resolve("gradle.properties")
+        val script = dir.resolve("build.gradle")
+        fun refused(source: String = coreLibColors, gradle: String = coreLibScript, properties: String = coreLibProperties) {
+            file.writeText(source)
+            props.writeText(properties)
+            script.writeText(gradle)
+            val result = Neo262To2612ApiPass(context()).apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR })
+            assertEquals(source, file.readText())
+        }
+        refused(properties = coreLibProperties.replace("2.1.12", "2.1.+"))
+        refused(properties = coreLibProperties + "corelib_version=2.1.12\n")
+        refused(gradle = "/* $coreLibScript */")
+        refused(gradle = "subprojects {\n$coreLibScript\n}")
+        refused(gradle = "def corelib_version = 'other'\n$coreLibScript")
+        refused(gradle = "$coreLibScript\n$coreLibScript")
+        refused(coreLibColors.replace("TextColor.BLACK", "TextColor.fromRgb(rgb())"))
+        refused(coreLibColors.replace("TextColor.BLACK", "TextColor.UNKNOWN"))
+        refused(coreLibColors.replace("class Palette {", "class Palette { Object net;"))
+        refused(coreLibColors.replace("import de.maxhenkel.corelib.FontColorUtils;", "import de.maxhenkel.corelib.*;"))
+    }
+
+    private fun remotePlayerSource() = """
+        package example;
+        import net.minecraft.client.player.RemotePlayer;
+        import net.minecraft.client.multiplayer.ClientLevel;
+        import com.mojang.authlib.GameProfile;
+        import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+        import net.minecraft.world.entity.ai.attributes.Attributes;
+        class Preview extends RemotePlayer {
+            Preview(ClientLevel level, GameProfile profile) {
+                super(level, profile);
+                AttributeInstance distance = getAttributes().getInstance(Attributes.NAME_TAG_DISTANCE);
+                if (distance != null) {
+                    distance.setBaseValue(0D);
+                }
+            }
+        }
+    """.trimIndent()
+
+    @Test
+    fun apiPassBackportsGuardedRemotePlayerZeroWriteOnce(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Preview.java")
+        val before = remotePlayerSource()
+        file.writeText(before)
+        val pass = Neo262To2612ApiPass(context())
+        assertEquals(Neo262To2612ApiPass.RULE_REMOTE_PLAYER_NAME_TAG_ZERO, pass.analyze(dir).changes.single().ruleId)
+        assertEquals(before, file.readText())
+        assertTrue(pass.apply(dir).refusals.isEmpty())
+        val after = file.readText()
+        assertTrue(after.contains("getAttributes().getInstance(net.neoforged.neoforge.common.NeoForgeMod.NAMETAG_DISTANCE)"))
+        assertTrue(after.contains("if (distance != null)"))
+        assertTrue(after.contains("distance.setBaseValue(0D);"))
+        val second = pass.apply(dir)
+        assertTrue(second.refusals.isEmpty() && second.changes.isEmpty())
+        assertEquals(after, file.readText())
+    }
+
+    @Test
+    fun apiPassRefusesUnprovenNameTagWritesAndLeavesUnrelatedTypesAlone(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Preview.java")
+        val pass = Neo262To2612ApiPass(context())
+        val source = remotePlayerSource()
+        for ((from, to) in listOf(
+            "0D" to "513D",
+            "0D" to "compute()",
+            "distance != null" to "distance == null",
+            "distance.setBaseValue(0D);" to "distance.getValue();",
+            "distance.setBaseValue(0D);" to "distance.setBaseValue(0D); save(distance);",
+            "super(level, profile);" to "super(level, profile); int net = 0;",
+            "getAttributes()" to "other.getAttributes()",
+            "net.minecraft.client.player.RemotePlayer" to "example.other.RemotePlayer",
+            "import net.minecraft.world.entity.ai.attributes.Attributes;" to "import net.minecraft.world.entity.ai.attributes.*;",
+            "extends RemotePlayer {" to "extends RemotePlayer { Object getAttributes() { return null; }",
+        )) {
+            val before = source.replace(from, to)
+            file.writeText(before)
+            val result = pass.apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VANILLA_NAMETAG_DISTANCE }, to)
+            assertEquals(before, file.readText())
+        }
+        val unrelated = source.replace("net.minecraft.world.entity.ai.attributes.Attributes", "other.Attributes")
+        file.writeText(unrelated)
+        val result = pass.apply(dir)
+        assertTrue(result.refusals.isEmpty() && result.changes.isEmpty())
+        assertEquals(unrelated, file.readText())
+    }
+
+    @Test
+    fun resourcesPassMapsOnlyExactDecimalDataBoundsAndIsIdempotent(@TempDir dir: Path) {
+        val pack = dir.resolve("src/main/resources").createDirectories().resolve("pack.mcmeta")
+        val original = """{"pack":{"description":"107.1","max_format":107.1,"min_format":107.1},"custom":107.1}"""
+        pack.writeText(original)
+        val pass = Neo262To2612ResourcesPass(context())
+        assertEquals(1, pass.analyze(dir).changes.size)
+        assertEquals(original, pack.readText())
+        val result = pass.apply(dir)
+        assertTrue(result.refusals.isEmpty())
+        assertEquals(Neo262To2612ResourcesPass.RULE_PACK_MCMETA, result.changes.single().ruleId)
+        val mapped = pack.readText()
+        assertTrue(mapped.contains("\"min_format\": 101.1"))
+        assertTrue(mapped.contains("\"max_format\": 101.1"))
+        assertTrue(mapped.contains("\"description\": \"107.1\""))
+        assertTrue(mapped.contains("\"custom\": 107.1"))
+        val again = pass.apply(dir)
+        assertTrue(again.refusals.isEmpty() && again.changes.isEmpty())
+        assertEquals(mapped, pack.readText())
+    }
+
+    @Test
+    fun resourcesPassRejectsUnprovenDecimalBoundsAtomically(@TempDir dir: Path) {
+        val pack = dir.resolve("src/main/resources").createDirectories().resolve("pack.mcmeta")
+        val pass = Neo262To2612ResourcesPass(context())
+        for (fields in listOf(
+            """"min_format":107.1""",
+            """"pack_format":107.1""",
+            """"min_format":107.1,"max_format":101.1""",
+            """"min_format":107.1,"max_format":[107,1]""",
+            """"min_format":107.10,"max_format":107.10""",
+            """"min_format":107.2,"max_format":107.2""",
+            """"min_format":"107.1","max_format":"107.1"""",
+            """"min_format":107.1,"max_format":107.1,"pack_format":107""",
+            """"min_format":107.1,"max_format":107.1,"supported_formats":[101,107]""",
+        )) {
+            val before = """{"pack":{$fields}}"""
+            pack.writeText(before)
+            val result = pass.apply(dir)
+            assertEquals(Neo262To2612ResourcesPass.RULE_PACK_MCMETA_REFUSED, result.refusals.single().ruleId, fields)
+            assertEquals(before, pack.readText())
+        }
+    }
+
     @Test
     fun resourcesPassBackportsPackFormatsAccessTransformersAndPreservesNativeGlmFiles(@TempDir dir: Path) {
         val resDir = dir.resolve("src/main/resources").createDirectories()

@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -14,6 +15,7 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ClassExpr
@@ -32,7 +34,10 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
@@ -226,6 +231,8 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_PARTICLE_RENDER_TYPE_CTOR)
         add(RULE_GUI_ENTITY_JOML_COPY)
         add(RULE_TEXT_COLOR_CONSTANT)
+        add(RULE_CORELIB_FONT_COLOR)
+        add(RULE_REFUSE_CORELIB_FONT_COLOR)
         add(RULE_MUTABLE_COMPONENT_WITH_COLOR)
         add(RULE_ENTITY_SPAWN_REQUEST_UNWRAP)
         add(RULE_CHUNK_ACCESS_POSTPROCESSING)
@@ -234,6 +241,7 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_REFUSE_HUD_API)
         add(RULE_REFUSE_LEVEL_EXTRACTOR)
         add(RULE_REFUSE_LEVEL_EXTRACTOR_BLOCK_CHANGED)
+        add(RULE_REMOTE_PLAYER_NAME_TAG_ZERO)
         add(RULE_REFUSE_VANILLA_NAMETAG_DISTANCE)
         add(RULE_REFUSE_TREE_DEFAULT_BELOW_TRUNK)
         add(RULE_REFUSE_COLLECTION_API)
@@ -278,6 +286,14 @@ class Neo262To2612ApiPass internal constructor(
         val edits = linkedMapOf<Path, String>()
         val javaRoots = discoverJavaRoots(project)
         val parser = newParser()
+        val coreLibApi = lazy { Neo262To2612BuildPass(context).hasPairedCoreLibApi(project) }
+        val declaresTextColor = lazy {
+            javaRoots.any { root ->
+                Files.walk(root).use { files ->
+                    files.anyMatch { it.isRegularFile() && it.extension == "java" && TEXT_COLOR_DECLARATION.containsMatchIn(it.readText()) }
+                }
+            }
+        }
 
         for (javaRoot in javaRoots) {
             val files = Files.walk(javaRoot).use { stream ->
@@ -292,7 +308,7 @@ class Neo262To2612ApiPass internal constructor(
                     continue
                 }
                 val cu = parsed.result.get()
-                val localChanged = transformUnit(file, cu, parser, changes, refusals)
+                val localChanged = transformUnit(file, cu, parser, changes, refusals, coreLibApi, declaresTextColor)
                 if (localChanged) {
                     val after = cu.toString()
                     if (after != before) {
@@ -329,6 +345,8 @@ class Neo262To2612ApiPass internal constructor(
         parser: JavaParser,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
+        coreLibApi: Lazy<Boolean>,
+        declaresTextColor: Lazy<Boolean>,
     ): Boolean {
         val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
         val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
@@ -417,7 +435,7 @@ class Neo262To2612ApiPass internal constructor(
                     RULE_REFUSE_VANILLA_NAMETAG_DISTANCE,
                     file,
                     imp.begin.map { it.line }.orElse(1),
-                    "[NON_LOSSLESS_FEATURE] Vanilla Attributes.NAME_TAG_DISTANCE (26.2, minecraft:name_tag_distance, max 512.0) does not losslessly map to 26.1.2 NeoForgeMod.NAMETAG_DISTANCE (neoforge:nametag_distance, max 32768.0).",
+                    "[NON_LOSSLESS_FEATURE] Vanilla Attributes.NAME_TAG_DISTANCE (26.2, minecraft:name_tag_distance, max 512.0) does not losslessly map to 26.1.2 NeoForgeMod.NAMETAG_DISTANCE (neoforge:nametag_distance, max 32.0).",
                 )
                 continue
             }
@@ -859,11 +877,53 @@ class Neo262To2612ApiPass internal constructor(
             }
             val scopeStr = scope.toString()
 
+            // CoreLib 2.1.12 takes TextColor on 26.2 but ChatFormatting on
+            // 26.1.2. Bind this call before the general TextColor field pass.
+            if (name == "getFontColor" && (scopeStr == CORELIB_FONT_COLORS ||
+                    (scopeStr == "FontColorUtils" && hasTypeInScope("FontColorUtils", "de.maxhenkel.corelib")))) {
+                if (shadowsQualifier(cu, scopeStr.substringBefore('.'), locallyDeclared)) continue
+                val arg = call.arguments.singleOrNull()
+                val field = arg as? FieldAccessExpr
+                if (field != null && field.nameAsString in LEGACY_TEXT_COLOR_FIELDS &&
+                    (field.scope.toString() == CHAT_FORMATTING_FQN ||
+                        (field.scope.toString() == "ChatFormatting" && sourceImports["ChatFormatting"] == CHAT_FORMATTING_FQN))
+                ) continue
+                val explicitOwner = scopeStr == CORELIB_FONT_COLORS || sourceImports[scopeStr] == CORELIB_FONT_COLORS
+                // A single on-demand chat import is sufficient only when no other
+                // source type or explicit import can supply the same simple name.
+                val boundColor = when (field?.scope?.toString()) {
+                    TEXT_COLOR_FQN -> true
+                    "TextColor" -> sourceImports["TextColor"]?.let { it == TEXT_COLOR_FQN }
+                        ?: (wildcardPackages == setOf("net.minecraft.network.chat") && !declaresTextColor.value)
+                    else -> false
+                }
+                if (!explicitOwner || !coreLibApi.value || field == null || field.nameAsString !in LEGACY_TEXT_COLOR_FIELDS ||
+                    !boundColor ||
+                    shadowsQualifier(cu, "TextColor", locallyDeclared) || shadowsQualifier(cu, "net", locallyDeclared) ||
+                    cu.imports.any { it.isStatic && it.isAsterisk } || field.allContainedComments.isNotEmpty()
+                ) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_CORELIB_FONT_COLOR, file, call.begin.map { it.line }.orElse(1),
+                        "[AMBIGUOUS_TARGET] CoreLib getFontColor requires the paired 2.1.12 API and a bound legacy TextColor constant.",
+                    )
+                    continue
+                }
+                val before = field.toString()
+                field.setScope(parser.parseExpression<Expression>(CHAT_FORMATTING_FQN).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Pass the equivalent legacy color directly to CoreLib getFontColor",
+                    before, field.toString(), Confidence.HIGH, RULE_CORELIB_FONT_COLOR,
+                )
+                continue
+            }
+
             // The target owner is client-only. Move only an explicitly bound, two-argument
             // call in a block entity renderer, retaining both expressions in evaluation order.
             if (name == renderLight.name && (scopeStr == renderLight.owner ||
                     (scopeStr == "LightCoordsUtil" && imports[scopeStr]?.nameAsString == renderLight.owner))) {
-                if (shadowsLightQualifier(cu, scopeStr.substringBefore('.'), locallyDeclared)) continue
+                if (shadowsQualifier(cu, scopeStr.substringBefore('.'), locallyDeclared)) continue
                 val renderer = call.findAncestor(TypeDeclaration::class.java).orElse(null)
                 val client = renderer is ClassOrInterfaceDeclaration && renderer.extendedTypes.isEmpty() &&
                     renderer.implementedTypes.any { type ->
@@ -873,7 +933,7 @@ class Neo262To2612ApiPass internal constructor(
                                 "BlockEntityRenderer" !in locallyDeclared)
                     }
                 if (!client || call.arguments.size != renderLight.parameters.size ||
-                    shadowsLightQualifier(cu, "net", locallyDeclared)) {
+                    shadowsQualifier(cu, "net", locallyDeclared)) {
                     refusals += RuleRefusal(
                         RULE_REFUSE_RENDER_LIGHT, file, call.begin.map { it.line }.orElse(1),
                         "[AMBIGUOUS_TARGET] LevelRenderer.getLightCoords requires an unambiguous client block entity " +
@@ -1760,12 +1820,25 @@ class Neo262To2612ApiPass internal constructor(
                 continue
             }
 
-            // Explicit refusal: Attributes.NAME_TAG_DISTANCE
+            // The registry holders are not interchangeable. Only a local zero write
+            // to the client player's name-tag distance has the same effect.
             if (fieldName == "NAME_TAG_DISTANCE" &&
                 ((scopeStr == "Attributes" && hasAttributesImport && "Attributes" !in locallyDeclared &&
                     resolveScopedVarType("Attributes", fa, fieldTypes) == null) ||
                     scopeStr == ATTRIBUTES_FQN)
             ) {
+                if (isRemotePlayerNameTagZero(fa, cu, locallyDeclared)) {
+                    fa.setScope(parser.parseExpression<Expression>(NEOFORGE_MOD_FQN).result.get())
+                    fa.setName("NAMETAG_DISTANCE")
+                    changed = true
+                    changes += Change(
+                        file, fa.begin.map { it.line }.orElse(1),
+                        "Set the remote player's name-tag distance to zero on NeoForge 26.1.2",
+                        "$scopeStr.$fieldName", "$NEOFORGE_MOD_FQN.NAMETAG_DISTANCE",
+                        Confidence.HIGH, RULE_REMOTE_PLAYER_NAME_TAG_ZERO,
+                    )
+                    continue
+                }
                 refusals += RuleRefusal(
                     RULE_REFUSE_VANILLA_NAMETAG_DISTANCE,
                     file,
@@ -2552,7 +2625,55 @@ class Neo262To2612ApiPass internal constructor(
         return fieldTypes[varName]
     }
 
-    private fun shadowsLightQualifier(cu: CompilationUnit, name: String, localTypes: Set<String>): Boolean =
+    private fun isRemotePlayerNameTagZero(
+        field: FieldAccessExpr,
+        cu: CompilationUnit,
+        localTypes: Set<String>,
+    ): Boolean {
+        fun bound(simple: String, fqn: String): Boolean =
+            !shadowsQualifier(cu, simple, localTypes) && cu.imports.singleOrNull {
+                !it.isAsterisk && it.nameAsString.substringAfterLast('.') == simple
+            }?.nameAsString == fqn
+
+        if (field.scope.toString() != "Attributes" || !bound("Attributes", ATTRIBUTES_FQN) ||
+            !bound("RemotePlayer", "net.minecraft.client.player.RemotePlayer") ||
+            !bound("AttributeInstance", "net.minecraft.world.entity.ai.attributes.AttributeInstance") ||
+            shadowsQualifier(cu, "net", localTypes) || cu.imports.any { it.isStatic && it.isAsterisk }
+        ) return false
+
+        val lookup = field.parentNode.orElse(null) as? MethodCallExpr ?: return false
+        if (lookup.nameAsString != "getInstance" || lookup.arguments.singleOrNull() !== field) return false
+        val receiver = lookup.scope.orElse(null) as? MethodCallExpr ?: return false
+        if (receiver.scope.isPresent || receiver.nameAsString != "getAttributes" || receiver.arguments.isNotEmpty()) return false
+        val local = lookup.parentNode.orElse(null) as? VariableDeclarator ?: return false
+        val declaration = local.parentNode.orElse(null) as? VariableDeclarationExpr ?: return false
+        if (local.type.asString() != "AttributeInstance" || declaration.variables.size != 1) return false
+        val statement = declaration.parentNode.orElse(null) as? ExpressionStmt ?: return false
+        val ctor = statement.findAncestor(ConstructorDeclaration::class.java).orElse(null) ?: return false
+        val owner = ctor.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return false
+        if (owner.parentNode.orElse(null) !== cu || owner.extendedTypes.singleOrNull()?.asString() != "RemotePlayer" ||
+            owner.getMethodsByName("getAttributes").isNotEmpty()
+        ) return false
+
+        val statements = ctor.body.statements
+        val index = statements.indexOfFirst { it === statement }
+        if (index < 0) return false
+        val guard = statements.getOrNull(index + 1) as? IfStmt ?: return false
+        val test = guard.condition as? BinaryExpr ?: return false
+        fun isLocal(expr: Expression?) = expr is NameExpr && expr.nameAsString == local.nameAsString
+        if (guard.elseStmt.isPresent || test.operator != BinaryExpr.Operator.NOT_EQUALS ||
+            !isLocal(test.left) || test.right !is NullLiteralExpr || !guard.thenStmt.isBlockStmt
+        ) return false
+        val write = guard.thenStmt.asBlockStmt().statements.singleOrNull() as? ExpressionStmt ?: return false
+        val setter = write.expression as? MethodCallExpr ?: return false
+        // Only the guard and the setter may reference this local. A read, escape,
+        // modifier or computed value could expose the different holder or clamp.
+        return isLocal(setter.scope.orElse(null)) && setter.nameAsString == "setBaseValue" &&
+            setter.arguments.singleOrNull()?.toString() in setOf("0", "0D", "0d", "0.0", "0.0D", "0.0d") &&
+            ctor.body.findAll(NameExpr::class.java).count(::isLocal) == 2
+    }
+
+    private fun shadowsQualifier(cu: CompilationUnit, name: String, localTypes: Set<String>): Boolean =
         name in localTypes ||
             cu.imports.any { !it.isAsterisk && (it.isStatic || name == "net") && it.nameAsString.substringAfterLast('.') == name } ||
             cu.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
@@ -3411,6 +3532,8 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_PARTICLE_RENDER_TYPE_CTOR = "neoforge-26.2-to-neoforge-26.1.2.api.particle-render-type-ctor"
         const val RULE_GUI_ENTITY_JOML_COPY = "neoforge-26.2-to-neoforge-26.1.2.api.gui-entity-joml-copy"
         const val RULE_TEXT_COLOR_CONSTANT = "neoforge-26.2-to-neoforge-26.1.2.api.text-color-constant"
+        const val RULE_CORELIB_FONT_COLOR = "neoforge-26.2-to-neoforge-26.1.2.api.corelib-font-color"
+        const val RULE_REFUSE_CORELIB_FONT_COLOR = "neoforge-26.2-to-neoforge-26.1.2.refuse.corelib-font-color"
         const val RULE_MUTABLE_COMPONENT_WITH_COLOR = "neoforge-26.2-to-neoforge-26.1.2.api.mutable-component-with-color"
         const val RULE_ENTITY_SPAWN_REQUEST_UNWRAP = "neoforge-26.2-to-neoforge-26.1.2.api.entity-spawn-request-unwrap"
         const val RULE_CHUNK_ACCESS_POSTPROCESSING = "neoforge-26.2-to-neoforge-26.1.2.api.chunk-access-postprocessing"
@@ -3421,6 +3544,7 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REFUSE_LEVEL_EXTRACTOR = "neoforge-26.2-to-neoforge-26.1.2.refuse.level-extractor"
         const val RULE_REFUSE_LEVEL_EXTRACTOR_BLOCK_CHANGED = "neoforge-26.2-to-neoforge-26.1.2.refuse.level-extractor-block-changed"
         const val RULE_REFUSE_VANILLA_NAMETAG_DISTANCE = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-name-tag-distance"
+        const val RULE_REMOTE_PLAYER_NAME_TAG_ZERO = "neoforge-26.2-to-neoforge-26.1.2.api.remote-player-name-tag-zero"
         const val RULE_REFUSE_TREE_DEFAULT_BELOW_TRUNK = "neoforge-26.2-to-neoforge-26.1.2.refuse.tree-default-below-trunk"
         const val RULE_REFUSE_COLLECTION_API = "neoforge-26.2-to-neoforge-26.1.2.refuse.collection-api"
         const val RULE_REFUSE_BLOCK_ITEM_TAG_ID = "neoforge-26.2-to-neoforge-26.1.2.refuse.block-item-tag-id"
@@ -3465,6 +3589,8 @@ class Neo262To2612ApiPass internal constructor(
         private const val ENTITY_SPAWN_REQUEST_FQN = "net.minecraft.world.entity.EntitySpawnRequest"
         private const val PIP_RENDERER_FQN = "net.minecraft.client.gui.render.pip.PictureInPictureRenderer"
         private const val TEXT_COLOR_FQN = "net.minecraft.network.chat.TextColor"
+        private const val CORELIB_FONT_COLORS = "de.maxhenkel.corelib.FontColorUtils"
+        private val TEXT_COLOR_DECLARATION = Regex("""\b(?:class|interface|record|enum)\s+TextColor\b""")
         private const val COMPONENT_FQN = "net.minecraft.network.chat.Component"
         private const val MUTABLE_COMPONENT_FQN = "net.minecraft.network.chat.MutableComponent"
         private const val CHAT_FORMATTING_FQN = "net.minecraft.ChatFormatting"
@@ -3485,6 +3611,7 @@ class Neo262To2612ApiPass internal constructor(
         private const val BLOCK_ENTITY_RENDERER_FQN = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
         private const val LEVEL_EXTRACTOR_FQN = "net.minecraft.client.renderer.extract.LevelExtractor"
         private const val ATTRIBUTES_FQN = "net.minecraft.world.entity.ai.attributes.Attributes"
+        private const val NEOFORGE_MOD_FQN = "net.neoforged.neoforge.common.NeoForgeMod"
         private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
         private const val GEODE_BLOCK_SETTINGS_FQN = "net.minecraft.world.level.levelgen.GeodeBlockSettings"
         private const val STRUCTURE_PROCESSOR_FQN = "net.minecraft.world.level.levelgen.structure.templatesystem.StructureProcessor"

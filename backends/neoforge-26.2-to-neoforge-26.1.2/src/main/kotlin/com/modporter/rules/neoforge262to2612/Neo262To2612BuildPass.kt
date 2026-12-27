@@ -162,6 +162,50 @@ class Neo262To2612BuildPass internal constructor(
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
 
+    // Only this paired CoreLib API has been checked for the font-color signature
+    // change. Both coordinates must follow the same Minecraft property rewrite.
+    internal fun hasPairedCoreLibApi(project: Path): Boolean {
+        val script = project.resolve("build.gradle")
+        val props = project.resolve("gradle.properties")
+        if (!script.isRegularFile() || !props.isRegularFile() || project.resolve("build.gradle.kts").exists() ||
+            GradleModLayout.modModule(project) != project
+        ) return false
+        val properties = props.readLines()
+        fun exact(key: String, value: String): Boolean {
+            val candidates = properties.filter { it.trimStart().startsWith(key) &&
+                it.trimStart().drop(key.length).firstOrNull() in listOf(' ', '\t', '=', ':') }
+            return candidates.singleOrNull()?.let { PROP_LINE.matchEntire(it)?.groupValues?.get(4) } == value
+        }
+        if (!exact("minecraft_version", "26.2") || !exact("corelib_version", "2.1.12")) return false
+        val tokens = tokenizeGradleDsl(script.readText(), kotlinDsl = false)
+        val stack = ArrayDeque<String?>()
+        val coordinate = "de.maxhenkel.corelib:corelib:\${corelib_version}+\${minecraft_version}"
+        var api = 0
+        for ((i, token) in tokens.withIndex()) {
+            when (token.kind) {
+                DslTokenKind.LBRACE -> stack.addLast(detectBlockOwner(tokens, i))
+                DslTokenKind.RBRACE -> if (stack.isEmpty()) return false else stack.removeLast()
+                DslTokenKind.IDENT -> if (token.text in setOf("minecraft_version", "corelib_version") &&
+                    tokens.getOrNull(i + 1)?.kind == DslTokenKind.EQ
+                ) return false
+                DslTokenKind.STRING -> if ("de.maxhenkel.corelib:corelib:" in token.text) {
+                    if (stack.size != 1 || stack.first() != "dependencies" || i == 0 ||
+                        !isStatementStart(tokens, i - 1) || !isStatementEnd(tokens, i + 1)
+                    ) return false
+                    val config = tokens[i - 1].text
+                    when (token.text) {
+                        "\"$coordinate:api\"" -> if (config in setOf("shadow", "compileOnly", "implementation", "api")) api++ else return false
+                        "\"$coordinate\"" -> if (config != "runtimeOnly") return false
+                        "\"$coordinate:javadoc\"" -> if (config != "compileOnly") return false
+                        else -> return false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return stack.isEmpty() && api == 1
+    }
+
     private fun migrateBuildScript(text: String, script: Path, properties: String, refusals: MutableList<RuleRefusal>): String {
         val kotlinDsl = script.name.endsWith(".kts")
         val targetPlugin = context.target.buildPluginVersion ?: Neo262To2612Rules.TARGET_MODDEV_VERSION
