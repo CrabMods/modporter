@@ -37,6 +37,7 @@ import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import javassist.bytecode.AccessFlag
 import java.nio.file.Path
 
 /**
@@ -60,6 +61,7 @@ internal object Forge1182SemanticRewriters {
     const val RULE_FORGE_LOG_MARKER = "forge1182-1165.api.forge-logging-marker"
     const val RULE_JETBRAINS_NULLABILITY = "forge1182-1165.api.jetbrains-nullability"
     const val RULE_ENTITY_FIELD_GETTERS = "forge1182-1165.api.entity-field-getters"
+    const val RULE_CHECK_RESULT = "forge1182-1165.api.version-check-result"
     const val RULE_WORLD_BUILD_HEIGHT = "forge1182-1165.api.world-build-height"
     const val RULE_REGISTRY_UNFREEZE = "forge1182-1165.api.registry-unfreeze-backport"
     const val RULE_OVERLAY_ELEMENT = "forge1182-1165.api.render-game-overlay-element"
@@ -100,6 +102,14 @@ internal object Forge1182SemanticRewriters {
         "SUBTITLES_ELEMENT" to "SUBTITLES",
         "CHAT_PANEL_ELEMENT" to "CHAT",
         "PLAYER_LIST_ELEMENT" to "PLAYER_LIST",
+    )
+
+    internal const val CHECK_RESULT = "net.minecraftforge.fml.VersionChecker\$CheckResult"
+    internal val checkResultComponents = mapOf(
+        "status" to "Lnet/minecraftforge/fml/VersionChecker\$Status;",
+        "target" to "Lorg/apache/maven/artifact/versioning/ComparableVersion;",
+        "changes" to "Ljava/util/Map;",
+        "url" to "Ljava/lang/String;",
     )
 
     private val IMC_RECORD_TO_GETTER = mapOf(
@@ -2166,6 +2176,41 @@ internal object Forge1182SemanticRewriters {
                     )
                     continue
                 }
+            }
+
+            // Forge 40 exposes a record where Forge 36 had immutable public fields.
+            // Only a value read survives this change of expression category.
+            val descriptor = checkResultComponents[name]
+            if (descriptor != null && scope != null && resolveOwner(scope) == CHECK_RESULT) {
+                val method = sourceIndex.declaredMethods(CHECK_RESULT).singleOrNull { it.name == name }
+                val field = targetIndex.declaredFields(CHECK_RESULT).singleOrNull { it.name == name }
+                if (sourceIndex.classes[CHECK_RESULT]?.superName != "java.lang.Record" ||
+                    method == null || !method.isPublic || method.isStatic || method.desc != "()$descriptor" ||
+                    targetIndex.classes[CHECK_RESULT]?.isPublic != true ||
+                    field == null || !field.isPublic || field.isStatic || field.flags and AccessFlag.FINAL == 0 ||
+                    field.desc != descriptor || method.signature?.removePrefix("()") != field.signature ||
+                    targetIndex.findMethodsByName(CHECK_RESULT, name).isNotEmpty()
+                ) {
+                    errors += "$rel:$line: [MISSING_TARGET_SDK] cannot verify Forge CheckResult.$name() -> $name field"
+                    continue
+                }
+                val valueRead = when (val parent = mc.parentNode.orElse(null)) {
+                    is VariableDeclarator, is ReturnStmt, is BinaryExpr, is FieldAccessExpr,
+                    is MethodCallExpr, is ObjectCreationExpr -> true
+                    is AssignExpr -> parent.value === mc
+                    else -> false
+                }
+                if (!valueRead || arity != 0 || mc.typeArguments.isPresent ||
+                    mc.comment.isPresent || mc.allContainedComments.isNotEmpty()
+                ) {
+                    errors += "$rel:$line: [NON_LOSSLESS_FEATURE] expected a simple value read of Forge CheckResult.$name()"
+                    continue
+                }
+                edits += PostResolveExprEdit(
+                    mc, { FieldAccessExpr(mc.scope.get().clone(), name) },
+                    "Read Forge version-check result from its 1.16.5 field", "$name()", name, RULE_CHECK_RESULT,
+                )
+                continue
             }
 
             // Entity / Player getter-to-field backports

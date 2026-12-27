@@ -38,6 +38,7 @@ class Forge1182ToForge1165Test {
         varargMethods: Set<String> = emptySet(),
         signatures: Map<String, String> = emptyMap(),
         constants: Map<String, Int> = emptyMap(),
+        finalFields: Set<String> = emptySet(),
     ): ByteArray {
         val cf = ClassFile(isInterface, fqn, superFqn)
         cf.accessFlags = if (isInterface) {
@@ -52,6 +53,7 @@ class Forge1182ToForge1165Test {
         for ((name, desc) in fields) {
             val fi = FieldInfo(cp, name, desc)
             fi.accessFlags = AccessFlag.PUBLIC
+            if (name in finalFields) fi.accessFlags = fi.accessFlags or AccessFlag.FINAL
             constants[name]?.let { value ->
                 fi.accessFlags = AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL
                 fi.addAttribute(javassist.bytecode.ConstantAttribute(cp, cp.addIntegerInfo(value)))
@@ -87,11 +89,21 @@ class Forge1182ToForge1165Test {
         return HexFormat.of().formatHex(digest.digest())
     }
 
-    private fun makeSdkPair(): SdkPair {
+    private fun makeSdkPair(statusDescriptor: String = "Lnet/minecraftforge/fml/VersionChecker\$Status;"): SdkPair {
+        val result = "net.minecraftforge.fml.VersionChecker\$CheckResult"
+        val components = listOf(
+            "status" to "Lnet/minecraftforge/fml/VersionChecker\$Status;",
+            "target" to "Lorg/apache/maven/artifact/versioning/ComparableVersion;",
+            "changes" to "Ljava/util/Map;",
+            "url" to "Ljava/lang/String;",
+        )
         val sdkDir = Files.createDirectories(tempDir.resolve("sdk-${System.nanoTime()}"))
         val movedSrc = buildSyntheticJar(
             sdkDir.resolve("source-1182.jar"),
             listOf(
+                "net.minecraftforge.fml.VersionChecker" to classBytes("net.minecraftforge.fml.VersionChecker"),
+                "net.minecraftforge.fml.VersionChecker\$Status" to classBytes("net.minecraftforge.fml.VersionChecker\$Status"),
+                result to classBytes(result, "java.lang.Record", methods = components.map { (name, desc) -> name to "()$desc" }),
                 "net.minecraft.world.level.Level" to classBytes(
                     "net.minecraft.world.level.Level",
                     interfaces = listOf("net.minecraft.world.level.BlockGetter"),
@@ -828,6 +840,13 @@ class Forge1182ToForge1165Test {
         val movedTgt = buildSyntheticJar(
             sdkDir.resolve("target-1165.jar"),
             listOf(
+                "net.minecraftforge.fml.VersionChecker" to classBytes("net.minecraftforge.fml.VersionChecker"),
+                "net.minecraftforge.fml.VersionChecker\$Status" to classBytes("net.minecraftforge.fml.VersionChecker\$Status"),
+                result to classBytes(
+                    result,
+                    fields = components.map { (name, desc) -> name to if (name == "status") statusDescriptor else desc },
+                    finalFields = components.mapTo(mutableSetOf()) { it.first },
+                ),
                 "net.minecraft.world.World" to classBytes(
                     "net.minecraft.world.World",
                     fields = listOf("isRemote" to "Z"),
@@ -5380,5 +5399,54 @@ class Forge1182ToForge1165Test {
         assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).isGameFocused()" in out, out)
         assertTrue("LogicalSidedProvider.INSTANCE.<Minecraft>get(null).currentScreen" in out, out)
         assertTrue("LogicalSidedProvider.INSTANCE.<MinecraftServer>get(null).playerDataManager" in out, out)
+    }
+
+    @Test
+    fun forgeCheckResultReadsPreserveReceiverEvaluationAndUnrelatedMethods() {
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Checks.java")
+        Files.writeString(file, """
+            package demo;
+            import net.minecraftforge.fml.VersionChecker.CheckResult;
+            class Checks {
+                CheckResult next() { return null; }
+                Object read(CheckResult result, Other other) {
+                    Object version = result.target();
+                    Object changes = result.changes();
+                    String url = result.url();
+                    other.status();
+                    return next().status() == result.status();
+                }
+            }
+            class Other { int status() { return 0; } }
+        """.trimIndent())
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair())).apply(tempDir)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val out = Files.readString(file)
+        assertTrue("return next().status == result.status;" in out, out)
+        assertTrue("other.status();" in out, out)
+        for (name in listOf("target", "changes", "url")) assertTrue("result.$name;" in out, out)
+    }
+
+    @Test
+    fun forgeCheckResultRefusesMismatchedFieldAndDiscardedReadAtomically() {
+        val file = Files.createDirectories(tempDir.resolve("src/main/java/demo")).resolve("Checks.java")
+        val original = """
+            package demo;
+            import net.minecraftforge.fml.VersionChecker.CheckResult;
+            class Checks {
+                void inspect(CheckResult value) {
+                    Object status = value.status();
+                    value.url();
+                    java.util.function.Function<CheckResult, String> url = CheckResult::url;
+                }
+            }
+        """.trimIndent()
+        Files.writeString(file, original)
+        val sdk = makeSdkPair(statusDescriptor = "Ljava/lang/String;")
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(sdk)).apply(tempDir)
+        assertTrue(result.errors.any { "MISSING_TARGET_SDK" in it && "status" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "NON_LOSSLESS_FEATURE" in it && "url()" in it }, result.errors.toString())
+        assertTrue(result.errors.any { "NON_LOSSLESS_FEATURE" in it && "CheckResult::url" in it }, result.errors.toString())
+        assertEquals(original, Files.readString(file))
     }
 }

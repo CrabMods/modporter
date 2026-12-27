@@ -97,6 +97,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         Forge1182SemanticRewriters.RULE_FORGE_LOG_MARKER,
         Forge1182SemanticRewriters.RULE_JETBRAINS_NULLABILITY,
         Forge1182SemanticRewriters.RULE_ENTITY_FIELD_GETTERS,
+        Forge1182SemanticRewriters.RULE_CHECK_RESULT,
         Forge1182SemanticRewriters.RULE_WORLD_BUILD_HEIGHT,
         Forge1182SemanticRewriters.RULE_REGISTRY_UNFREEZE,
         Forge1182SemanticRewriters.RULE_OVERLAY_ELEMENT,
@@ -590,6 +591,13 @@ internal class Forge1182ToForge1165TypedApiPass(
                 is TypeExpr -> resolveTypeFqn(scope.type as? ClassOrInterfaceType, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
                 else -> resolveOwnerType(scope, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, ::enclosingTypeAncestors)
             } ?: continue
+            if (ident in Forge1182SemanticRewriters.checkResultComponents &&
+                sourceIndex.resolveBinaryName(owner1182) == Forge1182SemanticRewriters.CHECK_RESULT
+            ) {
+                val line = mr.begin.map { it.line }.orElse(1)
+                errors += "$rel:$line: [NON_LOSSLESS_FEATURE] Forge CheckResult::$ident cannot reference a field"
+                continue
+            }
             val mappedMethod = mapMethodAnyArityAcrossHierarchy(owner1182, ident, hierarchy, sourceIndex, targetIndex)
             if (mappedMethod != null && mappedMethod != ident) {
                 methodRefEdits += Triple(mr, mappedMethod, owner1182)
