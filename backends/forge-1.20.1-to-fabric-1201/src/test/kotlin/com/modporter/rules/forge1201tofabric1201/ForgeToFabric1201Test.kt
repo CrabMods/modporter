@@ -257,16 +257,37 @@ class ForgeToFabric1201Test {
         }
     }
 
+    private fun chunk(type: String, payload: ByteArray): ByteArray {
+        val body = type.toByteArray() + payload
+        val crc = CRC32().apply { update(body) }.value.toInt()
+        return ByteBuffer.allocate(payload.size + 12).putInt(payload.size).put(body).putInt(crc).array()
+    }
+
+    @Test fun acceptsOnlyMatchingSrgbGammaBeforePalette(@TempDir root: Path) {
+        val good = png(type = BufferedImage.TYPE_BYTE_INDEXED)
+        val srgb = chunk("sRGB", byteArrayOf(0))
+        fun gamma(value: Int) = chunk("gAMA", ByteBuffer.allocate(4).putInt(value).array())
+        fun withChunks(extra: ByteArray) = good.copyOfRange(0, 33) + extra + good.copyOfRange(33, good.size)
+        val path = project(root)
+        path.declareLogo("icon.png")
+        val file = path.resolve("src/main/resources/icon.png")
+        for (bad in listOf(gamma(45455), srgb + gamma(0), srgb + gamma(45454), srgb + gamma(45455) + gamma(45455))) {
+            Files.write(file, withChunks(bad))
+            refused(path, LAYOUT)
+        }
+        val bytes = withChunks(srgb + gamma(45455))
+        Files.write(file, bytes)
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue(bytes.contentEquals(Files.readAllBytes(file)))
+    }
+
     @Test fun refusesAnimatedDamagedOrNonSquareLogos(@TempDir root: Path) {
         val good = png()
-        fun chunk(type: String): ByteArray {
-            val body = type.toByteArray() + ByteBuffer.allocate(8).putInt(2).putInt(0).array()
-            val crc = CRC32().apply { update(body) }.value.toInt()
-            return ByteBuffer.allocate(20).putInt(8).put(body).putInt(crc).array()
-        }
         val corrupt = good.clone().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
         val animated = listOf("acTL", "fcTL", "fdAT").map {
-            good.copyOfRange(0, 33) + chunk(it) + good.copyOfRange(33, good.size)
+            good.copyOfRange(0, 33) + chunk(it, ByteBuffer.allocate(8).putInt(2).putInt(0).array()) +
+                good.copyOfRange(33, good.size)
         }
         for (bytes in animated + listOf(png(3), corrupt, good.copyOf(33), good + 0.toByte(), "GIF89a".toByteArray())) {
             val path = project(root)

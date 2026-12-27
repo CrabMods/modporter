@@ -59,6 +59,10 @@ internal object ForgeLogo {
                 }
                 "tRNS" -> require(length in 1..palette)
                 "sRGB" -> require(length == 1 && bytes[data].toInt() in 0..3 && palette == 0)
+                // Accept only the standard companion gamma for an already declared sRGB image.
+                "gAMA" -> require(length == 4 && palette == 0 && "sRGB" in seen && input.getInt(data) == 45455) {
+                    "Unsupported PNG logo gamma"
+                }
                 "pHYs" -> require(length == 9 && bytes[data + 8].toInt() in 0..1)
                 "tEXt", "iTXt" -> {
                     val end = (data until data + length).firstOrNull { bytes[it].toInt() == 0 }
