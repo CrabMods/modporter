@@ -21,7 +21,11 @@ import java.util.stream.Collectors;
 /** Attribute both complete projects in memory. Never run processors, emit classes or use the host classpath. */
 final class TypedApiPass {
     private static final String STACK = "net.minecraft.item.ItemStack";
+    private static final String MIXIN_PACKAGE = "org.spongepowered.asm.mixin";
     private static final String CAPTURE = "modporter$requireNonNullElse";
+    private static final String NULL_CHECK = "java.util.Objects.requireNonNull";
+    private static final String NULL_CHECK_SYMBOL =
+            "java.util.Objects#requireNonNull(java.lang.Object,java.lang.String)java.lang.Object";
     private static final String HELPER = """
 
                 private static <T> T modporter$requireNonNullElse(T value, T defaultValue) {
@@ -31,6 +35,15 @@ final class TypedApiPass {
 
     private record Edit(int start, int end, String replacement) {}
     private record Expected(int end, String symbol) {}
+
+    static final class UnprovenNullCheck extends IllegalArgumentException {
+        final String file;
+
+        UnprovenNullCheck(String file) {
+            super("Generated null check must bind to java.util.Objects.requireNonNull(Object, String)");
+            this.file = file;
+        }
+    }
 
     private static final class Source extends SimpleJavaFileObject {
         final String path;
@@ -60,6 +73,7 @@ final class TypedApiPass {
             scan.scan(unit, null);
             for (var expected : bindings.get(source.path)) {
                 if (!expected.symbol.equals(scan.symbols.get(expected.end))) {
+                    if (expected.symbol.equals(NULL_CHECK_SYMBOL)) throw new UnprovenNullCheck(source.path);
                     throw new IllegalArgumentException(source.path + ": target changes lexical owner or signature of "
                             + expected.symbol + " at offset " + expected.end);
                 }
@@ -112,6 +126,7 @@ final class TypedApiPass {
         final Map<String, String> methods;
         final boolean planning;
         final Map<Integer, String> symbols = new TreeMap<>();
+        final List<Expected> inserted = new ArrayList<>();
         final List<Edit> edits = new ArrayList<>();
         final Set<ClassTree> helpers = Collections.newSetFromMap(new IdentityHashMap<>());
 
@@ -136,7 +151,7 @@ final class TypedApiPass {
 
         @Override public Void visitCompilationUnit(CompilationUnitTree node, Void unused) {
             String pkg = node.getPackageName() == null ? "" : node.getPackageName().toString();
-            require(!platform(pkg + ".") && !pkg.startsWith("org.spongepowered.asm.mixin"), node,
+            require(!platform(pkg + ".") && !mixin(pkg), node,
                     "Project source cannot supply SDK owners");
             return super.visitCompilationUnit(node, unused);
         }
@@ -152,14 +167,14 @@ final class TypedApiPass {
 
         @Override public Void visitAnnotation(AnnotationTree node, Void unused) {
             Element owner = trees.getElement(new TreePath(getCurrentPath(), node.getAnnotationType()));
-            require(owner instanceof TypeElement t && !t.getQualifiedName().toString().startsWith("org.spongepowered.asm.mixin."),
+            require(owner instanceof TypeElement t && !mixin(t.getQualifiedName().toString()),
                     node, "Unmapped Mixin target or annotation");
             return super.visitAnnotation(node, unused);
         }
 
         @Override public Void visitImport(ImportTree node, Void unused) {
             String name = node.getQualifiedIdentifier().toString();
-            require(!name.startsWith("org.spongepowered.asm.mixin.") &&
+            require(!mixin(name) &&
                     !(platform(name) && (node.isStatic() || name.endsWith(".*"))), node,
                     "Unmapped Mixin, wildcard or static SDK import");
             return super.visitImport(node, unused);
@@ -180,6 +195,10 @@ final class TypedApiPass {
         @Override public Void visitMemberSelect(MemberSelectTree node, Void unused) {
             reference(node, node.getIdentifier().toString());
             return super.visitMemberSelect(node, unused);
+        }
+
+        private static boolean mixin(String name) {
+            return name.equals(MIXIN_PACKAGE) || name.startsWith(MIXIN_PACKAGE + ".");
         }
 
         private static boolean platform(String name) {
@@ -215,6 +234,16 @@ final class TypedApiPass {
             if (e instanceof ExecutableElement method) {
                 if (planning && name.equals("java.util.Objects") && token.equals("requireNonNullElse")) {
                     capture(node);
+                    return;
+                }
+                // A field chain can compile with the same spelling and erased signature.
+                // Only record the JDK static method selected through its declaring type.
+                if (!planning && token.equals("requireNonNull") && name.equals("java.util.Objects")
+                        && owner.getEnclosingElement() instanceof PackageElement
+                        && method.getModifiers().contains(Modifier.STATIC)
+                        && node instanceof MemberSelectTree select
+                        && owner.equals(trees.getElement(new TreePath(getCurrentPath(), select.getExpression())))) {
+                    symbols.put(end, name + "#" + token + signature(method));
                     return;
                 }
                 if (!platform(name) && !token.equals(CAPTURE)) return;
@@ -281,14 +310,20 @@ final class TypedApiPass {
             int cursor = 0;
             for (var edit : edits) {
                 if (edit.start < cursor) throw new IllegalArgumentException("Overlapping edits in " + source.path);
-                out.append(source.text, cursor, edit.start).append(edit.replacement);
+                out.append(source.text, cursor, edit.start);
+                if (edit.replacement.equals(HELPER)) {
+                    int check = HELPER.indexOf(NULL_CHECK);
+                    if (check < 0) throw new IllegalStateException("Missing helper null check");
+                    inserted.add(new Expected(out.length() + check + NULL_CHECK.length(), NULL_CHECK_SYMBOL));
+                }
+                out.append(edit.replacement);
                 cursor = edit.end;
             }
             return out.append(source.text, cursor, source.text.length()).toString();
         }
 
         List<Expected> expected() {
-            var result = new ArrayList<Expected>();
+            var result = new ArrayList<>(inserted);
             int next = 0, delta = 0;
             for (var entry : symbols.entrySet()) {
                 while (next < edits.size() && edits.get(next).end <= entry.getKey()) {

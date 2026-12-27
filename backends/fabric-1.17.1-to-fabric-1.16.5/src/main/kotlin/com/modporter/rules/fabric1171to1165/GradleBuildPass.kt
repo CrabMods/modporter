@@ -1,16 +1,32 @@
 package com.modporter.rules.fabric1171to1165
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslTextEdit
+import com.modporter.core.pipeline.GradleDslToken
+import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.GradleStringQuoteStyle
+
 /** Deliberately closed Groovy grammar. Every executable statement has an owner. */
 internal object GradleBuildPass {
     private const val LOOM = "1.8.13"
     private const val SHA = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
-    private val literalVersion = Regex("""[0-9]+(?:\.[0-9]+)+(?:-SNAPSHOT)?""")
-    private val fabricRepo = Regex("""url\s*=?\s*(['"])https://maven\.fabricmc\.net/?\1""")
-    private val javaLevel = Regex("""(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*(JavaVersion\.VERSION_16|16|'16'|"16")""")
-    private val release = Regex("""(?:it\.)?options\.release(?:\s*=\s*16|\.set\(16\))""")
-    private val plugin = Regex("""id\s+(['"])fabric-loom\1\s+version\s+(['"])([^'"]+)\2""")
-    private val dependency = Regex("""(minecraft|mappings|modImplementation)\s+(['"])([^'"]+)\2""")
-    private val assignment = Regex("""([A-Za-z_][\w.]*)\s*=\s*(\S+)""")
+    private val groovy = GradleDslDialect.GROOVY
+
+    private fun numericVersion(value: String) = '.' in value && value.split('.').all { part ->
+        part.isNotEmpty() && part.all { it in '0'..'9' }
+    }
+
+    private fun GradleDslToken.literal() = requireNotNull(unquotedLiteralOrNull(groovy))
+
+    private fun GradleDslToken.content(): String {
+        require(kind == GradleDslTokenKind.STRING)
+        return text.substring(1, text.lastIndex)
+    }
+
+    private fun GradleDslToken.replaceContent(value: String) =
+        GradleDslTextEdit(startOffset + 1, endOffset - 1, value)
 
     private data class Coordinate(val config: String, val prefix: String, val property: String,
                                   val from: String, val to: String, val suffix: String = "")
@@ -18,17 +34,28 @@ internal object GradleBuildPass {
     fun plan(plan: DeferredPlan, sdk: YarnBindings) {
         plan.at("gradle", "settings.gradle")
         val settings = mutableSetOf<String>()
-        script(plan.read(), setOf("pluginManagement", "pluginManagement/repositories", "pluginManagement/repositories/maven")) { scope, s ->
+        script(plan.read(), setOf("pluginManagement", "pluginManagement/repositories", "pluginManagement/repositories/maven")) { scope, stmt ->
+            val tokens = stmt.tokens
             when (scope) {
-                "" -> require(Regex("""rootProject\.name\s*=\s*(['"])[\w.-]+\1""").matches(s) && settings.add("name"))
-                "pluginManagement/repositories" -> require(s in setOf("mavenCentral()", "gradlePluginPortal()"))
-                "pluginManagement/repositories/maven" -> when {
-                    fabricRepo.matches(s) -> require(settings.add("fabric"))
-                    else -> require(Regex("""name\s*=\s*(['"])Fabric\1""").matches(s))
+                "" -> {
+                    require(stmt.assignmentTarget == "rootProject.name" && tokens.size == 5 && settings.add("name"))
+                    val name = tokens.last().literal()
+                    require(name.isNotEmpty() && name.all { it.isLetterOrDigit() || it in "_.-" })
                 }
-                else -> error("Unsupported settings directive: $s")
+                "pluginManagement/repositories" -> require(stmt.rawText in setOf("mavenCentral()", "gradlePluginPortal()"))
+                "pluginManagement/repositories/maven" -> {
+                    val key = tokens.dropLast(1).map { it.text }
+                    val value = tokens.last().literal()
+                    when (key) {
+                        listOf("url"), listOf("url", "=") ->
+                            require(value.removeSuffix("/") == "https://maven.fabricmc.net" && settings.add("fabric"))
+                        listOf("name", "=") -> require(value == "Fabric")
+                        else -> error("Unsupported Maven repository directive")
+                    }
+                }
+                else -> error("Unsupported settings directive")
             }
-            s
+            null
         }
         require("fabric" in settings) { "Expected the Fabric plugin repository" }
 
@@ -56,75 +83,93 @@ internal object GradleBuildPass {
         plan.at("gradle", "build.gradle")
         val compile = "tasks.withType(JavaCompile).configureEach"
         val build = script(plan.read(), setOf("plugins", "repositories", "dependencies", "java", compile,
-            "tasks.withType(JavaCompile)", "processResources", "processResources/filesMatching('fabric.mod.json')")) { scope, s ->
+            "tasks.withType(JavaCompile)", "processResources", "processResources/filesMatching('fabric.mod.json')")) { scope, stmt ->
             fun once(key: String) = require(seen.add(key)) { "Duplicate $key" }
+            val s = stmt.rawText
+            val tokens = stmt.tokens
             when (scope) {
                 "plugins" -> {
-                    if (s == "id 'maven-publish'" || s == "id \"maven-publish\"") {
-                        once("maven-publish")
-                        s
+                    require(stmt.callTarget == "id" && tokens.size in setOf(2, 4))
+                    val id = tokens[1].literal()
+                    if (id == "maven-publish") {
+                        require(tokens.size == 2)
+                        once(id)
+                        null
                     } else {
-                        val match = requireNotNull(plugin.matchEntire(s)) { "Unsupported plugin or version expression: $s" }
+                        require(id == "fabric-loom" && tokens.size == 4 && tokens[2].text == "version")
                         once("loom")
-                        val version = match.groups[3]!!
-                        if (version.value in setOf("${'$'}{loom_version}", "${'$'}{project.loom_version}")) {
-                            require(match.groupValues[2] == "\"" && literalVersion.matches(values.getValue("loom_version")))
+                        val version = tokens.last()
+                        if (version.content() in setOf("\${loom_version}", "\${project.loom_version}")) {
+                            require(version.quoteStyle == GradleStringQuoteStyle.DOUBLE &&
+                                numericVersion(values.getValue("loom_version").removeSuffix("-SNAPSHOT")))
                             updates["loom_version"] = LOOM
-                            s
+                            null
                         } else {
-                            require(literalVersion.matches(version.value)) { "Unresolved Loom version" }
-                            s.replaceRange(version.range, LOOM)
+                            require(numericVersion(version.literal().removeSuffix("-SNAPSHOT"))) { "Unresolved Loom version" }
+                            version.replaceContent(LOOM)
                         }
                     }
                 }
                 "dependencies" -> {
-                    val match = requireNotNull(dependency.matchEntire(s)) { "Unsupported dependency declaration: $s" }
-                    val raw = match.groups[3]!!
+                    require(tokens.size == 2)
+                    val argument = tokens.last()
+                    val raw = argument.content()
                     val c = requireNotNull(coordinates.singleOrNull {
-                        match.groupValues[1] == it.config && raw.value.startsWith(it.prefix) && raw.value.endsWith(it.suffix)
-                    }) { "Missing paired dependency or unsupported configuration: $s" }
+                        stmt.callTarget == it.config && raw.startsWith(it.prefix) && raw.endsWith(it.suffix)
+                    }) { "Missing paired dependency or unsupported configuration" }
                     once(c.property)
-                    val v = raw.value.removePrefix(c.prefix).removeSuffix(c.suffix)
+                    val v = raw.removePrefix(c.prefix).removeSuffix(c.suffix)
                     if (v == c.from) {
-                        s.replaceRange(raw.range, c.prefix + c.to + c.suffix)
+                        argument.replaceContent(c.prefix + c.to + c.suffix)
                     } else {
-                        require(match.groupValues[2] == "\"" &&
-                            v in setOf("${'$'}{project.${c.property}}", "${'$'}{${c.property}}") &&
+                        require(argument.quoteStyle == GradleStringQuoteStyle.DOUBLE &&
+                            v in setOf("\${project.${c.property}}", "\${${c.property}}") &&
                             values[c.property] == c.from) { "Unbound or mismatched ${c.property}" }
                         updates[c.property] = c.to
-                        s
+                        null
                     }
                 }
                 "", "java" -> {
-                    val match = javaLevel.matchEntire(s)
-                    if (match != null) {
-                        once(match.groupValues[1])
-                        val level = match.groups[2]!!
-                        s.replaceRange(level.range, "JavaVersion.VERSION_1_8")
+                    val key = stmt.assignmentTarget.orEmpty().removePrefix("java.")
+                    if (key == "sourceCompatibility" || key == "targetCompatibility") {
+                        once(key)
+                        val span = requireNotNull(stmt.assignmentValueSpan)
+                        val value = s.substring(span.startOffset - stmt.startOffset, span.endOffset - stmt.startOffset)
+                        require(value in setOf("JavaVersion.VERSION_16", "16", "'16'", "\"16\""))
+                        GradleDslTextEdit(span.startOffset, span.endOffset, "JavaVersion.VERSION_1_8")
                     } else {
-                        val key = mapOf("version" to "mod_version", "group" to "maven_group",
+                        val property = mapOf("version" to "mod_version", "group" to "maven_group",
                             "archivesBaseName" to "archives_base_name").entries.singleOrNull {
                             s == "${it.key} = project.${it.value}"
                         }
-                        require(scope.isEmpty() && key != null && key.value in values) { "Unsupported Gradle statement: $s" }
-                        once(key.key)
-                        s
+                        require(scope.isEmpty() && property != null && property.value in values) { "Unsupported Gradle statement" }
+                        once(property.key)
+                        null
                     }
                 }
-                compile, "tasks.withType(JavaCompile)" -> when {
-                    release.matches(s) -> {
-                        once("release")
-                        s.replace("16", "8")
+                compile, "tasks.withType(JavaCompile)" -> {
+                    val setting = tokens.map { it.text }.let {
+                        if (it.take(2) == listOf("it", ".")) it.drop(2) else it
                     }
-                    Regex("""(?:it\.)?options\.encoding\s*=\s*(['"])UTF-8\1""").matches(s) -> s
-                    else -> error("Unreviewed JavaCompile setting: $s")
+                    when (setting) {
+                        listOf("options", ".", "release", "=", "16"),
+                        listOf("options", ".", "release", ".", "set", "(", "16", ")") -> {
+                            once("release")
+                            val level = tokens.single { it.text == "16" }
+                            GradleDslTextEdit(level.startOffset, level.endOffset, "8")
+                        }
+                        listOf("options", ".", "encoding", "=", "'UTF-8'"),
+                        listOf("options", ".", "encoding", "=", "\"UTF-8\"") -> null
+                        else -> error("Unreviewed JavaCompile setting")
+                    }
                 }
-                "repositories" -> s.also { require(it == "mavenCentral()") }
-                "processResources" -> s.also { require(it == "inputs.property 'version', project.version") }
-                "processResources/filesMatching('fabric.mod.json')" -> s.also {
-                    require(it == "expand 'version': project.version")
+                "repositories" -> { require(s == "mavenCentral()"); null }
+                "processResources" -> { require(s == "inputs.property 'version', project.version"); null }
+                "processResources/filesMatching('fabric.mod.json')" -> {
+                    require(s == "expand 'version': project.version")
+                    null
                 }
-                else -> error("Unreviewed scope $scope")
+                else -> error("Unreviewed scope")
             }
         }
         require(seen.containsAll(listOf("loom", "minecraft_version", "yarn_mappings", "loader_version")))
@@ -150,10 +195,15 @@ internal object GradleBuildPass {
                 keys += key
                 when (key) {
                     "distributionUrl" -> {
-                        require(Regex("""https\\?://services\.gradle\.org/distributions/gradle-[0-9.]+-bin\.zip""").matches(value))
+                        val url = value.replaceFirst("https\\://", "https://")
+                        val prefix = "https://services.gradle.org/distributions/gradle-"
+                        require(url.startsWith(prefix) && url.endsWith("-bin.zip") &&
+                            numericVersion(url.removePrefix(prefix).removeSuffix("-bin.zip")))
                         "https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
                     }
-                    "distributionSha256Sum" -> SHA.also { require(value.matches(Regex("[a-f0-9]{64}"))) }
+                    "distributionSha256Sum" -> SHA.also {
+                        require(value.length == 64 && value.all { it in 'a'..'f' || it in '0'..'9' })
+                    }
                     "distributionBase", "zipStoreBase" -> value.also { require(it == "GRADLE_USER_HOME") }
                     "distributionPath", "zipStorePath" -> value.also { require(it == "wrapper/dists") }
                     "networkTimeout" -> value.also { require(it.toInt() > 0) }
@@ -172,70 +222,61 @@ internal object GradleBuildPass {
         return text.split('\n').joinToString("\n") { line ->
             val s = line.trim()
             if (s.isEmpty() || s.startsWith("#") || s.startsWith("!")) return@joinToString line
-            val match = requireNotNull(assignment.matchEntire(s)) { "Unsupported property syntax" }
-            val key = match.groupValues[1]
-            val value = match.groupValues[2]
+            require('=' in s) { "Unsupported property syntax" }
+            val key = s.substringBefore('=').trimEnd()
+            val value = s.substringAfter('=').trimStart()
+            require(key.isNotEmpty() && value.isNotEmpty() && value.none { it.isWhitespace() })
             require(seen.add(key) && ('\\' !in value || wrapper && key == "distributionUrl")) {
                 "Duplicate or escaped property $key"
             }
-            val start = line.indexOf(s) + match.groups[2]!!.range.first
+            val start = line.indexOf(s) + s.length - value.length
             line.replaceRange(start, start + value.length, transform(key, value))
         }
     }
 
-    // Only braces outside quoted literals and line comments delimit scopes.
-    private fun script(text: String, allowed: Set<String>, statement: (String, String) -> String): String {
+    private fun script(
+        text: String, allowed: Set<String>, statement: (String, GradleDslStatement) -> GradleDslTextEdit?
+    ): String {
         require('\r' !in text.replace("\r\n", "")) { "Ambiguous Gradle line ending" }
-        val scopes = mutableListOf<String>()
-        val blocks = mutableSetOf<String>()
-        val result = StringBuilder()
-        var start = 0
-        var i = 0
-        fun flush(open: Boolean) {
-            val raw = text.substring(start, i)
-            val s = raw.trim()
-            if (open) {
-                scopes += s
-                val path = scopes.joinToString("/")
-                require(path in allowed && blocks.add(path)) { "Unsupported or duplicate Gradle block $path" }
-                result.append(raw)
-            } else if (s.isEmpty()) result.append(raw)
-            else result.append(raw.replaceRange(raw.indexOf(s), raw.indexOf(s) + s.length, statement(scopes.joinToString("/"), s)))
-        }
-        while (i < text.length) {
-            val c = text[i]
-            when {
-                c == '\'' || c == '"' -> {
-                    i++
-                    while (i < text.length && text[i] != c) {
-                        require(text[i] !in "\\\r\n") { "Escaped or multiline Gradle literal" }
-                        i++
-                    }
-                    require(i < text.length) { "Unterminated Gradle literal" }
+        fun scoped(source: String): List<Pair<String, GradleDslStatement>> {
+            val doc = GradleDslParser.parse(source, groovy).requireBalanced()
+            for (token in doc.tokens) {
+                require(token.kind !in setOf(GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN,
+                    GradleDslTokenKind.BLOCK_COMMENT)) { "Unsupported Groovy syntax" }
+                if (token.kind == GradleDslTokenKind.STRING) {
+                    require(token.quoteStyle in setOf(GradleStringQuoteStyle.SINGLE, GradleStringQuoteStyle.DOUBLE) &&
+                        token.text.none { it in "\\\r\n" }) { "Escaped or multiline Gradle literal" }
                 }
-                text.startsWith("//", i) -> {
-                    flush(false)
-                    val end = text.indexOf('\n', i).let { if (it < 0) text.length else it }
-                    result.append(text, i, end)
-                    i = end
-                    start = i
-                    continue
-                }
-                c in "{};\n" -> {
-                    flush(c == '{')
-                    if (c == '}') {
-                        require(scopes.isNotEmpty()) { "Unexpected closing brace" }
-                        scopes.removeAt(scopes.lastIndex)
-                    }
-                    result.append(c)
-                    start = i + 1
-                }
-                c == '/' || c == '\\' || c == '`' -> error("Unsupported Gradle expression")
             }
-            i++
+            val seen = mutableSetOf<String>()
+            val leaves = mutableListOf<Pair<String, GradleDslStatement>>()
+            fun visit(scope: String, statements: List<GradleDslStatement>) {
+                for (stmt in statements) {
+                    val block = stmt.trailingBlock
+                    if (block == null) {
+                        leaves.add(scope to stmt)
+                    } else {
+                        val header = block.qualifiedHeader
+                        val path = if (scope.isEmpty()) header else "$scope/$header"
+                        require('/' !in header && block.closureParameters.isEmpty() && path in allowed && seen.add(path)) {
+                            "Unsupported or duplicate Gradle block"
+                        }
+                        visit(path, block.statements)
+                    }
+                }
+            }
+            visit("", doc.topLevelStatements)
+            return leaves
         }
-        flush(false)
-        require(scopes.isEmpty()) { "Unclosed Gradle block" }
-        return result.toString()
+
+        val before = scoped(text)
+        val edits = before.mapNotNull { (scope, stmt) -> statement(scope, stmt) }
+        val result = GradleDslParser.applyEdits(text, edits)
+        val after = scoped(result)
+        require(before.size == after.size && before.zip(after).all { (a, b) ->
+            a.first == b.first && a.second.statementKind == b.second.statementKind &&
+                a.second.assignmentTarget == b.second.assignmentTarget && a.second.callTarget == b.second.callTarget
+        }) { "Edited Gradle statements changed scope or binding" }
+        return result
     }
 }

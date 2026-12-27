@@ -11,6 +11,9 @@ import com.google.gson.stream.JsonToken
 
 internal object ResourcePass {
     private val json = GsonBuilder().disableHtmlEscaping().serializeNulls().setPrettyPrinting().create()
+    private val languageFile = Regex("""assets/[a-z0-9_.-]+/lang/[a-z0-9_]+\.json""")
+
+    fun isLanguageFile(resource: String) = languageFile.matches(resource)
 
     fun plan(plan: DeferredPlan, sdk: YarnBindings) {
         plan.at("metadata", "src/main/resources/fabric.mod.json")

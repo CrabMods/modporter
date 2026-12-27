@@ -3,8 +3,11 @@ package com.modporter.rules.fabric1171to1165
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.RulePacks
@@ -101,11 +104,12 @@ class Fabric1171MigrationTest {
         paths.filter { Files.isRegularFile(it) }.toList().associateWith { Files.readAllBytes(it).toList() }
     }
 
-    private fun refuses(root: Path, rule: String, worker: Pass = pass) {
+    private fun refuses(root: Path, rule: String, worker: Pass = pass, reason: String? = null) {
         val before = snapshot(root)
         for (preview in listOf(true, false)) {
             val result = if (preview) worker.analyze(root) else worker.apply(root)
             assertEquals("fabric1171.$rule", result.refusals.single().ruleId, result.toString())
+            if (reason != null) assertContains(result.refusals.single().reason, reason)
             assertTrue(result.changes.isEmpty() && result.fallbacks.isEmpty() && result.skipped.isEmpty())
             assertEquals(before, snapshot(root))
         }
@@ -173,12 +177,33 @@ class Fabric1171MigrationTest {
         assertFalse(Files.exists(root.resolve(pack)))
     }
 
+    @Test fun `Groovy scopes preserve comments and bound interpolation while editing token spans`() {
+        val root = project()
+        val file = root.resolve("build.gradle")
+        val comment = "// } plugins { id 'fabric-loom' version '99.0' }"
+        val version = "\"\${project.loom_version}\""
+        file.writeText(comment + "\n" + file.readText().replace("'0.8-SNAPSHOT'", version)
+            .replace("options.release.set(16)", "it.options.release = 16; it.options.encoding = 'UTF-8'"))
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText() + "\nloom_version=0.8-SNAPSHOT\n")
+        val result = pass.apply(root)
+        assertEquals(0, result.errorCount, result.toString())
+        assertContains(file.readText(), comment)
+        assertContains(file.readText(), version)
+        assertContains(file.readText(), "it.options.release = 8; it.options.encoding = 'UTF-8'")
+        assertContains(props.readText(), "loom_version=1.8.13")
+    }
+
     @Test fun `reject build indirection plugins duplicate versions and alternate layouts`() {
         val cases = listOf(
             "build.gradle" to "\napply from: 'other.gradle'",
             "build.gradle" to "\nsourceCompatibility = 16",
             "build.gradle" to "\nif (false) { targetCompatibility = 16 }",
             "build.gradle" to "\nplugins { id 'unknown' }",
+            "build.gradle" to "\njava { delegate -> }",
+            "build.gradle" to "\nrepositories { -> mavenCentral() }",
+            "build.gradle" to "\nrepositories { mavenCentral() }.configure { }",
+            "build.gradle" to "\njava {",
             "build.gradle" to "\ndef fake = \"minecraft_version=1.17.1\"",
             "settings.gradle" to "\ninclude ':other'",
             "gradle.properties" to "\nminecraft_version=1.17.1",
@@ -253,6 +278,26 @@ class Fabric1171MigrationTest {
             class Demo { static class CompoundTag {} NbtCompound value; }
         """.trimIndent())
         refuses(root, "java")
+    }
+
+    @Test fun `a compatible field chain cannot replace the generated JDK null check`() {
+        val root = project()
+        put(root, java, """
+            package example;
+            import java.util.Objects;
+            class Demo {
+                static final Root java = new Root();
+                static class Root { final Util util = new Util(); }
+                static class Util { final Fake Objects = new Fake(); }
+                static class Fake {
+                    <T> T requireNonNull(T value, String message) { return null; }
+                }
+                String read(String value, String fallback) {
+                    return Objects.requireNonNullElse(value, fallback);
+                }
+            }
+        """.trimIndent())
+        refuses(root, "java", reason = "java.util.Objects.requireNonNull(Object, String)")
     }
 
     @Test fun `fully qualified NBT types require exact mapping evidence on both sides`() {
@@ -377,6 +422,97 @@ class Fabric1171MigrationTest {
         }
         assertEquals(2, n)
         assertEquals(before, snapshot(root))
+    }
+
+    @Test fun `backup deletion after the last move leaves a committed result and attempts all cleanup`() {
+        val root = project()
+        val preview = pass.analyze(root)
+        val attempted = mutableListOf<Path>()
+        val worker = Fabric1171Backport(pair) { plan ->
+            plan.commit(cleanup = { temp ->
+                assertContains(root.resolve(java).readText(), "CompoundTag tag(")
+                attempted.add(temp)
+                if (attempted.size == 1) throw IOException("private-cleanup $temp")
+                Files.delete(temp)
+            })
+        }
+        val result = worker.apply(root)
+        assertEquals(0, result.errorCount)
+        assertEquals(preview.changes, result.changes)
+        assertEquals(6, attempted.size)
+        assertTrue(attempted.all { it.fileName.toString().endsWith(".old") })
+        assertEquals(listOf(attempted.first()), attempted.filter { Files.exists(it) })
+        assertContains(result.notes.single().text, root.relativize(attempted.first()).invariantSeparatorsPathString)
+        assertContains(root.resolve("gradle.properties").readText(), "minecraft_version=1.16.5")
+        assertFalse("private-cleanup" in result.toString() || root.toString() in result.toString())
+    }
+
+    @Test fun `failed restore and cleanup retain recovery paths without replacing the install failure`() {
+        val root = project()
+        val original = root.resolve("build.gradle").readText()
+        val primary = IOException("private-install $root")
+        val worker = Fabric1171Backport(pair) { plan ->
+            var count = 0
+            plan.commit(
+                cleanup = { throw IOException("private-cleanup $it") },
+                restore = { _, _ -> throw IOException("private-restore $root") },
+                install = { staged, destination ->
+                    if (++count == 2) throw primary
+                    Files.move(staged, destination, ATOMIC_MOVE, REPLACE_EXISTING)
+                }
+            )
+        }
+        val result = worker.apply(root)
+        assertTrue(result.changes.isEmpty() && result.refusals.isEmpty())
+        val recovery = primary.suppressed.filterIsInstance<RecoveryFailure>().single()
+        assertEquals(Path.of("build.gradle"), recovery.destination)
+        assertEquals(original, root.resolve(recovery.backup).readText())
+        val cleanup = primary.suppressed.filterIsInstance<CleanupFailure>()
+        assertTrue(cleanup.isNotEmpty() && cleanup.none { it.temp == recovery.backup })
+        val error = result.errors.single()
+        assertContains(error, "Rollback failed")
+        assertContains(error, recovery.backup.invariantSeparatorsPathString)
+        for (warning in cleanup) assertContains(error, warning.temp.invariantSeparatorsPathString)
+        assertFalse("private-" in error || root.toString() in error)
+    }
+
+    @Test fun `JSON and Markdown are portable across unrelated project and report roots`() {
+        val reports = Files.createDirectories(tmp.resolve("reports"))
+        fun render(label: String, result: PassResult): Pair<String, String> {
+            val pipeline = PipelineResult(listOf(result), dryRun = false, migrationContext = context)
+            val ledger = reports.resolve("$label.json")
+            val markdown = reports.resolve("$label.md")
+            val generator = ReportGenerator()
+            generator.generateRuleReport(pipeline, ledger)
+            generator.generate(pipeline, markdown)
+            for (text in listOf(ledger.readText(), markdown.readText(), result.toString())) {
+                assertFalse("host-canary" in text || "secret-canary" in text || tmp.toString() in text)
+            }
+            return ledger.readText() to markdown.readText()
+        }
+        fun exercise(label: String): List<Pair<String, String>> {
+            val root = project("host-canary-$label")
+            val original = root.resolve(metadata).readText()
+            put(root, metadata, original.dropLast(1) + ""","token":"secret-canary"}""")
+            val applied = pass.apply(root)
+            assertEquals(0, applied.errorCount)
+            assertTrue(applied.changes.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
+            val success = render("$label-applied", applied)
+            val invalid = project("host-canary-bad-$label")
+            put(invalid, metadata, """{"secret-canary":1,"secret-canary":2}""")
+            val rejected = render("$label-refused", pass.apply(invalid))
+            assertContains(rejected.first, metadata)
+            assertContains(rejected.second, metadata)
+            val broken = Fabric1171Backport(pair) { plan ->
+                plan.commit { _, dest -> throw IOException("secret-canary $dest") }
+            }
+            put(invalid, metadata, original)
+            val failed = render("$label-failed", broken.apply(invalid))
+            assertContains(failed.first, "Project installation failed")
+            assertContains(failed.second, "Project installation failed")
+            return listOf(success, rejected, failed)
+        }
+        assertEquals(exercise("one"), exercise("two"))
     }
 
     private fun sdk(mismatched: Boolean = false, withApi: Boolean = false): SdkPair {
