@@ -1,22 +1,33 @@
 package com.modporter.rules.fabric1165toforge1165
 
+import com.google.gson.stream.JsonReader
+import com.google.gson.stream.JsonToken
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import java.io.IOException
+import java.io.StringReader
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+
+// The engine stores Path and calls toString() in both renderers, including on Windows.
+private data class ReportPath(private val relative: Path) : Path by relative {
+    override fun toString() = relative.joinToString("/")
+}
 
 internal class ProjectPlan(private val root: Path) {
-    var file: Path = root
-        private set
+    private var file: Path = root
+    val reportFile: Path get() {
+        val relative = root.relativize(file)
+        if (file == root || relative.any { invalidSegment(it.toString()) }) return Path.of(".")
+        return if (relative.fileSystem.separator == "/") relative else ReportPath(relative)
+    }
+
+    private fun invalidSegment(name: String) = name.any { it == '\\' || it == ':' || it.isISOControl() }
     var rule = "layout"
         private set
     val changes = mutableListOf<Change>()
     val sources = sortedSetOf<String>()
-    private val inputs = linkedMapOf<Path, String>()
+    private val inputs = linkedMapOf<Path, ReviewedFile>()
     private val outputs = linkedMapOf<Path, String?>()
     private val resources = "src/main/resources/"
 
@@ -30,10 +41,12 @@ internal class ProjectPlan(private val root: Path) {
         }
         val seen = mutableSetOf<String>()
         for (name in listOf("gradle", "src")) {
-            Files.walk(root.resolve(name)).use { paths ->
+            file = root.resolve(name)
+            Files.walk(file).use { paths ->
                 for (path in paths.sorted().toList()) {
                     file = path
                     val rel = root.relativize(path).joinToString("/")
+                    require(!invalidSegment(rel)) { "Non-portable project path" }
                     require(!Files.isSymbolicLink(path) && path.toRealPath() == path && seen.add(rel.lowercase())) {
                         "Link or path alias at $rel"
                     }
@@ -59,6 +72,9 @@ internal class ProjectPlan(private val root: Path) {
                                 !asset.startsWith("meta-inf/") && asset != "pack.mcmeta") {
                                 "Unsupported resource or occupied output $rel"
                             }
+                            if (asset.startsWith("data/") && asset.endsWith(".json")) {
+                                inspectData(read(rel, "layout"))
+                            }
                         }
                         else -> throw IllegalArgumentException("Unsupported source layout $rel")
                     }
@@ -67,15 +83,55 @@ internal class ProjectPlan(private val root: Path) {
         }
     }
 
+    // No cross-loader resource predicate has a reviewed translation on this route.
+    // Inspect every object, including array elements, before planning metadata retirement.
+    private fun inspectData(text: String) {
+        JsonReader(StringReader(text)).use { reader ->
+            fun visit(depth: Int, field: String? = null) {
+                require(depth <= 128) { "Data JSON nesting exceeds the review limit" }
+                when (reader.peek()) {
+                    JsonToken.BEGIN_OBJECT -> {
+                        reader.beginObject()
+                        val keys = mutableSetOf<String>()
+                        while (reader.hasNext()) {
+                            val key = reader.nextName()
+                            require(keys.add(key)) { "Duplicate data JSON key" }
+                            require(key.substringAfterLast(':') !in setOf("conditions", "load_conditions", "condition")) {
+                                "Unsupported conditional data JSON"
+                            }
+                            visit(depth + 1, key)
+                        }
+                        reader.endObject()
+                    }
+                    JsonToken.BEGIN_ARRAY -> {
+                        reader.beginArray()
+                        while (reader.hasNext()) visit(depth + 1)
+                        reader.endArray()
+                    }
+                    JsonToken.STRING -> require(reader.nextString() != "forge:conditional" || field != "type") {
+                        "Unsupported Forge conditional resource"
+                    }
+                    JsonToken.NUMBER, JsonToken.BOOLEAN, JsonToken.NULL -> reader.skipValue()
+                    else -> throw IllegalArgumentException("Malformed data JSON")
+                }
+            }
+            visit(0)
+            require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing data JSON" }
+        }
+    }
+
     fun read(path: String, rule: String): String {
         this.rule = rule
         file = root.resolve(path)
         require(Files.isRegularFile(file, NOFOLLOW_LINKS)) { "Expected a regular $path" }
-        return inputs.getOrPut(file) { Files.readString(file) }
+        return inputs.getOrPut(file) { ReviewedFile.read(file) }.text()
     }
 
     fun edit(path: String, text: String?) {
         file = root.resolve(path)
+        if (file !in inputs) require(layout.none { it.equals(path, ignoreCase = true) }) {
+            "Generated output collides with an existing path"
+        }
         require(file !in outputs && (file in inputs || Files.notExists(file, NOFOLLOW_LINKS))) {
             "Duplicate or occupied output $path"
         }
@@ -92,7 +148,10 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     fun record(id: String, line: Int, before: String, after: String) {
-        changes += Change(file, line, "Fabric to Forge 1.16.5 $id", before, after, Confidence.HIGH, "f2f.1165.$id")
+        // Source excerpts (including JSON names and Java literals) may themselves contain paths.
+        fun excerpt(text: String) = if ('/' in text || '\\' in text) "[path omitted]" else text
+        changes += Change(reportFile, line, "Fabric to Forge 1.16.5 $id",
+            excerpt(before), excerpt(after), Confidence.HIGH, "f2f.1165.$id")
     }
 
     fun verify() {
@@ -102,7 +161,7 @@ internal class ProjectPlan(private val root: Path) {
         require(layout == current.layout) { "Source tree changed during analysis" }
         for ((path, original) in inputs) {
             file = path
-            require(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.readString(path) == original) {
+            require(original.matches(path)) {
                 "Source changed during analysis"
             }
         }
@@ -112,51 +171,27 @@ internal class ProjectPlan(private val root: Path) {
         }
     }
 
-    // No filesystem writes before this point. Stage bytes beside each target,
-    // retain originals through publication, then retire fabric.mod.json last.
-    // I/O failures are errors, never semantic refusals.
-    fun commit() {
-        val staged = linkedMapOf<Path, Path>()
-        val backups = linkedMapOf<Path, Path>()
-        val created = mutableListOf<Path>()
-        val published = mutableListOf<Path>()
-        try {
-            for ((path, text) in outputs) {
-                if (Files.notExists(path.parent)) created.add(Files.createDirectory(path.parent))
-                if (text != null) {
-                    val tmp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-                    staged[path] = tmp
-                    Files.writeString(tmp, text)
-                }
-                if (path in inputs) {
-                    val backup = Files.createTempFile(path.parent, ".modporter-", ".bak")
-                    backups[path] = backup
-                    Files.copy(path, backup, REPLACE_EXISTING, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
-                }
-            }
-            for (path in outputs.keys.sortedBy { outputs[it] == null }) {
-                val tmp = staged[path]
-                if (tmp == null) Files.delete(path)
-                else if (path in inputs) Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-                else Files.move(tmp, path)
-                published.add(path)
-            }
-        } catch (failure: IOException) {
-            fun recover(action: () -> Unit) {
-                try {
-                    action()
-                } catch (error: IOException) {
-                    failure.addSuppressed(error)
-                }
-            }
-            for (path in published.asReversed()) recover {
-                val backup = backups.remove(path)
-                if (backup == null) Files.delete(path) else Files.move(backup, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            }
-            for (tmp in staged.values + backups.values) recover { Files.deleteIfExists(tmp) }
-            for (dir in created.asReversed()) recover { Files.delete(dir) }
-            throw failure
+    // Recheck the inventory as well as the files we read. An editor could have
+    // added another data resource or recreated the descriptor during publication.
+    private fun verifyPublishedLayout(created: List<Path>) {
+        val expected = layout.toMutableSet()
+        for (dir in created) expected.add(root.relativize(dir).joinToString("/"))
+        for ((path, text) in outputs) {
+            if (!path.startsWith(root.resolve("src"))) continue
+            val rel = root.relativize(path).joinToString("/")
+            if (text == null) expected.remove(rel) else expected.add(rel)
         }
-        backups.values.forEach { Files.delete(it) }
+        for (name in listOf("gradle", "src")) {
+            Files.walk(root.resolve(name)).use { paths ->
+                paths.forEach { path ->
+                    require(!Files.isSymbolicLink(path) && path.toRealPath() == path &&
+                        expected.remove(root.relativize(path).joinToString("/"))) { "Unexpected project input" }
+                }
+            }
+        }
+        require(expected.isEmpty()) { "Missing project input" }
     }
+
+    fun commit(publication: Publication) =
+        publication.commit(root, inputs, outputs, ::verify, ::verifyPublishedLayout)
 }

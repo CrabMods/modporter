@@ -44,15 +44,40 @@ final class Entrypoints {
         if (!proof) throw new Refusal(rule, line(node), reason);
     }
 
-    static Result convert(String source, String path, String entry, String clientEntry, String id,
-                          boolean api) {
-        var parser = new JavaParser(new ParserConfiguration()
+    private static JavaParser parser() {
+        return new JavaParser(new ParserConfiguration()
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8));
+    }
+
+    static String forgeEntry(String main, String bridgeName, String id) {
+        int split = main.lastIndexOf('.');
+        String source = "package " + main.substring(0, split) + ";\n\n" +
+                "@net.minecraftforge.fml.common.Mod(\"" + id + "\")\n" +
+                "public final class " + bridgeName + " {\n" +
+                "    public " + bridgeName + "() {\n" +
+                "        new " + main.substring(split + 1) + "().onInitialize();\n" +
+                "    }\n}\n";
+        parse(parser(), source);
+        return source;
+    }
+
+    static Result convert(String source, String path, String entry, String clientEntry, String id,
+                          boolean api, String bridgeClass) {
+        var parser = parser();
         if (source.contains("\\u")) throw new Refusal("scope", 1, "Unicode escapes can change Java token boundaries");
         CompilationUnit cu = parse(parser, source);
         boolean client = entry != null && entry.equals(clientEntry);
         String rule = client ? "client" : "entrypoint";
         String pkg = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
+        // A new top-level type can capture an unqualified use in its own package.
+        String bridgeName = bridgeClass.substring(bridgeClass.lastIndexOf('.') + 1);
+        if (bridgeClass.equals(pkg + "." + bridgeName)) {
+            require(cu.findAll(SimpleName.class).stream().noneMatch(n -> n.asString().equals(bridgeName)) &&
+                    cu.findAll(Name.class).stream().noneMatch(n -> n.getIdentifier().equals(bridgeName)),
+                    cu, "entrypoint", "Generated Forge entry name is already in use");
+        }
+        require(!pkg.equals(bridgeClass) && !pkg.startsWith(bridgeClass + "."),
+                cu, "entrypoint", "Generated Forge entry collides with a package");
         require(!platformName(pkg + ".") && !pkg.startsWith("java.") &&
                 cu.getPackageDeclaration().map(p -> p.getAnnotations().isEmpty()).orElse(true), cu, "scope", "Project declares a platform package");
         for (var type : cu.getTypes()) {
@@ -141,18 +166,20 @@ final class Entrypoints {
 
         clazz.getImplementedTypes().clear();
         init.getAnnotations().clear();
-        String mod = "net.minecraftforge.fml.common.Mod";
-        String marker = client
-                ? "@" + mod + ".EventBusSubscriber(modid = \"" + id + "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)"
-                : "@" + mod + "(\"" + id + "\")";
-        clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
-        String bridge = client
-                ? "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
-                  "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
-                  "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }"
-                : "public " + simple + "() { onInitialize(); }";
-        clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
-        edits.add(new Edit(rule, line(clazz), initializer, marker));
+        if (client) {
+            String mod = "net.minecraftforge.fml.common.Mod";
+            String marker = "@" + mod + ".EventBusSubscriber(modid = \"" + id +
+                    "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)";
+            clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
+            String bridge = "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
+                    "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
+                    "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }";
+            clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
+            edits.add(new Edit(rule, line(clazz), initializer, marker));
+        } else {
+            // Only Forge's own entry object initializes the mod. Ordinary construction stays inert.
+            edits.add(new Edit(rule, line(clazz), initializer, "onInitialize invoked by " + bridgeName));
+        }
         Set<String> retired = new HashSet<>();
         for (var imp : new ArrayList<>(cu.getImports())) {
             String name = imp.getNameAsString();
@@ -190,7 +217,7 @@ final class Entrypoints {
 
     private static CompilationUnit parse(JavaParser parser, String source) {
         var parsed = parser.parse(source);
-        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 8 compilation unit: " + parsed.getProblems());
+        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 8 compilation unit");
         return parsed.getResult().orElseThrow();
     }
 

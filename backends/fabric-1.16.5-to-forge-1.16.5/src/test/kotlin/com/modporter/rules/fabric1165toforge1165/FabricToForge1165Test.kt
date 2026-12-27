@@ -1,19 +1,28 @@
 package com.modporter.rules.fabric1165toforge1165
 
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.routes.RouteStatus
 import com.modporter.rules.RulePacks
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -26,6 +35,7 @@ class FabricToForge1165Test {
     private val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target),
         allowExperimental = true)
     private val main = "src/main/java/org/example/Bootstrap.java"
+    private val bridge = "src/main/java/org/example/BootstrapForgeEntry.java"
     private val client = "src/main/java/org/example/ClientHooks.java"
     private val json = "src/main/resources/fabric.mod.json"
     private val toml = "src/main/resources/META-INF/mods.toml"
@@ -93,7 +103,7 @@ class FabricToForge1165Test {
         val result = migration.apply(root)
         assertEquals(preview, result)
         assertTrue(result.fallbacks.isEmpty() && result.skipped.isEmpty())
-        assertEquals(migration.registeredRuleIds - setOf("f2f.1165.scope", "f2f.1165.layout"),
+        assertEquals(migration.registeredRuleIds - setOf("f2f.1165.scope", "f2f.1165.layout", "f2f.1165.keybind"),
             result.changes.map { it.ruleId }.toSet())
         val build = root.read("build.gradle")
         assertTrue("net.minecraftforge.gradle" in build && "net.minecraftforge:forge:" in build)
@@ -137,8 +147,9 @@ class FabricToForge1165Test {
         for (text in listOf(common, hooks)) {
             assertFalse("net.fabricmc" in text || "var " in text || "PacketByteBuf" in text)
         }
-        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in common)
-        assertTrue("public Bootstrap()" in common && "onInitialize();" in common)
+        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in root.read(bridge))
+        assertTrue("new Bootstrap().onInitialize();" in root.read(bridge))
+        assertFalse("public Bootstrap()" in common || "@net.minecraftforge.fml.common.Mod(" in common)
         assertTrue("getModEventBus().addGenericListener(net.minecraft.item.Item.class" in common)
         assertTrue("RegistryEvent.Register<net.minecraft.item.Item>" in common)
         assertTrue("mpEvent.getRegistry().register(mpItem.setRegistryName(mpKey))" in common)
@@ -152,12 +163,213 @@ class FabricToForge1165Test {
         assertTrue("new net.minecraft.network.play.server.SCustomPayloadPlayPacket(mpChannel, mpData)" in common)
         assertTrue("Dist.CLIENT" in hooks && "EventBusSubscriber.Bus.MOD" in hooks && "FMLClientSetupEvent" in hooks)
         assertTrue("enqueueWork(() -> new ClientHooks().onInitializeClient())" in hooks)
-        assertTrue("ClientRegistry.registerKeyBinding(new net.minecraft.client.settings.KeyBinding" in hooks)
         assertTrue("ClientTickEvent" in hooks && "Phase.START" in hooks && "Minecraft.getInstance()" in hooks)
         assertTrue("ItemTooltipEvent" in hooks && "getToolTip().add(new net.minecraft.util.text.StringTextComponent" in hooks)
         assertTrue("getConnection().sendPacket(new net.minecraft.network.play.client.CCustomPayloadPacket(mpChannel, mpData))" in hooks)
         for (body in listOf("frames++", "ticks++", "Extra line", "System.out.println(server)", "Items.DIAMOND")) {
             assertEquals(1, Regex(Regex.escape(body)).findAll(common + hooks).count(), body)
+        }
+    }
+
+    @Test fun onlyTheDedicatedForgeEntryInvokesTheCommonInitializer() {
+        val root = project()
+        root.change(main, "public final class Bootstrap", "public class Bootstrap")
+        val other = "src/main/java/org/example/Other.java"
+        val helper = """
+            package org.example;
+            class Other extends Bootstrap {
+                Bootstrap create() { return new Bootstrap(); }
+            }
+        """.trimIndent()
+        root.put(other, helper)
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(helper, root.read(other))
+        val common = root.read(main)
+        assertFalse("Bootstrap()" in common || "onInitialize();" in common || "@net.minecraftforge.fml.common.Mod(" in common)
+        val entry = root.read(bridge)
+        assertTrue("public final class BootstrapForgeEntry" in entry && "public BootstrapForgeEntry()" in entry)
+        assertEquals(1, entry.lines().count { it.trim() == "new Bootstrap().onInitialize();" })
+        assertEquals(1, common.lines().count { "ServerTickEvent" in it })
+        assertEquals("f2f.1165.entrypoint", result.changes.single { it.file.toString() == bridge }.ruleId)
+
+        val collision = project()
+        collision.put(bridge, "package org.example; public class BootstrapForgeEntry {}")
+        refuse(collision, "entrypoint")
+        val hidden = project()
+        hidden.put(other, "package org.example; class BootstrapForgeEntry {}")
+        refuse(hidden, "entrypoint")
+    }
+
+    @Test fun neitherDisputedKeyOwnerCanActAsItsOwnProof() {
+        for (owner in listOf("option", "options")) {
+            val root = project()
+            root.change(client, "package org.example;", """
+                package org.example;
+                import net.minecraft.client.$owner.KeyBinding;
+                import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+            """.trimIndent())
+            root.change(client, "void onInitializeClient() {", """
+                void onInitializeClient() {
+                    KeyBindingHelper.registerKeyBinding(new KeyBinding("key.example.test", 71, "key.categories.misc"));
+            """.trimIndent())
+            refuse(root, "keybind")
+            assertTrue("Yarn 1.16.5+build.10" in pass().analyze(root).refusals.single().reason)
+        }
+    }
+
+    @Test fun conditionalOrUnreadableDataCannotSurviveLoaderRetirement() {
+        val recipe = "src/main/resources/data/example/recipes/conditional.json"
+        for (data in listOf(
+            """{"type":"minecraft:crafting_shapeless","fabric:load_conditions":[{"condition":"fabric:all_mods_loaded"}]}""",
+            """{"conditions":[{"type":"forge:mod_loaded","modid":"example"}]}""",
+            """{"type":"forge:conditional","recipes":[]}""",
+            """{"entries":[{"forge:conditions":[]}]}""",
+            """{"fabric:\u006coad_conditions":[]}""",
+            """{"x":{},"x":{}}""", """{"type":""", """{} {}""",
+        )) {
+            val root = project()
+            root.put(recipe, data)
+            refuse(root, "layout")
+            assertEquals(recipe, pass().analyze(root).refusals.single().file.toString())
+        }
+        val root = project()
+        val data = """{"type":"minecraft:crafting_shapeless","group":"fabric:load_conditions","ingredients":[]}"""
+        root.put(recipe, data)
+        assertEquals(0, pass().apply(root).errorCount)
+        assertEquals(data, root.read(recipe))
+    }
+
+    @Test fun reportsAreStableAcrossDisjointRootsAndCopyPreviews() {
+        fun render(result: PipelineResult): Pair<String, String> {
+            val output = Files.createTempDirectory(temp, "report-")
+            val generator = ReportGenerator()
+            // Markdown lists file paths for medium/low changes only. Exercise that rendering too.
+            generator.generate(result.copy(passResults = result.passResults.map { pass ->
+                pass.copy(changes = pass.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+            }), output.resolve("report.md"))
+            generator.generateRuleReport(result, output.resolve("rules.json"))
+            return output.read("report.md") to output.read("rules.json")
+        }
+        for (dry in listOf(false, true)) {
+            for (bad in listOf(false, true)) {
+                val reports = List(2) {
+                    val root = project()
+                    val host = root.toString().replace('\\', '/')
+                    if (bad) root.change(json, "\"license\":", "\"$host\":")
+                    else root.change(json, "Route Fixture", host)
+                    val result = MigrationEngine.run(root, context, PipelineOptions(), dryRun = dry)
+                    val step = result.passResults.single()
+                    val (markdown, structured) = render(result)
+                    for (text in listOf(markdown, structured)) {
+                        assertFalse(root.fileName.toString() in text || "modporter-preview-" in text)
+                        assertFalse(temp.toString().replace('\\', '/') in text)
+                    }
+                    if (bad) {
+                        val refusal = step.refusals.single()
+                        assertEquals(json, refusal.file.toString())
+                        assertTrue("$json:1" in markdown)
+                        val pass = Json.parseToJsonElement(structured).jsonObject.getValue("passes").jsonArray.single().jsonObject
+                        val report = pass.getValue("refusals").jsonArray.single().jsonObject
+                        assertEquals(json, report.getValue("file").jsonPrimitive.content)
+                    } else {
+                        assertEquals(0, result.totalErrors)
+                        assertTrue(step.changes.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
+                        assertTrue("$main:" in markdown && "$bridge:" in markdown)
+                    }
+                    markdown to structured
+                }
+                assertEquals(reports.first(), reports.last())
+            }
+        }
+    }
+
+    @Test fun cleanupFailureKeepsTheCommitAndRecoverableDescriptor() {
+        val root = project()
+        val original = root.read(json)
+        val publication = Publication(deleteBackup = { backup ->
+            if (Files.readString(backup) == original) throw IOException("Locked $backup")
+            Files.delete(backup)
+        })
+        val migration = FabricToForgeProject(context, publication)
+        val planned = migration.analyze(root)
+        val result = migration.apply(root)
+        assertTrue(result.changes.isNotEmpty())
+        assertEquals(planned, result.copy(notes = emptyList()))
+        assertEquals(0, result.errorCount)
+        assertTrue(Files.notExists(root.resolve(json)) && Files.exists(root.resolve(toml)) && Files.exists(root.resolve(bridge)))
+        val recovery = root.resolve(".modporter-fabric1165.lock")
+        val backup = Files.list(recovery).use { it.toList().single() }
+        assertEquals(original, Files.readString(backup))
+        val warning = result.notes.single()
+        assertEquals("Cleanup warnings", warning.section)
+        assertTrue("committed" in warning.text && backup.fileName.toString() in warning.text && json in warning.text)
+        assertFalse(root.fileName.toString() in warning.text)
+        val markdown = temp.resolve("cleanup.md")
+        ReportGenerator().generate(PipelineResult(listOf(result), dryRun = false), markdown)
+        assertTrue(warning.text in Files.readString(markdown))
+    }
+
+    @Test fun exclusivePublicationCannotStealAnExistingTransaction() {
+        val root = project()
+        root.put(".modporter-fabric1165.lock/owner", "active")
+        val before = tree(root)
+        val result = pass().apply(root)
+        assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        assertEquals(before, tree(root))
+    }
+
+    @Test fun lateConditionalDataAndIoErrorsAbortWithoutLosingUserFiles() {
+        val recipe = "src/main/resources/data/example/recipes/late.json"
+        val conditional = """{"conditions":[{"type":"forge:mod_loaded"}]}"""
+        for (addResource in listOf(false, true)) {
+            val root = project()
+            val build = root.read("build.gradle")
+            val metadata = root.read(json)
+            val publication = Publication(moveOriginal = { path, backup ->
+                if (path == root.resolve(json)) {
+                    if (!addResource) throw IOException("Failed to retire $path using $backup")
+                    root.put(recipe, conditional)
+                }
+                Files.move(path, backup, ATOMIC_MOVE)
+            })
+            val result = FabricToForgeProject(context, publication).apply(root)
+            assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            assertFalse(root.fileName.toString() in result.errors.joinToString())
+            assertEquals(build, root.read("build.gradle"))
+            assertEquals(metadata, root.read(json))
+            if (addResource) assertEquals(conditional, root.read(recipe))
+            for (path in listOf(bridge, toml, pack, ".modporter-fabric1165.lock")) assertTrue(Files.notExists(root.resolve(path)))
+        }
+    }
+
+    @Test fun driftAtTheFinalRenameRestoresTheEditorsVersionAndRollsBackEarlierEdits() {
+        fun key(file: Path) = Files.readAttributes(file, BasicFileAttributes::class.java).fileKey()
+        for (target in listOf(json, main)) for (replaceIdentity in listOf(false, true)) {
+            val root = project()
+            val edited = root.resolve(target)
+            val contents = root.read(target) + if (replaceIdentity) "" else "\n "
+            val before = tree(root).mapValues { it.value.first }.toMutableMap()
+            var editorKey: Any? = null
+            val publication = Publication(moveOriginal = { path, backup ->
+                if (path == edited) {
+                    if (replaceIdentity) {
+                        val replacement = Files.createTempFile(root, "editor-", ".tmp")
+                        Files.writeString(replacement, contents)
+                        Files.move(replacement, path, REPLACE_EXISTING)
+                    } else {
+                        Files.writeString(path, contents)
+                    }
+                    editorKey = key(path)
+                }
+                Files.move(path, backup, ATOMIC_MOVE)
+            })
+            val result = FabricToForgeProject(context, publication).apply(root)
+            assertTrue(editorKey != null && editorKey == key(edited))
+            assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            assertFalse(root.fileName.toString() in result.errors.joinToString())
+            before[root.relativize(edited).toString()] = Base64.getEncoder().encodeToString(contents.toByteArray())
+            assertEquals(before, tree(root).mapValues { it.value.first })
         }
     }
 
@@ -235,7 +447,7 @@ class FabricToForge1165Test {
         root.put("gradle.properties", root.read("gradle.properties").lines().filterNot { it.startsWith("fabric_version=") }.joinToString("\n"))
         val result = pass().apply(root)
         assertEquals(0, result.errorCount, result.refusals.toString())
-        assertTrue("public Bootstrap()" in root.read(main))
+        assertTrue("new Bootstrap().onInitialize();" in root.read(bridge))
         assertEquals("package org.example; class ClientHooks {}", root.read(client))
     }
 
@@ -338,7 +550,6 @@ class FabricToForge1165Test {
             Triple(main, "send(player, channel, data)" to "send(player, channel, unknown())", "networking"),
             Triple(main, "PacketByteBufs.create()" to "PacketByteBufs.copy(data)", "networking"),
             Triple(client, "ClientPlayNetworking.send" to "ClientPlayNetworking.registerGlobalReceiver", "networking"),
-            Triple(client, "71," to "readKey(),", "keybind"),
             Triple(client, "START_CLIENT_TICK" to "END_WORLD_TICK", "tick"),
             Triple(client, "(stack, context, lines)" to "(stack, lines)", "tooltip"),
             Triple(client, "lines.add" to "stack.add", "tooltip"),
@@ -419,9 +630,6 @@ class FabricToForge1165Test {
         val nested = project()
         nested.change(main, "new Identifier(\"route_fixture\", \"token\")", "new Identifier(namespace(), path())")
         refuse(nested, "registry")
-        val unbound = project()
-        unbound.change(client, "new KeyBinding(", "new com.example.KeyBinding(")
-        refuse(unbound, "keybind")
         val deferred = project()
         deferred.change(main, "new ItemStack(Items.DIAMOND)", "iconWithSideEffects()")
         refuse(deferred, "item-group")

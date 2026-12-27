@@ -23,7 +23,10 @@ class FabricToForge1165RulePackProvider : RulePackProvider {
 
 // The engine applies each Pass immediately. All rules share one invocation-local
 // plan so even the last Java file can veto the build and metadata conversions.
-private class FabricToForgeProject(private val context: MigrationContext) : ProjectScopedPass {
+internal class FabricToForgeProject(
+    private val context: MigrationContext,
+    private val publication: Publication = Publication(),
+) : ProjectScopedPass {
     override val name = "Fabric 1.16.5 to Forge 1.16.5"
     override val order = 10
     override val migratesBuildRoot = true
@@ -40,19 +43,28 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
 
     private fun execute(dir: Path, write: Boolean): PassResult {
         val plan = ProjectPlan(dir.toAbsolutePath().normalize())
-        fun refused(reason: String, rule: String = plan.rule, line: Int = 1) = PassResult(
-            name, emptyList(), refusals = listOf(RuleRefusal("f2f.1165.$rule", plan.file, line, reason)),
-            registeredRuleIds = registeredRuleIds,
-        )
+        fun refused(reason: String, rule: String = plan.rule, line: Int = 1): PassResult {
+            // Never echo path-bearing parser diagnostics, including untrusted property or JSON keys.
+            val message = if (reason.any { it == '/' || it == '\\' || it.isISOControl() }) {
+                "Invalid project input for $rule"
+            } else reason
+            return PassResult(name, emptyList(),
+                refusals = listOf(RuleRefusal("f2f.1165.$rule", plan.reportFile, line, message)),
+                registeredRuleIds = registeredRuleIds)
+        }
         try {
             plan.inspect()
             val build = LoomBuild.plan(plan, context)
             val meta = FabricMetadata.plan(plan, build, context.target)
             val entries = listOfNotNull(meta.main, meta.client).associateBy { "src/main/java/" + it.replace('.', '/') + ".java" }
             require(plan.sources.containsAll(entries.keys)) { "Entrypoint source missing from src/main/java" }
+            val bridge = meta.main + "ForgeEntry"
+            val bridgePath = "src/main/java/" + bridge.replace('.', '/') + ".java"
+            plan.replace(bridgePath, Entrypoints.forgeEntry(meta.main, bridge.substringAfterLast('.'), meta.id),
+                "entrypoint", "Fabric main", "Forge @Mod entry for " + meta.main)
             for (path in plan.sources) {
                 val source = plan.read(path, "scope")
-                val result = Entrypoints.convert(source, path, entries[path], meta.client, meta.id, build.api)
+                val result = Entrypoints.convert(source, path, entries[path], meta.client, meta.id, build.api, bridge)
                 if (result.text() != source) {
                     plan.edit(path, result.text())
                     for (edit in result.edits()) {
@@ -66,20 +78,21 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
         } catch (e: IllegalArgumentException) {
             return refused(e.message ?: "Invalid project input")
         } catch (e: IOException) {
-            return refused("Cannot inspect project: ${e.message}")
+            return refused("Cannot inspect project input (" + e.javaClass.simpleName + ")")
         } catch (e: UncheckedIOException) {
-            return refused("Cannot enumerate project: ${e.message}")
+            return refused("Cannot enumerate project inputs")
         }
         check(plan.changes.all { it.ruleId in registeredRuleIds })
-        if (write) {
+        val notes = if (write) {
             try {
-                plan.commit()
-            } catch (e: IOException) {
-                val failures = (listOf(e) + e.suppressed).map { "Commit I/O error: ${it.message}" }
+                plan.commit(publication)
+            } catch (e: Exception) {
+                val failures = listOf("Publication aborted (" + e.javaClass.simpleName + ")") +
+                    e.suppressed.map { "Recovery failed (" + it.javaClass.simpleName + "). Inspect .modporter-fabric1165.lock." }
                 return PassResult(name, emptyList(), errors = failures, registeredRuleIds = registeredRuleIds)
             }
-        }
-        return PassResult(name, plan.changes, acceptedMatches = plan.changes.map { it.ruleId },
+        } else emptyList()
+        return PassResult(name, plan.changes, notes = notes, acceptedMatches = plan.changes.map { it.ruleId },
             registeredRuleIds = registeredRuleIds)
     }
 }

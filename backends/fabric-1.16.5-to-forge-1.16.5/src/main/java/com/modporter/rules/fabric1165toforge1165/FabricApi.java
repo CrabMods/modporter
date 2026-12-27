@@ -38,9 +38,9 @@ final class FabricApi {
             API + "networking.v1.ServerPlayNetworking", API + "item.v1.FabricItemSettings",
             API + "client.itemgroup.FabricItemGroupBuilder");
     private static final Set<String> CLIENT_ONLY = Set.of(
-            "net.minecraft.client.options.KeyBinding", "net.minecraft.text.LiteralText",
+            "net.minecraft.text.LiteralText",
             API + "client.event.lifecycle.v1.ClientTickEvents", API + "client.item.v1.ItemTooltipCallback",
-            API + "client.keybinding.v1.KeyBindingHelper", API + "client.networking.v1.ClientPlayNetworking");
+            API + "client.networking.v1.ClientPlayNetworking");
 
     private final JavaParser parser;
     private final ClassOrInterfaceDeclaration clazz;
@@ -62,6 +62,10 @@ final class FabricApi {
         this.id = id;
         String initializer = "net.fabricmc.api." + (client ? "ClientModInitializer" : "ModInitializer");
         for (String owner : imports.values()) {
+            if (owner.equals(API + "client.keybinding.v1.KeyBindingHelper") ||
+                    (owner.startsWith("net.minecraft.") && owner.endsWith(".KeyBinding"))) {
+                throw missingKeyProof(clazz);
+            }
             boolean mapped = BOTH.contains(owner) || (client ? CLIENT_ONLY : COMMON).contains(owner);
             require(owner.equals(initializer) || owner.startsWith("java.") || (mapped && (api || !owner.startsWith(API))),
                     clazz, "scope", "Unsupported mapping, Fabric API dependency or side for " + owner);
@@ -76,7 +80,7 @@ final class FabricApi {
             var call = statement.asExpressionStmt().getExpression().asMethodCallExpr();
             require(call.getTypeArguments().isEmpty(), call, "scope", "Explicit generic registration");
             if (on(call, "Registry")) registry(statement, call);
-            else if (on(call, "KeyBindingHelper")) keybind(statement, call);
+            else if (on(call, "KeyBindingHelper")) throw missingKeyProof(call);
             else {
                 require(call.getNameAsString().equals("register") && call.getScope().isPresent(),
                         call, "scope", "Unsupported initializer call");
@@ -233,19 +237,9 @@ final class FabricApi {
                 "new net.minecraft.util.text.StringTextComponent(" + text + ")); });");
     }
 
-    private void keybind(Statement statement, MethodCallExpr call) {
-        String rule = "keybind";
-        owner(call, API + "client.keybinding.v1.KeyBindingHelper", rule);
-        owner(call, "net.minecraft.client.options.KeyBinding", rule);
-        require(client && call.getNameAsString().equals("registerKeyBinding") && call.getArguments().size() == 1,
-                call, rule, "Expected a single unconsumed key registration");
-        var key = creation(call.getArgument(0), "KeyBinding", 3, rule);
-        require(key.getArgument(0).isStringLiteralExpr() && key.getArgument(1).isIntegerLiteralExpr() &&
-                key.getArgument(1).asIntegerLiteralExpr().getValue().matches("0|[1-9][0-9]{0,2}") &&
-                key.getArgument(2).isStringLiteralExpr(), key, rule, "Expected literal key, code and category");
-        replace(statement, rule, FORGE + "fml.client.registry.ClientRegistry.registerKeyBinding(" +
-                "new net.minecraft.client.settings.KeyBinding(" + key.getArgument(0) + ", " +
-                key.getArgument(1) + ", " + key.getArgument(2) + "));");
+    private static Entrypoints.Refusal missingKeyProof(Node node) {
+        return new Entrypoints.Refusal("keybind", line(node),
+                "Missing verified named KeyBinding owner from Yarn 1.16.5+build.10 v2 mappings");
     }
 
     private String path(Expression expr, String rule) {
