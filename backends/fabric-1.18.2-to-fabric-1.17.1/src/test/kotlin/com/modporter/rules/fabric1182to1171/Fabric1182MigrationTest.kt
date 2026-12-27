@@ -1,13 +1,18 @@
 package com.modporter.rules.fabric1182to1171
 
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.RulePacks
+import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -20,6 +25,7 @@ import kotlin.io.path.writeText
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -28,7 +34,8 @@ import org.junit.jupiter.params.provider.ValueSource
 
 class Fabric1182MigrationTest {
     @TempDir lateinit var temp: Path
-    private val root get() = temp.resolve("project")
+    private var projectName = "project"
+    private val root get() = temp.resolve(projectName)
     private val build get() = root.resolve("build.gradle")
     private val props get() = root.resolve("gradle.properties")
     private val java get() = root.resolve("src/main/java/demo/Example.java")
@@ -129,7 +136,7 @@ class Fabric1182MigrationTest {
         return game to mapping
     }
 
-    private fun passes(targetId: String = "method_1", withApi: Boolean = false): List<Pass> {
+    private fun passes(targetId: String = "method_1", withApi: Boolean = false, files: PublicationFiles? = null): List<Pass> {
         val (source, oldMappings) = endpoint("1.18.2", "newName", 17, "method_1")
         val (target, newMappings) = endpoint("1.17.1", "oldName", 16, targetId)
         val loader = archive("loader.jar", mapOf("fabric.mod.json" to
@@ -151,7 +158,9 @@ class Fabric1182MigrationTest {
              "sourceClasspath":[${artifact(oldMappings)},${artifact(loader)}${api("1.0+1.18.2")}],
              "targetClasspath":[${artifact(newMappings)},${artifact(loader)}${api("0.9+1.17")}]}
         """.trimIndent())
-        return RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = SdkPair.resolve(lock, context)))
+        val pair = SdkPair.resolve(lock, context)
+        if (files != null) return backportPasses(files) { YarnSdk.open(requireNotNull(pair)) }
+        return RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = pair))
     }
 
     private fun snapshot(): Map<String, String> = Files.walk(root).use { paths ->
@@ -163,6 +172,8 @@ class Fabric1182MigrationTest {
         val before = snapshot()
         for (dry in listOf(true, false)) {
             val result = Pipeline(stages, dryRun = dry, migrationContext = context).run(root)
+            assertEquals(0, result.totalChanges, result.toString())
+            assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all { it.changes == 0 && it.hiddenChanges == 0 })
             assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == rule }, result.toString())
             assertTrue(result.passResults.all { it.fallbacks.isEmpty() })
             assertEquals(before, snapshot())
@@ -172,16 +183,24 @@ class Fabric1182MigrationTest {
     @Test fun previewIsReadOnlyAndAllEditsWaitForTheFinalPass() {
         fixture()
         val stages = passes()
+        assertEquals(listOf(setOf(BUILD), setOf(API), setOf(METADATA, PACK), setOf(COMMIT)),
+            stages.map { it.registeredRuleIds })
         val before = snapshot()
         val dry = Pipeline(stages, dryRun = true, migrationContext = context).run(root)
         assertEquals(0, dry.totalErrors, dry.toString())
+        assertTrue(dry.totalChanges > 0)
         assertEquals(before, snapshot())
         for (stage in stages.dropLast(1)) {
             val result = stage.apply(root)
             assertEquals(0, result.errorCount, result.toString())
+            assertEquals(0, result.changeCount)
             assertEquals(before, snapshot())
         }
-        assertEquals(0, stages.last().apply(root).errorCount)
+        val installed = stages.last().apply(root)
+        assertEquals(0, installed.errorCount)
+        assertEquals(dry.totalChanges, installed.changeCount)
+        assertEquals(setOf(BUILD, API, METADATA, PACK), installed.changes.map { it.ruleId }.toSet())
+        assertTrue(installed.ruleOutcomes().all { it.registered })
         assertTrue("minecraft_version=1.17.1" in props.readText())
         assertTrue("yarn_mappings=1.17.1+build.4" in props.readText())
         assertTrue("loom_version=1.8.13" in props.readText())
@@ -202,7 +221,8 @@ class Fabric1182MigrationTest {
     @ParameterizedTest
     @ValueSource(strings = ["plugins { id 'other' }", "apply plugin: 'other'", "dependencies { minecraft 'x' }",
         "if (flag) { sourceCompatibility = 17 }", "def minecraft_version = '1.18.2'", "alias(libs.plugins.loom)",
-        "dependencies { modImplementation 'unknown:api:1.18.2' }", "tasks.withType(JavaCompile) { options.release = 17 }"])
+        "dependencies { modImplementation 'unknown:api:1.18.2' }", "tasks.withType(JavaCompile) { options.release = 17 }",
+        "repositories { repo -> mavenCentral() }", "repositories { mavenCentral() }.clear()", "/* unfinished"])
     fun ambiguousOrUnsupportedBuildIsAtomic(extra: String) {
         fixture()
         build.writeText(build.readText() + "\n" + extra)
@@ -240,7 +260,12 @@ class Fabric1182MigrationTest {
             tasks.withType<JavaCompile>().configureEach { options.release.set(17) }
         """.trimIndent())
         mod.writeText(mod.readText().replace("1.18.x", "1.18.2"))
-        val result = Pipeline(passes()).run(root)
+        val stages = passes()
+        val valid = kotlinBuild.readText()
+        kotlinBuild.writeText(valid.replace("id(\"fabric-loom\")", "id 'fabric-loom'"))
+        refused(BUILD, stages)
+        kotlinBuild.writeText(valid)
+        val result = Pipeline(stages).run(root)
         assertEquals(0, result.totalErrors, result.toString())
         assertTrue("minecraft:1.17.1" in kotlinBuild.readText() && "release.set(16)" in kotlinBuild.readText())
         assertTrue("\"minecraft\":\"1.17.1\"" in mod.readText())
@@ -270,6 +295,14 @@ class Fabric1182MigrationTest {
         "@org.spongepowered.asm.mixin.Mixin(targets = \"net.minecraft.Foo\") class Foo {}",
         "class Foo { net.minecraft.world.gen.NoiseConfig config; }",
         "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, -64, 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, 128 + 128, 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, 1 << 40L, 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, (int)((1L << 40) >>> 32), 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, (byte)255, 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, (char)-1, 0); }",
+        "class Foo { Object p = new net.minecraft.util.math.BlockPos(0, Integer.MAX_VALUE + 1, 0); }",
+        "class Foo { Object p(int y) { return new net.minecraft.util.math.BlockPos(0, y + 1, 0); } }",
+        "class Foo extends net.minecraft.util.math.BlockPos { Foo() { super(0, 256, 0); } }",
         "class Foo { static final int Y = 319; Object p = new net.minecraft.util.math.BlockPos(0, Y, 0); }",
         "class Foo { int y(net.minecraft.world.World w) { return w.getBottomY(); } }",
         "class Foo { int run() { return Missing.newName(1); } }",
@@ -279,6 +312,30 @@ class Fabric1182MigrationTest {
         fixture()
         java.writeText(java.readText() + "\n" + declaration)
         refused(API)
+    }
+
+    @Test fun verticalArithmeticUsesJavaWidthsAndIgnoresHorizontalBounds() {
+        fixture()
+        java.writeText(java.readText() + """
+
+            class Positions {
+                static final char OFFSET = 'A';
+                Object check(int x, int z) {
+                    new net.minecraft.util.math.BlockPos(128 + 128, -1 >>> 24, -64);
+                    new net.minecraft.util.math.BlockPos(x, (1 << 32L) + OFFSET, z);
+                    new net.minecraft.util.math.BlockPos(x, (int)((1L << 40) >>> 40), z);
+                    new net.minecraft.util.math.BlockPos(x, (byte)257 + (short)65538, z);
+                    new net.minecraft.util.math.BlockPos(x, (Integer.MAX_VALUE + 1) / Integer.MIN_VALUE, z);
+                    new net.minecraft.util.math.BlockPos(x, (int)((Long.MAX_VALUE + 1) >>> 63), z);
+                    return new net.minecraft.util.math.BlockPos(x, ((~0 & 511) ^ 256) * 2 / 2 % 256, z);
+                }
+                static class BlockPos { BlockPos(int x, int y, int z) {} }
+                Object unrelated = new BlockPos(0, 128 + 128, 0);
+            }
+        """.trimIndent())
+        val result = Pipeline(passes()).run(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(result.totalChanges > 0)
     }
 
     @Test fun absentIntermediaryAndAmbiguousTinyRowsRefuse() {
@@ -336,5 +393,132 @@ class Fabric1182MigrationTest {
         assertTrue(stages.last().apply(root).errorCount > 0)
         assertEquals(before, snapshot())
         assertFalse("1.17.1" in build.readText())
+    }
+
+    @Test fun cleanupFailureAfterLastMoveLeavesCommittedCountsAndWarning() {
+        fixture()
+        val moved = mutableListOf<Path>()
+        val cleaned = mutableListOf<Path>()
+        val files = object : PublicationFiles() {
+            override fun move(from: Path, to: Path) {
+                super.move(from, to)
+                moved.add(to)
+            }
+            override fun cleanup(path: Path) {
+                cleaned.add(path)
+                if (cleaned.size == 1) throw AccessDeniedException(path.toString())
+                super.cleanup(path)
+            }
+        }
+        val result = Pipeline(passes(files = files), migrationContext = context).run(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(result.totalChanges > 0)
+        assertEquals(setOf(build, props, wrapper, java, mod, pack), moved.toSet())
+        assertEquals(moved.size, cleaned.size)
+        assertTrue(Files.isRegularFile(cleaned.first()))
+        assertTrue(cleaned.drop(1).none { Files.exists(it) })
+        val note = result.passResults.last().notes.single()
+        assertTrue("warning" in note.section && cleaned.first().fileName.toString() in note.text)
+        assertFalse(temp.toString() in note.text)
+        assertTrue("minecraft_version=1.17.1" in props.readText())
+        assertTrue("\"pack_format\":7" in pack.readText())
+    }
+
+    @Test fun failedInstallKeepsPrimaryExceptionAndRecoveryCopyDespiteCleanupFailure() {
+        fixture()
+        val plan = BackportPlan(root, true)
+        plan.files()
+        val original = build.readText()
+        plan.stage(build, listOf(Edit(0, "", "// staged\n")))
+        plan.stage(props, listOf(Edit(0, "", "# staged\n")))
+        val primary = IOException("install canary")
+        var calls = 0
+        lateinit var recovery: Path
+        val files = object : PublicationFiles() {
+            override fun move(from: Path, to: Path) {
+                when (++calls) {
+                    1 -> super.move(from, to)
+                    2 -> throw primary
+                    else -> {
+                        recovery = from
+                        throw AccessDeniedException(from.toString())
+                    }
+                }
+            }
+            override fun cleanup(path: Path) {
+                throw AccessDeniedException(path.toString())
+            }
+        }
+        assertSame(primary, assertFailsWith<IOException> { plan.publish(files) })
+        assertEquals(3, calls)
+        assertEquals(original, recovery.readText())
+        assertTrue(primary.suppressed.any { recovery.toString() in it.message.orEmpty() })
+        assertEquals(3, primary.suppressed.size)
+        assertTrue(plan.notes.any { recovery.fileName.toString() in it.text && "build.gradle" in it.text })
+        assertTrue(plan.notes.none { temp.toString() in it.text })
+    }
+
+    @Test fun finalMoveFailureRollsBackAndReportsNoAppliedChanges() {
+        fixture()
+        val before = snapshot()
+        val files = object : PublicationFiles() {
+            override fun move(from: Path, to: Path) {
+                if (to == pack) throw AccessDeniedException(from.toString())
+                super.move(from, to)
+            }
+        }
+        val result = Pipeline(passes(files = files), migrationContext = context).run(root)
+        assertEquals(before, snapshot())
+        assertEquals(0, result.totalChanges)
+        val refusal = result.passResults.last().refusals.single()
+        assertEquals(COMMIT, refusal.ruleId)
+        assertEquals("src/main/resources/pack.mcmeta", refusal.file.toString())
+        assertTrue("Access denied" in refusal.reason)
+        assertFalse(temp.toString() in refusal.reason)
+    }
+
+    @Test fun reportsAreIndependentOfProjectAndExceptionRoots() {
+        val stages = passes()
+        val generator = ReportGenerator()
+        fun render(result: PipelineResult): List<String> {
+            val md = temp.resolve("report.md")
+            val json = temp.resolve("ledger.json")
+            generator.generate(result, md)
+            generator.generateRuleReport(result, json)
+            return listOf(md.readText(), json.readText()).also { reports ->
+                for (report in reports) {
+                    for (canary in listOf(temp.toString(), "root-canary", "sdk-canary", "secret-canary")) {
+                        assertFalse(canary in report)
+                    }
+                }
+            }
+        }
+        fun runAt(name: String): List<List<String>> {
+            projectName = name
+            fixture()
+            props.writeText(props.readText() + "password=secret-canary\n")
+            val ok = Pipeline(stages, migrationContext = context).run(root)
+            assertEquals(0, ok.totalErrors, ok.toString())
+            val edits = ok.passResults.flatMap { it.changes }
+            assertTrue(edits.any { it.file.toString() == "src/main/java/demo/Example.java" })
+            assertTrue(edits.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
+            // Exercise the Markdown change-detail branch as well as the real HIGH summary.
+            val details = render(ok.copy(passResults = ok.passResults.map { pass ->
+                pass.copy(changes = pass.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+            }))
+            assertTrue("src/main/java/demo/Example.java" in details.first())
+            fixture()
+            java.writeText(java.readText() + "\nclass Bad { Object p = new net.minecraft.util.math.BlockPos(0,128+128,0); }")
+            val veto = Pipeline(stages, migrationContext = context).run(root)
+            assertEquals(0, veto.totalChanges)
+            assertEquals(API, veto.passResults.flatMap { it.refusals }.single().ruleId)
+            val denied = render(veto)
+            assertTrue(denied.all { "src/main/java/demo/Example.java" in it && "expanded world height" in it })
+            val badSdk = backportPasses { throw IOException(temp.resolve("sdk-canary").toString() + " secret-canary") }
+            val unavailable = Pipeline(badSdk, migrationContext = context).run(root)
+            assertEquals(BUILD, unavailable.passResults.flatMap { it.refusals }.single().ruleId)
+            return listOf(render(ok), details, denied, render(unavailable))
+        }
+        assertEquals(runAt("root-canary-a"), runAt("root-canary-b"))
     }
 }

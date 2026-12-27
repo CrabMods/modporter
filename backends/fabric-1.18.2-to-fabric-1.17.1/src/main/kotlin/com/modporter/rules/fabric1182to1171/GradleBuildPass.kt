@@ -1,5 +1,11 @@
 package com.modporter.rules.fabric1182to1171
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslDocument
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.GradleStringQuoteStyle
 import java.nio.file.Path
 
 /** Small positive grammar for the conventional, single-project Loom build. Unknown statements reject. */
@@ -25,7 +31,7 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         val from: String?, val to: String?, val suffix: String = ""
     )
 
-    private data class Token(val text: String, val start: Int) {
+    private data class Token(val text: String, val start: Int, val interpolations: List<String> = emptyList()) {
         fun literal(): String {
             require(text.length >= 2 && text[0] in "\"'" && text.last() == text[0]) { "Expected a quoted literal" }
             return text.substring(1, text.lastIndex)
@@ -46,20 +52,18 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         script("settings")?.let { parse(it, true) }
         if (plan.exists(properties)) {
             val text = plan.read(properties)
-            for (match in Regex("""(?m)^[^\r\n]+""").findAll(text)) {
-                val line = match.value
+            for ((line, offset) in propertyLines(text)) {
                 if (line.trimStart().let { it.isEmpty() || it.startsWith("#") || it.startsWith("!") }) continue
-                val prop = Regex("""[ \t]*([\w.-]+)[ \t]*=[ \t]*([^\\\r\n]*)""").matchEntire(line)
-                    ?: error("Unsupported escaped or continued property")
-                val key = prop.groupValues[1]
-                val value = prop.groups[2]!!
+                val key = line.substringBefore('=').trim(' ', '\t')
+                val value = line.substringAfter('=').trimStart(' ', '\t')
+                require('=' in line && '\\' !in line && simpleName(key)) { "Unsupported escaped or continued property" }
                 require(key !in values && !key.startsWith("systemProp.") && !key.startsWith("org.gradle.java.")) {
                     "Conflicting or unsupported property $key"
                 }
-                values[key] = Token(value.value, match.range.first + value.range.first)
+                values[key] = Token(value, offset + line.length - value.length)
             }
         }
-        parse(build, false)
+        val source = parse(build, false)
         require(seen.containsAll(listOf("loom", "minecraft_version", "yarn_mappings", "loader_version"))) {
             "Missing a unique Loom, Minecraft, Yarn or Loader declaration"
         }
@@ -67,9 +71,31 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         require("release" in seen || "sourceCompatibility" in seen || "toolchain" in seen) { "No Java 17 declaration" }
         val platform = coordinates.map { it.key } + listOf("loom_version", "java_version", "fabric_api_version", "fabric_loader_version")
         require(values.keys.none { it in platform && it !in used }) { "Orphaned platform property" }
-        plan.stage(build, edits)
+        val output = parseDocument(build, plan.stage(build, edits))
+        require(source.tokens.map { it.kind } == output.tokens.map { it.kind } &&
+            source.allStatements.map { it.ownerChain } == output.allStatements.map { it.ownerChain }) {
+            "Build edits changed script structure"
+        }
         if (propEdits.isNotEmpty()) plan.stage(properties, propEdits)
         wrapper()
+    }
+
+    private fun propertyLines(text: String) = sequence {
+        var offset = 0
+        for (line in text.lineSequence()) {
+            if (line.isEmpty()) continue
+            val start = text.indexOf(line, offset)
+            yield(Token(line, start))
+            offset = start + line.length
+        }
+    }
+
+    private fun simpleName(value: String) = value.isNotEmpty() &&
+        value.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_.-" }
+
+    private fun numericVersion(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size in 2..3 && parts.all { part -> part.isNotEmpty() && part.all { it in '0'..'9' } }
     }
 
     private fun wrapper() {
@@ -83,28 +109,30 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         val text = plan.read(file)
         val changes = mutableListOf<Edit>()
         val keys = mutableSetOf<String>()
-        for (match in Regex("""(?m)^[^\r\n]+""").findAll(text)) {
-            val line = match.value
+        for ((line, offset) in propertyLines(text)) {
             if (line.isBlank() || line.startsWith("#") || line.startsWith("!")) continue
             val key = line.substringBefore('=')
             val value = line.substringAfter('=')
             require('=' in line && keys.add(key) && !line.endsWith('\\')) { "Ambiguous Gradle wrapper" }
             val replacement = when (key) {
                 "distributionUrl" -> {
-                    require(Regex("""https\\?://services\.gradle\.org/distributions/gradle-[0-9.]+-bin\.zip""").matches(value)) {
+                    val url = value.replaceFirst("https\\:", "https:")
+                    val prefix = "https://services.gradle.org/distributions/gradle-"
+                    require(url.startsWith(prefix) && url.endsWith("-bin.zip") &&
+                        numericVersion(url.removePrefix(prefix).removeSuffix("-bin.zip"))) {
                         "Unverified wrapper distribution"
                     }
                     "https\\://services.gradle.org/distributions/gradle-8.10.2-bin.zip"
                 }
                 "distributionSha256Sum" -> {
-                    require(Regex("[0-9a-f]{64}").matches(value)) { "Invalid wrapper checksum" }
+                    require(value.length == 64 && value.all { it in "0123456789abcdef" }) { "Invalid wrapper checksum" }
                     GRADLE_SHA
                 }
                 "distributionBase", "distributionPath", "zipStoreBase", "zipStorePath", "networkTimeout",
                 "validateDistributionUrl" -> continue
                 else -> error("Unsupported wrapper property $key")
             }
-            changes += Edit(match.range.first + key.length + 1, value, replacement)
+            changes += Edit(offset + key.length + 1, value, replacement)
         }
         require("distributionUrl" in keys) { "No Gradle wrapper URL" }
         if ("distributionSha256Sum" !in keys) {
@@ -120,8 +148,14 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
 
     private fun version(token: Token, key: String, before: String, after: String, offset: Int, value: String) {
         once(key)
+        require(before.isNotEmpty() && after.isNotEmpty() && listOf(before, after).all { version ->
+            version.all { it.isLetterOrDigit() || it in ".-_+" }
+        }) { "Unsafe version token" }
         val ref = listOf("\${project.$key}", "\${$key}", "\$$key", "\$project.$key")
         if (value in ref && token.text.startsWith('"')) {
+            if (token.interpolations != listOf(value)) {
+                throw BackportRefusal("Version reference does not match a single Gradle interpolation")
+            }
             val property = requireNotNull(values[key]) { "Missing property $key" }
             require(property.text == before) { "Expected $key=$before" }
             used += key
@@ -173,7 +207,7 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         require(index == tokens.size) { "Dynamic Loom application" }
         val literal = token.literal()
         val old = if (literal.startsWith('$')) values["loom_version"]?.text else literal
-        require(old != null && Regex("""[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:-SNAPSHOT)?""").matches(old)) {
+        require(old != null && numericVersion(old.removeSuffix("-SNAPSHOT"))) {
             "Unverified Loom version"
         }
         version(token, "loom_version", old, "1.8.13", 1, literal)
@@ -183,9 +217,10 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         val tokens = stmt.map { it.text }
         val shape = tokens.joinToString("")
         val key = when {
-            scope in setOf("", "java") && shape.matches(Regex("""(sourceCompatibility|targetCompatibility)=(JavaVersion\.VERSION_)?17""")) -> tokens.first()
-            scope == "compile" && shape.matches(Regex("""(it\.)?options\.release(=17|\.set\(17\))""")) -> "release"
-            scope == "compile" && shape.matches(Regex("""(it\.)?options\.encoding=['"]UTF-8['"]""")) -> return true
+            scope in setOf("", "java") && tokens.first() in setOf("sourceCompatibility", "targetCompatibility") &&
+                tokens.drop(1) in listOf(listOf("=", "17"), listOf("=", "JavaVersion", ".", "VERSION_17")) -> tokens.first()
+            scope == "compile" && shape.removePrefix("it.") in setOf("options.release=17", "options.release.set(17)") -> "release"
+            scope == "compile" && shape.removePrefix("it.") in setOf("options.encoding='UTF-8'", "options.encoding=\"UTF-8\"") -> return true
             scope == "java" && shape == "withSourcesJar()" -> return true
             scope in setOf("java", "java.toolchain") &&
                 shape == (if (scope == "java") "toolchain." else "") + "languageVersion.set(JavaLanguageVersion.of(17))" -> "toolchain"
@@ -205,12 +240,12 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
             scope.endsWith("repositories") && shape in setOf("mavenCentral()", "gradlePluginPortal()") -> Unit
             scope.endsWith("repositories.maven") && stmt.size == 3 && stmt[1].text == "=" -> {
                 val value = stmt[2].literal()
-                require((stmt[0].text == "name" && value.matches(Regex("[A-Za-z0-9_.-]+"))) ||
+                require((stmt[0].text == "name" && simpleName(value)) ||
                     (stmt[0].text == "url" && value.trimEnd('/') in setOf("https://maven.fabricmc.net", "https://libraries.minecraft.net")))
             }
             scope == "" && settings && stmt.size == 5 && shape.startsWith("rootProject.name=") -> {
                 once("rootProject.name")
-                require(stmt.last().literal().matches(Regex("[A-Za-z0-9_.-]+")))
+                require(simpleName(stmt.last().literal()))
             }
             !settings && java(stmt, scope) -> Unit
             !settings && scope.isEmpty() && shape in setOf("version=project.mod_version", "group=project.maven_group",
@@ -242,52 +277,56 @@ internal class GradleBuildPass(private val plan: BackportPlan) {
         return key
     }
 
-    private fun parse(file: Path, settings: Boolean) {
-        val text = plan.read(file)
-        val scopes = mutableListOf("")
-        val stmt = mutableListOf<Token>()
-        var at = 0
-        fun flush() {
-            if (stmt.isNotEmpty()) statement(scopes.last(), stmt, settings)
-            stmt.clear()
+    private fun parseDocument(file: Path, text: String): GradleDslDocument {
+        val dialect = GradleDslDialect.fromFileName(file.fileName.toString())
+        val doc = GradleDslParser.parse(text, dialect).requireBalanced()
+        plan.line = 1
+        for (token in doc.tokens) {
+            when (token.kind) {
+                GradleDslTokenKind.NEWLINE -> plan.line++
+                GradleDslTokenKind.STRING -> {
+                    require(token.quoteStyle == GradleStringQuoteStyle.DOUBLE ||
+                        dialect == GradleDslDialect.GROOVY && token.quoteStyle == GradleStringQuoteStyle.SINGLE)
+                    require(token.text.none { it == '\\' || it == '\n' || it == '\r' })
+                }
+                GradleDslTokenKind.BLOCK_COMMENT -> require('\n' !in token.text && '\r' !in token.text &&
+                    "/*" !in token.text.drop(2)) { "Ambiguous block comment" }
+                GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN ->
+                    throw BackportRefusal("Unsupported Gradle token or closure parameter")
+                else -> Unit
+            }
         }
-        while (at < text.length) {
-            val match = TOKEN.matchAt(text, at) ?: error("Unsupported DSL token at offset $at")
-            val value = match.value
-            when {
-                value == "{" -> {
-                    require(stmt.isNotEmpty())
-                    scopes += block(scopes.last(), stmt, settings)
-                    stmt.clear()
+        return doc
+    }
+
+    private fun parse(file: Path, settings: Boolean): GradleDslDocument {
+        val doc = parseDocument(file, plan.read(file))
+        fun visit(scope: String, statements: List<GradleDslStatement>) {
+            for (node in statements) {
+                plan.line = doc.source.take(node.startOffset).count { it == '\n' } + 1
+                val stmt = node.tokens.map { token ->
+                    Token(token.text, token.startOffset, token.interpolations.map { it.slice(doc.source) })
                 }
-                value == "}" -> {
-                    flush()
-                    require(scopes.size > 1)
-                    scopes.removeAt(scopes.lastIndex)
-                }
-                value == ";" || value == "\n" || value == "\r" -> flush()
-                value.startsWith("/*") -> require('\n' !in value && '\r' !in value && "/*" !in value.drop(2)) {
-                    "Ambiguous block comment"
-                }
-                value.startsWith("//") || value.isBlank() -> Unit
-                else -> {
-                    if (stmt.isEmpty()) plan.line = text.take(at).count { it == '\n' } + 1
-                    val previous = stmt.lastOrNull()?.text
-                    if (previous != null && Character.isJavaIdentifierPart(previous.last()) &&
-                        Character.isJavaIdentifierPart(value.first())) {
-                        error("Split or ambiguous Gradle identifier")
+                require(stmt.isNotEmpty() && stmt.zipWithNext().none { (left, right) ->
+                    Character.isJavaIdentifierPart(left.text.last()) && Character.isJavaIdentifierPart(right.text.first())
+                }) { "Empty or split Gradle declaration" }
+                val child = node.trailingBlock
+                if (child == null) {
+                    if (doc.dialect == GradleDslDialect.KOTLIN && scope in setOf("plugins", "dependencies")) {
+                        require(stmt.getOrNull(1)?.text == "(") { "Kotlin DSL requires a parenthesized call" }
                     }
-                    stmt += Token(value, at)
+                    statement(scope, stmt, settings)
+                } else {
+                    require(child.closureParameters.isEmpty())
+                    visit(block(scope, stmt, settings), child.statements)
                 }
             }
-            at = match.range.last + 1
         }
-        flush()
-        require(scopes.size == 1) { "Unclosed Gradle block" }
+        visit("", doc.topLevelStatements)
+        return doc
     }
 
     companion object {
         private const val GRADLE_SHA = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
-        private val TOKEN = Regex("""[ \t]+|//[^\r\n]*|/\*(?s:.*?)\*/|"[^"\\\r\n]*"|'[^'\\\r\n]*'|[A-Za-z_0-9]+|[{}().=;<>\n\r]""")
     }
 }

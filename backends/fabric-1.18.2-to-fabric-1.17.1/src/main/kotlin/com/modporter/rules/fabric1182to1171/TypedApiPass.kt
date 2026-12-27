@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric1182to1171
 
+import com.sun.source.tree.BinaryTree
 import com.sun.source.tree.CompilationUnitTree
 import com.sun.source.tree.IdentifierTree
 import com.sun.source.tree.LiteralTree
@@ -9,8 +10,10 @@ import com.sun.source.tree.MethodInvocationTree
 import com.sun.source.tree.NewClassTree
 import com.sun.source.tree.ParenthesizedTree
 import com.sun.source.tree.Tree
+import com.sun.source.tree.TypeCastTree
 import com.sun.source.tree.UnaryTree
 import com.sun.source.util.JavacTask
+import com.sun.source.util.TreePath
 import com.sun.source.util.TreePathScanner
 import com.sun.source.util.Trees
 import java.nio.file.Path
@@ -75,7 +78,7 @@ internal class TypedApiPass(private val plan: BackportPlan) {
             diagnostics.diagnostics.firstOrNull { it.kind == Diagnostic.Kind.ERROR }?.let { diagnostic ->
                 diagnostic.source?.let { plan.location = Path.of(it.toUri()) }
                 plan.line = diagnostic.lineNumber.toInt().coerceAtLeast(1)
-                error("Java $release attribution failed: " + diagnostic.getMessage(Locale.ROOT))
+                throw BackportRefusal("Java $release attribution failed")
             }
             require(units.size == files.size) { "Incomplete Java attribution" }
             for (unit in units) {
@@ -134,14 +137,14 @@ internal class TypedApiPass(private val plan: BackportPlan) {
             } ?: return
             val name = owner.qualifiedName.toString()
             if (name.startsWith("org.spongepowered.asm.mixin.") || name.startsWith("com.llamalad7.mixinextras.")) {
-                error("Unmapped Mixin selector or target: $name")
+                throw BackportRefusal("Unmapped Mixin selector or target")
             }
             if (!name.startsWith("net.minecraft.") && !name.startsWith("net.fabricmc.fabric.api.")) return
             val pos = positions.getStartPosition(unit, tree)
             if (pos >= 0) plan.line = unit.lineMap.getLineNumber(pos).toInt()
-            require(forbiddenPackages.none { name.startsWith(it) } &&
-                owner.simpleName.toString() !in heightTypes && symbol.simpleName.toString() !in heightMembers) {
-                "World generation or vertical bounds require a separate contract: $name.${symbol.simpleName}"
+            if (forbiddenPackages.any { name.startsWith(it) } ||
+                owner.simpleName.toString() in heightTypes || symbol.simpleName.toString() in heightMembers) {
+                throw BackportRefusal("World generation or vertical bounds require a separate contract")
             }
         }
 
@@ -155,19 +158,76 @@ internal class TypedApiPass(private val plan: BackportPlan) {
             super.visitMemberSelect(node, data)
         }
 
-        private fun constant(tree: Tree): Double? = when (tree) {
-            is LiteralTree -> (tree.value as? Number)?.toDouble()
-            is ParenthesizedTree -> constant(tree.expression)
-            is UnaryTree -> when (tree.kind) {
-                Tree.Kind.UNARY_MINUS -> constant(tree.expression)?.let { -it }
-                Tree.Kind.UNARY_PLUS -> constant(tree.expression)
-                else -> null
+        private fun number(value: Any?): Number? = if (value is Char) value.code else value as? Number
+
+        // Javac supplies the promoted type at *each* node. Narrow int results before
+        // evaluating their parents. A long shift distance never widens the left operand.
+        private fun constant(path: TreePath): Number? {
+            fun operand(tree: Tree) = constant(TreePath(path, tree))
+            val kind = trees.getTypeMirror(path)?.kind ?: return null
+            val value = when (val tree = path.leaf) {
+                is LiteralTree -> return number(tree.value)
+                is IdentifierTree, is MemberSelectTree ->
+                    return number((trees.getElement(path) as? VariableElement)?.constantValue)
+                is ParenthesizedTree -> return operand(tree.expression)
+                is TypeCastTree -> {
+                    val n = operand(tree.expression) ?: return null
+                    return when (kind) {
+                        TypeKind.BYTE -> n.toInt().toByte()
+                        TypeKind.SHORT -> n.toInt().toShort()
+                        TypeKind.CHAR -> n.toInt().toChar().code
+                        TypeKind.INT -> n.toInt()
+                        TypeKind.LONG -> n.toLong()
+                        TypeKind.FLOAT -> n.toFloat()
+                        TypeKind.DOUBLE -> n.toDouble()
+                        else -> null
+                    }
+                }
+                is UnaryTree -> {
+                    val n = operand(tree.expression) ?: return null
+                    when (tree.kind) {
+                        Tree.Kind.UNARY_PLUS -> return n
+                        Tree.Kind.UNARY_MINUS -> when (n) {
+                            is Double -> return -n
+                            is Float -> return -n
+                            else -> -n.toLong()
+                        }
+                        Tree.Kind.BITWISE_COMPLEMENT -> n.toLong().inv()
+                        else -> return null
+                    }
+                }
+                is BinaryTree -> {
+                    if (kind != TypeKind.INT && kind != TypeKind.LONG) return null
+                    val a = operand(tree.leftOperand)?.toLong() ?: return null
+                    val b = operand(tree.rightOperand)?.toLong() ?: return null
+                    val distance = b.toInt() and (if (kind == TypeKind.INT) 31 else 63)
+                    when (tree.kind) {
+                        Tree.Kind.PLUS -> a + b
+                        Tree.Kind.MINUS -> a - b
+                        Tree.Kind.MULTIPLY -> a * b
+                        Tree.Kind.DIVIDE -> if (b != 0L) a / b else return null
+                        Tree.Kind.REMAINDER -> if (b != 0L) a % b else return null
+                        Tree.Kind.AND -> a and b
+                        Tree.Kind.OR -> a or b
+                        Tree.Kind.XOR -> a xor b
+                        Tree.Kind.LEFT_SHIFT -> a shl distance
+                        Tree.Kind.RIGHT_SHIFT -> a shr distance
+                        Tree.Kind.UNSIGNED_RIGHT_SHIFT ->
+                            if (kind == TypeKind.INT) (a.toInt() ushr distance).toLong() else a ushr distance
+                        else -> return null
+                    }
+                }
+                else -> return null
             }
-            is IdentifierTree, is MemberSelectTree -> {
-                val variable = trees.getElement(trees.getPath(unit, tree)) as? VariableElement
-                (variable?.constantValue as? Number)?.toDouble()
-            }
-            else -> null
+            return if (kind == TypeKind.INT) value.toInt() else value
+        }
+
+        private fun checkY(tree: Tree) {
+            val pos = positions.getStartPosition(unit, tree)
+            if (pos >= 0) plan.line = unit.lineMap.getLineNumber(pos).toInt()
+            val y = constant(TreePath(currentPath, tree))?.toDouble()
+                ?: throw BackportRefusal("Cannot prove the vertical block coordinate is in 0..255")
+            if (!(y >= 0 && y < 256)) throw BackportRefusal("Block position depends on expanded world height")
         }
 
         override fun visitNewClass(node: NewClassTree, data: Unit) {
@@ -175,9 +235,7 @@ internal class TypedApiPass(private val plan: BackportPlan) {
             guard(node, constructor)
             val owner = (constructor.enclosingElement as TypeElement).qualifiedName.toString()
             if (owner in positionTypes && node.arguments.size == 3) {
-                constant(node.arguments[1])?.let { y ->
-                    require(y >= 0 && y < 256) { "Block position depends on expanded world height: $y" }
-                }
+                checkY(node.arguments[1])
             }
             super.visitNewClass(node, data)
         }
@@ -196,10 +254,13 @@ internal class TypedApiPass(private val plan: BackportPlan) {
                 ?: error("Unresolved invocation")
             guard(node, method)
             val owner = (method.enclosingElement as TypeElement).qualifiedName.toString()
+            if (owner in positionTypes && method.simpleName.contentEquals("<init>") && node.arguments.size == 3) {
+                checkY(node.arguments[1])
+            }
             if (owner.startsWith("net.minecraft.") || owner.startsWith("net.fabricmc.")) {
                 val old = member(method)
                 val projected = if (edits != null && old.owner in YarnNames.owners && old.name != "<init>") {
-                    plan.sdk.source.mappings.project(old, plan.sdk.target.mappings)
+                    plan.sdk.source.mappings.project(old, plan.sdk.target.mappings).also { plan.verifiedCalls++ }
                 } else old
                 bindings += Binding(projected, Modifier.STATIC in method.modifiers)
                 if (old != projected) {

@@ -9,6 +9,8 @@ import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
+import java.io.IOException
+import java.nio.file.AccessDeniedException
 import java.nio.file.Path
 
 class Fabric1182ToFabric1171RulePackProvider : RulePackProvider {
@@ -26,7 +28,7 @@ internal const val METADATA = "fabric.1182.dependencies"
 internal const val PACK = "fabric.1182.pack-format"
 internal const val COMMIT = "fabric.1182.commit"
 
-internal fun backportPasses(open: () -> YarnSdk): List<Pass> {
+internal fun backportPasses(files: PublicationFiles = PublicationFiles(), open: () -> YarnSdk): List<Pass> {
     val session = ThreadLocal<BackportPlan>()
     return listOf(
         PlanningPass(session, 10, BUILD) { plan ->
@@ -35,7 +37,7 @@ internal fun backportPasses(open: () -> YarnSdk): List<Pass> {
         },
         PlanningPass(session, 20, API) { TypedApiPass(it).planJava() },
         PlanningPass(session, 30, METADATA) { ResourcePass(it).planResources() },
-        PublishPass(session)
+        PublishPass(session, files)
     )
 }
 
@@ -64,31 +66,59 @@ private open class PlanningPass(
             plan.location = root
             plan.line = 1
             plan.rule = rule
-            val start = plan.changes.size
             stage(plan)
             plan.next += 10
-            return PassResult(name, plan.changes.drop(start), registeredRuleIds = registeredRuleIds)
+            // Pipeline snapshots each result immediately. Only the final gate can report
+            // the batch, whether as an applied change or a fully validated preview.
+            val changes = if (rule == COMMIT) plan.changes.toList() else emptyList()
+            val accepted = when (rule) {
+                API -> List(plan.verifiedCalls) { API }
+                COMMIT -> listOf(COMMIT)
+                else -> emptyList()
+            }
+            return PassResult(name, changes, notes = plan.notes.toList(), acceptedMatches = accepted,
+                registeredRuleIds = registeredRuleIds + changes.map { it.ruleId })
         } catch (failure: Exception) {
             session.remove()
-            val reason = failure.message?.takeIf { it.isNotBlank() } ?: failure.javaClass.name
-            val refusal = RuleRefusal(plan?.rule?.takeIf { it in registeredRuleIds } ?: rule,
-                plan?.location ?: root, plan?.line ?: 1, reason)
-            return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
+            val failedRule = plan?.rule?.takeIf { it in registeredRuleIds } ?: rule
+            val notes = plan?.notes.orEmpty()
+            val reason = publicReason(failure, failedRule) + notes.joinToString("") { ". " + it.text }
+            val refusal = RuleRefusal(failedRule, reportFile(root, plan?.location ?: root), plan?.line ?: 1, reason)
+            return PassResult(name, emptyList(), notes = notes, refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
         } finally {
             if (order == 40) session.remove()
         }
     }
+
+    // SDK, parser, compiler and filesystem exceptions may contain arbitrary paths, source
+    // snippets or credentials. Only emit controlled diagnostics, never the raw message.
+    private fun publicReason(failure: Exception, id: String): String = when (failure) {
+        is BackportRefusal -> failure.reason
+        is AccessDeniedException -> "Access denied during $id"
+        is IOException -> "I/O failure during $id"
+        else -> when (id) {
+            BUILD -> "Cannot verify the paired SDK or Loom build"
+            API -> "Cannot verify Java source and target bindings"
+            METADATA -> "Cannot verify Fabric metadata or dependencies"
+            PACK -> "Cannot verify resource pack format"
+            else -> "Cannot verify or install the staged project"
+        }
+    }
 }
 
-private class PublishPass(session: ThreadLocal<BackportPlan>) :
-    PlanningPass(session, 40, COMMIT, { it.publish() }), OutcomeGatePass {
+internal class BackportRefusal(val reason: String) : IllegalArgumentException(reason)
+
+private class PublishPass(session: ThreadLocal<BackportPlan>, files: PublicationFiles) :
+    PlanningPass(session, 40, COMMIT, { it.publish(files) }), OutcomeGatePass {
+    override val registeredRuleIds = setOf(COMMIT)
     override fun analyze(projectDir: Path, precedingResults: List<PassResult>) = gate(projectDir, false, precedingResults)
     override fun apply(projectDir: Path, precedingResults: List<PassResult>) = gate(projectDir, true, precedingResults)
 
     private fun gate(root: Path, write: Boolean, prior: List<PassResult>): PassResult {
         if (prior.any { it.errorCount != 0 || it.skipped.isNotEmpty() || it.fallbacks.isNotEmpty() }) {
             finishProject(root)
-            return PassResult(name, emptyList(), notes = listOf(ReportNote("Publication", "Blocked by an earlier finding")))
+            return PassResult(name, emptyList(), notes = listOf(ReportNote("Publication", "Blocked by an earlier finding")),
+                registeredRuleIds = registeredRuleIds)
         }
         return execute(root, write)
     }

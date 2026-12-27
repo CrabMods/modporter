@@ -1,0 +1,95 @@
+"""Receipt controls only. No subprocess, SDK, or game is needed."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from smoke_runner import API, BUILD, COMMIT, METADATA, PACK, PASS_PREFIX, ROUTE, receipt_path, validate_reports
+
+
+SUMMARY = f"""**Mode**: APPLIED
+**Total changes**: 6
+**Total skipped**: 0
+**Total errors**: 0
+- Route: `{ROUTE}`
+- Source evidence: src/main/resources/fabric.mod.json: loader=fabric
+| {PASS_PREFIX}{API} | 0 |
+"""
+
+
+def fixture():
+    def rule(name, changes=0, accepted=0):
+        return dict(ruleId=name, registered=True, changes=changes, accepted=accepted,
+                    hiddenChanges=0, refused=0, fallbacks=0)
+
+    def stage(name, *rules):
+        return {"pass": PASS_PREFIX + name, "status": "ran", "rules": list(rules),
+                "errors": [], "skipped": [], "refusals": [], "fallbacks": []}
+
+    return dict(schemaVersion=1, route=ROUTE, dryRun=False,
+                requiredWorldGates=["modporter.dimension-visits.v1", "modporter.world-content.v1"],
+                passes=[stage(BUILD, rule(BUILD)), stage(API, rule(API, accepted=1)),
+                        stage(METADATA, rule(METADATA), rule(PACK)),
+                        stage(COMMIT, rule(COMMIT, accepted=1), rule(METADATA, 2), rule(BUILD, 3), rule(PACK, 1))])
+
+
+class ReceiptTest(unittest.TestCase):
+    def test_clean_applied_fixture(self):
+        validate_reports(SUMMARY, json.dumps(fixture()))
+
+    def test_wrong_identity_order_or_mode(self):
+        for key, value in (("dryRun", True), ("dryRun", 0), ("route", "other"),
+                           ("requiredWorldGates", []), ("schemaVersion", True), ("private", "/host/input")):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                validate_reports(SUMMARY, json.dumps({**fixture(), key: value}))
+        for change in (lambda p: p.pop(1), lambda p: p.reverse(), lambda p: p.append(p[0]),
+                       lambda p: p[0].update(status="EARLIER_FAILURE"), lambda p: p[2]["rules"].pop(),
+                       lambda p: p[3]["rules"].append(p[3]["rules"][0])):
+            data = fixture()
+            change(data["passes"])
+            with self.assertRaises(ValueError):
+                validate_reports(SUMMARY, json.dumps(data))
+        with self.assertRaises(ValueError):
+            validate_reports(SUMMARY, json.dumps(fixture()).replace('"dryRun": false', '"dryRun": true, "dryRun": false'))
+
+    def test_no_pass_or_rule_can_hide_a_finding(self):
+        for key in ("errors", "skipped", "refusals", "fallbacks"):
+            data = fixture()
+            data["passes"][1][key].append("unexpected")
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_reports(SUMMARY, json.dumps(data))
+        for key, value in (("registered", False), ("ruleId", BUILD), ("accepted", 0), ("changes", 1),
+                           ("refused", 1), ("hiddenChanges", 1), ("fallbacks", 1), ("fallbacks", False)):
+            data = fixture()
+            data["passes"][1]["rules"][0][key] = value
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                validate_reports(SUMMARY, json.dumps(data))
+        for rule in fixture()["passes"][-1]["rules"]:
+            data = fixture()
+            row = next(r for r in data["passes"][-1]["rules"] if r["ruleId"] == rule["ruleId"])
+            row.update(changes=0, accepted=0)
+            with self.subTest(rule=rule["ruleId"]), self.assertRaises(ValueError):
+                validate_reports(SUMMARY, json.dumps(data))
+
+    def test_unsafe_or_contradictory_markdown(self):
+        for text in (SUMMARY.replace("APPLIED", "DRY RUN"), SUMMARY.replace("errors**: 0", "errors**: 01"),
+                     SUMMARY + "**Total changes**: 7", SUMMARY + "file:///private/input",
+                     SUMMARY + "$HOME/input", SUMMARY + r"%USERPROFILE%\input",
+                     SUMMARY + r"Z:\private\input", SUMMARY + r"\\server\share", SUMMARY + "token=canary"):
+            with self.assertRaises(ValueError):
+                validate_reports(text, json.dumps(fixture()))
+
+    def test_paths_are_relative_to_the_receipt_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory).resolve()
+            file = work / "ported/build/libs/fixture-1.0+smoke.jar"
+            file.parent.mkdir(parents=True)
+            file.touch()
+            self.assertEqual(receipt_path(work, file), "ported/build/libs/fixture-1.0+smoke.jar")
+            for path in (work.parent, work / "ported/../ported", work / "sensitive:location", work / "bad\nname"):
+                with self.assertRaises(ValueError):
+                    receipt_path(work, path)
+
+
+if __name__ == "__main__":
+    unittest.main()
