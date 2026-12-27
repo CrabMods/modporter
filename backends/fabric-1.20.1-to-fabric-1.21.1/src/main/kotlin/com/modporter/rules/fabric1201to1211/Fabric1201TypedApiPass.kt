@@ -139,6 +139,14 @@ internal class Fabric1201TypedApiPass(
         "fabric.h1.persistent-state-api",
         "fabric.h1.attribute-modifier-record",
         "fabric.h1.living-entity-apply-food-effects",
+        "fabric.h1.experience-dropping-block",
+        "fabric.h1.item-max-use-time",
+        "fabric.h1.area-effect-cloud-color",
+        "fabric.h1.authlib-session-textures",
+        "fabric.h1.sand-block-colored-falling",
+        "fabric.h1.fluid-drainable",
+        "fabric.h1.mixin-yarn-selector",
+        "fabric.h1.feature-render-args",
     )
 
     private enum class PayloadKind { SINGLE_FLOAT, RAW_BUF }
@@ -511,6 +519,9 @@ internal class Fabric1201TypedApiPass(
             ctx.applyComponentAndRegistryRules()
             ctx.applyRecipeAndBlockMixinRules()
             ctx.applyWave10SdkRules()
+            ctx.applyWave11SdkRules()
+            ctx.applyMixinSelectorRenames()
+            ctx.applyFeatureRenderArgs()
             ctx.applyClientAndPayloadRules()
             if (ctx.modified && write) {
                 staging.stageWrite(file, cu.toString())
@@ -5344,6 +5355,563 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                         "@Inject(method = \"$newMethodStr\", at = @At(value = \"INVOKE\", target = \"...applyFoodEffects(FoodComponent)V\"$shiftClause))",
                     )
                 }
+            }
+        }
+    }
+
+    // Reviewed Yarn 1.20.1+build.10 -> 1.21.1+build.3 selector aliases.
+    // class_3222.method_26285 / method_26287 both return true *within* reach in
+    // both SDKs. trySleep branches to TOO_FAR_AWAY on false. Do not invert the callback.
+    private val selectorAliases = mapOf(
+        ("net.minecraft.server.network.ServerPlayerEntity" to "isBedTooFarAway") to
+            ("isBedWithinRange" to setOf(
+                "(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/math/Direction;)Z",
+                "(Lnet/minecraft/util/math/BlockPos;)Z",
+            )),
+    )
+
+    private fun FilePassCtx.applyMixinSelectorRenames() {
+        fun remap(ann: AnnotationExpr): String =
+            (ann as? NormalAnnotationExpr)?.pairs?.firstOrNull { it.nameAsString == "remap" }?.value?.toString() ?: "true"
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val mixin = td.annotations.singleOrNull {
+                resolver.resolveTypeName(it.nameAsString, it) == "org.spongepowered.asm.mixin.Mixin"
+            } ?: continue
+            if (remap(mixin) == "false") continue
+            val targets = resolver.resolveExactMixinTargets(td) ?: continue
+            for (method in td.methods) for (ann in method.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                if (resolver.resolveTypeName(ann.nameAsString, ann) !in Fabric1201AstResolver.MIXIN_INJECTORS ||
+                    remap(ann) == "false") continue
+                val value = ann.pairs.singleOrNull { it.nameAsString == "method" }?.value ?: continue
+                val selectors = if (value.isArrayInitializerExpr) value.asArrayInitializerExpr().values.toList() else listOf(value)
+                for (literal in selectors.filterIsInstance<StringLiteralExpr>()) {
+                    val raw = literal.asString()
+                    val owner = targets.singleOrNull { candidate ->
+                        val name = raw.removePrefix("L${candidate.replace('.', '/')};").substringBefore('(')
+                        (candidate to name) in selectorAliases
+                    } ?: continue
+                    val prefix = "L${owner.replace('.', '/')};"
+                    val spec = raw.removePrefix(prefix)
+                    val old = spec.substringBefore('(')
+                    val descriptor = spec.removePrefix(old)
+                    val (replacement, reviewed) = selectorAliases.getValue(owner to old)
+                    val before = sdk.sourceIndex?.findMethods(owner, old).orEmpty().toSet()
+                    val after = sdk.targetIndex?.findMethods(owner, replacement).orEmpty().toSet()
+                    val proven = if (descriptor.isEmpty()) before == reviewed && after == reviewed
+                        else descriptor in reviewed && descriptor in before && descriptor in after
+                    val line = literal.begin.map { it.line }.orElse(1)
+                    if (!proven || targets.size != 1 || selectors.any { !it.isStringLiteralExpr } ||
+                        remap(mixin) != "true" || remap(ann) != "true" ||
+                        sdk.targetIndex?.hasMethod(owner, old) != false || sdk.sourceIndex?.hasMethod(owner, replacement) != false
+                    ) {
+                        refusals.add(RuleRefusal("fabric.h1.mixin-yarn-selector", file, line,
+                            "[NON_LOSSLESS_FEATURE] Cannot prove a unique paired SDK selector rename for '$raw' on $owner."))
+                        continue
+                    }
+                    val renamed = (if (raw.startsWith(prefix)) prefix else "") + replacement + descriptor
+                    literal.setString(renamed)
+                    mark("fabric.h1.mixin-yarn-selector", line,
+                        "Preserve the Yarn injector target on $owner with the same JVM descriptor", raw, renamed)
+                }
+            }
+        }
+    }
+
+    // FeatureRenderer.render packs the three trailing RGB floats into one int.
+    // Only modify a selector when the handler observes exclusively the unchanged prefix.
+    private fun FilePassCtx.applyFeatureRenderArgs() {
+        val base = "net.minecraft.client.render.entity.feature.FeatureRenderer"
+        val model = "Lnet/minecraft/client/render/entity/model/EntityModel;"
+        val matrices = "Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/VertexConsumerProvider;I"
+        val argsPrefix = "($model$model" + "Lnet/minecraft/util/Identifier;" + matrices + "Lnet/minecraft/entity/LivingEntity;FFFFFF"
+        val oldDesc = argsPrefix + "FFF)V"
+        val newDesc = argsPrefix + "I)V"
+        fun prefixOnly(handler: MethodDeclaration): Boolean {
+            val param = handler.parameters.singleOrNull() ?: return false
+            if (!handler.type.isVoidType || handler.body.isEmpty ||
+                resolver.resolveTypeFqn(param.type) != "org.spongepowered.asm.mixin.injection.invoke.arg.Args") return false
+            val uses = handler.body.get().findAll(NameExpr::class.java).filter { it.nameAsString == param.nameAsString }
+            return uses.isNotEmpty() && uses.all { ref ->
+                val call = ref.parentNode.orElse(null) as? MethodCallExpr ?: return@all false
+                if (call.scope.orElse(null) !== ref) return@all false
+                val arity = when (call.nameAsString) {
+                    "get" -> 1
+                    "set" -> 2
+                    else -> return@all false
+                }
+                val slot = call.arguments.firstOrNull() as? IntegerLiteralExpr ?: return@all false
+                call.arguments.size == arity && slot.value.toIntOrNull()?.let { it in 0..12 && slot.value == it.toString() } == true
+            }
+        }
+        fun proven(index: Fabric1201SdkContext.BytecodeIndex?, owner: String, caller: String,
+                   descriptor: String, target: String, excluded: String): Boolean {
+            if (index == null || !index.hasMethod(base, "render", descriptor) ||
+                !index.directParents(owner).contains(base)) return false
+            val sites = index.staticCalls(owner, "render", caller) ?: return false
+            return sites.count { it == target } == 1 && excluded !in sites
+        }
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val mixin = td.annotations.singleOrNull {
+                resolver.resolveTypeName(it.nameAsString, it) == "org.spongepowered.asm.mixin.Mixin"
+            } ?: continue
+            if (getAnnotationAttr(mixin, "remap")?.toString() == "false") continue
+            for (handler in td.methods) for (ann in handler.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                if (resolver.resolveTypeName(ann.nameAsString, ann) != "org.spongepowered.asm.mixin.injection.ModifyArgs") continue
+                val at = getAnnotationAttr(ann, "at") as? NormalAnnotationExpr ?: continue
+                if (resolver.resolveTypeName(at.nameAsString, at) != "org.spongepowered.asm.mixin.injection.At") continue
+                if (listOf(ann, at).any { getAnnotationAttr(it, "remap")?.toString() == "false" }) continue
+                val literal = getAnnotationAttr(at, "target") as? StringLiteralExpr ?: continue
+                val old = literal.asString()
+                if (!old.startsWith("Lnet/minecraft/client/render/entity/feature/") || !old.endsWith(";render$oldDesc")) continue
+                val owner = old.substringBefore(';').drop(1).replace('/', '.')
+                val replacement = old.removeSuffix(oldDesc) + newDesc
+                val method = (getAnnotationAttr(ann, "method") as? StringLiteralExpr)?.asString()
+                val caller = method?.takeIf { it.startsWith("render(") }?.removePrefix("render")
+                val line = literal.begin.map { it.line }.orElse(1)
+                if (resolver.resolveExactMixinTargets(td) != setOf(owner) || caller == null ||
+                    (getAnnotationAttr(at, "value") as? StringLiteralExpr)?.asString() != "INVOKE" ||
+                    listOf(mixin, ann, at).any { getAnnotationAttr(it, "remap")?.toString()?.let { v -> v != "true" } == true } ||
+                    !prefixOnly(handler) || !proven(sdk.sourceIndex, owner, caller, oldDesc, old, replacement) ||
+                    !proven(sdk.targetIndex, owner, caller, newDesc, replacement, old)
+                ) {
+                    refusals.add(RuleRefusal("fabric.h1.feature-render-args", file, line,
+                        "[NON_LOSSLESS_FEATURE] Cannot prove a unique FeatureRenderer.render call and unchanged @ModifyArgs slots: $old"))
+                    continue
+                }
+                literal.setString(replacement)
+                mark("fabric.h1.feature-render-args", line, "Retarget the verified render invocation with packed color", old, replacement)
+            }
+        }
+    }
+
+    private fun FilePassCtx.applyWave11SdkRules() {
+        fun isPureExpr(e: Expression): Boolean = when (val u = unwrapExpr(e)) {
+            is LiteralExpr, is ThisExpr, is NameExpr, is LambdaExpr, is com.github.javaparser.ast.expr.TypeExpr -> true
+            is FieldAccessExpr -> isPureExpr(u.scope)
+            is MethodReferenceExpr -> isPureExpr(u.scope)
+            else -> false
+        }
+        fun isSafeSettingsOrIntProviderExpr(e: Expression): Boolean {
+            val u = unwrapExpr(e)
+            if (isPureExpr(u)) return true
+            if (u is MethodCallExpr) {
+                val sc = u.scope.orElse(null) ?: return false
+                val scType = (resolver.resolveStaticTypeExpr(sc) ?: resolver.resolveExprType(sc))?.replace('$', '.')
+                val allowedOwner = when (scType) {
+                    "net.minecraft.block.Block.Settings", "net.minecraft.block.AbstractBlock.Settings" ->
+                        u.nameAsString in setOf("copy", "of", "create", "strength", "requiresTool", "sounds",
+                            "luminance", "nonOpaque", "noCollision", "hardness", "resistance", "dropsNothing",
+                            "ticksRandomly", "mapColor", "instrument", "pistonBehavior", "solid", "notSolid")
+                    "net.minecraft.util.math.intprovider.UniformIntProvider",
+                    "net.minecraft.util.math.intprovider.ConstantIntProvider",
+                    "net.minecraft.util.math.intprovider.BiasedToBottomIntProvider",
+                    "net.minecraft.util.math.intprovider.ClampedIntProvider",
+                    "net.minecraft.util.math.intprovider.ClampedNormalIntProvider" -> u.nameAsString == "create"
+                    else -> false
+                }
+                return allowedOwner && isSafeSettingsOrIntProviderExpr(sc) && u.arguments.all { isPureExpr(it) }
+            }
+            return false
+        }
+
+        // Both new expressions and direct super calls bind the same source constructors.
+        val ore = "net.minecraft.block.ExperienceDroppingBlock"
+        fun migrateOre(args: NodeList<Expression>, line: Int, node: com.github.javaparser.ast.Node) {
+            val id = "fabric.h1.experience-dropping-block"
+            fun settings(e: Expression) = resolver.resolveExprType(e)?.let {
+                resolver.isSubtypeOrEqual(it, setOf("net.minecraft.block.AbstractBlock.Settings"))
+            } == true
+            fun provider(e: Expression) = resolver.resolveExprType(e)?.let {
+                resolver.isSubtypeOrEqual(it, setOf("net.minecraft.util.math.intprovider.IntProvider"))
+            } == true
+            if (args.size == 2 && provider(args[0]) && settings(args[1])) return
+            val settingsDesc = "Lnet/minecraft/block/AbstractBlock\$Settings;"
+            val xpDesc = "Lnet/minecraft/util/math/intprovider/IntProvider;"
+            val oldDesc = if (args.size == 1) "($settingsDesc)V" else "($settingsDesc$xpDesc)V"
+            val verified = sdk.sdkPair == null || (
+                sdk.sourceIndex?.getClass(ore)?.declaredConstructors?.any { it.signature == oldDesc } == true &&
+                    sdk.targetIndex?.getClass(ore)?.declaredConstructors?.any { it.signature == "($xpDesc$settingsDesc)V" } == true &&
+                    (args.size != 1 || sdk.targetIndex?.hasField("net.minecraft.util.math.intprovider.ConstantIntProvider", "ZERO") == true)
+                )
+            if (!verified || args.size !in 1..2 || !settings(args[0]) || (args.size == 2 && !provider(args[1]))) {
+                refusals.add(RuleRefusal(id, file, line,
+                    "[NON_LOSSLESS_FEATURE] Cannot prove the ExperienceDroppingBlock constructor and argument types: $node"))
+                return
+            }
+            if (args.size == 2 && !args.all { isSafeSettingsOrIntProviderExpr(it) }) {
+                refusals.add(RuleRefusal(id, file, line,
+                    "[EVALUATION_ORDER_UNSAFE] Cannot safely swap ExperienceDroppingBlock arguments in $node."))
+                return
+            }
+            val before = node.toString()
+            val xp = if (args.size == 1) parseExpr("net.minecraft.util.math.intprovider.ConstantIntProvider.ZERO")
+                else args.removeAt(1)
+            args.add(0, xp)
+            mark(id, line, "Migrate ExperienceDroppingBlock to (IntProvider, Settings)", before, node.toString())
+        }
+        for (call in cu.findAll(ObjectCreationExpr::class.java)) {
+            if (resolver.resolveTypeFqn(call.type) == ore) migrateOre(call.arguments, call.begin.map { it.line }.orElse(1), call)
+        }
+        for (call in cu.findAll(ExplicitConstructorInvocationStmt::class.java)) {
+            if (call.isThis) continue
+            val td = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+            if (td.extendedTypes.any { resolver.resolveTypeFqn(it) == ore }) {
+                migrateOre(call.arguments, call.begin.map { it.line }.orElse(1), call)
+            }
+        }
+
+        // Rule: fabric.h1.item-max-use-time
+        // Paired-SDK verified: 1.20.1 Item.getMaxUseTime(ItemStack) -> 1.21.1 Item.getMaxUseTime(ItemStack, LivingEntity).
+        if (sdk.targetIndex?.hasMethod(
+                "net.minecraft.item.Item",
+                "getMaxUseTime",
+                "(Lnet/minecraft/item/ItemStack;Lnet/minecraft/entity/LivingEntity;)I",
+            ) != false &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.item.Item",
+                "getMaxUseTime",
+                "(Lnet/minecraft/item/ItemStack;)I",
+            ) != true
+        ) {
+            for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if (td.isInterface) continue
+                if (td.annotations.any { it.nameAsString == "Mixin" || it.nameAsString == "org.spongepowered.asm.mixin.Mixin" }) continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.item.Item"))) continue
+                for (m in td.methods) {
+                    if (m.nameAsString != "getMaxUseTime" || m.parameters.size != 1 || m.type.asString() != "int") continue
+                    if (resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    if (m.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier == "_mpUser" }) {
+                        refusals.add(RuleRefusal("fabric.h1.item-max-use-time", file, line,
+                            "[AMBIGUOUS_TARGET] Generated parameter _mpUser conflicts with an existing name."))
+                        continue
+                    }
+                    val livingType = if (resolver.isSimpleNameSafeAt(m, "LivingEntity", "net.minecraft.entity.LivingEntity", willImportTarget = true)) {
+                        ensureImport(cu, "net.minecraft.entity.LivingEntity")
+                        com.github.javaparser.StaticJavaParser.parseType("LivingEntity")
+                    } else {
+                        com.github.javaparser.StaticJavaParser.parseType("net.minecraft.entity.LivingEntity")
+                    }
+                    m.addParameter(Parameter(livingType, "_mpUser"))
+                    m.body.ifPresent { body ->
+                        for (sc in body.findAll(MethodCallExpr::class.java).toList()) {
+                            if (sc.nameAsString == "getMaxUseTime" && sc.arguments.size == 1 && sc.scope.orElse(null) is SuperExpr) {
+                                sc.addArgument(NameExpr("_mpUser"))
+                            }
+                        }
+                    }
+                    mark(
+                        "fabric.h1.item-max-use-time",
+                        line,
+                        "Add 1.21.1 LivingEntity parameter to Item.getMaxUseTime override",
+                        "getMaxUseTime(ItemStack)",
+                        "getMaxUseTime(ItemStack, LivingEntity)",
+                    )
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "getMaxUseTime" || mc.arguments.size != 1) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.item.Item"))) continue
+                if (resolver.resolveExprType(mc.getArgument(0))?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h1.item-max-use-time",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] 1-arg Item.getMaxUseTime(ItemStack) call requires a LivingEntity user argument in 1.21.1."
+                    )
+                )
+            }
+        }
+
+        // Rule: fabric.h1.area-effect-cloud-color
+        // Paired-SDK verified: 1.20.1 AreaEffectCloudEntity.setColor(int rgb) was removed in 1.21.1;
+        // EntityEffectParticleEffect.create(ParticleTypes.ENTITY_EFFECT, ColorHelper.Argb.fullAlpha(rgb))
+        // sets the exact ARGB ENTITY_EFFECT cloud particle color via setParticleType(...).
+        if (sdk.targetIndex?.hasMethod("net.minecraft.entity.AreaEffectCloudEntity", "setColor") != true &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.particle.EntityEffectParticleEffect",
+                "create",
+                "(Lnet/minecraft/particle/ParticleType;I)Lnet/minecraft/particle/EntityEffectParticleEffect;",
+            ) != false
+        ) {
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.entity.AreaEffectCloudEntity"))) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                if (mc.nameAsString == "setColor" && mc.arguments.size == 1) {
+                    val rgbArg = mc.getArgument(0)
+                    val before = mc.toString()
+                    mc.setName("setParticleType")
+                    mc.setArguments(
+                        NodeList(
+                            parseExpr(
+                                "net.minecraft.particle.EntityEffectParticleEffect.create(" +
+                                    "net.minecraft.particle.ParticleTypes.ENTITY_EFFECT, " +
+                                    "net.minecraft.util.math.ColorHelper.Argb.fullAlpha($rgbArg))"
+                            )
+                        )
+                    )
+                    mark(
+                        "fabric.h1.area-effect-cloud-color",
+                        line,
+                        "Migrate removed AreaEffectCloudEntity.setColor(rgb) to 1.21.1 setParticleType(EntityEffectParticleEffect.create(...))",
+                        before,
+                        mc.toString(),
+                    )
+                } else if (mc.nameAsString == "getColor" && mc.arguments.isEmpty()) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.area-effect-cloud-color",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] AreaEffectCloudEntity.getColor() was removed in 1.21.1."
+                        )
+                    )
+                }
+            }
+        }
+
+        // Rule: fabric.h1.authlib-session-textures
+        // Paired-SDK verified (Authlib 4 -> Authlib 6 in MC 1.21.1):
+        // MinecraftSessionService.getTextures(profile, false).get(MinecraftProfileTexture.Type.{SKIN,CAPE,ELYTRA})
+        // -> MinecraftSessionService.getTextures(profile).{skin(),cape(),elytra()}.
+        // Fails closed when requireSecure != false or when raw Map<Type, MinecraftProfileTexture> is used directly.
+        val sessionService = "com.mojang.authlib.minecraft.MinecraftSessionService"
+        val textureRecord = "com.mojang.authlib.minecraft.MinecraftProfileTextures"
+        val profileDesc = "Lcom/mojang/authlib/GameProfile;"
+        val oldTextures = "(${profileDesc}Z)Ljava/util/Map;"
+        val newTextures = "($profileDesc)Lcom/mojang/authlib/minecraft/MinecraftProfileTextures;"
+        val authlibVerified = sdk.sourceIndex?.hasMethod(sessionService, "getTextures", oldTextures) == true &&
+            sdk.targetIndex?.hasMethod(sessionService, "getTextures", newTextures) == true
+        if (authlibVerified) {
+            val texAccessors = mapOf(
+                "SKIN" to "skin",
+                "CAPE" to "cape",
+                "ELYTRA" to "elytra",
+            )
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "get" || mc.arguments.size != 1) continue
+                val inner = mc.scope.orElse(null) as? MethodCallExpr ?: continue
+                if (inner.nameAsString != "getTextures" || inner.arguments.size != 2) continue
+                val svcExpr = inner.scope.orElse(null) ?: continue
+                if (resolver.resolveExprType(svcExpr)?.replace('$', '.') != "com.mojang.authlib.minecraft.MinecraftSessionService") continue
+                val reqSecure = unwrapExpr(inner.getArgument(1))
+                val isFalseLit = reqSecure is com.github.javaparser.ast.expr.BooleanLiteralExpr && !reqSecure.value
+                val typeArg = unwrapExpr(mc.getArgument(0)) as? FieldAccessExpr
+                val accessor = if (typeArg != null &&
+                    resolver.resolveStaticTypeExpr(typeArg.scope)?.replace('$', '.') == "com.mojang.authlib.minecraft.MinecraftProfileTexture.Type"
+                ) {
+                    texAccessors[typeArg.nameAsString]
+                } else null
+                if (!isFalseLit || accessor == null ||
+                    sdk.targetIndex?.hasMethod(textureRecord, accessor, "()Lcom/mojang/authlib/minecraft/MinecraftProfileTexture;") != true
+                ) continue
+                val line = mc.begin.map { it.line }.orElse(1)
+                val before = mc.toString()
+                val newInner = MethodCallExpr(svcExpr.clone(), "getTextures", NodeList(inner.getArgument(0).clone()))
+                val repl = MethodCallExpr(newInner, accessor)
+                mc.replace(repl)
+                mark(
+                    "fabric.h1.authlib-session-textures",
+                    line,
+                    "Migrate Authlib 4 getTextures(profile, false).get(Type.${typeArg!!.nameAsString}) to Authlib 6 getTextures(profile).$accessor()",
+                    before,
+                    repl.toString(),
+                )
+            }
+        }
+        for (mc in cu.findAll(MethodCallExpr::class.java)) {
+            if (mc.nameAsString != "getTextures" || mc.arguments.size != 2) continue
+            val svcExpr = mc.scope.orElse(null) ?: continue
+            if (resolver.resolveExprType(svcExpr)?.replace('$', '.') != sessionService) continue
+            refusals.add(RuleRefusal("fabric.h1.authlib-session-textures", file, mc.begin.map { it.line }.orElse(1),
+                "[NON_LOSSLESS_FEATURE] Cannot prove a paired Authlib getTextures(profile, false) lookup with an exact texture accessor."))
+        }
+
+        // Rule: fabric.h1.sand-block-colored-falling
+        // Paired-SDK verified: 1.20.1 SandBlock(int color, Settings) -> 1.21.1 ColoredFallingBlock(ColorCode, Settings).
+        // Type rename SandBlock -> ColoredFallingBlock is handled declaratively by type-renames.tsv;
+        // this rule wraps the leading int color argument in `new ColorCode(...)`.
+        if (sdk.targetIndex?.hasClass("net.minecraft.block.ColoredFallingBlock") != false &&
+            sdk.targetIndex?.hasClass("net.minecraft.util.ColorCode") != false
+        ) {
+            fun isIntLikeColorArg(e: Expression): Boolean {
+                val u = unwrapExpr(e)
+                if (u is com.github.javaparser.ast.expr.IntegerLiteralExpr) return true
+                val fqn = resolver.resolveExprType(u)?.replace('$', '.')
+                if (fqn != null) {
+                    return fqn in setOf("int", "short", "byte", "char", "java.lang.Integer", "java.lang.Short", "java.lang.Byte")
+                }
+                return false
+            }
+            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                if (resolver.resolveTypeFqn(oce.type)?.replace('$', '.') != "net.minecraft.block.SandBlock") continue
+                val line = oce.begin.map { it.line }.orElse(1)
+                if (oce.arguments.size != 2) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.sand-block-colored-falling",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Unexpected SandBlock constructor arity (${oce.arguments.size}); expected 1.20.1 (int color, AbstractBlock.Settings)."
+                        )
+                    )
+                    continue
+                }
+                val a0 = oce.getArgument(0)
+                val a1 = oce.getArgument(1)
+                val a1Fqn = resolver.resolveExprType(a1)?.replace('$', '.')
+                if (a1Fqn == null || !resolver.isSubtypeOrEqual(a1Fqn, setOf("net.minecraft.block.AbstractBlock.Settings"))) {
+                    refusals.add(RuleRefusal("fabric.h1.sand-block-colored-falling", file, line,
+                        "[NON_LOSSLESS_FEATURE] Cannot prove SandBlock settings argument '$a1'."))
+                    continue
+                }
+                if (!isIntLikeColorArg(a0)) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.sand-block-colored-falling",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] SandBlock color argument '$a0' is not a provable int for ColorCode(int) wrapping."
+                        )
+                    )
+                    continue
+                }
+                val before = oce.toString()
+                oce.setArgument(0, parseExpr("new net.minecraft.util.ColorCode($a0)"))
+                mark(
+                    "fabric.h1.sand-block-colored-falling",
+                    line,
+                    "Wrap 1.20.1 SandBlock int color in 1.21.1 ColorCode(int) for ColoredFallingBlock",
+                    before,
+                    oce.toString(),
+                )
+            }
+            for (ecis in cu.findAll(ExplicitConstructorInvocationStmt::class.java).toList()) {
+                if (ecis.isThis) continue
+                val td = ecis.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null) ?: continue
+                val extendsSand = td.extendedTypes.any {
+                    resolver.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.block.SandBlock"
+                }
+                if (!extendsSand) continue
+                val line = ecis.begin.map { it.line }.orElse(1)
+                if (ecis.arguments.size != 2) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.sand-block-colored-falling",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] Unexpected super(...) arity (${ecis.arguments.size}) in SandBlock subclass."
+                        )
+                    )
+                    continue
+                }
+                val a0 = ecis.getArgument(0)
+                val a1 = ecis.getArgument(1)
+                val a1Fqn = resolver.resolveExprType(a1)?.replace('$', '.')
+                if (a1Fqn == null || !resolver.isSubtypeOrEqual(a1Fqn, setOf("net.minecraft.block.AbstractBlock.Settings"))) {
+                    refusals.add(RuleRefusal("fabric.h1.sand-block-colored-falling", file, line,
+                        "[NON_LOSSLESS_FEATURE] Cannot prove SandBlock settings argument '$a1'."))
+                    continue
+                }
+                if (!isIntLikeColorArg(a0)) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.h1.sand-block-colored-falling",
+                            file,
+                            line,
+                            "[NON_LOSSLESS_FEATURE] SandBlock super color argument '$a0' is not a provable int for ColorCode(int) wrapping."
+                        )
+                    )
+                    continue
+                }
+                val before = ecis.toString()
+                ecis.setArgument(0, parseExpr("new net.minecraft.util.ColorCode($a0)"))
+                mark(
+                    "fabric.h1.sand-block-colored-falling",
+                    line,
+                    "Wrap 1.20.1 SandBlock super(int, Settings) color in 1.21.1 ColorCode(int)",
+                    before,
+                    ecis.toString(),
+                )
+            }
+        }
+
+        // Rule: fabric.h1.fluid-drainable
+        // Paired-SDK verified: 1.20.1 FluidDrainable.tryDrainFluid(WorldAccess, BlockPos, BlockState)
+        // -> 1.21.1 FluidDrainable.tryDrainFluid(@Nullable PlayerEntity, WorldAccess, BlockPos, BlockState).
+        if (sdk.targetIndex?.hasMethod(
+                "net.minecraft.block.FluidDrainable",
+                "tryDrainFluid",
+                "(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/world/WorldAccess;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;)Lnet/minecraft/item/ItemStack;",
+            ) != false &&
+            sdk.targetIndex?.hasMethod(
+                "net.minecraft.block.FluidDrainable",
+                "tryDrainFluid",
+                "(Lnet/minecraft/world/WorldAccess;Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/block/BlockState;)Lnet/minecraft/item/ItemStack;",
+            ) != true
+        ) {
+            for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java).toList()) {
+                if (td.isInterface) continue
+                if (td.annotations.any { it.nameAsString == "Mixin" || it.nameAsString == "org.spongepowered.asm.mixin.Mixin" }) continue
+                if (!resolver.isSubtypeOrEqual(resolver.typeDeclFqn(td), setOf("net.minecraft.block.FluidDrainable"))) continue
+                for (m in td.methods) {
+                    if (m.nameAsString != "tryDrainFluid" || m.parameters.size != 3) continue
+                    if (resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') != "net.minecraft.world.WorldAccess") continue
+                    if (resolver.resolveTypeFqn(m.parameters[1].type)?.replace('$', '.') != "net.minecraft.util.math.BlockPos") continue
+                    if (resolver.resolveTypeFqn(m.parameters[2].type)?.replace('$', '.') != "net.minecraft.block.BlockState") continue
+                    if (resolver.resolveTypeFqn(m.type)?.replace('$', '.') != "net.minecraft.item.ItemStack") continue
+                    val line = m.begin.map { it.line }.orElse(1)
+                    if (m.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier == "_mpPlayer" }) {
+                        refusals.add(RuleRefusal("fabric.h1.fluid-drainable", file, line,
+                            "[AMBIGUOUS_TARGET] Generated parameter _mpPlayer conflicts with an existing name."))
+                        continue
+                    }
+                    val playerType = if (resolver.isSimpleNameSafeAt(m, "PlayerEntity", "net.minecraft.entity.player.PlayerEntity", willImportTarget = true)) {
+                        ensureImport(cu, "net.minecraft.entity.player.PlayerEntity")
+                        com.github.javaparser.StaticJavaParser.parseType("PlayerEntity")
+                    } else {
+                        com.github.javaparser.StaticJavaParser.parseType("net.minecraft.entity.player.PlayerEntity")
+                    }
+                    val newParams = NodeList<Parameter>()
+                    newParams.add(Parameter(playerType, "_mpPlayer"))
+                    for (p in m.parameters) newParams.add(p.clone())
+                    m.setParameters(newParams)
+                    m.body.ifPresent { body ->
+                        for (sc in body.findAll(MethodCallExpr::class.java).toList()) {
+                            if (sc.nameAsString == "tryDrainFluid" && sc.arguments.size == 3 && sc.scope.orElse(null) is SuperExpr) {
+                                val newArgs = NodeList<Expression>(NameExpr("_mpPlayer"))
+                                for (a in sc.arguments) newArgs.add(a.clone())
+                                sc.setArguments(newArgs)
+                            }
+                        }
+                    }
+                    mark(
+                        "fabric.h1.fluid-drainable",
+                        line,
+                        "Add leading 1.21.1 PlayerEntity parameter to FluidDrainable.tryDrainFluid override",
+                        "tryDrainFluid(WorldAccess, BlockPos, BlockState)",
+                        "tryDrainFluid(PlayerEntity, WorldAccess, BlockPos, BlockState)",
+                    )
+                }
+            }
+            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (mc.nameAsString != "tryDrainFluid" || mc.arguments.size != 3) continue
+                val sc = mc.scope.orElse(null) ?: continue
+                val scFqn = resolver.resolveExprType(sc)?.replace('$', '.') ?: continue
+                if (!resolver.isSubtypeOrEqual(scFqn, setOf("net.minecraft.block.FluidDrainable"))) continue
+                refusals.add(
+                    RuleRefusal(
+                        "fabric.h1.fluid-drainable",
+                        file,
+                        mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] 1.20.1 3-arg FluidDrainable.tryDrainFluid(world, pos, state) gained a leading @Nullable PlayerEntity parameter in 1.21.1."
+                    )
+                )
             }
         }
     }

@@ -4323,4 +4323,761 @@ class Fabric1201MigrationTest {
         val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
         assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.living-entity-apply-food-effects" } == 2, "Expected 2 applyFoodEffects refusals: ${rNeg.refusals}")
     }
+
+    @Test
+    fun `migrates ExperienceDroppingBlock ctors, Item getMaxUseTime override, AreaEffectCloudEntity setColor, and Authlib 6 getTextures with strict refusals`() {
+        val proj = tempDir.resolve("wave11a-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/OreBlocks.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.Blocks;
+                    import net.minecraft.block.ExperienceDroppingBlock;
+                    import net.minecraft.util.math.intprovider.IntProvider;
+                    import net.minecraft.util.math.intprovider.UniformIntProvider;
+                    public class OreBlocks {
+                        public static final Block ORE_A = new ExperienceDroppingBlock(
+                            Block.Settings.copy(Blocks.STONE).strength(4f).requiresTool(),
+                            UniformIntProvider.create(2, 5)
+                        );
+                        public static final Block ORE_B = new ExperienceDroppingBlock(Block.Settings.copy(Blocks.DEEPSLATE));
+                        public static class CustomOre extends ExperienceDroppingBlock {
+                            public CustomOre(Settings s, IntProvider xp) { super(s, xp); }
+                        }
+                    }
+                """.trimIndent(),
+                "com/synth/demo/DrinkAndCloud.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import com.mojang.authlib.minecraft.MinecraftProfileTexture;
+                    import net.minecraft.entity.AreaEffectCloudEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.server.MinecraftServer;
+                    public class DrinkAndCloud extends Item {
+                        public DrinkAndCloud(Settings s) { super(s); }
+                        @Override
+                        public int getMaxUseTime(ItemStack stack) {
+                            return super.getMaxUseTime(stack) + 8;
+                        }
+                        public static void tint(AreaEffectCloudEntity cloud) {
+                            cloud.setColor(0x27ae60);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+
+        val oreSrc = proj.resolve("java/com/synth/demo/OreBlocks.java").readText()
+        assertTrue(oreSrc.contains("new ExperienceDroppingBlock(UniformIntProvider.create(2, 5), Block.Settings.copy(Blocks.STONE).strength(4f).requiresTool())"), oreSrc)
+        assertTrue(oreSrc.contains("new ExperienceDroppingBlock(net.minecraft.util.math.intprovider.ConstantIntProvider.ZERO, Block.Settings.copy(Blocks.DEEPSLATE))"), oreSrc)
+        assertTrue(oreSrc.contains("super(xp, s);"), oreSrc)
+
+        val itemSrc = proj.resolve("java/com/synth/demo/DrinkAndCloud.java").readText()
+        assertTrue(itemSrc.contains("getMaxUseTime(ItemStack stack, LivingEntity _mpUser)"), itemSrc)
+        assertTrue(itemSrc.contains("super.getMaxUseTime(stack, _mpUser)"), itemSrc)
+        assertTrue(itemSrc.contains("cloud.setParticleType(net.minecraft.particle.EntityEffectParticleEffect.create(net.minecraft.particle.ParticleTypes.ENTITY_EFFECT, net.minecraft.util.math.ColorHelper.Argb.fullAlpha(0x27ae60)))"), itemSrc)
+
+        // Negatives: side-effectful ExperienceDroppingBlock args, 1-arg getMaxUseTime call, cloud.getColor(), requireSecure=true & raw Map getTextures
+        val negProj = tempDir.resolve("wave11a-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadWave11.java" to """
+                    package com.synth.demo;
+                    import com.mojang.authlib.GameProfile;
+                    import com.mojang.authlib.minecraft.MinecraftProfileTexture;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.ExperienceDroppingBlock;
+                    import net.minecraft.entity.AreaEffectCloudEntity;
+                    import net.minecraft.item.Item;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.util.math.intprovider.IntProvider;
+                    public class BadWave11 {
+                        private static AbstractBlock.Settings mkSettings() { return null; }
+                        private static IntProvider mkXp() { return null; }
+                        public static ExperienceDroppingBlock badOre() { return new ExperienceDroppingBlock(mkSettings(), mkXp()); }
+                        public static ExperienceDroppingBlock sideEffect(AbstractBlock.Settings s) { return new ExperienceDroppingBlock(s, mkXp()); }
+                        public static int badUse(Item item, ItemStack stack) { return item.getMaxUseTime(stack); }
+                        public static int badColor(AreaEffectCloudEntity cloud) { return cloud.getColor(); }
+                        public static Object badSecure(MinecraftServer server, GameProfile profile) {
+                            return server.getSessionService().getTextures(profile, true).get(MinecraftProfileTexture.Type.SKIN);
+                        }
+                        public static Object badRawMap(MinecraftServer server, GameProfile profile) {
+                            return server.getSessionService().getTextures(profile, false);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.experience-dropping-block" } == 2, "Expected ExperienceDroppingBlock refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.item-max-use-time" }, "Expected getMaxUseTime call refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.area-effect-cloud-color" }, "Expected getColor refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.count { it.ruleId == "fabric.h1.authlib-session-textures" } == 2, "Expected 2 Authlib refusals: ${rNeg.refusals}")
+    }
+
+    @Test
+    fun `migrates Gradle 9 jcenter removal in settings and build, top-level VERSION_21 sourceCompatibility, and Kotlin jvmTarget 17 to 21`() {
+        val proj = tempDir.resolve("wave11b-gradle")
+        writeSyntheticProject(
+            proj,
+            mapOf("com/synth/demo/Noop.java" to "package com.synth.demo; public class Noop {}"),
+        )
+        proj.resolve("settings.gradle").writeText(
+            """
+            pluginManagement {
+                repositories {
+                    jcenter()
+                    gradlePluginPortal()
+                }
+            }
+            """.trimIndent()
+        )
+        proj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.7-SNAPSHOT'
+            }
+            sourceCompatibility = JavaVersion.VERSION_21
+            targetCompatibility = '17' // preserve comment
+            java {
+                sourceCompatibility = targetCompatibility = "1.8"
+            }
+            repositories {
+                jcenter()
+                mavenCentral()
+            }
+            dependencies {
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+            }
+            tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile).all {
+                kotlinOptions {
+                    jvmTarget = "17"
+                }
+            }
+            """.trimIndent()
+        )
+        val r = Fabric1201GradleBuildPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected Gradle errors: ${r.refusals}")
+        val settingsOut = proj.resolve("settings.gradle").readText()
+        assertFalse(settingsOut.contains("jcenter()"), settingsOut)
+        assertTrue(settingsOut.contains("mavenCentral()"), settingsOut)
+        val buildOut = proj.resolve("build.gradle").readText()
+        assertFalse(Regex("""(?m)^\s*jcenter\s*\(\s*\)\s*$""").containsMatchIn(buildOut), buildOut)
+        assertTrue(buildOut.contains("java.sourceCompatibility = JavaVersion.VERSION_21"), buildOut)
+        assertTrue(buildOut.contains("java.targetCompatibility = JavaVersion.VERSION_21"), buildOut)
+        assertTrue(buildOut.contains("jvmTarget = \"21\""), buildOut)
+        assertTrue(buildOut.contains("java.targetCompatibility = JavaVersion.VERSION_21 // preserve comment"), buildOut)
+        assertTrue(buildOut.lines().any { it.trim() == "sourceCompatibility = JavaVersion.VERSION_21; targetCompatibility = JavaVersion.VERSION_21" }, buildOut)
+    }
+
+    @Test
+    fun `validates @Shadow fields against paired SDK, renames ThreadedAnvilChunkStorage, and migrates chained Gradle 9 sourceCompatibility and numeric yarn_mappings`() {
+        val lockDir = tempDir.resolve("wave11c-shadow-field-sdk").also { Files.createDirectories(it) }
+        fun sha256Hex(p: Path): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(p)).joinToString("") { "%02x".format(it) }
+        fun makeUtilJar(jarPath: Path, withNextWorker: Boolean, countType: String): Path {
+            val pool = javassist.ClassPool(true)
+            val ct = pool.makeClass("net.minecraft.util.Util")
+            ct.addField(javassist.CtField.make("private static final $countType WORKER_COUNT = 0;", ct))
+            ct.addField(javassist.CtField.make("private static int STABLE_FLAG = 1;", ct))
+            if (withNextWorker) {
+                ct.addField(javassist.CtField.make("private static final java.util.concurrent.atomic.AtomicInteger NEXT_WORKER_ID = null;", ct))
+            }
+            val bytes = ct.toBytecode()
+            ct.detach()
+            java.util.jar.JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/util/Util.class"))
+                jos.write(bytes)
+                jos.closeEntry()
+            }
+            return jarPath
+        }
+        val srcJar = makeUtilJar(lockDir.resolve("source.jar"), withNextWorker = true, countType = "int")
+        val tgtJar = makeUtilJar(lockDir.resolve("target.jar"), withNextWorker = false, countType = "long")
+        val yarnJar = lockDir.resolve("yarn-1.21.1+build.3-v2.jar")
+        java.util.jar.JarOutputStream(Files.newOutputStream(yarnJar)).use { jos ->
+            jos.putNextEntry(java.util.jar.JarEntry("META-INF/MANIFEST.MF"))
+            jos.write("Manifest-Version: 1.0\n".toByteArray())
+            jos.closeEntry()
+        }
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.20.1-to-fabric-1.21.1",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": [{"path": "yarn-1.21.1+build.3-v2.jar", "sha256": "${sha256Hex(yarnJar)}"}]
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val mCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, mCtx)!!
+
+        // Positive: unchanged @Shadow field passes
+        val okProj = tempDir.resolve("wave11c-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/GoodUtilMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.util.Util;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Util.class)
+                    public abstract class GoodUtilMixin {
+                        @Shadow private static int STABLE_FLAG;
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rOk = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(okProj)
+        assertEquals(0, rOk.errorCount, "Unchanged @Shadow field should pass: ${rOk.refusals}")
+
+        // Negative 1 & 2: removed @Shadow field + type-changed @Shadow field both fail closed
+        val badProj = tempDir.resolve("wave11c-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadUtilMixin.java" to """
+                    package com.synth.demo;
+                    import java.util.concurrent.atomic.AtomicInteger;
+                    import net.minecraft.util.Util;
+                    import org.spongepowered.asm.mixin.Final;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(Util.class)
+                    public abstract class BadUtilMixin {
+                        @Shadow @Final private static AtomicInteger NEXT_WORKER_ID;
+                        @Shadow @Final private static int WORKER_COUNT;
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(badProj)
+        assertEquals(
+            2,
+            rBad.refusals.count { it.ruleId == "fabric.h1.mixin-shadow-validation" },
+            "Expected 2 @Shadow field refusals (removed + type-changed): ${rBad.refusals}"
+        )
+
+        // Positive: ThreadedAnvilChunkStorage rename + chained sourceCompatibility + numeric yarn_mappings
+        val gradleProj = tempDir.resolve("wave11c-gradle")
+        writeSyntheticProject(
+            gradleProj,
+            mapOf(
+                "com/synth/demo/ChunkMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.world.ThreadedAnvilChunkStorage;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    @Mixin(ThreadedAnvilChunkStorage.class)
+                    public class ChunkMixin {}
+                """.trimIndent(),
+            ),
+        )
+        gradleProj.resolve("gradle.properties").writeText(
+            """
+            minecraft_version=1.20.1
+            yarn_mappings=10
+            """.trimIndent()
+        )
+        gradleProj.resolve("build.gradle").writeText(
+            """
+            plugins {
+                id 'fabric-loom' version '1.4-SNAPSHOT'
+            }
+            sourceSets.main.java.srcDirs += 'java'
+            sourceSets.main.resources.srcDirs += 'resources'
+            allprojects {
+                sourceCompatibility = targetCompatibility = JavaVersion.VERSION_17
+            }
+            dependencies {
+                mappings "net.fabricmc:yarn:${'$'}{project.minecraft_version}+build.${'$'}{project.yarn_mappings}:v2"
+            }
+            """.trimIndent()
+        )
+        val rG = Fabric1201GradleBuildPass(Fabric1201SdkContext(sdkPair)).apply(gradleProj)
+        val rT = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(gradleProj)
+        assertEquals(0, rG.errorCount, "Gradle errors: ${rG.refusals}")
+        assertEquals(0, rT.errorCount, "Typed API errors: ${rT.refusals}")
+        val gOut = gradleProj.resolve("build.gradle").readText()
+        assertTrue(gOut.contains("project.java.sourceCompatibility = JavaVersion.VERSION_21; project.java.targetCompatibility = JavaVersion.VERSION_21"), gOut)
+        val pOut = gradleProj.resolve("gradle.properties").readText()
+        assertTrue(pOut.contains("yarn_mappings=3"), pOut)
+        val cOut = gradleProj.resolve("java/com/synth/demo/ChunkMixin.java").readText()
+        assertTrue(cOut.contains("import net.minecraft.server.world.ServerChunkLoadingManager;"), cOut)
+        assertTrue(cOut.contains("@Mixin(ServerChunkLoadingManager.class)"), cOut)
+    }
+
+    @Test
+    fun `migrates SandBlock to ColoredFallingBlock ColorCode, FluidDrainable tryDrainFluid overrides, and direct-owner @Shadow moves with strict refusals`() {
+        val proj = tempDir.resolve("wave11d-pos")
+        writeSyntheticProject(
+            proj,
+            mapOf(
+                "com/synth/demo/QuickBlock.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.Block;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.FluidDrainable;
+                    import net.minecraft.block.SandBlock;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.WorldAccess;
+                    public class QuickBlock extends SandBlock implements FluidDrainable {
+                        public static final Block BASIC = new SandBlock(0xE0C880, AbstractBlock.Settings.create());
+                        public QuickBlock(AbstractBlock.Settings s, int color) {
+                            super(color, s);
+                        }
+                        @Override
+                        public ItemStack tryDrainFluid(WorldAccess world, BlockPos pos, BlockState state) {
+                            return ItemStack.EMPTY;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val r = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(proj)
+        assertEquals(0, r.errorCount, "Unexpected errors: ${r.refusals}")
+        val out = proj.resolve("java/com/synth/demo/QuickBlock.java").readText()
+        assertTrue(out.contains("import net.minecraft.block.ColoredFallingBlock;"), out)
+        assertTrue(out.contains("extends ColoredFallingBlock"), out)
+        assertTrue(out.contains("new ColoredFallingBlock(new net.minecraft.util.ColorCode(0xE0C880), AbstractBlock.Settings.create())"), out)
+        assertTrue(out.contains("super(new net.minecraft.util.ColorCode(color), s);"), out)
+        assertTrue(out.contains("tryDrainFluid(PlayerEntity _mpPlayer, WorldAccess world, BlockPos pos, BlockState state)"), out)
+
+        // Negatives: non-int SandBlock color + 3-arg FluidDrainable.tryDrainFluid call must refuse
+        val negProj = tempDir.resolve("wave11d-neg")
+        writeSyntheticProject(
+            negProj,
+            mapOf(
+                "com/synth/demo/BadQuick.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.block.AbstractBlock;
+                    import net.minecraft.block.BlockState;
+                    import net.minecraft.block.FluidDrainable;
+                    import net.minecraft.block.SandBlock;
+                    import net.minecraft.item.ItemStack;
+                    import net.minecraft.util.math.BlockPos;
+                    import net.minecraft.world.WorldAccess;
+                    public class BadQuick {
+                        public static SandBlock badSand(String badColor, AbstractBlock.Settings s) {
+                            return new SandBlock(badColor, s);
+                        }
+                        public static ItemStack badDrain(FluidDrainable d, WorldAccess w, BlockPos p, BlockState s) {
+                            return d.tryDrainFluid(w, p, s);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rNeg = Fabric1201TypedApiPass(Fabric1201SdkContext(null)).apply(negProj)
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.sand-block-colored-falling" }, "Expected SandBlock refusal: ${rNeg.refusals}")
+        assertTrue(rNeg.refusals.any { it.ruleId == "fabric.h1.fluid-drainable" }, "Expected FluidDrainable call refusal: ${rNeg.refusals}")
+
+        // Direct-owner @Shadow move (e.g., sendPacket moving from ServerPlayNetworkHandler to ServerCommonNetworkHandler)
+        val lockDir = tempDir.resolve("wave11d-shadow-move").also { Files.createDirectories(it) }
+        fun sha256Hex(p: Path): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(p)).joinToString("") { "%02x".format(it) }
+        fun makeHierarchyJar(jarPath: Path, onChild: Boolean): Path {
+            val pool = javassist.ClassPool(true)
+            val parent = pool.makeClass("net.minecraft.server.network.ServerCommonNetworkHandler")
+            val child = pool.makeClass("net.minecraft.server.network.ServerPlayNetworkHandler", parent)
+            val owner = if (onChild) child else parent
+            owner.addMethod(javassist.CtNewMethod.make("public void sendPacket(int id) {}", owner))
+            owner.addField(javassist.CtField.make("private int serverFlag = 0;", owner))
+            val pBytes = parent.toBytecode()
+            val cBytes = child.toBytecode()
+            child.detach()
+            parent.detach()
+            java.util.jar.JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/server/network/ServerCommonNetworkHandler.class"))
+                jos.write(pBytes); jos.closeEntry()
+                jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/server/network/ServerPlayNetworkHandler.class"))
+                jos.write(cBytes); jos.closeEntry()
+            }
+            return jarPath
+        }
+        val srcJar = makeHierarchyJar(lockDir.resolve("source.jar"), onChild = true)
+        val tgtJar = makeHierarchyJar(lockDir.resolve("target.jar"), onChild = false)
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.20.1-to-fabric-1.21.1",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val mCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, mCtx)!!
+        val badMove = tempDir.resolve("wave11d-move-bad")
+        writeSyntheticProject(
+            badMove,
+            mapOf(
+                "com/synth/demo/NetMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.network.ServerPlayNetworkHandler;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Shadow;
+                    @Mixin(ServerPlayNetworkHandler.class)
+                    public abstract class NetMixin {
+                        @Shadow private int serverFlag;
+                        @Shadow public abstract void sendPacket(int id);
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rMove = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(badMove)
+        assertEquals(
+            2,
+            rMove.refusals.count { it.ruleId == "fabric.h1.mixin-shadow-validation" },
+            "Expected 2 refusals when @Shadow method/field moved from child to parent: ${rMove.refusals}"
+        )
+    }
+
+    @Test
+    fun `validates Mixin injector target descriptors and bare names against paired SDK while allowing unchanged, require=0, or remap=false hooks`() {
+        val lockDir = tempDir.resolve("wave11e-inject-target").also { Files.createDirectories(it) }
+        fun sha256Hex(p: Path): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(Files.readAllBytes(p)).joinToString("") { "%02x".format(it) }
+        fun makePlayerJar(jarPath: Path, is1201: Boolean): Path {
+            val pool = javassist.ClassPool(true)
+            val ct = pool.makeClass("net.minecraft.server.network.ServerPlayerEntity")
+            ct.addMethod(javassist.CtNewMethod.make("public void tick() {}", ct))
+            val pos = pool.makeClass("net.minecraft.util.math.BlockPos")
+            val direction = pool.makeClass("net.minecraft.util.math.Direction")
+            val range = if (is1201) "isBedTooFarAway" else "isBedWithinRange"
+            ct.addMethod(javassist.CtNewMethod.make("private boolean $range(${pos.name} p) { return true; }", ct))
+            ct.addMethod(javassist.CtNewMethod.make("private boolean $range(${pos.name} p, ${direction.name} d) { return true; }", ct))
+            if (is1201) {
+                ct.addMethod(javassist.CtNewMethod.make("private boolean isBedTooFarAway(int x, int z) { return false; }", ct))
+                ct.addMethod(javassist.CtNewMethod.make("public void legacyHook() {}", ct))
+            } else {
+                ct.addMethod(javassist.CtNewMethod.make("private boolean isBedWithinRange(int x, int z) { return true; }", ct))
+            }
+            val bytes = ct.toBytecode()
+            ct.detach()
+            java.util.jar.JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
+                jos.putNextEntry(java.util.jar.JarEntry("net/minecraft/server/network/ServerPlayerEntity.class"))
+                jos.write(bytes); jos.closeEntry()
+            }
+            return jarPath
+        }
+        val srcJar = makePlayerJar(lockDir.resolve("source.jar"), is1201 = true)
+        val tgtJar = makePlayerJar(lockDir.resolve("target.jar"), is1201 = false)
+        val lockFile = lockDir.resolve("sdk-lock.json")
+        lockFile.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "fabric-1.20.1-to-fabric-1.21.1",
+              "source": {"path": "source.jar", "sha256": "${sha256Hex(srcJar)}"},
+              "target": {"path": "target.jar", "sha256": "${sha256Hex(tgtJar)}"},
+              "sourceClasspath": [],
+              "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val mCtx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, mCtx)!!
+
+        // Positive: unchanged tick(), require=0 optional hook, and remap=false hook all pass
+        val okProj = tempDir.resolve("wave11e-ok")
+        writeSyntheticProject(
+            okProj,
+            mapOf(
+                "com/synth/demo/GoodTargetMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ServerPlayerEntity.class)
+                    public class GoodTargetMixin {
+                        @Inject(method = "tick", at = @At("HEAD"))
+                        private void onTick(CallbackInfo ci) {}
+                        @Inject(method = "legacyHook", at = @At("HEAD"), require = 0)
+                        private void onOptional(CallbackInfo ci) {}
+                        @Inject(method = "isBedTooFarAway(II)Z", at = @At("HEAD"), remap = false)
+                        private void onNoRemap(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rOk = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(okProj)
+        assertEquals(0, rOk.errorCount, "Valid/optional @Inject hooks should pass: ${rOk.refusals}")
+
+        val descriptor = "(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/math/Direction;)Z"
+        val owner = "Lnet/minecraft/server/network/ServerPlayerEntity;"
+        val fixture = okProj.resolve("java/com/synth/demo/GoodTargetMixin.java")
+        val template = """
+            package com.synth.demo;
+            import net.minecraft.server.network.ServerPlayerEntity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            @Mixin(ServerPlayerEntity.class)
+            public class GoodTargetMixin {
+                @Inject(method = "isBedTooFarAway$descriptor", at = @At("HEAD"), cancellable = true)
+                private void test(CallbackInfoReturnable<Boolean> cir) { cir.setReturnValue(true); }
+                @Inject(method = {"${owner}isBedTooFarAway(Lnet/minecraft/util/math/BlockPos;)Z"}, at = @At("HEAD"))
+                private void head() {}
+                @other.Inject(method = "isBedTooFarAway$descriptor") private void unrelated() {}
+                @Inject(method = "isBedTooFarAway$descriptor", at = @At("HEAD"), remap = false)
+                private void unmapped() {}
+            }
+        """.trimIndent()
+        fixture.writeText(template)
+        fun migrate() = Fabric1201TypedApiPass(Fabric1201SdkContext(sdkPair)).apply(okProj)
+        val alias = migrate()
+        assertEquals(0, alias.errorCount, alias.refusals.toString())
+        val changed = fixture.readText()
+        assertTrue(changed.contains("isBedWithinRange$descriptor") && changed.contains("cir.setReturnValue(true);"), changed)
+        assertTrue(changed.contains("${owner}isBedWithinRange(Lnet/minecraft/util/math/BlockPos;)Z"), changed)
+        assertEquals(2, changed.split("isBedTooFarAway$descriptor").size - 1, changed)
+        assertTrue(migrate().changes.isEmpty(), "Renamed selectors must be stable")
+        // This pair deliberately also declares an unreviewed (II)Z overload.
+        // A same-name lookalike or a bare selector spanning unrelated overloads must not be rewritten.
+        for (unknown in listOf("isBedTooFarAway(II)Z", "isBedTooFarAway")) {
+            val input = template.replace("isBedTooFarAway$descriptor", unknown)
+            fixture.writeText(input)
+            assertTrue(migrate().refusals.any { it.ruleId == "fabric.h1.mixin-yarn-selector" })
+            assertEquals(input, fixture.readText(), "Do not partially apply a rejected migration")
+        }
+
+        // Negative: removed explicit descriptor AND removed bare method name both fail closed
+        val badProj = tempDir.resolve("wave11e-bad")
+        writeSyntheticProject(
+            badProj,
+            mapOf(
+                "com/synth/demo/BadTargetMixin.java" to """
+                    package com.synth.demo;
+                    import net.minecraft.server.network.ServerPlayerEntity;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                    @Mixin(ServerPlayerEntity.class)
+                    public class BadTargetMixin {
+                        @Inject(method = "isBedTooFarAway(II)Z", at = @At("HEAD"))
+                        private void onBed(CallbackInfo ci) {}
+                        @Inject(method = "legacyHook", at = @At("HEAD"))
+                        private void onLegacy(CallbackInfo ci) {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val rBad = Fabric1201ResourceAndValidationPass(Fabric1201SdkContext(sdkPair)).apply(badProj)
+        assertEquals(
+            2,
+            rBad.refusals.count { it.ruleId == "fabric.h1.mixin-target-validation" },
+            "Expected 2 @Inject target refusals: ${rBad.refusals}"
+        )
+    }
+
+    @Test
+    fun `requires paired Authlib signatures before translating texture lookups`() {
+        val pkg = "com.mojang.authlib.minecraft"
+        fun makeSdk(name: String, legacy: Boolean): String {
+            val pool = javassist.ClassPool(true)
+            val profile = pool.makeClass("com.mojang.authlib.GameProfile")
+            val texture = pool.makeClass("$pkg.MinecraftProfileTexture")
+            val record = pool.makeClass("$pkg.MinecraftProfileTextures")
+            val service = pool.makeInterface("$pkg.MinecraftSessionService")
+            if (legacy) {
+                service.addMethod(javassist.CtNewMethod.abstractMethod(pool.get("java.util.Map"), "getTextures",
+                    arrayOf(profile, javassist.CtClass.booleanType), null, service))
+            } else {
+                service.addMethod(javassist.CtNewMethod.abstractMethod(record, "getTextures", arrayOf(profile), null, service))
+                record.addMethod(javassist.CtNewMethod.make("public $pkg.MinecraftProfileTexture skin() { return null; }", record))
+            }
+            val file = tempDir.resolve(name)
+            java.util.jar.JarOutputStream(Files.newOutputStream(file)).use { out ->
+                for (ct in listOf(profile, texture, record, service)) {
+                    out.putNextEntry(java.util.jar.JarEntry(ct.name.replace('.', '/') + ".class"))
+                    out.write(ct.toBytecode())
+                    out.closeEntry()
+                }
+            }
+            return java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))
+                .joinToString("") { "%02x".format(it) }
+        }
+        val sourceHash = makeSdk("old.jar", true)
+        val targetHash = makeSdk("new.jar", false)
+        val lock = tempDir.resolve("sdk-lock.json")
+        lock.writeText("""
+            {"schema":"modporter.sdk-pair.v1","route":"fabric-1.20.1-to-fabric-1.21.1",
+             "source":{"path":"old.jar","sha256":"$sourceHash"},"target":{"path":"new.jar","sha256":"$targetHash"},
+             "sourceClasspath":[],"targetClasspath":[]}
+        """.trimIndent())
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val context = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val pair = com.modporter.registry.SdkPair.resolve(lock, context)!!
+        val project = tempDir.resolve("texture")
+        val input = """
+            package com.synth.demo;
+            import com.mojang.authlib.GameProfile;
+            import com.mojang.authlib.minecraft.MinecraftProfileTexture;
+            import net.minecraft.server.MinecraftServer;
+            class Texture {
+                Object skin(MinecraftServer server, GameProfile profile) {
+                    return server.getSessionService().getTextures(profile, false).get(MinecraftProfileTexture.Type.SKIN);
+                }
+            }
+        """.trimIndent()
+        writeSyntheticProject(project, mapOf("com/synth/demo/Texture.java" to input))
+        val file = project.resolve("java/com/synth/demo/Texture.java")
+        fun checkRefusal(sdk: Fabric1201SdkContext) {
+            val before = file.readText()
+            val result = Fabric1201TypedApiPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h1.authlib-session-textures" })
+            assertEquals(before, file.readText())
+        }
+        checkRefusal(Fabric1201SdkContext(null))
+        file.writeText(input.replace("Type.SKIN", "Type.CAPE"))
+        checkRefusal(Fabric1201SdkContext(pair))
+        file.writeText(input.replace("profile, false", "profile, true"))
+        checkRefusal(Fabric1201SdkContext(pair))
+        file.writeText(input)
+        val result = Fabric1201TypedApiPass(Fabric1201SdkContext(pair)).apply(project)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue(file.readText().contains("server.getSessionService().getTextures(profile).skin()"))
+    }
+
+    @Test
+    fun `feature render ModifyArgs requires a unique SDK call site and unchanged argument slots`() {
+        val base = "net.minecraft.client.render.entity.feature.FeatureRenderer"
+        val owner = "net.minecraft.client.render.entity.feature.SampleFeatureRenderer"
+        val model = "Lnet/minecraft/client/render/entity/model/EntityModel;"
+        val matrices = "Lnet/minecraft/client/util/math/MatrixStack;Lnet/minecraft/client/render/VertexConsumerProvider;I"
+        val prefix = "($model$model" + "Lnet/minecraft/util/Identifier;" + matrices + "Lnet/minecraft/entity/LivingEntity;FFFFFF"
+        val old = prefix + "FFF)V"
+        val new = prefix + "I)V"
+        val caller = "($matrices" + "Lnet/minecraft/entity/passive/SheepEntity;FFFFFF)V"
+        fun makeJar(name: String, desc: String, calls: Int): String {
+            val pool = javassist.ClassPool(true)
+            val parent = pool.makeClass(base)
+            val child = pool.makeClass(owner, parent)
+            fun render(ct: javassist.CtClass, signature: String, static: Boolean, body: javassist.bytecode.Bytecode.() -> Unit) {
+                val cp = ct.classFile.constPool
+                val method = javassist.bytecode.MethodInfo(cp, "render", signature)
+                method.accessFlags = javassist.Modifier.PUBLIC or (if (static) javassist.Modifier.STATIC else 0)
+                val code = javassist.bytecode.Bytecode(cp, 20, 20)
+                code.body()
+                code.addOpcode(javassist.bytecode.Opcode.RETURN)
+                method.codeAttribute = code.toCodeAttribute()
+                ct.classFile.addMethod(method)
+            }
+            render(parent, desc, true) {}
+            render(child, caller, false) {
+                repeat(calls) {
+                    repeat(5) { addOpcode(javassist.bytecode.Opcode.ACONST_NULL) }
+                    addIconst(0)
+                    addOpcode(javassist.bytecode.Opcode.ACONST_NULL)
+                    repeat(if (desc == old) 9 else 6) { addFconst(0f) }
+                    if (desc == new) addIconst(0)
+                    addInvokestatic(owner, "render", desc)
+                }
+            }
+            val file = tempDir.resolve(name)
+            java.util.jar.JarOutputStream(Files.newOutputStream(file)).use { out ->
+                for (ct in listOf(parent, child)) {
+                    out.putNextEntry(java.util.jar.JarEntry(ct.name.replace('.', '/') + ".class"))
+                    out.write(ct.toBytecode())
+                    out.closeEntry()
+                }
+            }
+            return java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))
+                .joinToString("") { "%02x".format(it) }
+        }
+        val source = makeJar("old.jar", old, 1)
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.20.1-to-fabric-1.21.1")!!
+        val ctx = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfiles.get(route.source),
+            target = com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val proj = tempDir.resolve("render")
+        val invoke = "L${owner.replace('.', '/')};render"
+        val fixture = """
+            package com.synth.demo;
+            import $owner;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            import org.spongepowered.asm.mixin.injection.invoke.arg.Args;
+            @Mixin(SampleFeatureRenderer.class)
+            class Sample {
+                @ModifyArgs(method = "render$caller", at = @At(value = "INVOKE", target = "$invoke$old"))
+                private void modify(Args args) { args.set(2, args.get(6)); }
+            }
+        """.trimIndent()
+        writeSyntheticProject(proj, mapOf("com/synth/demo/Sample.java" to fixture))
+        val file = proj.resolve("java/com/synth/demo/Sample.java")
+        for (calls in listOf(0, 2, 1)) {
+            val target = makeJar("new.jar", new, calls)
+            val lock = tempDir.resolve("sdk-lock.json")
+            lock.writeText("""
+                {"schema":"modporter.sdk-pair.v1","route":"fabric-1.20.1-to-fabric-1.21.1",
+                 "source":{"path":"old.jar","sha256":"$source"},"target":{"path":"new.jar","sha256":"$target"},
+                 "sourceClasspath":[],"targetClasspath":[]}
+            """.trimIndent())
+            val pair = com.modporter.registry.SdkPair.resolve(lock, ctx)!!
+            fun migrate() = Fabric1201TypedApiPass(Fabric1201SdkContext(pair)).apply(proj)
+            fun reject(input: String) {
+                file.writeText(input)
+                val result = migrate()
+                assertTrue(result.refusals.any { it.ruleId == "fabric.h1.feature-render-args" }, result.toString())
+                assertEquals(input, file.readText())
+            }
+            if (calls != 1) {
+                reject(fixture)
+                continue
+            }
+            reject(fixture.replace("args.get(6)", "args.get(13)"))
+            reject(fixture.replace("args.get(6)", "args.get(index)"))
+            reject(fixture.replace("args.get(6)", "escape(args)"))
+            file.writeText(fixture.replace("@ModifyArgs(", "@other.ModifyArgs("))
+            assertTrue(migrate().changes.isEmpty())
+            file.writeText(fixture)
+            val result = migrate()
+            assertEquals(0, result.errorCount, result.refusals.toString())
+            assertTrue(file.readText().contains("$invoke$new"), file.readText())
+            assertTrue(file.readText().contains("args.set(2, args.get(6))"))
+            assertTrue(migrate().changes.isEmpty())
+        }
+    }
 }

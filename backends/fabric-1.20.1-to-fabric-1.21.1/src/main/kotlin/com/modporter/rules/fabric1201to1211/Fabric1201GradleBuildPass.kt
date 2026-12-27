@@ -52,6 +52,7 @@ internal class Fabric1201GradleBuildPass(
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
             "fabric_api_version" to "fabric-api",
+            "fapi_version" to "fabric-api",
             "loader_version" to "fabricloader",
             "fabric_loader_version" to "fabricloader",
             "modmenu_version" to "modmenu",
@@ -203,6 +204,8 @@ internal class Fabric1201GradleBuildPass(
         }
 
         val propsFile = root.resolve("gradle.properties")
+        val rootBuildTextForProps = root.resolve("build.gradle").takeIf { it.isRegularFile() }?.readText().orEmpty()
+        val yarnUsesBuildNumberOnly = Regex("""\+build\.\$\{(?:project\.)?yarn_mappings\}""").containsMatchIn(rootBuildTextForProps)
         if (propsFile.isRegularFile()) {
             val orig = propsFile.readText()
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
@@ -219,7 +222,18 @@ internal class Fabric1201GradleBuildPass(
 
                 val newVal: String? = when {
                     key == "minecraft_version" -> "1.21.1"
-                    key == "yarn_mappings" -> sdk.targetYarnVersion
+                    key == "yarn_mappings" -> sdk.targetYarnVersion?.let { ty ->
+                        if (yarnUsesBuildNumberOnly && Regex("""^\d+$""").matches(oldVal.trim())) {
+                            val build = Regex("""^1\.21\.1\+build\.(\d+)$""").matchEntire(ty)?.groupValues?.get(1)
+                            if (build == null) {
+                                refusals.add(RuleRefusal("fabric.h1.gradle-properties", propsFile, i + 1,
+                                    "Cannot prove the numeric Yarn build from target mapping '$ty'."))
+                            }
+                            build
+                        } else {
+                            ty
+                        }
+                    }
                     key in fmjMcRangeProps && is120LockedMcRange(oldVal) -> "~1.21.1"
                     key in fmjJavaRangeProps && isBelowJava21Range(oldVal) -> ">=$TARGET_JAVA"
                     else -> {
@@ -344,7 +358,8 @@ internal class Fabric1201GradleBuildPass(
                 val lines = updated.split(Regex("""\r?\n""")).toMutableList()
                 var braceDepth = 0
                 var javaBlockDepth: Int? = null
-                val compatRx = Regex("""^([ \t]*)(?:project\.)?(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*JavaVersion\.VERSION_17\b(.*)$""")
+                val chainedCompatRx = Regex("""^([ \t]*)(?:project\.)?(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*(?:project\.)?(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*(?:JavaVersion\.VERSION_(?:1_8|11|17|21)|'(?:1\.8|8|11|17|21)'|"(?:1\.8|8|11|17|21)"|1\.8|8|11|17|21)([ \t]*;?[ \t]*(?://.*)?)$""")
+                val compatRx = Regex("""^([ \t]*)(?:project\.)?(?:java\.)?(sourceCompatibility|targetCompatibility)\s*=\s*(?:JavaVersion\.VERSION_(?:1_8|11|17|21)|'(?:1\.8|8|11|17|21)'|"(?:1\.8|8|11|17|21)"|1\.8|8|11|17|21)([ \t]*;?[ \t]*(?://.*)?)$""")
                 var compatChanged = false
                 for (i in lines.indices) {
                     val line = lines[i]
@@ -352,8 +367,38 @@ internal class Fabric1201GradleBuildPass(
                     if (javaBlockDepth == null && Regex("""^java\s*\{""").containsMatchIn(trimmed)) {
                         javaBlockDepth = braceDepth + 1
                     }
-                    val m = compatRx.matchEntire(line)
-                    if (m != null) {
+                    val cm = chainedCompatRx.matchEntire(line)
+                    val m = if (cm == null) compatRx.matchEntire(line) else null
+                    if (cm != null) {
+                        val indent = cm.groupValues[1]
+                        val prop1 = cm.groupValues[2]
+                        val prop2 = cm.groupValues[3]
+                        val tail = cm.groupValues[4]
+                        val replacement = when {
+                            javaBlockDepth != null && braceDepth >= javaBlockDepth ->
+                                "$indent$prop1 = JavaVersion.VERSION_$TARGET_JAVA; $prop2 = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                            braceDepth == 0 ->
+                                "${indent}java.$prop1 = JavaVersion.VERSION_$TARGET_JAVA; java.$prop2 = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                            else ->
+                                "${indent}project.java.$prop1 = JavaVersion.VERSION_$TARGET_JAVA; project.java.$prop2 = JavaVersion.VERSION_$TARGET_JAVA$tail"
+                        }
+                        if (replacement != line) {
+                            lines[i] = replacement
+                            compatChanged = true
+                            changes.add(
+                                Change(
+                                    buildFile,
+                                    i + 1,
+                                    "Upgrade chained Java $prop1/$prop2 to $TARGET_JAVA for Fabric 1.21.1 (Gradle 9 scope-safe)",
+                                    line.trim(),
+                                    replacement.trim(),
+                                    Confidence.HIGH,
+                                    "fabric.h1.java-release",
+                                )
+                            )
+                            accepted.add("fabric.h1.java-release")
+                        }
+                    } else if (m != null) {
                         val indent = m.groupValues[1]
                         val prop = m.groupValues[2]
                         val tail = m.groupValues[3]
@@ -400,6 +445,9 @@ internal class Fabric1201GradleBuildPass(
                 Regex("""options\.release\s*=\s*17\b""") to { _: MatchResult -> "options.release = $TARGET_JAVA" },
                 Regex("""options\.release\.set\s*\(\s*17\s*\)""") to { _: MatchResult -> "options.release.set($TARGET_JAVA)" },
                 Regex("""JavaLanguageVersion\.of\s*\(\s*17\s*\)""") to { _: MatchResult -> "JavaLanguageVersion.of($TARGET_JAVA)" },
+                Regex("""\bjvmTarget\s*=\s*(['"]?)17\1(?![\w.'"])""") to { m: MatchResult -> "jvmTarget = ${m.groupValues[1]}$TARGET_JAVA${m.groupValues[1]}" },
+                Regex("""jvmToolchain\s*\(\s*17\s*\)""") to { _: MatchResult -> "jvmToolchain($TARGET_JAVA)" },
+                Regex("""JvmTarget\.JVM_17\b""") to { _: MatchResult -> "JvmTarget.JVM_$TARGET_JAVA" },
             )
             for ((rx, repFn) in javaUpdates) {
                 if (rx.containsMatchIn(updated)) {
@@ -555,15 +603,57 @@ internal class Fabric1201GradleBuildPass(
                 notes.add(ReportNote("Build", "Preserved sourceSets, publishing, apiJar, LICENSE, excludes, and nested include declarations."))
             }
 
+            // Gradle 9 removed jcenter() from RepositoryHandler
+            val jcenterRx = Regex("""(?m)^([ \t]*)jcenter\s*\(\s*\)\s*$""")
+            if (jcenterRx.containsMatchIn(updated)) {
+                val hasMavenCentral = updated.contains("mavenCentral()")
+                updated = jcenterRx.replace(updated) { m ->
+                    if (hasMavenCentral) "${m.groupValues[1]}// removed deprecated jcenter() for Gradle 9" else "${m.groupValues[1]}mavenCentral()"
+                }
+                changes.add(
+                    Change(
+                        buildFile,
+                        1,
+                        "Remove/replace Gradle-9-removed jcenter() repository in build.gradle",
+                        "jcenter()",
+                        if (hasMavenCentral) "(removed; mavenCentral already present)" else "mavenCentral()",
+                        Confidence.HIGH,
+                        "fabric.h1.gradle-wrapper",
+                    )
+                )
+                accepted.add("fabric.h1.gradle-wrapper")
+            }
+
             if (updated != orig && write) {
                 staging.stageWrite(buildFile, updated)
             }
         }
 
-        // 4. Migrate subproject build.gradle files declared in settings.gradle (Gradle 9 archivesBaseName + Java 21)
+        // 4. Migrate settings.gradle (remove Gradle-9-removed jcenter()) and subproject build.gradle files
         val settingsFile = root.resolve("settings.gradle")
         if (settingsFile.isRegularFile()) {
-            val settingsText = settingsFile.readText()
+            val settingsOrig = settingsFile.readText()
+            val jcenterSettingsRx = Regex("""(?m)^([ \t]*)jcenter\s*\(\s*\)\s*$""")
+            if (jcenterSettingsRx.containsMatchIn(settingsOrig)) {
+                val hasMc = settingsOrig.contains("mavenCentral()")
+                val settingsUpdated = jcenterSettingsRx.replace(settingsOrig) { m ->
+                    if (hasMc) "${m.groupValues[1]}// removed deprecated jcenter() for Gradle 9" else "${m.groupValues[1]}mavenCentral()"
+                }
+                changes.add(
+                    Change(
+                        settingsFile,
+                        1,
+                        "Remove/replace Gradle-9-removed jcenter() repository in settings.gradle",
+                        "jcenter()",
+                        if (hasMc) "(removed; mavenCentral already present)" else "mavenCentral()",
+                        Confidence.HIGH,
+                        "fabric.h1.gradle-wrapper",
+                    )
+                )
+                accepted.add("fabric.h1.gradle-wrapper")
+                if (write) staging.stageWrite(settingsFile, settingsUpdated)
+            }
+            val settingsText = settingsOrig
             val includeRx = Regex("""(?m)^\s*include\s*\(?\s*([^\r\n)]+)""")
             val subNames = linkedSetOf<String>()
             for (m in includeRx.findAll(settingsText)) {

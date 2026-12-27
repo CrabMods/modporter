@@ -54,6 +54,7 @@ internal class Fabric1201ResourceAndValidationPass(
         "fabric.h1.advancement-json-schema",
         "fabric.h1.validate-no-deleted-imports",
         "fabric.h1.mixin-shadow-validation",
+        "fabric.h1.mixin-target-validation",
     )
 
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
@@ -1233,6 +1234,19 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     }
                     return false
                 }
+                fun hasFieldInHierarchy(idx: Fabric1201SdkContext.BytecodeIndex, ownerFqn: String, fieldName: String, desc: String?): Boolean {
+                    val visited = mutableSetOf<String>()
+                    val queue = ArrayDeque<String>()
+                    queue.add(ownerFqn)
+                    while (queue.isNotEmpty()) {
+                        val cur = queue.removeFirst()
+                        if (!visited.add(cur)) continue
+                        val actual = idx.fieldDescriptor(cur, fieldName)
+                        if (actual != null && (desc == null || actual == desc)) return true
+                        for (p in idx.directParents(cur)) queue.add(p)
+                    }
+                    return false
+                }
                 for ((file, cu) in parsedUpdated) {
                     val r = Fabric1201AstResolver(cu, allTypes, bytecodeIndex = srcIdx)
                     for (td in cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)) {
@@ -1246,6 +1260,7 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                         if (remapFalse) continue
                         val targets = r.resolveExactMixinTargets(td) ?: continue
                         if (targets.isEmpty() || !targets.all { it.startsWith("net.minecraft.") }) continue
+                        val hasNoSuperclass = (td as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration)?.extendedTypes?.isEmpty() != false
                         for (m in td.methods) {
                             val shadowAnn = m.annotations.firstOrNull {
                                 it.nameAsString == "Shadow" || it.nameAsString == "org.spongepowered.asm.mixin.Shadow"
@@ -1260,17 +1275,109 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                             if (rDesc == null || pDescs.any { it == null }) continue
                             val desc = "(${pDescs.joinToString("")})$rDesc"
                             for (target in targets) {
-                                if (hasMethodInHierarchy(srcIdx, target, m.nameAsString, desc) &&
+                                val missingInHierarchy = hasMethodInHierarchy(srcIdx, target, m.nameAsString, desc) &&
                                     !hasMethodInHierarchy(tgtIdx, target, m.nameAsString, desc)
-                                ) {
+                                val movedOutOfDirectTarget = hasNoSuperclass &&
+                                    srcIdx.hasMethod(target, m.nameAsString, desc) &&
+                                    !tgtIdx.hasMethod(target, m.nameAsString, desc)
+                                if (missingInHierarchy || movedOutOfDirectTarget) {
                                     refusals.add(
                                         RuleRefusal(
                                             "fabric.h1.mixin-shadow-validation",
                                             file,
                                             m.begin.map { it.line }.orElse(1),
-                                            "[NON_LOSSLESS_FEATURE] @Shadow method ${m.nameAsString}$desc on $target existed in 1.20.1 but changed or was removed in 1.21.1 target SDK."
+                                            "[NON_LOSSLESS_FEATURE] @Shadow method ${m.nameAsString}$desc on $target existed in 1.20.1 but changed, moved out of target class, or was removed in 1.21.1 target SDK."
                                         )
                                     )
+                                }
+                            }
+                        }
+                        for (fd in td.fields) {
+                            val shadowAnn = fd.annotations.firstOrNull {
+                                it.nameAsString == "Shadow" || it.nameAsString == "org.spongepowered.asm.mixin.Shadow"
+                            } ?: continue
+                            val shadowNorm = shadowAnn as? com.github.javaparser.ast.expr.NormalAnnotationExpr
+                            if (shadowNorm?.pairs?.any { it.nameAsString == "aliases" || (it.nameAsString == "remap" && it.value.toString() == "false") } == true) {
+                                continue
+                            }
+                            for (v in fd.variables) {
+                                val fName = v.nameAsString
+                                if (fName.startsWith("shadow\$")) continue
+                                val fDesc = toJvmDesc(v.type, r)
+                                for (target in targets) {
+                                    val removedByName = hasFieldInHierarchy(srcIdx, target, fName, null) &&
+                                        !hasFieldInHierarchy(tgtIdx, target, fName, null)
+                                    val changedDesc = !removedByName && fDesc != null &&
+                                        hasFieldInHierarchy(srcIdx, target, fName, fDesc) &&
+                                        !hasFieldInHierarchy(tgtIdx, target, fName, fDesc)
+                                    val movedOutOfDirectTarget = hasNoSuperclass &&
+                                        srcIdx.hasField(target, fName) &&
+                                        !tgtIdx.hasField(target, fName)
+                                    if (removedByName || changedDesc || movedOutOfDirectTarget) {
+                                        refusals.add(
+                                            RuleRefusal(
+                                                "fabric.h1.mixin-shadow-validation",
+                                                file,
+                                                v.begin.map { it.line }.orElse(1),
+                                                "[NON_LOSSLESS_FEATURE] @Shadow field $fName${fDesc?.let { ":$it" } ?: ""} on $target existed in 1.20.1 but changed, moved out of target class, or was removed in 1.21.1 target SDK."
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (targets.size == 1 && r.resolveTypeName(mixinAnn.nameAsString, mixinAnn) == "org.spongepowered.asm.mixin.Mixin") {
+                            val target = targets.first()
+                            val descRx = Regex("""^([A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)(\([^)]*\).+)$""")
+                            val bareRx = Regex("""^([A-Za-z_${'$'}][A-Za-z0-9_${'$'}]*)$""")
+                            for (m in td.methods) {
+                                for (ann in m.annotations) {
+                                    if (r.resolveTypeName(ann.nameAsString, ann) !in Fabric1201AstResolver.MIXIN_INJECTORS) continue
+                                    val norm = ann as? com.github.javaparser.ast.expr.NormalAnnotationExpr ?: continue
+                                    if (norm.pairs.any {
+                                            (it.nameAsString == "remap" && it.value.toString() == "false") ||
+                                                (it.nameAsString == "require" && it.value.toString() == "0")
+                                        }
+                                    ) continue
+                                    val methodVal = norm.pairs.firstOrNull { it.nameAsString == "method" }?.value ?: continue
+                                    val specs = when (methodVal) {
+                                        is com.github.javaparser.ast.expr.StringLiteralExpr -> listOf(methodVal.asString())
+                                        is com.github.javaparser.ast.expr.ArrayInitializerExpr -> methodVal.values
+                                            .filterIsInstance<com.github.javaparser.ast.expr.StringLiteralExpr>()
+                                            .map { it.asString() }
+                                        else -> emptyList()
+                                    }
+                                    val targetJvmPrefix = "L${target.replace('.', '/')};"
+                                    for (rawSpec in specs) {
+                                        val spec = rawSpec.trim().removePrefix(targetJvmPrefix)
+                                        if (spec.isEmpty() || spec.startsWith("<") || spec.startsWith("L") ||
+                                            spec.startsWith("method_") || "*" in spec || "?" in spec
+                                        ) continue
+                                        val dm = descRx.matchEntire(spec)
+                                        val bm = if (dm == null) bareRx.matchEntire(spec) else null
+                                        val missing = when {
+                                            dm != null -> {
+                                                val mName = dm.groupValues[1]
+                                                val mDesc = dm.groupValues[2]
+                                                srcIdx.hasMethod(target, mName, mDesc) && !tgtIdx.hasMethod(target, mName, mDesc)
+                                            }
+                                            bm != null -> {
+                                                val mName = bm.groupValues[1]
+                                                srcIdx.findMethods(target, mName).isNotEmpty() && tgtIdx.findMethods(target, mName).isEmpty()
+                                            }
+                                            else -> false
+                                        }
+                                        if (missing) {
+                                            refusals.add(
+                                                RuleRefusal(
+                                                    "fabric.h1.mixin-target-validation",
+                                                    file,
+                                                    ann.begin.map { it.line }.orElse(1),
+                                                    "[NON_LOSSLESS_FEATURE] @${ann.nameAsString} target '$rawSpec' on $target existed in 1.20.1 but changed or was removed in 1.21.1 target SDK."
+                                                )
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1278,6 +1385,9 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 }
                 if (refusals.none { it.ruleId == "fabric.h1.mixin-shadow-validation" }) {
                     accepted.add("fabric.h1.mixin-shadow-validation")
+                }
+                if (refusals.none { it.ruleId == "fabric.h1.mixin-target-validation" }) {
+                    accepted.add("fabric.h1.mixin-target-validation")
                 }
             }
             if (refusals.isEmpty() && !sdk.hasPriorRefusals(root)) {

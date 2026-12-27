@@ -142,6 +142,33 @@ internal class Fabric1201SdkContext(
             return runCatching { ct.getDeclaredField(fieldName) != null }.getOrDefault(false)
         }
 
+        // An inherited declaration alone does not prove the owner or descriptor encoded
+        // at a Mixin INVOKE site. Inspect the selected caller's actual method references.
+        fun staticCalls(owner: String, method: String, descriptor: String): List<String>? {
+            val caller = getClass(owner)?.declaredMethods?.singleOrNull {
+                it.name == method && it.signature == descriptor
+            } ?: return null
+            val info = caller.methodInfo2
+            val it = info.codeAttribute?.iterator() ?: return null
+            val cp = info.constPool
+            return buildList {
+                while (it.hasNext()) {
+                    val pc = it.next()
+                    if (it.byteAt(pc) != javassist.bytecode.Opcode.INVOKESTATIC) continue
+                    val ref = it.u16bitAt(pc + 1)
+                    if (cp.getTag(ref) != javassist.bytecode.ConstPool.CONST_Methodref) continue
+                    val target = cp.getMethodrefClassName(ref).replace('.', '/')
+                    add("L$target;" + cp.getMethodrefName(ref) + cp.getMethodrefType(ref))
+                }
+            }
+        }
+
+        fun fieldDescriptor(ownerFqn: String, fieldName: String): String? {
+            val ct = getClass(ownerFqn) ?: return null
+            val f = runCatching { ct.getDeclaredField(fieldName) }.getOrNull() ?: return null
+            return runCatching { f.signature }.getOrNull()
+        }
+
         fun directParents(fqn: String): Set<String> {
             val ct = getClass(fqn) ?: getClass(fqn.replace('.', '$')) ?: return emptySet()
             val cf = runCatching { ct.classFile2 }.getOrNull() ?: return emptySet()

@@ -191,6 +191,10 @@ internal class Fabric1201AstResolver(
             val supFqn = explicitImports[supName]
                 ?: (if (pkgName.isEmpty()) supName else "$pkgName.$supName").takeIf { it in allTypes }
                 ?: continue
+            if (simpleName == "Settings" && supFqn !in allTypes) {
+                if (isSubtypeOrEqual(supFqn, setOf("net.minecraft.block.AbstractBlock"))) return "net.minecraft.block.AbstractBlock.Settings"
+                if (isSubtypeOrEqual(supFqn, setOf("net.minecraft.item.Item"))) return "net.minecraft.item.Item.Settings"
+            }
             val supTd = allTypes[supFqn] ?: continue
             val nested = supTd.members.filterIsInstance<TypeDeclaration<*>>()
                 .firstOrNull { it.nameAsString == simpleName }
@@ -1136,7 +1140,24 @@ internal class Fabric1201AstResolver(
             "RuntimeException", "IllegalStateException", "IllegalArgumentException", "Error",
         )
 
-        val DEFAULT_KNOWN_TYPES: Set<String> = setOf(
+        val MIXIN_INJECTORS = setOf(
+            "org.spongepowered.asm.mixin.injection.Inject",
+            "org.spongepowered.asm.mixin.injection.Redirect",
+            "org.spongepowered.asm.mixin.injection.ModifyArg",
+            "org.spongepowered.asm.mixin.injection.ModifyArgs",
+            "org.spongepowered.asm.mixin.injection.ModifyConstant",
+            "org.spongepowered.asm.mixin.injection.ModifyVariable",
+            "com.llamalad7.mixinextras.injector.ModifyReturnValue",
+            "com.llamalad7.mixinextras.injector.ModifyExpressionValue",
+            "com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation",
+            "com.llamalad7.mixinextras.injector.WrapWithCondition",
+            "com.llamalad7.mixinextras.injector.v2.WrapWithCondition",
+        )
+
+        val DEFAULT_KNOWN_TYPES: Set<String> = MIXIN_INJECTORS + setOf(
+            "org.spongepowered.asm.mixin.Mixin",
+            "org.spongepowered.asm.mixin.injection.At",
+            "org.spongepowered.asm.mixin.injection.invoke.arg.Args",
             "net.minecraft.util.Identifier",
             "net.minecraft.client.item.TooltipContext",
             "net.minecraft.client.item.TooltipData",
@@ -1363,6 +1384,28 @@ internal class Fabric1201AstResolver(
             "net.minecraft.registry.Registries",
             "net.minecraft.registry.tag.BlockTags",
             "net.minecraft.registry.tag.TagKey",
+            "net.minecraft.block.Block.Settings",
+            "net.minecraft.block.ExperienceDroppingBlock",
+            "net.minecraft.block.SandBlock",
+            "net.minecraft.block.ColoredFallingBlock",
+            "net.minecraft.block.FluidDrainable",
+            "net.minecraft.util.ColorCode",
+            "net.minecraft.world.WorldAccess",
+            "net.minecraft.util.math.intprovider.IntProvider",
+            "net.minecraft.util.math.intprovider.UniformIntProvider",
+            "net.minecraft.util.math.intprovider.ConstantIntProvider",
+            "net.minecraft.util.math.intprovider.BiasedToBottomIntProvider",
+            "net.minecraft.util.math.intprovider.ClampedIntProvider",
+            "net.minecraft.util.math.intprovider.ClampedNormalIntProvider",
+            "net.minecraft.util.math.intprovider.WeightedListIntProvider",
+            "net.minecraft.entity.AreaEffectCloudEntity",
+            "net.minecraft.particle.EntityEffectParticleEffect",
+            "net.minecraft.particle.ParticleTypes",
+            "net.minecraft.server.MinecraftServer",
+            "com.mojang.authlib.minecraft.MinecraftSessionService",
+            "com.mojang.authlib.minecraft.MinecraftProfileTexture",
+            "com.mojang.authlib.minecraft.MinecraftProfileTexture.Type",
+            "com.mojang.authlib.minecraft.MinecraftProfileTextures",
         )
 
         val YARN_HIERARCHY: Map<String, Set<String>> = mapOf(
@@ -1451,6 +1494,19 @@ internal class Fabric1201AstResolver(
             "net.minecraft.entity.passive.WanderingTraderEntity" to setOf("net.minecraft.entity.passive.MerchantEntity"),
             "net.minecraft.item.Item" to setOf("net.minecraft.item.ItemConvertible"),
             "net.fabricmc.fabric.api.item.v1.FabricItemSettings" to setOf("net.minecraft.item.Item.Settings"),
+            "net.minecraft.block.Block.Settings" to setOf("net.minecraft.block.AbstractBlock.Settings"),
+            "net.minecraft.block.ExperienceDroppingBlock" to setOf("net.minecraft.block.Block"),
+            "net.minecraft.block.SandBlock" to setOf("net.minecraft.block.FallingBlock"),
+            "net.minecraft.block.ColoredFallingBlock" to setOf("net.minecraft.block.FallingBlock"),
+            "net.minecraft.block.FluidBlock" to setOf("net.minecraft.block.Block", "net.minecraft.block.FluidDrainable"),
+            "net.minecraft.block.PowderSnowBlock" to setOf("net.minecraft.block.Block", "net.minecraft.block.FluidDrainable"),
+            "net.minecraft.util.math.intprovider.UniformIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.util.math.intprovider.ConstantIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.util.math.intprovider.BiasedToBottomIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.util.math.intprovider.ClampedIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.util.math.intprovider.ClampedNormalIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.util.math.intprovider.WeightedListIntProvider" to setOf("net.minecraft.util.math.intprovider.IntProvider"),
+            "net.minecraft.entity.AreaEffectCloudEntity" to setOf("net.minecraft.entity.Entity"),
         )
 
         val YARN_SAM_PARAMS: Map<String, List<String>> = mapOf(
@@ -1533,6 +1589,30 @@ internal class Fabric1201AstResolver(
             ("net.minecraft.world.BlockView" to "getBlockState") to "net.minecraft.block.BlockState",
             ("net.minecraft.entity.LivingEntity" to "getMainHandStack") to "net.minecraft.item.ItemStack",
             ("net.minecraft.entity.LivingEntity" to "getOffHandStack") to "net.minecraft.item.ItemStack",
+            ("net.minecraft.server.MinecraftServer" to "getSessionService") to "com.mojang.authlib.minecraft.MinecraftSessionService",
+            ("net.minecraft.block.AbstractBlock.Settings" to "copy") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "create") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "of") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "strength") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "requiresTool") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "sounds") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "luminance") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "nonOpaque") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "noCollision") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "hardness") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "resistance") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "dropsNothing") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "ticksRandomly") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "mapColor") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "instrument") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "pistonBehavior") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "solid") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.block.AbstractBlock.Settings" to "notSolid") to "net.minecraft.block.AbstractBlock.Settings",
+            ("net.minecraft.util.math.intprovider.UniformIntProvider" to "create") to "net.minecraft.util.math.intprovider.UniformIntProvider",
+            ("net.minecraft.util.math.intprovider.ConstantIntProvider" to "create") to "net.minecraft.util.math.intprovider.ConstantIntProvider",
+            ("net.minecraft.util.math.intprovider.BiasedToBottomIntProvider" to "create") to "net.minecraft.util.math.intprovider.BiasedToBottomIntProvider",
+            ("net.minecraft.util.math.intprovider.ClampedIntProvider" to "create") to "net.minecraft.util.math.intprovider.ClampedIntProvider",
+            ("net.minecraft.util.math.intprovider.ClampedNormalIntProvider" to "create") to "net.minecraft.util.math.intprovider.ClampedNormalIntProvider",
         )
 
         fun stripGenerics(raw: String): String {

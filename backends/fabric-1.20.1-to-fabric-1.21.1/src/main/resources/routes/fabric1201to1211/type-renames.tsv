@@ -11,3 +11,5 @@ net.minecraft.world.MobSpawnerEntry	net.minecraft.block.spawner.MobSpawnerEntry
 net.minecraft.world.MobSpawnerLogic	net.minecraft.block.spawner.MobSpawnerLogic
 net.minecraft.client.render.entity.feature.SnowmanPumpkinFeatureRenderer	net.minecraft.client.render.entity.feature.SnowGolemPumpkinFeatureRenderer
 net.minecraft.world.spawner.Spawner	net.minecraft.world.spawner.SpecialSpawner
+net.minecraft.server.world.ThreadedAnvilChunkStorage	net.minecraft.server.world.ServerChunkLoadingManager
+net.minecraft.block.SandBlock	net.minecraft.block.ColoredFallingBlock
