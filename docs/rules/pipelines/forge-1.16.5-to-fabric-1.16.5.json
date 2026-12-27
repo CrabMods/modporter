@@ -1,0 +1,15 @@
+{
+  "id": "forge-1.16.5-to-fabric-1.16.5",
+  "packs": [
+    "forge1165-fabric1165"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "ForgeToFabric1165RulePackProvider.kt",
+    "ForgeGradlePass.kt",
+    "ForgeMetadataPass.kt",
+    "JavaMigration.java",
+    "RegistryPass.java",
+    "SubscriberPass.java"
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "module": "backend-forge-to-fabric-1165",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 19,
+  "routes": [
+    {
+      "id": "forge-1.16.5-to-fabric-1.16.5",
+      "from": "forge@1.16.5",
+      "to": "fabric@1.16.5",
+      "rulePacks": [
+        "forge1165-fabric1165"
+      ],
+      "validationProfile": "fabric-1.16.5",
+      "status": "EXPERIMENTAL",
+      "note": "PROTOCOL_V1. Requires --experimental and --sdk-lock with MCP Forge and Yarn Fabric 1.16.5. Linux JVM compile and matrix verification pending."
+    }
+  ],
+  "packs": [
+    {
+      "id": "forge1165-fabric1165",
+      "revision": 1,
+      "from": "forge@1.16.5",
+      "to": "fabric@1.16.5",
+      "requiresSdkPair": true,
+      "previewOnProjectCopy": false,
+      "validationPatterns": [
+        "net.minecraftforge.",
+        "net.minecraft.client.settings.KeyBinding",
+        "net.minecraft.command.Commands",
+        "net.minecraft.util.text.StringTextComponent"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    },
+    {
+      "platform": "fabric@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.16.5",
+      "loaderRange": ">=0.16.10",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    }
+  ],
+  "providers": {
+    "forge1165-fabric1165": "com.modporter.rules.forge1165tofabric1165.ForgeToFabric1165RulePackProvider"
+  },
+  "smoke": {
+    "forge-1.16.5-to-fabric-1.16.5": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}
