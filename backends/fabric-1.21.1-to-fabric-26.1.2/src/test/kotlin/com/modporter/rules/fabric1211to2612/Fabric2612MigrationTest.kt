@@ -61,6 +61,69 @@ class Fabric2612MigrationTest {
         }
     }
 
+    private fun rangeTemplateProject(name: String, key: String, value: String, expansion: String): Path {
+        val root = tempDir.resolve(name)
+        writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + """
+            processResources {
+                inputs.property "$key", project.$key
+                filesMatching("fabric.mod.json") {
+                    expand "version": project.version,
+                           "$key": $expansion
+                }
+            }
+        """.trimIndent() + "\n")
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText() + "$key=$value\n")
+        val token = "\${$key}"
+        root.resolve("src/main/resources/fabric.mod.json").writeText(
+            """{"schemaVersion":1,"id":"demo","version":"1","description":"$token","depends":{"minecraft":"$token"}}"""
+        )
+        return root
+    }
+
+    @Test
+    fun `updates only the Minecraft dependency when a custom range is expanded from a Gradle property`() {
+        for ((key, value) in listOf("supported_versions" to ">=1.21 <=1.21.1", "mc_release" to "1.21.*")) {
+            val root = rangeTemplateProject(key, key, value, "project.$key")
+            val manifest = root.resolve("src/main/resources/fabric.mod.json")
+            val original = manifest.readText()
+            val pass = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null))
+            assertTrue(pass.analyze(root).refusals.isEmpty())
+            assertEquals(original, manifest.readText())
+            val result = pass.apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val migrated = manifest.readText()
+            assertTrue(migrated.contains("\"minecraft\": \"26.1.2\""), migrated)
+            assertTrue(migrated.contains("\"description\": \"\${$key}\""), migrated)
+            assertTrue(root.resolve("gradle.properties").readText().contains("$key=$value\n"))
+        }
+    }
+
+    @Test
+    fun `refuses ambiguous Minecraft range expansions without writing and preserves unrelated values`() {
+        for ((name, value, expansion) in listOf(
+            Triple("different-property", ">=1.21 <1.21.2", "project.other"),
+            Triple("duplicate-property", "1.21.*\ncompat=1.21.1", "project.compat"),
+            Triple("duplicate-whitespace", "1.21.*\ncompat 1.20", "project.compat"),
+            Triple("duplicate-expansion", "1.21.x", "project.compat, \"compat\": project.other"),
+        )) {
+            val root = rangeTemplateProject(name, "compat", value, expansion)
+            val files = listOf("build.gradle", "gradle.properties", "src/main/resources/fabric.mod.json").map(root::resolve)
+            val original = files.map { it.readText() }
+            val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "fabric.h2.fabric-mod-json" }, result.refusals.toString())
+            assertEquals(original, files.map { it.readText() })
+        }
+        val root = rangeTemplateProject("unrelated-range", "versions", "1.20.*", "project.versions")
+        val manifest = root.resolve("src/main/resources/fabric.mod.json")
+        val before = manifest.readText()
+        val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(before, manifest.readText())
+    }
+
     @Test
     fun `migrates native Yarn 1_21_1 project to unobfuscated 26_1_2`() {
         val proj = tempDir.resolve("yarn-1211")
@@ -397,6 +460,32 @@ class Fabric2612MigrationTest {
         assertTrue(out.contains("ApplyStatusEffectsConsumeEffect _modporterApply"), out)
         assertTrue(out.contains("instanceof net.minecraft.server.level.ServerLevel _sl"), out)
         assertTrue(out.contains("NATURAL_HEALTH_REGENERATION"), out)
+    }
+
+    @Test
+    fun `built-in client packs keep independent formats and reject unsupported overlays atomically`() {
+        val root = tempDir.resolve("embedded-pack")
+        writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+        val resources = root.resolve("src/main/resources")
+        Files.createDirectories(resources.resolve("data/demo"))
+        val pack = resources.resolve("resourcepacks/icons")
+        Files.createDirectories(pack.resolve("assets/demo"))
+        val metadata = pack.resolve("pack.mcmeta")
+        val original = """{"pack":{"pack_format":34,"supported_formats":[1,64],"description":"Icons"}}"""
+        val unrelated = resources.resolve("resourcepacks/notes/pack.mcmeta")
+        Files.createDirectories(unrelated.parent)
+        unrelated.writeText(original)
+        val pass = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null))
+        val overlay = original.dropLast(1) + ""","overlays":{"entries":[]}}"""
+        metadata.writeText(overlay)
+        assertTrue(pass.apply(root).refusals.any { it.ruleId == "fabric.h2.pack-mcmeta" })
+        assertEquals(overlay, metadata.readText())
+        metadata.writeText(original)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        val updated = metadata.readText().replace(Regex("\\s+"), "")
+        assertTrue(updated.contains(""""min_format":[84,0]""") && updated.contains(""""max_format":[84,0]"""), updated)
+        assertTrue("Icons" in updated && "supported_formats" !in updated)
+        assertEquals(original, unrelated.readText())
     }
 
     @Test
@@ -5907,6 +5996,130 @@ class Fabric2612MigrationTest {
         val javaOut = proj.resolve("src/main/java/com/synth/demo/LootHelper.java").readText()
         assertTrue(javaOut.contains("import net.minecraft.util.context.ContextKey;"), javaOut)
         assertTrue(javaOut.contains("public ContextKey<?> key;"), javaOut)
+    }
+
+    @Test
+    fun `refuses removed GameRenderer item activation hooks and preserves other owners and live methods`() {
+        val root = tempDir.resolve("activation-owners")
+        val source = """
+            package com.synth.demo;
+            import net.minecraft.client.renderer.GameRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(GameRenderer.class)
+            class RemovedHooks {
+                @Shadow private int itemActivationTicks;
+                @Inject(method = "renderItemActivationAnimation(Lnet/minecraft/client/gui/GuiGraphics;F)V", at = @At("TAIL"))
+                private void onDraw() {}
+            }
+            @Mixin(GameRenderer.class)
+            class LiveHook {
+                private int itemActivationTicks;
+                @Inject(method = "displayItemActivation", at = @At("TAIL"))
+                private void onDisplay() {}
+            }
+            @Mixin(OtherRenderer.class)
+            class OtherHook {
+                @Shadow private int itemActivationTicks;
+                @Inject(method = "renderItemActivationAnimation", at = @At("HEAD"))
+                private void onDraw() {}
+            }
+            class OtherRenderer {}
+        """.trimIndent()
+        val path = "com/synth/demo/Activation.java"
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf(path to source))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        val reasons = result.refusals.filter { it.ruleId == "fabric.h2.removed-mc-mixin-targets" }.map { it.reason }
+        assertEquals(2, reasons.size, reasons.toString())
+        assertTrue(reasons.any { "itemActivationTicks" in it })
+        assertTrue(reasons.any { "renderItemActivationAnimation" in it })
+        assertEquals(source, root.resolve("src/main/java/$path").readText())
+    }
+
+    @Test
+    fun `retargets unused relative teleport arguments and refuses handlers that read them`() {
+        val path = "com/synth/demo/Guard.java"
+        for (usesX in listOf(false, true)) {
+            val root = tempDir.resolve("teleport-$usesX")
+            val source = """
+                package com.synth.demo;
+                import java.util.Set;
+                import net.minecraft.server.network.ServerGamePacketListenerImpl;
+                import net.minecraft.world.entity.RelativeMovement;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.Inject;
+                import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                @Mixin(ServerGamePacketListenerImpl.class)
+                class Guard {
+                    @Inject(method = "teleport(DDDFFLjava/util/Set;)V", at = @At("HEAD"))
+                    private void check(double x, double y, double z, float yaw, float pitch, Set<RelativeMovement> flags, CallbackInfo ci) {
+                        log(${if (usesX) "x" else "42"});
+                    }
+                    void log(double value) {}
+                }
+            """.trimIndent()
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf(path to source))
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            val output = root.resolve("src/main/java/$path").readText()
+            if (usesX) {
+                assertTrue(result.refusals.any { it.ruleId == "fabric.h2.server-and-player-api" })
+                assertEquals(source, output)
+            } else {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                assertTrue("teleport(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V" in output, output)
+                assertTrue("check(CallbackInfo ci)" in output && "log(42)" in output, output)
+            }
+        }
+    }
+
+    @Test
+    fun `rejects moved level events and changed overlay checks only for their original owners`() {
+        val root = tempDir.resolve("moved-renderer-hooks")
+        val source = """
+            package com.synth.demo;
+            import net.minecraft.client.renderer.LevelRenderer;
+            import net.minecraft.client.Minecraft;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.gen.Accessor;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            import com.llamalad7.mixinextras.expression.Definition;
+            import com.llamalad7.mixinextras.expression.Expression;
+            import com.llamalad7.mixinextras.injector.ModifyExpressionValue;
+            @Mixin(LevelRenderer.class)
+            interface Access {
+                @Accessor Object getPlayingJukeboxSongs();
+                @Accessor("other") Object getOther();
+            }
+            @Mixin(LevelRenderer.class)
+            class Handler {
+                @Redirect(method = "levelEvent", at = @At("INVOKE")) void moved() {}
+            }
+            @Mixin(Minecraft.class)
+            class Ticks {
+                @Definition(id = "layer", field = "Lnet/minecraft/client/Minecraft;overlay:Lnet/minecraft/client/gui/screens/Overlay;")
+                @Expression("this.layer == null")
+                @ModifyExpressionValue(method = "tick", at = @At("MIXINEXTRAS:EXPRESSION"))
+                boolean check(boolean original) { return false; }
+            }
+            @Mixin(Other.class)
+            class Unrelated {
+                @Redirect(method = "levelEvent", at = @At("INVOKE")) void sameName() {}
+            }
+            class Other {}
+        """.trimIndent()
+        val path = "com/synth/demo/Owners.java"
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf(path to source))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        val reasons = result.refusals.filter { it.ruleId == "fabric.h2.removed-mc-mixin-targets" }.map { it.reason }
+        assertEquals(3, reasons.size, reasons.toString())
+        for (symbol in listOf("playingJukeboxSongs", "LevelRenderer.levelEvent", "Overlay.tick")) {
+            assertTrue(reasons.any { symbol in it }, reasons.toString())
+        }
+        assertEquals(source, root.resolve("src/main/java/$path").readText())
     }
 
     @Test

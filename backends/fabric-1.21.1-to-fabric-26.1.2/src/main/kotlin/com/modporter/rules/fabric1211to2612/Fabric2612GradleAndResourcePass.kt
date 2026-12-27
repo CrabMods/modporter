@@ -776,6 +776,8 @@ internal class Fabric2612GradleAndResourcePass(
                             "${prefix}26.1.2"
                         }
                         Regex("""^>=1\.21(?:\.0)?\s*<=?\s*1\.21(?:\.\d+)?$""").matches(oldMc) -> ">=26.1.2"
+                        oldMc.startsWith("\${") && propsFile.isRegularFile() ->
+                            migrateMinecraftRangeTemplate(oldMc, readStaged(propsFile), activeBuildText, fmj, refusals)
                         else -> oldMc
                     }
                     if (newMc != oldMc) {
@@ -1219,7 +1221,17 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
         val hasData = info.resourceRoots.any { Files.isDirectory(it.resolve("data")) }
         val resourceFormat = buildJsonArray { add(JsonPrimitive(84)); add(JsonPrimitive(0)) }
         val dataFormat = buildJsonArray { add(JsonPrimitive(101)); add(JsonPrimitive(1)) }
-        for (resRoot in info.resourceRoots) {
+        // Built-in client resource packs have their own format, even in a mod with server data.
+        val packRoots = info.resourceRoots.flatMap { resourceRoot ->
+            val packs = resourceRoot.resolve("resourcepacks")
+            val clients = if (Files.isDirectory(packs)) {
+                Files.list(packs).use { entries ->
+                    entries.filter { Files.isDirectory(it.resolve("assets")) }.sorted().toList()
+                }
+            } else emptyList()
+            listOf(resourceRoot to false) + clients.map { it to true }
+        }
+        for ((resRoot, clientPack) in packRoots) {
             val metadata = resRoot.resolve("pack.mcmeta")
             if (!metadata.isRegularFile()) continue
             val document = try {
@@ -1258,8 +1270,8 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                 )
                 continue
             }
-            val minFormat = if (hasAssets || !hasData) resourceFormat else dataFormat
-            val maxFormat = if (hasData) dataFormat else resourceFormat
+            val minFormat = if (clientPack || hasAssets || !hasData) resourceFormat else dataFormat
+            val maxFormat = if (!clientPack && hasData) dataFormat else resourceFormat
             val migratedPack = JsonObject(
                 pack.filterKeys { it !in setOf("pack_format", "supported_formats", "min_format", "max_format") } +
                     mapOf("min_format" to minFormat, "max_format" to maxFormat)
@@ -1469,6 +1481,41 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
 
         sdk.commitStagedPass(root, localWrites, localExecs, refusals.isNotEmpty(), write)
         return PassResult(name, changes, refusals = refusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
+    }
+
+    // Rewrite only depends.minecraft. A range property may also be expanded into unrelated
+    // resources or used by publishing tasks, which must keep their own values.
+    private fun migrateMinecraftRangeTemplate(
+        template: String,
+        properties: String,
+        build: String,
+        manifest: Path,
+        refusals: MutableList<RuleRefusal>,
+    ): String {
+        val key = Regex("""^\$\{([A-Za-z_]\w*)\}$""").matchEntire(template)?.groupValues?.get(1) ?: return template
+        val definitions = Regex("""(?m)^[ \t]*$key(?:[ \t]*[=:][ \t]*|[ \t]+|$)([^\r\n]*)""")
+            .findAll(properties).map { it.groupValues[1].trim() }.toList()
+        val sourceRange = Regex("""(?:>=1\.21(?:\.[01])?\s+(?:<=1\.21\.1|<1\.21\.2)|1\.21\.[*x])""")
+        if (definitions.none(sourceRange::matches)) return template
+        // Accept the direct Groovy expand map only. Neither a same-named variable nor
+        // a different resource's expand block proves the origin of this dependency.
+        val matchingFiles = Regex("""\bfilesMatching\(\s*(['"])fabric\.mod\.json\1\s*\)""")
+        val fileBlock = Regex(
+            """(?m)^[ \t]*processResources\s*\{[^{}]*?^[ \t]*filesMatching\(\s*(['"])fabric\.mod\.json\1\s*\)\s*\{\s*expand\s+([^{}]+)}"""
+        ).findAll(build).singleOrNull()
+        val entry = Regex("""(['"])([A-Za-z_]\w*)\1\s*:\s*project\.([A-Za-z_]\w*)""")
+        val bindings = fileBlock?.groupValues?.get(2)?.split(',')?.map { entry.matchEntire(it.trim()) }.orEmpty()
+        val binding = bindings.filterNotNull().singleOrNull { it.groupValues[2] == key }
+        if (definitions.size != 1 || matchingFiles.findAll(build).count() != 1 ||
+            Regex("""\bexpand\b""").findAll(build).count() != 1 ||
+            Regex("""(?m)^[ \t]*(?:(?:project\.)?ext\.|project\.)?$key\s*=""").containsMatchIn(build) ||
+            bindings.any { it == null } || binding?.groupValues?.get(3) != key
+        ) {
+            refusals.add(RuleRefusal("fabric.h2.fabric-mod-json", manifest, 1,
+                "Cannot prove a unique Minecraft range expansion for '$template' in fabric.mod.json."))
+            return template
+        }
+        return "26.1.2"
     }
 
     private fun migrateVanillaRecipeJson(

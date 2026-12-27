@@ -1501,8 +1501,6 @@ internal class Fabric2612AstResolver(
                 }
                 else -> null
             }
-            "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" ->
-                if (paramIdx == 0) "net.minecraft.server.MinecraftServer" else null
             else -> null
         }
     }

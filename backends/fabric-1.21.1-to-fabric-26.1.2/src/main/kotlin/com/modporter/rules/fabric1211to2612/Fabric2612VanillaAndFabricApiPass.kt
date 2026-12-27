@@ -3563,7 +3563,118 @@ public final class GuiTintState {
             // 17q. Fail-closed refusals for removed MC 26.1.2 Mixin target methods (bytecode-verified absent in MC 26.1.2):
             //      - Player.eat(...) (moved to Consumable/FoodProperties.onConsume)
             //      - PauseScreen.onDisconnect() (removed)
+            //      - GameRenderer.renderItemActivationAnimation and its four shadow fields.
+            //        displayItemActivation still exists, but now delegates to ScreenEffectRenderer.
             val removedMixinTargets = mutableListOf<Triple<String, String, String>>()
+            fun annotationOwner(ann: AnnotationExpr): String? =
+                if ('.' in ann.nameAsString) ann.nameAsString else r.resolveUnqualifiedType(ann.nameAsString, ann)
+            val isMixin = td.annotations.any { annotationOwner(it) == "org.spongepowered.asm.mixin.Mixin" }
+            // The relative teleport overload now takes PositionMoveRotation and Set<Relative>.
+            // Mixin permits a callback-only handler when no original arguments are used.
+            if (isMixin && "net.minecraft.server.network.ServerGamePacketListenerImpl" in mixinTargets) {
+                val oldTeleport = "teleport(DDDFFLjava/util/Set;)V"
+                val newTeleport = "teleport(Lnet/minecraft/world/entity/PositionMoveRotation;Ljava/util/Set;)V"
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    val inject = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull { ann ->
+                        annotationOwner(ann) == "org.spongepowered.asm.mixin.injection.Inject" &&
+                            ann.pairs.any { p -> p.nameAsString == "method" &&
+                                p.value.findAll(StringLiteralExpr::class.java).any { it.value == oldTeleport } }
+                    } ?: continue
+                    val selector = inject.pairs.singleOrNull { it.nameAsString == "method" }?.value as? StringLiteralExpr
+                    val at = inject.pairs.singleOrNull { it.nameAsString == "at" }?.value as? SingleMemberAnnotationExpr
+                    val params = md.parameters
+                    val callbackOnly = params.size == 1
+                    val unusedArgs = params.size == 7 &&
+                        params.take(5).map { it.typeAsString } == listOf("double", "double", "double", "float", "float") &&
+                        r.resolveTypeFqn(params[5].type) == "java.util.Set" &&
+                        params.take(6).all { p -> p.annotations.isEmpty() && !p.isVarArgs &&
+                            md.findAll(NameExpr::class.java).none { it.nameAsString == p.nameAsString } }
+                    if (r.resolveExactMixinTargets(td)?.size == 1 && selector?.value == oldTeleport &&
+                        at != null && annotationOwner(at) == "org.spongepowered.asm.mixin.injection.At" &&
+                        (at.memberValue as? StringLiteralExpr)?.value == "HEAD" &&
+                        md.annotations.size == 1 && md.isPrivate && !md.isStatic && md.type.isVoidType && md.body.isPresent &&
+                        (callbackOnly || unusedArgs) && r.resolveTypeFqn(params.last().type) ==
+                            "org.spongepowered.asm.mixin.injection.callback.CallbackInfo"
+                    ) {
+                        selector.setString(newTeleport)
+                        if (unusedArgs) repeat(6) { params.removeAt(0) }
+                        hitRules.add("fabric.h2.server-and-player-api")
+                    } else {
+                        refusals.add(RuleRefusal("fabric.h2.server-and-player-api", file, md.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Cannot prove a callback-only HEAD injection for ServerGamePacketListenerImpl.$oldTeleport."))
+                    }
+                }
+            }
+            if (isMixin && gameRendererFqn in mixinTargets) {
+                val removedFields = setOf("itemActivationItem", "itemActivationTicks", "itemActivationOffX", "itemActivationOffY")
+                val shadows = td.members.filterIsInstance<FieldDeclaration>()
+                    .filter { fd -> fd.annotations.any { annotationOwner(it) == "org.spongepowered.asm.mixin.Shadow" } }
+                    .flatMap { fd -> fd.variables.map { it.nameAsString } }
+                    .filter { it in removedFields }
+                if (shadows.isNotEmpty()) {
+                    refusals.add(RuleRefusal(
+                        "fabric.h2.removed-mc-mixin-targets", file, td.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] GameRenderer no longer owns @Shadow fields ${shadows.joinToString()} in MC 26.1.2. " +
+                            "Item activation is delegated to ScreenEffectRenderer.",
+                    ))
+                }
+                removedMixinTargets.add(Triple(
+                    "renderItemActivationAnimation", "GameRenderer.renderItemActivationAnimation(...)",
+                    "GameRenderer.renderItemActivationAnimation(...) was removed in MC 26.1.2. " +
+                        "The ScreenEffectRenderer path has no equivalent injection point on GameRenderer.",
+                ))
+            }
+            if (isMixin && "net.minecraft.client.renderer.LevelRenderer" in mixinTargets) {
+                removedMixinTargets.add(Triple(
+                    "levelEvent", "LevelRenderer.levelEvent(...)",
+                    "LevelRenderer.levelEvent(...) moved to LevelEventHandler in MC 26.1.2. " +
+                        "The original receiver and access to the private jukebox handlers cannot be preserved.",
+                ))
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    val accessor = md.annotations.firstOrNull {
+                        annotationOwner(it) == "org.spongepowered.asm.mixin.gen.Accessor"
+                    } ?: continue
+                    val field = when (accessor) {
+                        is SingleMemberAnnotationExpr -> accessor.memberValue
+                        is NormalAnnotationExpr -> accessor.pairs.firstOrNull { it.nameAsString == "value" }?.value
+                        else -> null
+                    }
+                    if ((field as? StringLiteralExpr)?.value == "playingJukeboxSongs" ||
+                        (field == null && md.nameAsString in setOf("getPlayingJukeboxSongs", "setPlayingJukeboxSongs"))
+                    ) {
+                        refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, md.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] LevelRenderer.playingJukeboxSongs moved to LevelEventHandler in MC 26.1.2."))
+                    }
+                }
+            }
+            // In 26.1.2 tick() also guards Overlay.tick() with this field. An unbounded
+            // expression injector can now force a call through a null overlay.
+            if (isMixin && "net.minecraft.client.Minecraft" in mixinTargets) {
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    val definition = md.annotations.filterIsInstance<NormalAnnotationExpr>().firstOrNull {
+                        annotationOwner(it) == "com.llamalad7.mixinextras.expression.Definition" &&
+                            it.pairs.any { p -> p.nameAsString == "field" && (p.value as? StringLiteralExpr)?.value ==
+                                "Lnet/minecraft/client/Minecraft;overlay:Lnet/minecraft/client/gui/screens/Overlay;" }
+                    } ?: continue
+                    val id = (definition.pairs.firstOrNull { it.nameAsString == "id" }?.value as? StringLiteralExpr)?.value ?: continue
+                    if (md.annotations.none { ann ->
+                            annotationOwner(ann) == "com.llamalad7.mixinextras.expression.Expression" &&
+                                ann.findAll(StringLiteralExpr::class.java).any { it.value.filterNot(Char::isWhitespace) == "this.$id==null" }
+                        }) continue
+                    val affected = md.annotations.filterIsInstance<NormalAnnotationExpr>().any { ann ->
+                        annotationOwner(ann) == "com.llamalad7.mixinextras.injector.ModifyExpressionValue" &&
+                            ann.pairs.any { p -> p.nameAsString == "method" && p.value.findAll(StringLiteralExpr::class.java)
+                                .any { it.value in setOf("tick", "tick()V") } } &&
+                            ann.pairs.any { p -> p.nameAsString == "at" && p.value.findAll(StringLiteralExpr::class.java)
+                                .any { it.value == "MIXINEXTRAS:EXPRESSION" } }
+                    }
+                    if (affected) {
+                        refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, md.begin.map { it.line }.orElse(1),
+                            "[NON_LOSSLESS_FEATURE] Minecraft.tick() overlay null checks also guard Overlay.tick() in MC 26.1.2. " +
+                                "Cannot prove the same expression injection point."))
+                    }
+                }
+            }
             if (playerFqn in mixinTargets) {
                 removedMixinTargets.add(
                     Triple("eat", "Player.eat(...)", "Player.eat(...) was removed in MC 26.1.2 (moved to Consumable/FoodProperties.onConsume); cannot losslessly migrate @Mixin(Player.class) targeting 'eat'.")
@@ -3583,6 +3694,12 @@ public final class GuiTintState {
                             .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
                             .map { it.value }
                         for ((targetName, _, msg) in removedMixinTargets) {
+                            if (targetName in setOf("renderItemActivationAnimation", "levelEvent") &&
+                                annotationOwner(ann)?.substringBeforeLast('.') !in setOf(
+                                    "org.spongepowered.asm.mixin.injection", "com.llamalad7.mixinextras.injector",
+                                    "com.llamalad7.mixinextras.injector.v2", "com.llamalad7.mixinextras.injector.wrapoperation",
+                                )
+                            ) continue
                             if (methodLits.any { it == targetName || it.startsWith("$targetName(") }) {
                                 refusals.add(
                                     RuleRefusal(
