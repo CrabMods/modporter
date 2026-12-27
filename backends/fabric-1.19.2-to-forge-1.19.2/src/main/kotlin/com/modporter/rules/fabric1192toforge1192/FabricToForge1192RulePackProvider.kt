@@ -26,7 +26,10 @@ class FabricToForge1192RulePackProvider : RulePackProvider {
 
 // The engine applies each Pass immediately. All rules share one invocation-local
 // plan so even the last Java file can veto the build and metadata conversions.
-private class FabricToForgeProject(private val context: MigrationContext) : ProjectScopedPass {
+internal class FabricToForgeProject(
+    private val context: MigrationContext,
+    private val transaction: ProjectTransaction = ProjectTransaction(),
+) : ProjectScopedPass {
     override val name = "Fabric 1.19.2 to Forge 1.19.2"
     override val order = 10
     override val migratesBuildRoot = true
@@ -43,10 +46,16 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
 
     private fun execute(dir: Path, write: Boolean): PassResult {
         val plan = ProjectPlan(dir.toAbsolutePath().normalize())
-        fun refused(reason: String, rule: String = plan.rule, line: Int = 1) = PassResult(
-            name, emptyList(), refusals = listOf(RuleRefusal("f2f.1192.$rule", plan.file, line, reason)),
-            registeredRuleIds = registeredRuleIds,
-        )
+        fun refused(reason: String, rule: String = plan.rule, line: Int = 1): PassResult {
+            // Parser diagnostics may quote arbitrary input. Never forward a
+            // filesystem path, multiline source fragment or exception payload.
+            val safe = if (reason.any { it == '/' || it == '\\' || it.isISOControl() }) {
+                "Unsupported or ambiguous $rule input"
+            } else reason
+            return PassResult(name, emptyList(),
+                refusals = listOf(RuleRefusal("f2f.1192.$rule", plan.reportFile, line, safe)),
+                registeredRuleIds = registeredRuleIds)
+        }
         try {
             plan.inspect()
             val build = LoomBuild.plan(plan, context)
@@ -65,26 +74,32 @@ private class FabricToForgeProject(private val context: MigrationContext) : Proj
                     }
                 }
             }
+            val bridge = meta.main + Entrypoints.FORGE_SUFFIX
+            val bridgeFile = "src/main/java/" + bridge.replace('.', '/') + ".java"
+            plan.replace(bridgeFile, Entrypoints.forgeEntry(meta.main, meta.id), "entrypoint",
+                "No Forge entry class", "@Mod(\"${meta.id}\") $bridge", createOnly = true)
+            require(projectTypes.none { it.equals(bridge, ignoreCase = true) || it.startsWith("$bridge.") }) {
+                "Generated Forge entry class conflicts with a project type or package"
+            }
             plan.verify()
         } catch (e: Entrypoints.Refusal) {
             return refused(requireNotNull(e.message), e.rule, e.line)
         } catch (e: IllegalArgumentException) {
             return refused(e.message ?: "Invalid project input")
         } catch (e: IOException) {
-            return refused("Cannot inspect project: ${e.message}")
+            return refused("Cannot inspect project (${e.javaClass.simpleName})")
         } catch (e: UncheckedIOException) {
-            return refused("Cannot enumerate project: ${e.message}")
+            return refused("Cannot enumerate project (${e.cause?.javaClass?.simpleName})")
         }
         check(plan.changes.all { it.ruleId in registeredRuleIds })
-        if (write) {
+        val notes = if (write) {
             try {
-                plan.commit()
-            } catch (e: IOException) {
-                val failures = (listOf(e) + e.suppressed).map { "Commit I/O error: ${it.message}" }
-                return PassResult(name, emptyList(), errors = failures, registeredRuleIds = registeredRuleIds)
+                plan.commit(transaction)
+            } catch (e: PublicationFailure) {
+                return PassResult(name, emptyList(), errors = e.errors, registeredRuleIds = registeredRuleIds)
             }
-        }
-        return PassResult(name, plan.changes, acceptedMatches = plan.changes.map { it.ruleId },
+        } else emptyList()
+        return PassResult(name, plan.changes, notes = notes, acceptedMatches = plan.changes.map { it.ruleId },
             registeredRuleIds = registeredRuleIds)
     }
 }

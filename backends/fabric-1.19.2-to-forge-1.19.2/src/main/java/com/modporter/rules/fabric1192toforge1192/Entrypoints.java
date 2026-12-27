@@ -22,6 +22,29 @@ import java.util.Set;
 
 /** A fresh parser and binding table per compilation unit. No ambient symbol solver or classpath. */
 final class Entrypoints {
+    static final String FORGE_SUFFIX = "ForgeEntrypoint";
+
+    // Only Forge constructs the loader bridge. Ordinary instances of the original
+    // class (including subclass super calls) must not install listeners.
+    static String forgeEntry(String main, String id) {
+        int dot = main.lastIndexOf('.');
+        String simple = main.substring(dot + 1);
+        String bridge = simple + FORGE_SUFFIX;
+        String source = """
+                package %s;
+
+                @net.minecraftforge.fml.common.Mod("%s")
+                public final class %s {
+                    public %s() {
+                        new %s().onInitialize();
+                    }
+                }
+                """.formatted(main.substring(0, dot), id, bridge, bridge, simple);
+        parse(new JavaParser(new ParserConfiguration()
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)), source);
+        return source;
+    }
+
     record Edit(String rule, int line, String before, String after) {}
     record Result(String text, List<Edit> edits) {}
 
@@ -137,18 +160,19 @@ final class Entrypoints {
 
         clazz.getImplementedTypes().clear();
         init.getAnnotations().clear();
-        String mod = "net.minecraftforge.fml.common.Mod";
-        String marker = client
-                ? "@" + mod + ".EventBusSubscriber(modid = \"" + id + "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)"
-                : "@" + mod + "(\"" + id + "\")";
-        clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
-        String bridge = client
-                ? "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
-                  "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
-                  "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }"
-                : "public " + simple + "() { onInitialize(); }";
-        clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
-        edits.add(new Edit(rule, line(clazz), initializer, marker));
+        if (client) {
+            String mod = "net.minecraftforge.fml.common.Mod";
+            String marker = "@" + mod + ".EventBusSubscriber(modid = \"" + id +
+                    "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)";
+            clazz.getAnnotations().add(parser.parseAnnotation(marker).getResult().orElseThrow());
+            String bridge = "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
+                    "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
+                    "mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }";
+            clazz.getMembers().add(parser.parseBodyDeclaration(bridge).getResult().orElseThrow());
+            edits.add(new Edit(rule, line(clazz), initializer, marker));
+        } else {
+            edits.add(new Edit(rule, line(clazz), initializer, "Loader-independent onInitialize()"));
+        }
         Set<String> retired = new HashSet<>();
         for (var imp : new ArrayList<>(cu.getImports())) {
             String name = imp.getNameAsString();
@@ -189,7 +213,7 @@ final class Entrypoints {
 
     private static CompilationUnit parse(JavaParser parser, String source) {
         var parsed = parser.parse(source);
-        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 compilation unit: " + parsed.getProblems());
+        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 compilation unit");
         return parsed.getResult().orElseThrow();
     }
 

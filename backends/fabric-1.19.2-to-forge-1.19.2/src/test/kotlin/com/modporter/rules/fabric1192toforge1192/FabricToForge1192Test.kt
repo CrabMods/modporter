@@ -1,19 +1,26 @@
 package com.modporter.rules.fabric1192toforge1192
 
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.routes.RouteStatus
 import com.modporter.rules.RulePacks
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.Base64
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -26,6 +33,7 @@ class FabricToForge1192Test {
     private val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target),
         allowExperimental = true)
     private val main = "src/main/java/org/example/Bootstrap.java"
+    private val bridge = "src/main/java/org/example/BootstrapForgeEntrypoint.java"
     private val client = "src/main/java/org/example/ClientHooks.java"
     private val json = "src/main/resources/fabric.mod.json"
     private val toml = "src/main/resources/META-INF/mods.toml"
@@ -123,8 +131,8 @@ class FabricToForge1192Test {
         val common = root.read(main)
         val hooks = root.read(client)
         for (text in listOf(common, hooks)) assertFalse("net.fabricmc" in text)
-        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in common)
-        assertTrue("public Bootstrap()" in common && "onInitialize();" in common)
+        assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in root.read(bridge))
+        assertFalse("public Bootstrap()" in common || "onInitialize();" in common)
         assertTrue("RegisterEvent mpEvent" in common && "ForgeRegistries.Keys.ITEMS" in common)
         assertTrue("new net.minecraft.world.item.Item(" in common && "() -> mpItemValue" in common)
         assertTrue(common.indexOf("mpItemId =") in 0 until common.indexOf("mpItemValue ="))
@@ -256,8 +264,37 @@ class FabricToForge1192Test {
         val result = pass().apply(root)
         assertEquals(0, result.errorCount, result.refusals.toString())
         assertEquals(unrelated, root.read(client))
-        assertTrue("@net.minecraftforge.fml.common.Mod(\"plain_mod\")" in root.read(main))
+        assertTrue("@net.minecraftforge.fml.common.Mod(\"plain_mod\")" in root.read(bridge))
         assertFalse(result.changes.any { it.ruleId == "f2f.1192.client" })
+    }
+
+    @Test fun onlyTheForgeEntryConstructsAndInitializesTheCommonMod() {
+        val root = project()
+        root.change(main, "public final class Bootstrap", "public class Bootstrap")
+        val helper = "src/main/java/org/example/Helper.java"
+        val code = """
+            package org.example;
+            class Helper extends Bootstrap {
+                Bootstrap make() { return new Bootstrap(); }
+            }
+        """.trimIndent()
+        root.put(helper, code)
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.toString())
+        assertEquals(code, root.read(helper))
+        val common = root.read(main)
+        assertFalse("Bootstrap()" in common || "@net.minecraftforge.fml.common.Mod" in common)
+        assertTrue("public void onInitialize()" in common)
+        val entry = root.read(bridge)
+        assertTrue("public BootstrapForgeEntrypoint()" in entry)
+        assertEquals(1, entry.lines().count { it.trim() == "new Bootstrap().onInitialize();" })
+        assertEquals(1, result.changes.count { it.file.toString() == bridge && it.ruleId == "f2f.1192.entrypoint" })
+        for (occupied in listOf(bridge, helper)) {
+            val collision = project()
+            val type = if (occupied == bridge) "Other" else "BootstrapForgeEntrypoint"
+            collision.put(occupied, "package org.example; class $type {}")
+            refuse(collision, "entrypoint")
+        }
     }
 
     @Test fun yarnSubsetConsumesOnlyProvenSymbols() {
@@ -368,6 +405,153 @@ class FabricToForge1192Test {
         val occupied = project()
         Files.createDirectories(occupied.resolve(pack))
         refuse(occupied, "pack")
+    }
+
+    @Test fun reservedPlatformIdsRefuseBeforeRenderingDependencies() {
+        for (id in listOf("forge", "minecraft", "java", "fabric", "fabricloader")) {
+            val root = project()
+            for (path in listOf(json, main)) root.change(path, "route_fixture", id)
+            refuse(root, "metadata")
+            assertEquals("Reserved platform mod id", pass().analyze(root).refusals.single().reason)
+        }
+    }
+
+    @Test fun unsupportedConditionsAndMalformedDataVetoMetadataRetirement() {
+        val recipe = "src/main/resources/data/example/recipes/item.json"
+        for (invalid in listOf(
+            """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded"}]}""",
+            """{"conditions":[{"type":"forge:mod_loaded","modid":"other"}]}""",
+            """{"type":"forge:conditional","recipes":[]}""",
+            """{"recipes":[{"condit\u0069ons":[]}]}""",
+            """{"forge:conditions":null}""", """{"item":"one","item":"two"}""", """{"item":""",
+        )) {
+            val root = project()
+            root.put(recipe, invalid)
+            refuse(root, "layout")
+            assertEquals(recipe, pass().analyze(root).refusals.single().file.toString())
+        }
+        val root = project()
+        val unrelated = """{"name":"fabric:load_conditions","values":["conditions"]}"""
+        root.put(recipe, unrelated)
+        val asset = "src/main/resources/assets/example/lang/en_us.json"
+        root.put(asset, """{"conditions":"description"}""")
+        assertEquals(0, pass().apply(root).errorCount)
+        assertEquals(unrelated, root.read(recipe))
+        assertEquals("""{"conditions":"description"}""", root.read(asset))
+    }
+
+    private fun reports(result: PipelineResult): Pair<String, String> {
+        val generator = ReportGenerator()
+        val md = temp.resolve("report.md")
+        val rules = temp.resolve("rules.json")
+        generator.generate(result, md)
+        generator.generateRuleReport(result, rules)
+        return Files.readString(md) to Files.readString(rules)
+    }
+
+    @Test fun applyPreviewAndRefusalReportsAreIndependentOfProjectAndScratchRoots() {
+        for (dryRun in listOf(false, true)) {
+            val copies = List(2) {
+                val root = project()
+                val run = MigrationEngine.run(root, context, PipelineOptions(), dryRun)
+                assertEquals(0, run.totalErrors, run.toString())
+                val step = run.passResults.single()
+                assertTrue(step.changes.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
+                assertTrue(step.changes.any { it.file.toString() == main })
+                // High-confidence changes are summarized. Exercise the detailed
+                // Markdown path formatter without changing production confidence.
+                val detailed = step.copy(changes = step.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+                val changes = reports(run.copy(passResults = listOf(detailed)))
+                assertTrue(main in changes.first && bridge in changes.first)
+                val bad = project()
+                val hostileKey = bad.toString().replace('\\', '/')
+                bad.change(json, "\"schemaVersion\": 1", "\"$hostileKey\": 1, \"schemaVersion\": 1")
+                val rejected = MigrationEngine.run(bad, context, PipelineOptions(), dryRun)
+                val refusal = rejected.passResults.single().refusals.single()
+                assertEquals(json, refusal.file.toString())
+                val errors = reports(rejected)
+                assertTrue(json in errors.first)
+                val stepJson = Json.parseToJsonElement(errors.second).jsonObject.getValue("passes").jsonArray.single().jsonObject
+                val decision = stepJson.getValue("refusals").jsonArray.single().jsonObject
+                assertEquals(json, decision.getValue("file").jsonPrimitive.content)
+                for (text in listOf(changes.first, changes.second, errors.first, errors.second)) {
+                    assertFalse("modporter-preview-" in text || temp.fileName.toString() in text)
+                }
+                changes to errors
+            }
+            assertEquals(copies.first(), copies.last())
+        }
+    }
+
+    @Test fun inspectionErrorsDoNotEchoFilesystemExceptionPaths() {
+        val root = project()
+        Files.move(root.resolve("gradle"), root.resolve("missing"))
+        val step = pass().apply(root)
+        val reason = step.refusals.single().reason
+        assertTrue("NoSuchFileException" in reason, reason)
+        val (markdown, rules) = reports(PipelineResult(listOf(step), false))
+        assertFalse(root.fileName.toString() in markdown + rules)
+    }
+
+    @Test fun lockedBackupIsACommittedMigrationWithARecoverableWarning() {
+        val root = project()
+        val descriptor = root.read(json)
+        val expected = pass().analyze(root)
+        val transaction = ProjectTransaction(deleteBackup = { backup ->
+            if (backup.fileName.toString().endsWith("-fabric.mod.json.bak")) throw IOException(backup.toString())
+            Files.delete(backup)
+        })
+        val result = FabricToForgeProject(context, transaction).apply(root)
+        assertEquals(0, result.errorCount, result.toString())
+        assertTrue(result.changes.isNotEmpty())
+        assertEquals(expected.changes, result.changes)
+        assertEquals(expected.acceptedMatches, result.acceptedMatches)
+        assertTrue(Files.notExists(root.resolve(json)) && Files.exists(root.resolve(toml)))
+        val retained = Files.list(root.resolve(".modporter-f2f-1192")).use { it.toList().single() }
+        assertEquals(descriptor, Files.readString(retained))
+        val note = result.notes.single()
+        assertEquals("Cleanup warnings", note.section)
+        assertTrue("committed" in note.text && retained.fileName.toString() in note.text)
+        val (markdown, rules) = reports(PipelineResult(listOf(result), false))
+        assertTrue(note.text in markdown)
+        assertFalse(root.fileName.toString() in markdown + rules)
+    }
+
+    @Test fun stagedChangesAbortOnEditedBytesOrSameContentReplacement() {
+        for (target in listOf(json, main)) for (replaceIdentity in listOf(false, true)) {
+            val root = project()
+            val original = root.read(target)
+            val before = tree(root).mapValues { it.value.first }
+            var edited = false
+            val transaction = ProjectTransaction(beforePublish = { path ->
+                if (path == root.resolve(target)) {
+                    assertTrue(Files.exists(root.resolve(toml)))
+                    if (replaceIdentity) {
+                        val save = Files.createTempFile(root, "save-", ".tmp")
+                        Files.writeString(save, original)
+                        Files.move(save, path, REPLACE_EXISTING)
+                    } else Files.writeString(path, original + " ")
+                    edited = true
+                }
+            })
+            val result = FabricToForgeProject(context, transaction).apply(root)
+            assertTrue(edited)
+            assertTrue(result.errors.single().contains(target), result.toString())
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            assertEquals(if (replaceIdentity) original else original + " ", root.read(target))
+            val key = Path.of(target).toString()
+            assertEquals(before - key, tree(root).mapValues { it.value.first } - key)
+        }
+    }
+
+    @Test fun anotherTransactionsWorkspaceIsNeverReusedOrCleaned() {
+        val root = project()
+        root.put(".modporter-f2f-1192/owned.bak", "recoverable")
+        val before = tree(root)
+        val result = pass().apply(root)
+        assertTrue(result.errors.single().contains("Cannot acquire"))
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, tree(root))
     }
 
     @Test fun callbackRegistryAndPacketFailuresVetoAllEarlierPasses() {

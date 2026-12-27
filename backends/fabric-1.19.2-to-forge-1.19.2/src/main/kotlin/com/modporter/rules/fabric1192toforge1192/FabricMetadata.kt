@@ -79,6 +79,9 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
             require(main != entries["client"]) { "Shared client and common class" }
             val id = requireNotNull(fields["id"]) { "Missing id" }
             val props = build.properties
+            require(id !in setOf("minecraft", "forge", "fabric", "fabricloader", "java")) {
+                "Reserved platform mod id"
+            }
             require(id.matches(Regex("[a-z][a-z0-9_]{1,63}")) && ("mod_id" !in props || props["mod_id"] == id)) {
                 "Invalid Forge id or inconsistent identity"
             }

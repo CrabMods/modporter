@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,120 @@ def check_rules(path):
         raise ValueError("The fixture did not exercise every migration rule")
 
 
+class ClassReader:
+    """Read class-level annotation evidence, never infer it from constant pool strings."""
+
+    def __init__(self, data):
+        self.stream = BytesIO(data)
+        self.utf = {}
+        self.classes = {}
+
+    def take(self, size):
+        value = self.stream.read(size)
+        if len(value) != size:
+            raise ValueError("Truncated class file")
+        return value
+
+    def number(self, size=2):
+        return int.from_bytes(self.take(size), "big")
+
+    def string(self):
+        index = self.number()
+        if index not in self.utf:
+            raise ValueError("Expected a UTF-8 constant")
+        return self.utf[index]
+
+    def attributes(self):
+        for _ in range(self.number()):
+            name = self.string()
+            yield name, self.take(self.number(4))
+
+    def annotations(self, owner):
+        if self.take(4) != b"\xca\xfe\xba\xbe":
+            raise ValueError("Invalid class file")
+        self.take(4)  # minor and major version
+        # JVMS 4.4. Long and double constants each occupy two slots.
+        sizes = {3: 4, 4: 4, 5: 8, 6: 8, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4,
+                 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+        count, index = self.number(), 1
+        while index < count:
+            tag = self.number(1)
+            if tag == 1:
+                self.utf[index] = self.take(self.number())
+            elif tag == 7:
+                self.classes[index] = self.number()
+            elif tag in sizes:
+                self.take(sizes[tag])
+            else:
+                raise ValueError("Unknown constant pool tag")
+            index += 2 if tag in (5, 6) else 1
+        self.take(2)  # access flags
+        if self.utf.get(self.classes.get(self.number())) != owner.encode():
+            raise ValueError(f"Incorrect class identity for {owner}")
+        self.take(2)  # superclass
+        self.take(2 * self.number())  # interfaces
+        for _ in range(2):  # fields, then methods (including their own annotations)
+            for _ in range(self.number()):
+                self.take(6)
+                for _ in self.attributes():
+                    pass
+        visible = [body for name, body in self.attributes() if name == b"RuntimeVisibleAnnotations"]
+        if self.stream.read(1) or len(visible) > 1:
+            raise ValueError("Trailing class data or duplicate annotation attribute")
+        if not visible:
+            return {}
+        self.stream = BytesIO(visible[0])
+        annotations = {}
+        for _ in range(self.number()):
+            descriptor = self.string()
+            if descriptor in annotations:
+                raise ValueError("Duplicate class annotation")
+            values = {}
+            for _ in range(self.number()):
+                name = self.string()
+                if name in values:
+                    raise ValueError("Duplicate annotation element")
+                values[name] = self.element()
+            annotations[descriptor] = values
+        if self.stream.read(1):
+            raise ValueError("Trailing annotation data")
+        return annotations
+
+    def element(self, array=False):
+        tag = self.take(1)
+        if tag == b"s":
+            return self.string()
+        if tag == b"e":
+            return self.string(), self.string()
+        if tag == b"[" and not array:
+            return [self.element(array=True) for _ in range(self.number())]
+        raise ValueError("Unsupported entrypoint annotation element")
+
+
+def check_entrypoints(built, fabric, mod_id):
+    (main,) = fabric["entrypoints"]["main"]
+    (client,) = fabric["entrypoints"]["client"]
+    main, client = main.replace(".", "/"), client.replace(".", "/")
+    bridge = main + "ForgeEntrypoint"
+    if len({main, bridge, client}) != 3 or mod_id != fabric["id"]:
+        raise ValueError("Ambiguous entrypoints or inconsistent descriptor id")
+    expected = {
+        main: {},
+        bridge: {b"Lnet/minecraftforge/fml/common/Mod;": {b"value": mod_id.encode()}},
+        client: {b"Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber;": {
+            b"modid": mod_id.encode(),
+            b"value": [(b"Lnet/minecraftforge/api/distmarker/Dist;", b"CLIENT")],
+            b"bus": (b"Lnet/minecraftforge/fml/common/Mod$EventBusSubscriber$Bus;", b"MOD"),
+        }},
+    }
+    for owner, annotations in expected.items():
+        name = owner + ".class"
+        if built.namelist().count(name) != 1:
+            raise ValueError(f"Missing or duplicate entrypoint class {owner}")
+        if ClassReader(built.read(name)).annotations(owner) != annotations:
+            raise ValueError(f"Incorrect Forge annotations on {owner}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, required=True)
@@ -81,8 +196,9 @@ def main():
     if len(artifacts) != 1 or digest(jar) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
-        expected = {"org/example/Bootstrap.class", "org/example/ClientHooks.class", "META-INF/mods.toml", "pack.mcmeta"}
-        if not expected.issubset(built.namelist()) or "fabric.mod.json" in built.namelist() or built.testzip():
+        names = built.namelist()
+        if (len(names) != len(set(names)) or not {"META-INF/mods.toml", "pack.mcmeta"}.issubset(names)
+                or "fabric.mod.json" in names or built.testzip()):
             raise ValueError("Incomplete or corrupt target mod")
         if json.loads(built.read("pack.mcmeta"))["pack"]["pack_format"] != 9:
             raise ValueError("Wrong resource pack format")
@@ -93,6 +209,7 @@ def main():
                 {d["modId"]: d["versionRange"] for d in mods["dependencies"][fabric["id"]]} !=
                 {"minecraft": "[1.19.2]", "forge": "[43.5.0,44)"}):
             raise ValueError("Incorrect Forge descriptor or version bindings")
+        check_entrypoints(built, fabric, mods["mods"][0]["modId"])
         for name in built.namelist():
             if name.endswith(".class") and b"net/fabricmc/" in built.read(name):
                 raise ValueError(f"Residual Fabric reference in {name}")
