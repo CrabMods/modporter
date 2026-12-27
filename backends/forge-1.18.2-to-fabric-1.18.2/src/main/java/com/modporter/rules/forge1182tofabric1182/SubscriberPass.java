@@ -76,14 +76,18 @@ final class SubscriberPass {
                     "Wrong distribution or event bus for " + event);
             unit.consume(annotations.get(0));
             unit.consume(parameter);
-            output.append("        ").append(handler(event, unit.symbol(parameter), method.getBody())).append('\n');
-            unit.replace(method, "");
+            var binding = handler(event, unit.symbol(parameter), method.getBody());
+            output.append("        ").append(binding.code()).append('\n');
+            unit.replace(method, "", binding.rule());
+            migration.matches.add(binding.rule());
         }
         unit.require(!output.isEmpty(), API, unit.type, "Subscriber has no supported methods");
         return output.toString();
     }
 
-    private String handler(String event, Element parameter, BlockTree body) {
+    private record Binding(String rule, String code) {}
+
+    private Binding handler(String event, Element parameter, BlockTree body) {
         String rule, callback, args;
         String phase = "";
         String suffix = "";
@@ -171,14 +175,13 @@ final class SubscriberPass {
         var scanner = new EventUses(parameter, rule, getters, event.equals(SETUP));
         scanner.scan(TreePath.getPath(unit.tree, body), null);
         String code = unit.render(body);
-        migration.matches.add(rule);
-        if (event.equals(SETUP)) return code;
+        if (event.equals(SETUP)) return new Binding(rule, code);
         if (!suffix.isEmpty()) code = code.substring(0, code.length() - 1) + "\n            " + suffix + "\n        }";
-        return API_ROOT + callback + ".register((" + args + ") -> " + code + ");";
+        return new Binding(rule, API_ROOT + callback + ".register((" + args + ") -> " + code + ");");
     }
 
     /** Preserve the original argument list and evaluation order. Never duplicate a factory expression. */
-    private String registrations(String event, Element parameter, BlockTree body) {
+    private Binding registrations(String event, Element parameter, BlockTree body) {
         boolean key = event.equals(KEYS);
         String rule = key ? KEY : RENDER;
         String target = API_ROOT + (key ? "client.keybinding.v1.KeyBindingHelper.registerKeyBinding" :
@@ -198,10 +201,9 @@ final class SubscriberPass {
             var call = (MethodInvocationTree) ((ExpressionStatementTree) statement).getExpression();
             for (var arg : call.getArguments()) uses.scan(TreePath.getPath(unit.tree, arg), null);
             unit.consume(call.getMethodSelect());
-            unit.replace(call.getMethodSelect(), target);
+            unit.replace(call.getMethodSelect(), target, rule);
         }
-        migration.matches.add(rule);
-        return unit.render(body);
+        return new Binding(rule, unit.render(body));
     }
 
     private final class EventUses extends TreePathScanner<Void, Void> {
@@ -244,7 +246,7 @@ final class SubscriberPass {
                 String name = sel.getIdentifier().toString();
                 unit.require(getters.containsKey(name) && node.getArguments().isEmpty(), rule, node,
                         "Unmapped or cancellable event API " + name);
-                unit.replace(node, getters.get(name));
+                unit.replace(node, getters.get(name), rule);
                 return null;
             }
             return super.visitMethodInvocation(node, p);

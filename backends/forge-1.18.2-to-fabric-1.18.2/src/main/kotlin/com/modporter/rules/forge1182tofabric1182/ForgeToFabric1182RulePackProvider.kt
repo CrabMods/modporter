@@ -13,8 +13,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 class ForgeToFabric1182RulePackProvider : RulePackProvider {
     override val id = "forge1182-fabric1182"
@@ -35,7 +33,11 @@ internal const val LAYOUT = "forge1182.fabric1182.layout"
 internal const val SDK = "forge1182.fabric1182.sdk"
 
 /** One invocation owns the entire plan. No shared preview state or independently flushing subpass. */
-internal class ForgeToFabricPass(private val context: MigrationContext, private val sdk: SdkPair?) : Pass {
+internal class ForgeToFabricPass(
+    private val context: MigrationContext,
+    private val sdk: SdkPair?,
+    private val beforePublish: (String) -> Unit = {}
+) : Pass {
     override val name = "Forge 1.18.2 to Fabric 1.18.2 (PROTOCOL_V1)"
     override val order = 10
     override val migratesBuildRoot = true
@@ -47,68 +49,86 @@ internal class ForgeToFabricPass(private val context: MigrationContext, private 
     private fun execute(dir: Path, write: Boolean): PassResult {
         val root = dir.toAbsolutePath().normalize()
         var rule = LAYOUT
-        var file = root
+        var file = "."
         fun refused(reason: String, line: Int = 1) = PassResult(name, emptyList(),
-            refusals = listOf(RuleRefusal(rule, file, line, reason)), registeredRuleIds = registeredRuleIds)
+            refusals = listOf(RuleRefusal(rule, reportPath(file), line, reason)), registeredRuleIds = registeredRuleIds)
 
-        val before: Map<String, String>
-        val edits = linkedMapOf<String, Pair<String, String?>>()
-        val matches: Set<String>
+        val inputs: Map<String, FileImage>
+        val writes = linkedMapOf<String, String?>()
+        val changes = mutableListOf<Change>()
+        val matches: List<String>
         try {
-            before = inspect(root)
+            inputs = inspect(root) { file = it }
+            val before = inputs.mapValues { it.value.text }
+            fun wholeFile(path: String, text: String?, owner: String) {
+                writes[path] = text
+                changes += Change(reportPath(path), 1, "Convert $path", before[path].orEmpty(), text.orEmpty(),
+                    Confidence.MEDIUM, owner)
+            }
+
             rule = GRADLE
-            file = root.resolve("build.gradle")
-            val build = ForgeGradlePass.plan(before, context)
-            build.files.forEach { (path, text) -> edits[path] = GRADLE to text }
+            file = "build.gradle"
+            val build = ForgeGradlePass.plan(before, context) { file = it }
+            build.files.forEach { (path, text) -> wholeFile(path, text, GRADLE) }
             rule = METADATA
-            file = root.resolve(TOML)
+            file = TOML
             val metadata = ForgeMetadataPass.parse(before.getValue(TOML), build)
             rule = SDK
+            file = "src/main/java"
             val pair = requireNotNull(sdk) { "Missing locked Forge and Yarn Fabric SDK pair" }
             val sources = before.filterKeys { it.endsWith(".java") }
             val result = JavaMigration.migrate(sources, build.id,
                 listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
             matches = result.matches()
             result.sources().forEach { (path, text) ->
-                if (text != before[path]) edits[path] = JavaMigration.API to text
+                if (text != before[path]) writes[path] = text
+            }
+            result.edits().forEach { edit ->
+                changes += Change(reportPath(edit.path()), edit.line(), "Convert ${edit.rule().substringAfterLast('.')}",
+                    edit.before(), edit.after(), Confidence.MEDIUM, edit.rule())
             }
             rule = METADATA
-            edits[JSON] = METADATA to ForgeMetadataPass.render(metadata, result.main(), result.client())
-            edits[TOML] = METADATA to null
+            file = TOML
+            wholeFile(JSON, ForgeMetadataPass.render(metadata, result.main(), result.client()), METADATA)
+            wholeFile(TOML, null, METADATA)
             rule = LAYOUT
-            file = root
-            require(inspect(root) == before) { "Project changed while planning migration" }
+            file = "."
+            require(inspect(root) { file = it } == inputs) { "Project changed while planning migration" }
         } catch (e: JavaMigration.Refusal) {
             rule = e.rule
-            file = root.resolve(e.path)
+            file = e.path
             return refused(e.message!!, e.line)
         } catch (e: Exception) {
-            return refused(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.name)
+            // Never forward provider, parser or filesystem exception messages to public reports.
+            return refused(when {
+                e is IOException || e is SecurityException -> "Unable to read or verify migration input"
+                rule == GRADLE -> "Unproven Forge or Loom script, property or wrapper configuration"
+                rule == METADATA -> "Unsupported or conflicting Forge metadata"
+                rule == SDK -> "Missing or invalid paired Forge and Yarn Fabric SDKs"
+                file.endsWith(".json") || file.endsWith(".mcmeta") -> "Unsupported loader resource or unproven JSON conditions"
+                else -> "Unsupported or changed project layout"
+            })
         }
-        val changes = edits.map { (path, edit) ->
-            Change(root.resolve(path), 1, "Convert $path", before[path].orEmpty(), edit.second.orEmpty(),
-                Confidence.MEDIUM, edit.first)
-        }
-        // All refusal paths end above. An I/O failure during publication is a pipeline error.
-        if (write) publish(root, before, edits.mapValues { it.value.second })
-        return PassResult(name, changes, acceptedMatches = matches.toList(), registeredRuleIds = registeredRuleIds)
+        val notes = if (write) publish(root, inputs, writes, beforePublish) else emptyList()
+        return PassResult(name, changes, notes = notes, acceptedMatches = matches, registeredRuleIds = registeredRuleIds)
     }
 
-    private fun inspect(root: Path): Map<String, String> {
+    private fun inspect(root: Path, inspecting: (String) -> Unit): Map<String, FileImage> {
         require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
-        val read = mutableMapOf<String, String>()
+        val read = linkedMapOf<String, FileImage>()
         val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
         Files.walk(root).use { stream ->
             stream.sorted().forEach { path ->
                 val key = root.relativize(path).joinToString("/")
                 if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
+                inspecting(key.ifEmpty { "." })
                 require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Indirect path $key" }
                 if (Files.isDirectory(path, NOFOLLOW_LINKS)) return@forEach
                 require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unexpected file $key" }
                 val lower = key.lowercase()
                 val java = key.startsWith("src/main/java/") && key.endsWith(".java")
                 when {
-                    key in required || java -> read[key] = Files.readString(path)
+                    key in required || java -> read[key] = FileImage.read(path)
                     key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
                     lower.contains("mixin") || lower.contains("accesstransformer") ||
                         lower.contains("coremod") || lower.endsWith(".accesswidener") ||
@@ -120,50 +140,35 @@ internal class ForgeToFabricPass(private val context: MigrationContext, private 
                         lower.endsWith(".class") || lower.endsWith(".java") || lower.endsWith(".kt") ||
                         lower.endsWith(".groovy") || lower.endsWith(".scala") ->
                         error("Unsupported module, build logic or loader resource $key")
-                    key.startsWith("src/") -> require(key == "src/main/resources/pack.mcmeta" ||
-                        key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
-                        "Unclassified source or resource $key"
+                    key.startsWith("src/") -> {
+                        require(key == "src/main/resources/pack.mcmeta" ||
+                            key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
+                            "Unclassified source or resource $key"
+                        }
+                        if (lower.endsWith(".json") || lower.endsWith(".mcmeta")) {
+                            val image = FileImage.read(path)
+                            ResourceConditions.verify(key, image.text)
+                            read[key] = image
+                        }
                     }
                 }
             }
         }
+        inspecting(".")
         require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
         require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
         return read
     }
+}
 
-    /** Same-directory atomic file replacements with rollback. Never retry a non-atomic move. */
-    private fun publish(root: Path, before: Map<String, String>, edits: Map<String, String?>) {
-        val applied = mutableListOf<String>()
-        fun replace(key: String, value: String?) {
-            val path = root.resolve(key)
-            if (value == null) {
-                Files.delete(path)
-                return
-            }
-            val temp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-            try {
-                Files.writeString(temp, value)
-                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temp)
-            }
-        }
-        try {
-            edits.forEach { (key, value) ->
-                replace(key, value)
-                applied.add(key)
-            }
-        } catch (failure: Exception) {
-            applied.asReversed().forEach { key ->
-                try {
-                    replace(key, before[key])
-                } catch (rollback: Exception) {
-                    failure.addSuppressed(rollback)
-                }
-            }
-            throw IOException("Could not publish Forge to Fabric plan", failure)
-        }
-    }
+// The shared report writer uses Path.toString() for both Markdown and rule JSON.
+private data class ReportPath(val relative: Path) : Path by relative {
+    override fun toString() = relative.joinToString("/")
+}
+
+private fun reportPath(key: String): Path {
+    val relative = Path.of(key)
+    require(!relative.isAbsolute && relative.none { it.toString() == ".." })
+    return if (relative.fileSystem.separator == "/") relative else ReportPath(relative)
 }
