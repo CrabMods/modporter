@@ -1,6 +1,6 @@
 # Forge 1.16.5 to Fabric 1.16.5
 
-**EXPERIMENTAL | PROTOCOL_V1 | Linux JVM compilation, JUnit, packaged smoke and real-mod matrix pending.**
+**EXPERIMENTAL | PROTOCOL_V1 | Native runtime acceptance pending.**
 
 The [component](../../../backends/forge-1.16.5-to-fabric-1.16.5/component.json)
 owns the forward edge and pack revision 1. Root settings include the module
@@ -24,15 +24,17 @@ shows the accepted single-module layout and literal build grammar. The source
 uses Forge 36.2.42, ForgeGradle 4.1, snapshot 20210309-1.16.5 and Gradle 6.8.3.
 The target pins Yarn 1.16.5+build.10, Loader 0.16.10, Fabric API 0.42.0+1.16,
 Loom 1.8.13 and Gradle 8.10.2. The target build runs on JDK 17 and emits Java 8
-bytecode. These pins still require a real SDK build.
+bytecode. The [pinned Yarn v2 archive](https://maven.fabricmc.net/net/fabricmc/yarn/1.16.5+build.10/yarn-1.16.5+build.10-v2.jar)
+maps class_304 to `net.minecraft.client.option.KeyBinding`. The smoke runner
+checks that owner in the target SDK before the first migration.
 
 ## Reviewed direction-specific decisions
 
 | Surface | Accepted | Refuse the whole project |
 | --- | --- | --- |
-| Build | Complete Groovy buildscript and plugin sequence, literal settings, matching properties, mappings, dependency and wrapper | Extra plugins, tasks, repositories, MixinGradle, access transformers, dependency overrides, duplicate keys, other modules or DSL |
-| Resources | One javafml 36 mod with matching literal ID and version, license and mandatory Forge and Minecraft dependencies for both sides. Preserve display name, description and author if present. | Templating, unknown keys or tables, integration dependencies, ordering, side constraints, coremods, mixins, access transformers or conflicting descriptors |
-| Entrypoints | One public concrete `@Mod` initializes first. Each explicit class subscriber becomes a common or client initializer according to its bus and distribution. | Missing or conflicting ownership, ambiguous ordering, extra subscriber constructors, priorities, client symbols in common code, direct calls to removed handlers |
+| Build | Shared Groovy parser with exact block owners, statement order and tokens, followed by parsing both generated scripts, literal settings, matching properties, mappings, dependency and wrapper | Extra plugins, tasks, repositories, MixinGradle, access transformers, dependency overrides, duplicate keys, other modules or DSL |
+| Resources | One javafml 36 mod with matching literal ID and version, license and mandatory Forge and Minecraft dependencies for both sides. Preserve display name, description and author if present. | Templating, unknown keys or tables, integration dependencies, ordering, side constraints, coremods, mixins, access transformers, malformed or conditional JSON, duplicate JSON keys or conflicting descriptors |
+| Entrypoints | One public concrete `@Mod` initializes first. Each explicit class subscriber becomes a common or client initializer according to its bus and distribution. | Missing or conflicting ownership, ambiguous ordering, extra subscriber constructors, priorities, client symbols in common code, direct calls to removed handlers, existing overloads of the generated initializer |
 | Registries | One private vanilla item or block deferred register. Unique literal paths, default item settings or rock block settings, direct factories, one exact mod-bus binding. Register in declaration order during initialization. Keep direct handle reads through a supplier. | Computed keys or factories, effectful constant receivers, aliases, escaped handles, repeated or conditional binding, interleaved initialization |
 | Common callbacks | FML server started, stopping and stopped, explicit start or end tick guards, v1 command dispatcher and observational right-click block or item events. Return PASS after the interaction body. | Other phases, multiple listeners for one callback, event escapes, cancellation, early interaction returns, unmapped getters or command environment conversion |
 | Client callbacks | Client tick phases and tooltip lines on the Forge bus. Direct registration of static final key fields in client setup on the mod bus. Map consuming `isPressed()` to `wasPressed()` and held `isKeyDown()` to `isPressed()`. | Wrong side or bus, unregistered fields, key aliases, computed key constructors or nested event captures |
@@ -48,9 +50,13 @@ never removed by name. Only the validated, converted Forge descriptor is retired
 A single engine pass plans every edit in memory. Preview never publishes.
 Apply rebuilds the plan, attributes the entire target, then rechecks its inputs.
 Every rule refusal returns no changes, accepted matches or files written.
-Publication uses same-directory atomic replacements with rollback on I/O
-failure. Such a failure propagates as an error. A process crash during a
-multi-file update can interrupt publication. The CLI separately owns output
+The publisher verifies source identity and text, captures each original by
+atomic move into a private project journal and installs staged files by
+no-clobber hard link. It retires the Forge descriptor last. A failed operation
+rolls back transaction-owned files and reports an error. If another writer
+owns a destination, the publisher preserves the competing edit and retains
+the journal for recovery. The filesystem must support file keys, hard links
+and atomic moves. A process crash can interrupt a multi-file update. The CLI separately owns output
 copying and report creation.
 
 JUnit uses separate synthetic SDK jars. Negative controls compare the full
@@ -62,6 +68,8 @@ component and standalone producer, and exercise the registered smoke runner
 with `FORGE1165_FABRIC1165_SDK_LOCK`, `MODPORTER_GATE_JAVA_17_HOME` and the
 prepared isolated `GRADLE_USER_HOME`. Use the exact project wrappers with
 the pinned dependency bootstrap. The smoke checks the generated remapped jar,
-descriptor and entrypoint classes. Verify source and target builds, registration
+descriptor, entrypoint classes and structured rule counts. A separate
+in-place negative case verifies that an initializer overload conflict leaves
+the file tree and applied counts unchanged. Verify source and target builds, registration
 timing, interactions, callback order, key consumption, server restart, client
 behavior and Strict diagnostics independently in the real-mod matrix.

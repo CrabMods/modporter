@@ -1,13 +1,27 @@
 package com.modporter.rules.forge1165tofabric1165
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import com.modporter.routes.RouteStatus
 import com.modporter.rules.RulePacks
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
+import java.util.Base64
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -16,14 +30,6 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
-import java.nio.file.Files
-import java.nio.file.Path
-import java.nio.file.StandardOpenOption
-import java.nio.file.attribute.BasicFileAttributes
-import java.util.Base64
-import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ForgeToFabric1165Test {
@@ -122,7 +128,7 @@ class ForgeToFabric1165Test {
         contains(hooks, "ServerLifecycleEvents.SERVER_STARTED", "ServerTickEvents.END_SERVER_TICK",
             "UseBlockCallback.EVENT", "UseItemCallback.EVENT", "return net.minecraft.util.ActionResult.PASS",
             "TypedActionResult.pass", "CommandRegistrationCallback.EVENT", "CommandManager.literal", "\"e.getPlayer()\"")
-        contains(keys, "ClientModInitializer", "onInitializeClient()", "KeyBindingHelper.registerKeyBinding(KEY)")
+        contains(keys, "net.minecraft.client.option.KeyBinding", "ClientModInitializer", "onInitializeClient()", "KeyBindingHelper.registerKeyBinding(KEY)")
         contains(display, "ItemTooltipCallback.EVENT", "while (Keys.KEY.wasPressed())", "if (Keys.KEY.isPressed())",
             "_mpLines.add(new net.minecraft.text.LiteralText", "ClientTickEvents.START_CLIENT_TICK")
     }
@@ -310,6 +316,7 @@ class ForgeToFabric1165Test {
         val body = Files.readString(path.resolve(hooks))
         assertTrue("{ ++ticks, _mpPlayer, ticks++, _mpWorld, _mpHand, _mpHit }" in body)
         val output = Files.readString(path.resolve(lamp))
+        assertEquals(2, res.acceptedMatches.count { it == JavaMigration.REGISTRY })
         assertEquals(2, output.split("Registry.register(").size - 1)
         assertEquals(2, output.split("new net.minecraft.item.Item(").size - 1)
         val init = output.indexOf("void onInitialize()")
@@ -378,6 +385,9 @@ class ForgeToFabric1165Test {
             path.edit("build.gradle", from, to)
             refused(path, GRADLE)
         }
+        val badHash = project(root)
+        badHash.edit(WRAPPER, "distributionSha256Sum=7faa", "distributionSha256Sum=0faa")
+        refused(badHash, GRADLE)
         val path = project(root)
         val pipeline = pass()
         assertEquals(0, pipeline.analyze(path).errorCount)
@@ -396,5 +406,136 @@ class ForgeToFabric1165Test {
         bad.edit(keys, "Bus.MOD", "Bus.FORGE")
         refused(bad, JavaMigration.API, reuse)
         assertEquals(0, reuse.apply(path).errorCount)
+    }
+
+    @Test fun rejectsInitializerCaptureButLeavesUnrelatedOverloads(@TempDir root: Path) {
+        val main = project(root)
+        Files.writeString(main.resolve(lamp), """
+            package org.example;
+            import net.minecraftforge.fml.common.Mod;
+            @Mod(Lamp.ID)
+            public class Lamp {
+                public static final String ID = "signal_lamp";
+                public Lamp() { onInitialize(); }
+                static void onInitialize(Object... args) {}
+            }
+        """.trimIndent())
+        refused(main, JavaMigration.API)
+        val client = project(root)
+        client.edit(display, "private static int frames;", """
+            private static int frames;
+            static void onInitializeClient(Object... args) {}
+            void invoke() { onInitializeClient(); }
+        """.trimIndent())
+        refused(client, JavaMigration.API)
+        val helper = project(root)
+        Files.writeString(helper.resolve(java + "Other.java"),
+            "package org.example; class Other { void onInitialize(Object... args) {} }")
+        assertEquals(0, pass().apply(helper).errorCount)
+    }
+
+    @Test fun refusesConditionalOrAmbiguousJsonAtAnyDepth(@TempDir root: Path) {
+        val recipe = "src/main/resources/data/example/recipes/example.json"
+        for (text in listOf("""{"conditions":[]}""", """{"type":"forge:conditional"}""",
+            """{"recipes":[{"fabric:load_conditions":[]}]}""", """{"\u0063onditions":[]}""",
+            """{"a":1,"a":2}""", """{"type":""")) {
+            val path = project(root)
+            Files.createDirectories(path.resolve(recipe).parent)
+            Files.writeString(path.resolve(recipe), text)
+            refused(path, LAYOUT)
+        }
+        val path = project(root)
+        Files.createDirectories(path.resolve(recipe).parent)
+        val text = """{"type":"minecraft:crafting_shapeless","group":"conditions"}"""
+        Files.writeString(path.resolve(recipe), text)
+        assertEquals(0, pass().apply(path).errorCount)
+        assertEquals(text, Files.readString(path.resolve(recipe)))
+    }
+
+    @Test fun checksGradleOwnershipAndRenderedGroovy(@TempDir root: Path) {
+        for ((from, to) in listOf("buildscript {" to "if (false)\nbuildscript {",
+            "mavenCentral()" to "if (false) { mavenCentral() }",
+            "}\napply plugin:" to "} apply plugin:",
+            "dependencies {" to "other.dependencies {", "mappings channel" to "mappings /* keep */ channel",
+            "apply plugin: 'java-library'" to "apply plugin: 'java-library';")) {
+            val path = project(root)
+            path.edit("build.gradle", from, to)
+            refused(path, GRADLE)
+        }
+        val path = project(root)
+        path.edit("build.gradle", "apply plugin: 'java-library'", "")
+        path.edit("build.gradle", "'1.8'", "JavaVersion.VERSION_1_8")
+        assertEquals(0, pass().apply(path).errorCount)
+        assertFalse("java-library" in Files.readString(path.resolve("build.gradle")))
+    }
+
+    @Test fun reportsRuleSpecificEditsAndStableRelativeDecisions(@TempDir root: Path) {
+        fun reports(fail: Boolean): List<String> {
+            val path = project(root)
+            if (fail) path.edit(hooks, "last = e.getPlayer();", "last = missingSymbol;")
+            val result = pass().apply(path)
+            if (fail) {
+                assertEquals(JavaMigration.SCOPE, result.refusals.single().ruleId)
+                assertTrue(result.changes.isEmpty())
+            } else {
+                assertEquals(0, result.errorCount, result.refusals.toString())
+                val edits = result.changes.filter { it.ruleId == SubscriberPass.INTERACTION }
+                assertEquals(2, edits.size)
+                assertTrue(edits.all { it.file == Path.of(hooks) && it.line > 1 })
+                assertTrue(edits.first().line < edits.last().line)
+                assertTrue(result.changes.none { it.file.isAbsolute })
+                assertTrue(result.changes.any { it.ruleId == JavaMigration.REGISTRY && it.file == Path.of(lamp) })
+                assertEquals(2, result.acceptedMatches.count { it == SubscriberPass.TICK })
+                assertEquals(2, result.acceptedMatches.count { it == SubscriberPass.INTERACTION })
+            }
+            val output = PipelineResult(listOf(result), false, migrationContext = context)
+            val md = Files.createTempFile(root, "report", ".md")
+            val json = Files.createTempFile(root, "rules", ".json")
+            ReportGenerator().generate(output, md)
+            ReportGenerator().generateRuleReport(output, json)
+            return listOf(Files.readString(md), Files.readString(json)).also { texts ->
+                assertTrue(texts.none { root.toString() in it || path.fileName.toString() in it })
+            }
+        }
+        for (fail in listOf(false, true)) assertEquals(reports(fail), reports(fail))
+    }
+
+    @Test fun concurrentCreationEditAndReplacementPreserveForeignFiles(@TempDir root: Path) {
+        for (key in listOf(JSON, TOML, lamp, "settings.gradle")) {
+            val path = project(root)
+            val original = snapshot(path)
+            val file = path.resolve(key)
+            var identity: Any? = null
+            val pipeline = ForgeToFabricPass(context, sdk) { target ->
+                if (target == key) {
+                    if (key == lamp) {
+                        val copy = Files.copy(file, root.resolve("replacement.java"))
+                        Files.move(copy, file, REPLACE_EXISTING)
+                    } else Files.writeString(file, "external edit")
+                    identity = Files.readAttributes(file, BasicFileAttributes::class.java).fileKey()
+                }
+            }
+            assertFailsWith<IOException> { pipeline.apply(path) }
+            assertEquals(identity, Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
+            if (key != lamp) assertEquals("external edit", Files.readString(file))
+            fun unchanged(tree: Map<Path, Triple<Any?, FileTime, String?>>) =
+                tree.filterKeys { it != Path.of(key) && !Files.isDirectory(path.resolve(it)) }
+            assertEquals(unchanged(original), unchanged(snapshot(path)))
+            Files.list(path).use { assertFalse(it.anyMatch { p -> p.fileName.toString().startsWith(".modporter-") }) }
+        }
+    }
+
+    @Test fun rollbackNeverDeletesAReplacedOutput(@TempDir root: Path) {
+        val path = project(root)
+        val pipeline = ForgeToFabricPass(context, sdk) { target ->
+            if (target == TOML) {
+                Files.writeString(path.resolve(JSON), "external edit")
+                throw IOException("Injected final retirement failure")
+            }
+        }
+        assertFailsWith<IOException> { pipeline.apply(path) }
+        assertEquals("external edit", Files.readString(path.resolve(JSON)))
+        assertTrue(Files.isRegularFile(path.resolve(TOML)))
+        assertTrue("ForgeGradle" in Files.readString(path.resolve("build.gradle")))
     }
 }

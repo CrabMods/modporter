@@ -82,10 +82,10 @@ final class SubscriberPass {
                     method, "Overloaded subscriber method");
             unit.claim(annotations.get(0));
             unit.claim(parameter);
-            String registration = handler(event, unit.symbol(parameter), method.getBody());
+            Registration registration = handler(event, unit.symbol(parameter), method.getBody());
             // Keep the original static lexical context, including ordinary local captures.
             String helper = "_mpRegister" + index++;
-            unit.replace(method, "private static void " + helper + "() {\n        " + registration + "\n    }");
+            unit.replace(method, "private static void " + helper + "() {\n        " + registration.code + "\n    }", registration.rule);
             output.append("        ").append(helper).append("();\n");
         }
         unit.require(!output.isEmpty(), API, unit.type, "Subscriber has no supported methods");
@@ -93,7 +93,9 @@ final class SubscriberPass {
         return output.toString();
     }
 
-    private String handler(String event, Element parameter, BlockTree body) {
+    private record Registration(String rule, String code) {}
+
+    private Registration handler(String event, Element parameter, BlockTree body) {
         String rule, callback, args;
         String phase = "";
         String suffix = "";
@@ -150,7 +152,7 @@ final class SubscriberPass {
             getters = Map.of("getItemStack", "_mpStack", "getFlags", "_mpContext", "getToolTip", "_mpLines");
         } else {
             unit.require(event.equals(KEYS) && migration.events.add(event), KEY, body, "Ambiguous client setup");
-            return keys(body);
+            return new Registration(KEY, keys(body));
         }
         unit.require(migration.events.add(event + phase), rule, body, "Ambiguous callback ordering");
         var scanner = new EventUses(parameter, rule, getters);
@@ -158,7 +160,7 @@ final class SubscriberPass {
         String code = unit.render(body);
         migration.matches.add(rule);
         if (!suffix.isEmpty()) code = code.substring(0, code.length() - 1) + "\n            " + suffix + "\n        }";
-        return API_ROOT + callback + ".register((" + args + ") -> " + code + ");";
+        return new Registration(rule, API_ROOT + callback + ".register((" + args + ") -> " + code + ");");
     }
 
     private String keys(BlockTree body) {
@@ -183,10 +185,10 @@ final class SubscriberPass {
                     key.getArguments().get(2) instanceof LiteralTree category && category.getValue() instanceof String &&
                     migration.registeredKeys.add(field), KEY, statement, "Unproven, duplicate or computed key binding");
             unit.claim(call.getMethodSelect());
-            unit.replace(call.getMethodSelect(), API_ROOT + "client.keybinding.v1.KeyBindingHelper.registerKeyBinding");
+            unit.replace(call.getMethodSelect(), API_ROOT + "client.keybinding.v1.KeyBindingHelper.registerKeyBinding", KEY);
+            migration.matches.add(KEY);
         }
         unit.require(!body.getStatements().isEmpty(), KEY, body, "Missing key registration");
-        migration.matches.add(KEY);
         return unit.render(body);
     }
 
@@ -228,7 +230,7 @@ final class SubscriberPass {
                 String name = sel.getIdentifier().toString();
                 unit.require(getters.containsKey(name) && node.getArguments().isEmpty(), rule, node,
                         "Unmapped or cancellable event API " + name);
-                unit.replace(node, getters.get(name));
+                unit.replace(node, getters.get(name), rule);
                 return null;
             }
             return super.visitMethodInvocation(node, p);

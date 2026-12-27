@@ -20,13 +20,13 @@ final class RegistryPass {
 
     private final Unit unit;
     private final String id;
-    private final Set<String> matches;
+    private final List<String> matches;
     private final Set<String> keys = new HashSet<>();
     private final StringBuilder registrations = new StringBuilder();
     private Element registry;
     private String sourceType, kind;
 
-    RegistryPass(Unit unit, String id, Set<String> matches) {
+    RegistryPass(Unit unit, String id, List<String> matches) {
         this.unit = unit;
         this.id = id;
         this.matches = matches;
@@ -91,12 +91,11 @@ final class RegistryPass {
                                 bus.equals(unit.symbol(call.getArguments().get(0)))),
                         statement, "Unproven or repeated registry bus registration");
                 bound = true;
-                matches.add(REGISTRY);
             }
         }
         require(bound, constructor, "Missing registry bus registration");
         unit.claim(constructor);
-        unit.replace(constructor, "");
+        unit.replace(constructor, "", REGISTRY);
         return registrations.toString();
     }
 
@@ -122,7 +121,7 @@ final class RegistryPass {
         registry = unit.symbol(field);
         sourceType = type;
         kind = key.getIdentifier().contentEquals("ITEMS") ? "ITEM" : "BLOCK";
-        unit.replace(field, "");
+        unit.replace(field, "", REGISTRY);
     }
 
     private void register(VariableTree field, String type, MethodInvocationTree call) {
@@ -164,7 +163,8 @@ final class RegistryPass {
         // The handle stays lazy. The constructor runs once, at the proven bus-binding site.
         unit.replace(field, "private static " + sourceType + " " + slot + ";\n    " + visibility +
                 "static final java.util.function.Supplier<" + sourceType + "> " + field.getName() +
-                " = () -> java.util.Objects.requireNonNull(" + slot + ");");
+                " = () -> java.util.Objects.requireNonNull(" + slot + ");", REGISTRY);
+        matches.add(REGISTRY);
         registrations.append("        ").append(slot).append(" = net.minecraft.util.registry.Registry.register(")
                 .append("net.minecraft.util.registry.Registry.").append(kind)
                 .append(", new net.minecraft.util.Identifier(\"").append(id).append("\", \"")

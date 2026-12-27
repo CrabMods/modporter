@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.16.5",
       "status": "EXPERIMENTAL",
-      "note": "PROTOCOL_V1. Requires --experimental and --sdk-lock with MCP Forge and Yarn Fabric 1.16.5. Linux JVM compile and matrix verification pending."
+      "note": "PROTOCOL_V1. Requires --experimental and --sdk-lock with MCP Forge and Yarn Fabric 1.16.5. Native runtime acceptance pending."
     }
   ],
   "packs": [

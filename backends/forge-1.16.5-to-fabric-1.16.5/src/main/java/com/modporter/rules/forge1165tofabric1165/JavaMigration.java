@@ -21,6 +21,8 @@ final class JavaMigration {
     static final String API = "forge1165.fabric1165.entrypoint";
     static final String SCOPE = "forge1165.fabric1165.scope";
     static final String REGISTRY = "forge1165.fabric1165.registry";
+    // Yarn 1.16.5+build.10 v2, intermediary class_304 (singular "option").
+    static final String YARN_KEY = "net.minecraft.client.option.KeyBinding";
     static final String MOD = "net.minecraftforge.fml.common.Mod";
     static final String SUBSCRIBER = MOD + ".EventBusSubscriber";
     static final String SUBSCRIBE = "net.minecraftforge.eventbus.api.SubscribeEvent";
@@ -40,11 +42,14 @@ final class JavaMigration {
         }
     }
 
-    record Result(Map<String, String> sources, List<String> main, List<String> client, Set<String> matches) {}
+    record SourceEdit(String path, int line, String rule, String before, String after) {}
+    record Result(Map<String, String> sources, List<String> main, List<String> client,
+                  List<String> matches, List<SourceEdit> edits) {}
 
     private final String id;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
-    final Set<String> matches = new LinkedHashSet<>();
+    final List<String> matches = new ArrayList<>();
+    private final List<SourceEdit> edits = new ArrayList<>();
     final Set<String> events = new HashSet<>();
     // Elements live for one attribution only. A client tick may precede the declaring file.
     final Set<Element> registeredKeys = new HashSet<>();
@@ -67,7 +72,7 @@ final class JavaMigration {
         migration.client.sort(String::compareTo);
         migration.main.add(0, migration.entry);
         migration.attribute(output, fabric, true);
-        return new Result(output, migration.main, migration.client, migration.matches);
+        return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -99,9 +104,9 @@ final class JavaMigration {
             task.analyze();
             for (var d : diagnostics.getDiagnostics()) {
                 if (d.getKind() == Diagnostic.Kind.ERROR) {
-                    throw new Refusal(SCOPE, d.getSource() == null ? "src/main/java" :
+                    throw new Refusal(SCOPE, !(d.getSource() instanceof Source) ? "src/main/java" :
                             d.getSource().toUri().getPath().substring(1), (int) Math.max(1, d.getLineNumber()),
-                            (target ? "Fabric target" : "Forge source") + " rejected: " + d.getMessage(Locale.ROOT));
+                            (target ? "Fabric target" : "Forge source") + " rejected: " + d.getCode());
                 }
             }
             for (var tree : units) {
@@ -112,6 +117,9 @@ final class JavaMigration {
                     convert(unit);
                     unit.verifyConsumed();
                     output.put(path, unit.render(0, unit.text.length()));
+                    unit.edits.stream().sorted(Comparator.comparingInt(Unit.Edit::start)).forEach(edit ->
+                            edits.add(new SourceEdit(path, (int) tree.getLineMap().getLineNumber(edit.start),
+                                    edit.rule, unit.text.substring(edit.start, edit.end), edit.value)));
                 }
             }
         }
@@ -157,12 +165,17 @@ final class JavaMigration {
         header.region(unit.end(annotation), unit.end(type));
         unit.require(header.lookingAt(), API, type, "Expected a public concrete entrypoint without inheritance");
         unit.claim(annotation);
-        unit.replace(annotation, "");
-        String api = isClient ? "ClientModInitializer" : "ModInitializer";
-        unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ");
-        int close = unit.end(type) - 1;
         String method = isClient ? "onInitializeClient" : "onInitialize";
-        unit.edit(close, close, "\n    @Override public void " + method + "() {\n" + body + "\n    }\n");
+        // The new exact overload would capture zero-argument calls to a varargs helper.
+        for (var member : type.getMembers()) {
+            unit.require(!(member instanceof MethodTree m && m.getName().contentEquals(method)),
+                    API, member, "Generated initializer conflicts with existing method " + method);
+        }
+        unit.replace(annotation, "", API);
+        String api = isClient ? "ClientModInitializer" : "ModInitializer";
+        unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ", API);
+        int close = unit.end(type) - 1;
+        unit.edit(close, close, "\n    @Override public void " + method + "() {\n" + body + "\n    }\n", API);
         matches.add(API);
     }
 
@@ -176,7 +189,7 @@ final class JavaMigration {
             Map.entry("net.minecraft.block.material.Material", "net.minecraft.block.Material"),
             Map.entry("net.minecraft.util.text.StringTextComponent", "net.minecraft.text.LiteralText"),
             Map.entry("net.minecraft.command.Commands", "net.minecraft.server.command.CommandManager"),
-            Map.entry("net.minecraft.client.settings.KeyBinding", "net.minecraft.client.option.KeyBinding")
+            Map.entry(SubscriberPass.BINDING, YARN_KEY)
     );
 
     static final class Unit {
@@ -184,7 +197,7 @@ final class JavaMigration {
         final Trees trees;
         final String path, text;
         final ClassTree type;
-        private record Edit(int start, int end, String value) {}
+        private record Edit(int start, int end, String value, String rule) {}
         private final List<Edit> edits = new ArrayList<>();
 
         // A permitted import is never permission to erase an arbitrary use of that type.
@@ -265,7 +278,7 @@ final class JavaMigration {
             return out.toString();
         }
 
-        void replace(Tree node, String value) {
+        void replace(Tree node, String value, String rule) {
             int from = start(node), to = end(node);
             require(from >= 0 && to > from, SCOPE, node, "Missing lexical range");
             String original = text.substring(from, to);
@@ -273,12 +286,12 @@ final class JavaMigration {
                     "A comment or ambiguous delimiter would move with this rewrite");
             // Inner symbol edits have already been consumed by render() for retained subtrees.
             edits.removeIf(e -> e.start >= from && e.end <= to);
-            edit(from, to, value);
+            edit(from, to, value, rule);
         }
 
-        void edit(int from, int to, String value) {
+        void edit(int from, int to, String value, String rule) {
             require(edits.stream().noneMatch(e -> from < e.end && to > e.start), SCOPE, type, "Overlapping edits");
-            edits.add(new Edit(from, to, value));
+            if (!text.substring(from, to).equals(value)) edits.add(new Edit(from, to, value, rule));
         }
 
         void checkOwners(boolean target, JavaMigration migration) {
@@ -295,7 +308,7 @@ final class JavaMigration {
                 require(!target || !name.startsWith("net.minecraftforge."), SCOPE, imp, "Residual Forge import");
                 if (!target && (name.startsWith("net.minecraftforge.") || TYPES.containsKey(name))) {
                     require(TYPES.containsKey(name) || allowedForge(name), SCOPE, imp, "Unsupported Forge owner " + name);
-                    replace(imp, "");
+                    replace(imp, "", SCOPE);
                 }
             }
             new TreePathScanner<Void, Void>() {
@@ -354,7 +367,7 @@ final class JavaMigration {
                             // Preserve the receiver and evaluation site. Forge consumes isPressed(),
                             // whereas Yarn uses wasPressed() for the queue and isPressed() for held state.
                             String name = method.getSimpleName().contentEquals("isPressed") ? "wasPressed" : "isPressed";
-                            replace(node, render(receiver) + "." + name);
+                            replace(node, render(receiver) + "." + name, SubscriberPass.KEY);
                         }
                     }
                     if (element instanceof VariableElement v &&
@@ -383,7 +396,7 @@ final class JavaMigration {
                     require(target || !owner.startsWith("net.minecraft.") || TYPES.containsKey(owner),
                             SCOPE, node, "Unreviewed MCP type " + owner);
                     if (!target && TYPES.containsKey(owner)) {
-                        replace(node, TYPES.get(owner));
+                        replace(node, TYPES.get(owner), SCOPE);
                         return true;
                     }
                     return false;

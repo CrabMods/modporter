@@ -145,7 +145,7 @@ internal object FixtureSdks {
             "void register(Dispatcher dispatcher, boolean dedicated)",
             "public static class Dispatcher { public void register(Object node) {} }"),
         "net.minecraft.server.command.CommandManager" to command("CommandManager"),
-        "net.minecraft.client.option.KeyBinding" to """
+        JavaMigration.YARN_KEY to """
             public class KeyBinding {
                 public KeyBinding(String a, int b, String c) {}
                 public boolean wasPressed() { return false; }
@@ -153,7 +153,7 @@ internal object FixtureSdks {
             }
         """,
         "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to """
-            public class KeyBindingHelper { public static void registerKeyBinding(net.minecraft.client.option.KeyBinding key) {} }
+            public class KeyBindingHelper { public static ${JavaMigration.YARN_KEY} registerKeyBinding(${JavaMigration.YARN_KEY} key) { return key; } }
         """,
         "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to
             callback("ItemTooltipCallback", "EVENT", "void tooltip(Object stack, Object flags, java.util.List<Object> lines)"),

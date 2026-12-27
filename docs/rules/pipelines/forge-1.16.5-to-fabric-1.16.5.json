@@ -6,6 +6,7 @@
   "tables": {},
   "directionSpecific": [
     "ForgeToFabric1165RulePackProvider.kt",
+    "Publication.kt",
     "ForgeGradlePass.kt",
     "ForgeMetadataPass.kt",
     "JavaMigration.java",
