@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.fabric1165.list-tag",
+  "route": "fabric-1.16.5-to-fabric-1.17.1",
+  "table": "yarn-nbt.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.nbt.ListTag",
+  "to": "net.minecraft.nbt.NbtList",
+  "requires": [
+    "resolved-owner",
+    "source-namespace",
+    "target-sdk",
+    "type-reference-only",
+    "preserve-comments"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

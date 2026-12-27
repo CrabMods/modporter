@@ -1,0 +1,16 @@
+{
+  "id": "fabric-1.16.5-to-fabric-1.17.1",
+  "packs": [
+    "fabric1165-fabric1171"
+  ],
+  "tables": {
+    "yarn-nbt.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Fabric1165ToFabric1171RulePackProvider.kt",
+    "Fabric1165Build.kt",
+    "Fabric1165Resources.kt",
+    "Fabric1165Sdk.kt",
+    "Fabric1165Java.java"
+  ]
+}

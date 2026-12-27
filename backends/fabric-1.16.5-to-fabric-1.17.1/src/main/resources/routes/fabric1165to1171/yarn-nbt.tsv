@@ -1,0 +1,4 @@
+net.minecraft.nbt.CompoundTag	net.minecraft.nbt.NbtCompound
+net.minecraft.nbt.ListTag	net.minecraft.nbt.NbtList
+net.minecraft.nbt.StringTag	net.minecraft.nbt.NbtString
+net.minecraft.nbt.Tag	net.minecraft.nbt.NbtElement
