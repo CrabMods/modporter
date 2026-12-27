@@ -518,12 +518,48 @@ def audit_against_vanilla(boot: dict, vanilla_boot: dict) -> list[str]:
         findings.append(f"{boot['boot']}: fatal/crash marker detected in logs")
     if boot["erroredMods"]:
         findings.append(f"{boot['boot']}: errored FML mods {boot['erroredMods']}")
+    if not boot.get("consoleLogSha256"):
+        findings.append(f"{boot['boot']}: missing console log stream (consoleLogSha256 is absent)")
+    if not boot.get("latestLogSha256"):
+        findings.append(f"{boot['boot']}: missing latest game log stream (latestLogSha256 is absent)")
+    if not vanilla_boot.get("consoleLogSha256"):
+        findings.append(f"{boot['boot']}: vanilla baseline missing consoleLogSha256")
+    if not vanilla_boot.get("latestLogSha256"):
+        findings.append(f"{boot['boot']}: vanilla baseline missing latestLogSha256")
     for role in ("consoleDiagnostics", "latestDiagnostics"):
         actual = Counter(boot[role])
         base = Counter(vanilla_boot[role])
         extra = actual - base
         for line, count in sorted(extra.items()):
             findings.append(f"{boot['boot']}/{role} (x{count}): {line}")
+    return findings
+
+
+def audit_log_stream_integrity(boot1: dict, boot2: dict) -> list[str]:
+    """Reject missing, duplicated, stale, or cross-swapped console/latest log streams across Boot #1 and Boot #2."""
+    findings: list[str] = []
+    b1c = boot1.get("consoleLogSha256")
+    b1l = boot1.get("latestLogSha256")
+    b2c = boot2.get("consoleLogSha256")
+    b2l = boot2.get("latestLogSha256")
+    if not b1c:
+        findings.append("boot1: missing console log stream (consoleLogSha256 is absent)")
+    if not b1l:
+        findings.append("boot1: missing latest game log stream (latestLogSha256 is absent)")
+    if not b2c:
+        findings.append("boot2: missing console log stream (consoleLogSha256 is absent)")
+    if not b2l:
+        findings.append("boot2: missing latest game log stream (latestLogSha256 is absent)")
+    if b1c and b1l and b1c == b1l:
+        findings.append("boot1: console and latest log digests are identical (cross-swap or duplicated stream)")
+    if b2c and b2l and b2c == b2l:
+        findings.append("boot2: console and latest log digests are identical (cross-swap or duplicated stream)")
+    if b1c and b2c and b1c == b2c:
+        findings.append("boot2: console log digest matches boot1 (stale or cross-swapped log)")
+    if b1l and b2l and b1l == b2l:
+        findings.append("boot2: latest.log digest matches boot1 (stale log)")
+    if (b1c and b2l and b1c == b2l) or (b1l and b2c and b1l == b2c):
+        findings.append("boot1/boot2: console and latest log digests cross-swapped across boots")
     return findings
 
 
@@ -602,9 +638,12 @@ def main() -> None:
     boot1 = _run_single_boot(work, java8, "boot1")
     boot2 = _run_single_boot(work, java8, "boot2")
 
-    findings = jar_meta_findings + audit_against_vanilla(boot1, vanilla["boot1"]) + audit_against_vanilla(boot2, vanilla["boot2"])
-    if boot1["latestLogSha256"] and boot1["latestLogSha256"] == boot2["latestLogSha256"]:
-        findings.append("boot2: latest.log digest matches boot1 (stale log)")
+    findings = (
+        jar_meta_findings
+        + audit_against_vanilla(boot1, vanilla["boot1"])
+        + audit_against_vanilla(boot2, vanilla["boot2"])
+        + audit_log_stream_integrity(boot1, boot2)
+    )
 
     non_builtin = {
         k: v for k, v in boot1["loadedMods"].items()

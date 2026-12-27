@@ -169,5 +169,61 @@ class ServerIdentityTests(unittest.TestCase):
                 self.boot("server"), ids, "Disabling mod client it is client side only."))
 
 
+class ServerLogIntegrityTests(unittest.TestCase):
+    @staticmethod
+    def _clean_boot(boot: str, con_sha: str | None, lat_sha: str | None, con_diag=None, lat_diag=None) -> dict:
+        return {
+            "boot": boot,
+            "reachedDone": True,
+            "exitCode": 0,
+            "worldSaved": True,
+            "hasCrash": False,
+            "erroredMods": [],
+            "consoleLogSha256": con_sha,
+            "latestLogSha256": lat_sha,
+            "consoleDiagnostics": dict(con_diag or {"[Server thread/WARN]: offline": 1}),
+            "latestDiagnostics": dict(lat_diag or {"[Server thread/WARN]: offline": 1}),
+        }
+
+    def test_rejects_missing_console_or_latest_log_stream(self) -> None:
+        base = self._clean_boot("boot1", "a" * 64, "b" * 64)
+        clean_b1 = self._clean_boot("boot1", "1" * 64, "2" * 64)
+        clean_b2 = self._clean_boot("boot2", "3" * 64, "4" * 64)
+        self.assertEqual([], server_verify.audit_against_vanilla(clean_b1, base))
+        self.assertEqual([], server_verify.audit_log_stream_integrity(clean_b1, clean_b2))
+
+        miss_latest = self._clean_boot("boot1", "1" * 64, None)
+        miss_console = self._clean_boot("boot1", None, "2" * 64)
+        self.assertTrue(any("missing latest" in f for f in server_verify.audit_against_vanilla(miss_latest, base)))
+        self.assertTrue(any("missing console" in f for f in server_verify.audit_against_vanilla(miss_console, base)))
+        self.assertTrue(any("missing latest" in f for f in server_verify.audit_log_stream_integrity(miss_latest, clean_b2)))
+        self.assertTrue(any("missing console" in f for f in server_verify.audit_log_stream_integrity(clean_b1, self._clean_boot("boot2", None, "4" * 64))))
+        self.assertTrue(any("vanilla baseline missing latestLogSha256" in f for f in server_verify.audit_against_vanilla(clean_b1, self._clean_boot("boot1", "a" * 64, None))))
+
+    def test_rejects_cross_swapped_or_duplicated_log_streams(self) -> None:
+        b1_same = self._clean_boot("boot1", "1" * 64, "1" * 64)
+        b2_ok = self._clean_boot("boot2", "3" * 64, "4" * 64)
+        self.assertTrue(any("identical" in f for f in server_verify.audit_log_stream_integrity(b1_same, b2_ok)))
+
+        b1_ok = self._clean_boot("boot1", "1" * 64, "2" * 64)
+        b2_stale_con = self._clean_boot("boot2", "1" * 64, "4" * 64)
+        self.assertTrue(any("console log digest matches boot1" in f for f in server_verify.audit_log_stream_integrity(b1_ok, b2_stale_con)))
+
+        b2_stale_lat = self._clean_boot("boot2", "3" * 64, "2" * 64)
+        self.assertTrue(any("latest.log digest matches boot1" in f for f in server_verify.audit_log_stream_integrity(b1_ok, b2_stale_lat)))
+
+        b2_swapped = self._clean_boot("boot2", "2" * 64, "1" * 64)
+        self.assertTrue(any("cross-swapped across boots" in f for f in server_verify.audit_log_stream_integrity(b1_ok, b2_swapped)))
+
+    def test_rejects_plus_one_diagnostic_drift_in_console_or_latest(self) -> None:
+        base = self._clean_boot("boot1", "a" * 64, "b" * 64, {"[Server thread/WARN]: offline": 1}, {"[Server thread/WARN]: offline": 1})
+        drift_con = self._clean_boot("boot1", "1" * 64, "2" * 64, {"[Server thread/WARN]: offline": 2}, {"[Server thread/WARN]: offline": 1})
+        drift_lat = self._clean_boot("boot1", "1" * 64, "2" * 64, {"[Server thread/WARN]: offline": 1}, {"[Server thread/WARN]: offline": 2})
+        f_con = server_verify.audit_against_vanilla(drift_con, base)
+        f_lat = server_verify.audit_against_vanilla(drift_lat, base)
+        self.assertTrue(any("boot1/consoleDiagnostics (x1)" in f for f in f_con), f_con)
+        self.assertTrue(any("boot1/latestDiagnostics (x1)" in f for f in f_lat), f_lat)
+
+
 if __name__ == "__main__":
     unittest.main()
