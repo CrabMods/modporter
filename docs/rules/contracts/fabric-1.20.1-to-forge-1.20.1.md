@@ -1,0 +1,34 @@
+# Fabric 1.20.1 to Forge 1.20.1
+
+**EXPERIMENTAL. Linux JVM compilation, JUnit, converted-mod build and runtime matrix are pending the next VM stage.** No Strict, release, reverse-route or client acceptance is claimed.
+
+The [component](../../../backends/fabric-1.20.1-to-forge-1.20.1/component.json) uses component API 1 (PROTOCOL_V1), pack `fabric1201-forge1201` revision 1. The existing settings loop includes `:backend-fabric-to-forge-1201` and the component generator writes `META-INF/services/com.modporter.rules.RulePackProvider`. The [pipeline inventory](../pipelines/fabric-1.20.1-to-forge-1.20.1.json) lists the directional implementations. Their eligibility depends on project-wide evidence, so no reversible name-pair contract is registered.
+
+## Admission and refusal
+
+The [test project](../../../backends/fabric-1.20.1-to-forge-1.20.1/src/test/resources/loom) shows the accepted Groovy grammar. The converter does not execute the source build or infer identities from filenames.
+
+* Use one root, Java 17, `src/main/java` and `src/main/resources`. The profile binds Loom 1.8.13, Loader 0.16.10 and Gradle 8.10.2. The entire script must match the plugin, project version/group, optional archive name, dependency block and optional version expansion. Accept official Mojang mappings or the enumerated Yarn subset. Reject unknown plugins or statements, catalogs, Kotlin DSL, additional source sets, conflicting properties, mismatched coordinates and unverified wrapper URLs or checksums.
+* Require schema 1, a Forge-compatible id unchanged from the source, version backed by `mod_version`, name, license, exact game dependency, supported loader dependency and one main class. A separate client class is optional. Only the aggregate Fabric API dependency can accompany the reviewed API calls. Reject duplicate fields, unknown dependency modules, adapters, additional entrypoints, incompatible environments, Mixins, access wideners, nested jars, unsupported metadata or existing output descriptors.
+* Resolve entrypoints from exact paths, packages, class declarations, imported interfaces and method signatures. Require direct registrations and explicit owners. Reject ambiguous imports, shadowing fields, parameters or locals, generated-name collisions, nested types, unresolved platform references, unconsumed Fabric symbols, unsupported Yarn types or members and callback phases. A helper with no platform references is left byte-identical. JavaParser reparses each transformed unit and compares its comments.
+
+## Directional rules
+
+| Source proof | Forge output |
+| --- | --- |
+| Pinned project and descriptor | ForgeGradle `[6.0,6.2)`, official 1.20.1 mappings, Forge 47.4.0, checksummed Gradle 8.8, `META-INF/mods.toml` and pack format 15 |
+| Common initializer and optional separate client initializer | `@Mod` constructor and a physical-client-only mod-bus subscriber with enqueued client setup |
+| Inline server starting, started, stopping or stopped callback | Corresponding Forge server event and its server instance |
+| Explicit START or END server/client tick | Game-bus tick listener guarded by the corresponding phase |
+| Unconsumed default item registration with a unique literal key in the declared namespace | Mod-bus `RegisterEvent` and lazy item construction |
+| Official names, empty buffer creation or direct send using typed method parameters | Fresh `FriendlyByteBuf` or direction-specific vanilla custom payload packet. Receivers, computed arguments and channel negotiation refuse. Peer interoperability remains unverified. |
+| Literal client key mapping, three-argument tooltip callback | `RegisterKeyMappingsEvent` on the client mod bus and `ItemTooltipEvent` on the game bus |
+| Single vanilla item append to a reviewed tab | `BuildCreativeModeTabContentsEvent` with a tab-key check |
+
+Yarn coverage is restricted to the explicit registry, key, item, tab and literal tooltip shapes in `FabricApi.java` and callbacks that do not use mapped game parameters. No general Yarn remapper or SDK-derived equivalence is implied.
+
+## Transaction and verification
+
+One project-scoped engine pass builds an invocation-local plan. Preview and apply independently inspect every input before publication. A rule refusal returns a file, line, rule and reason, with no accepted changes, writes, removals or directory creation. Successful publication stages sibling files, retains backups during replacement and removes the Fabric descriptor last. I/O errors use rollback and surface restoration failures. There is no filesystem-wide crash-atomicity guarantee.
+
+The JUnit suite checks provider discovery, preview/apply parity, positive transformations and whole-tree identity on early and late refusals. The component smoke runner requires the producer hash, clean report and a built Forge JAR containing both classes and target descriptors. Run the JVM suite and smoke on Linux before using real-mod cases. Independently verify server boot, save/reopen, registration, payload behavior, client events, world gates and diagnostics under the [Strict procedure](../../BENCHMARKING.md).

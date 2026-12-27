@@ -1,0 +1,15 @@
+{
+  "id": "fabric-1.20.1-to-forge-1.20.1",
+  "packs": [
+    "fabric1201-forge1201"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "FabricToForge1201RulePackProvider.kt",
+    "ProjectPlan.kt",
+    "LoomBuild.kt",
+    "FabricMetadata.kt",
+    "Entrypoints.java",
+    "FabricApi.java"
+  ]
+}
