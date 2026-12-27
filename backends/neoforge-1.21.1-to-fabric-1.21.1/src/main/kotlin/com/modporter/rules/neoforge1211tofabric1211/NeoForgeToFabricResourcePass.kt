@@ -502,7 +502,7 @@ internal class NeoForgeToFabricResourcePass(
 
         // 2. META-INF/neoforge.mods.toml (or source gradle.properties mod metadata) -> fabric.mod.json
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
-        if (primaryMod != null) {
+        run {
             val rawResolvedVersion = primaryMod.version?.takeIf { it.isNotBlank() && !it.contains("\${") }
                 ?: cachedProps["mod_version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }
                 ?: cachedProps["version"]?.takeIf { it.isNotBlank() && !it.contains("\${") }

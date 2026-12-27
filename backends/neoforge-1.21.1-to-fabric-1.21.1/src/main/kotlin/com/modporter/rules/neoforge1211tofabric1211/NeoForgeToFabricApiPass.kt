@@ -776,7 +776,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                                     allClean = false
                                 }
                             }
-                            mc != null && containerParam != null && scopeStr == containerParam && mc.nameAsString == "registerConfig" && configBridgeFqn != null && defaultModId != null -> {
+                            mc != null && containerParam != null && scopeStr == containerParam && mc.nameAsString == "registerConfig" && configBridgeFqn != null -> {
                                 u.addedImports.add(configBridgeFqn)
                                 val argsStr = mc.arguments.joinToString(", ") { it.toString() }
                                 helperInitStmts.add("ModPorterConfigSpec.register(\"$defaultModId\", $argsStr);")
@@ -2597,6 +2597,36 @@ public final class ModPorterServerHolder implements ModInitializer {
             val clsArg = mc.arguments[0] as? ClassExpr ?: return false
             val eventType = clsArg.type.asString()
             val handlerArg = mc.arguments[1]
+            if (handlerArg is MethodReferenceExpr) {
+                // The class-token overload fixes T independently of the method reference.
+                // Only bind a unique local instance method on the correct event bus.
+                if (handlerArg.scope.toString() != "this" || handlerArg.typeArguments.isPresent ||
+                    mc.typeArguments.isPresent) return false
+                val target = td.methods.singleOrNull { it.nameAsString == handlerArg.identifier } ?: return false
+                val param = target.parameters.singleOrNull() ?: return false
+                if (target.isStatic || target.typeParameters.isNotEmpty() || param.isVarArgs ||
+                    target.annotations.any { it.name.identifier == "SubscribeEvent" }) return false
+                val scope = mc.scope.orElse(null) ?: return false
+                val enclosing = mc.findAncestor(CallableDeclaration::class.java).orElse(null) ?: return false
+                if (td.typeParameters.isNotEmpty() || enclosing.typeParameters.isNotEmpty()) return false
+                val owner = when {
+                    scope.toString() == "NeoForge.EVENT_BUS" &&
+                        matchesEventOwner(ownerUnit, "NeoForge", "net.neoforged.neoforge.common.NeoForge") &&
+                        ownerUnit.cu.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                            .none { it.nameAsString == "NeoForge" } &&
+                        enclosing.parameters.none { it.nameAsString == "NeoForge" } ->
+                        "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent"
+                    scope is NameExpr && enclosing.parameters.any {
+                        it.nameAsString == scope.nameAsString && it.typeAsString == "IEventBus"
+                    } && matchesEventOwner(ownerUnit, "IEventBus", "net.neoforged.bus.api.IEventBus") ->
+                        "net.neoforged.neoforge.client.event.RegisterGuiLayersEvent"
+                    else -> return false
+                }
+                if (!matchesEventOwner(ownerUnit, eventType, owner) ||
+                    !matchesEventOwner(ownerUnit, param.typeAsString, owner)) return false
+                return emitEventRegistration(target, ownerUnit, ownerUnit, null, initStmts, refusals,
+                    accepted, configBridgeFqn, netBridgeFqn, activeUnits)
+            }
             if (handlerArg is LambdaExpr) {
                 return convertInlineEventLambda(ownerUnit, eventType, handlerArg, initStmts)
             }

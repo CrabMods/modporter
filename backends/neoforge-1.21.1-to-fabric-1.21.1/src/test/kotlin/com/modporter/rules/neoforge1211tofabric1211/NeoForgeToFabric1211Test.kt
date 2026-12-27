@@ -3606,12 +3606,27 @@ class NeoForgeToFabric1211Test {
 
     @Test
     fun compiledCallbacksPreserveLayerEvaluationAndFinalCancellation() {
+        checkCompiledCallbacks("bus.addListener(this::layers); NeoForge.EVENT_BUS.register(this);", "@SubscribeEvent")
+    }
+
+    @Test
+    fun explicitClassTokensPreserveBothCompiledCallbacks() {
+        checkCompiledCallbacks(
+            """
+                bus.addListener(RegisterGuiLayersEvent.class, this::layers);
+                NeoForge.EVENT_BUS.addListener(BlockEvent.BreakEvent.class, this::onBreak);
+            """.trimIndent(),
+            "",
+        )
+    }
+
+    private fun checkCompiledCallbacks(registrations: String, subscription: String) {
         val project = tempDir.resolve("compiled-events")
         val demo = "com/example/demo/DemoMod.java"
         writeNeoForgeProject(project, mapOf(demo to """
             package com.example.demo;
             import net.neoforged.bus.api.IEventBus;
-            import net.neoforged.bus.api.SubscribeEvent;
+            ${if (subscription.isNotEmpty()) "import net.neoforged.bus.api.SubscribeEvent;" else ""}
             import net.neoforged.fml.common.Mod;
             import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
             import net.neoforged.neoforge.common.NeoForge;
@@ -3623,8 +3638,7 @@ class NeoForgeToFabric1211Test {
                 public static String trace = "";
                 public static int mode;
                 public DemoMod(IEventBus bus) {
-                    bus.addListener(this::layers);
-                    NeoForge.EVENT_BUS.register(this);
+                    $registrations
                 }
                 private Identifier id(String name) {
                     trace += "i";
@@ -3641,7 +3655,7 @@ class NeoForgeToFabric1211Test {
                 }
                 private void draw(Object ctx, Object tick) { trace += "m"; }
                 private boolean shouldCancel() { trace += "s"; return true; }
-                @SubscribeEvent
+                $subscription
                 public void onBreak(BlockEvent.BreakEvent event) {
                     if (event.isCanceled()) throw new AssertionError();
                     if (event.getLevel() instanceof net.minecraft.world.World world) trace += "w";
@@ -3757,6 +3771,42 @@ class NeoForgeToFabric1211Test {
         assertEquals(0, code, "$errors\n" + converted.readText())
         java.net.URLClassLoader(arrayOf(tempDir.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use {
             it.loadClass("com.example.demo.Check").getMethod("run").invoke(null)
+        }
+    }
+
+    @Test
+    fun refusesAmbiguousClassTokenListenersAtomically() {
+        val gameBus = "NeoForge.EVENT_BUS"
+        val breakType = "BlockEvent.BreakEvent"
+        for ((index, scenario) in listOf(
+            Triple("bus", breakType, ""),
+            Triple(gameBus, "RegisterGuiLayersEvent", ""),
+            Triple(gameBus, "other.BlockEvent.BreakEvent", ""),
+            Triple(gameBus, breakType, "void handle(Object other) {}"),
+            Triple(gameBus, breakType, "static final Object NeoForge = null;"),
+        ).withIndex()) {
+            val (bus, token, extra) = scenario
+            val project = tempDir.resolve("class-token-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/DemoMod.java" to """
+                package com.example.demo;
+                import net.neoforged.bus.api.IEventBus;
+                import net.neoforged.fml.common.Mod;
+                import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+                import net.neoforged.neoforge.common.NeoForge;
+                import net.neoforged.neoforge.event.level.BlockEvent;
+                @Mod("demo_mod")
+                public class DemoMod {
+                    public DemoMod(IEventBus bus) { $bus.addListener($token.class, this::handle); }
+                    void handle(BlockEvent.BreakEvent e) { e.setCanceled(true); }
+                    $extra
+                }
+            """.trimIndent()))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val refused = NeoForgeToFabricApiPass(sdk).apply(project).refusals
+            assertTrue(refused.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "$scenario: $refused")
+            assertEquals(before, snapshotProjectTree(project))
         }
     }
 
