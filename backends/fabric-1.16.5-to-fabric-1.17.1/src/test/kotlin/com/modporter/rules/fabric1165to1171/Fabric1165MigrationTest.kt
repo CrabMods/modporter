@@ -1,11 +1,14 @@
 package com.modporter.rules.fabric1165to1171
 
 import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.registry.PipelineOptions
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.rules.RulePacks
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption
@@ -15,6 +18,7 @@ import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -147,7 +151,7 @@ class Fabric1165MigrationTest {
 
     private val sdk by lazy { Fabric1165Sdk(listOf(endpoint(false)), listOf(endpoint(true)), old, new, names, methods) }
     private fun pipeline(dry: Boolean = false, input: () -> Fabric1165Sdk = { sdk }) =
-        Pipeline(provider.passes(input), dryRun = dry)
+        Pipeline(provider.passes(load = input), dryRun = dry)
 
     private fun refusal(stage: String, pipeline: Pipeline = pipeline()) {
         val before = tree()
@@ -166,6 +170,8 @@ class Fabric1165MigrationTest {
         assertEquals(16, context.target.javaRelease)
         val passes = RulePacks.create(provider.id, context, PipelineOptions())
         assertEquals(listOf(10, 20, 30), passes.map { it.order })
+        assertEquals(listOf("build", "resources", "java").map { setOf("fabric.1165.$it") },
+            passes.map { it.registeredRuleIds })
         fixture()
         refusal("build", Pipeline(passes))
     }
@@ -224,6 +230,32 @@ class Fabric1165MigrationTest {
         write(props, originalProps)
         write("gradle/libs.versions.toml", "[versions]")
         refusal("build")
+    }
+
+    @Test fun scopedGroovyEditsPreserveCommentsAndRejectUnsupportedSyntax() {
+        fixture()
+        val original = read(build)
+        for (bad in listOf(
+            original + "\n}",
+            original.replace("plugins {", "plugins { plugin ->"),
+            original.replace("id 'fabric-loom'", "id 'fabric-loom' /* gap */"),
+            original.replace("1.7.4", "1.7.4' + project.version + '"),
+            original.replace("project.yarn_mappings", "project.yarn_mappings.trim()"),
+            original.replace("dependencies {", "java { dependencies {") + "\n}",
+            original.replace("it.options.release = 8", "it.options.release = 8 + 1"),
+        )) {
+            write(build, bad)
+            refusal("build")
+        }
+        val comment = "// } plugins { id 'fabric-loom' version '0.0' }"
+        val source = original.replace("it.options.release = 8", "it.options.release.set(8) $comment")
+            .replace("\n", "\r\n")
+        write(build, source)
+        val result = pipeline().run(root)
+        assertEquals(0, result.totalErrors, result.passResults.toString())
+        assertEquals(source.replace("1.7.4", "1.8.13").replace("VERSION_1_8", "VERSION_16")
+            .replace("targetCompatibility = 1.8", "targetCompatibility = JavaVersion.VERSION_16")
+            .replace("release.set(8)", "release.set(16)"), read(build))
     }
 
     @Test fun supportsPinBoundedRangeAndMissingJavaFloor() {
@@ -339,13 +371,150 @@ class Fabric1165MigrationTest {
         assertEquals(0, result.totalErrors, result.passResults.toString())
     }
 
+    private fun buildPlan(): Fabric1165Plan = Fabric1165Plan(root, true, sdk).also {
+        it.rule = "fabric.1165.build"
+        Fabric1165Build(it).plan()
+        it.next = 40
+    }
+
+    private fun install(from: Path, to: Path) {
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    @Test fun cleanupDenialAfterLastMoveIsAWarningAndLeavesTheCommitIntact() {
+        fixture()
+        val before = tree()
+        val attempts = mutableListOf<Path>()
+        val passes = provider.passes(cleanup = { path ->
+            attempts.add(path)
+            if (attempts.size == 1) throw IOException("private ${temp.toAbsolutePath()}")
+            Files.deleteIfExists(path)
+        }) { sdk }
+        val result = Pipeline(passes).run(root)
+        assertEquals(0, result.totalErrors)
+        assertEquals(result.totalChanges, attempts.size)
+        assertTrue(result.totalChanges >= 6)
+        assertTrue(new.yarn in read(props) && "NbtCompound" in read(javaFile))
+        val warning = result.passResults.last().notes.single()
+        assertEquals("Cleanup warnings", warning.section)
+        assertTrue("Migration committed" in warning.text && attempts.first().fileName.toString() in warning.text)
+        assertTrue(temp.toString() !in warning.text)
+        assertEquals(before.getValue(Path.of(props)), attempts.first().readText())
+        assertTrue(attempts.drop(1).none { Files.exists(it) })
+    }
+
+    @Test fun rollbackPreservesConcurrentWriterAndCleanupCannotMaskPrimaryFailure() {
+        fixture()
+        val original = read(props)
+        val plan = buildPlan()
+        val primary = IOException("move denied")
+        var moves = 0
+        val thrown = assertFailsWith<IOException> {
+            plan.publish(cleanup = { throw IOException("cleanup denied") }) { from, to ->
+                if (++moves == 2) {
+                    write(props, "another writer")
+                    throw primary
+                }
+                install(from, to)
+            }
+        }
+        assertSame(primary, thrown)
+        assertEquals("another writer", read(props))
+        val note = plan.notes.single { it.section == "Recovery required" }
+        val saved = root.resolve(note.text.substringAfter("original at `").substringBefore('`'))
+        assertEquals(original, saved.readText())
+        assertTrue(plan.notes.count { it.section == "Cleanup warnings" } >= 2)
+        assertEquals(plan.notes.size, thrown.suppressed.size)
+        assertTrue(plan.notes.none { temp.toString() in it.text })
+    }
+
+    @Test fun rechecksLaterDestinationsAndInventoryBetweenMoves() {
+        fixture()
+        for (file in listOf(build, "src/main/java/demo/Concurrent.java")) {
+            val plan = buildPlan()
+            var moves = 0
+            val before = tree()
+            assertFailsWith<IllegalStateException> {
+                plan.publish { from, to ->
+                    install(from, to)
+                    if (++moves == 1) write(file, "concurrent")
+                }
+            }
+            assertEquals(1, moves)
+            assertEquals(before + (Path.of(file) to "concurrent"), tree())
+            fixture()
+        }
+    }
+
+    @Test fun rollbackDoesNotClobberAnIdenticalReplacementFromAnotherWriter() {
+        fixture()
+        val plan = buildPlan()
+        val later = root.resolve(build)
+        val first = root.resolve(props)
+        val replacement = temp.resolve("new-writer")
+        var moves = 0
+        assertFailsWith<IllegalStateException> {
+            plan.publish { from, to ->
+                install(from, to)
+                if (++moves == 1) {
+                    assertEquals(first, to)
+                    Files.copy(first, replacement, StandardCopyOption.COPY_ATTRIBUTES)
+                    install(replacement, first)
+                    later.writeText("conflict")
+                }
+            }
+        }
+        assertEquals(1, moves)
+        assertTrue(new.yarn in read(props))
+        assertEquals("conflict", read(build))
+        assertEquals("Recovery required", plan.notes.single().section)
+    }
+
+    @Test fun reportsAreIndependentOfProjectAndSdkRoots() {
+        fun reports(result: PipelineResult): Pair<String, String> {
+            val json = temp.resolve("rules.json")
+            val markdown = temp.resolve("report.md")
+            ReportGenerator().apply {
+                generateRuleReport(result, json)
+                generate(result, markdown)
+            }
+            return json.readText() to markdown.readText()
+        }
+        fixture()
+        val other = temp.resolve("unrelated-project")
+        val inputs = tree()
+        val outputs = listOf(root, other).map { dir ->
+            for ((path, text) in inputs) {
+                dir.resolve(path).parent.createDirectories()
+                dir.resolve(path).writeText(text)
+            }
+            val ok = pipeline().run(dir)
+            assertEquals(0, ok.totalErrors)
+            val files = ok.passResults.flatMap { it.changes }.map { it.file }
+            assertTrue(files.all { !it.isAbsolute && '\\' !in it.toString() })
+            assertTrue(javaFile in files.map { it.toString() })
+            val secret = "DO_NOT_REPORT"
+            val failed = pipeline { throw IOException("$dir/$secret C:\\private\\sdk /outside/lock") }.run(dir)
+            assertEquals(1, failed.totalErrors)
+            for ((path, text) in inputs) dir.resolve(path).writeText(text)
+            dir.resolve(mod).writeText("""{"$secret":1,"$secret":2}""")
+            val nested = pipeline().run(dir)
+            assertEquals(mod, nested.passResults.last().refusals.single().file.toString())
+            val rendered = listOf(ok, failed, nested).map { reports(it) }
+            for ((json, markdown) in rendered) for (text in listOf(json, markdown)) {
+                assertTrue(listOf(temp.fileName.toString(), "unrelated-project", "private", "/outside", secret)
+                    .none { it in text })
+            }
+            assertTrue(mod in rendered.last().first && mod in rendered.last().second)
+            rendered
+        }
+        assertEquals(outputs.first(), outputs.last())
+    }
+
     @Test fun staleInputsAndPartialPublishAreRolledBack() {
         fixture()
         val before = tree()
-        val plan = Fabric1165Plan(root, true, sdk)
-        plan.rule = "fabric.1165.build"
-        Fabric1165Build(plan).plan()
-        plan.next = 40
+        val plan = buildPlan()
         var count = 0
         assertFailsWith<IllegalStateException> {
             plan.publish { from, to ->

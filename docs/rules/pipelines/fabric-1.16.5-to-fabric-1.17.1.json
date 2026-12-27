@@ -9,6 +9,7 @@
   "directionSpecific": [
     "Fabric1165ToFabric1171RulePackProvider.kt",
     "Fabric1165Build.kt",
+    "Fabric1165Properties.kt",
     "Fabric1165Resources.kt",
     "Fabric1165Sdk.kt",
     "Fabric1165Java.java"

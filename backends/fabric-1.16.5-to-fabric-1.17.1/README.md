@@ -45,10 +45,19 @@ dependencies, custom build logic and ambiguous bindings stop the migration.
    lexical owners, overloads, unsupported rendering, block, entity, reflection
    and Mixin references. Strings and comments are outside identifier edits.
 
-The last pass publishes only after all three planners accept and the input
-inventory and contents still match. A refusal leaves source bytes unchanged.
-Publication uses per-file atomic replacement and restores prior files on a
-move error. It cannot provide multi-file crash consistency across power loss.
+The shared Gradle DSL parser supplies Groovy scopes and edit spans. The build
+pass checks the edited script against the original statement owners after
+reparsing. Literal properties and wrapper pins are checked separately.
+
+The last pass stages sibling files after all three planners accept. Before
+each atomic replacement it rechecks the inventory, staged copies and original
+destination, including the file key and contents. A failed install restores
+earlier files in reverse order only while they still match the installed
+snapshots. If another writer intervened, check the recovery notes for the
+retained original. Cleanup warnings after commit leave the migration applied.
+Reports use project-relative paths and omit raw exception text. Keep other
+writers out of the project during migration. The filesystem checks and moves
+are separate operations and cannot provide multi-file crash consistency.
 
 ## Verification boundary
 
@@ -57,5 +66,10 @@ small paired compiler fixtures. The standalone smoke runner additionally
 requires a real paired lock via `FABRIC_1165_SDK_LOCK` or `--sdk-lock`, with
 Loader 0.16.14 on both sides, the gate's JDK 17 and 21 homes and an isolated
 Gradle home. It compiles the source, invokes the candidate, remaps the output
-and checks the packaged metadata and Java 16 class version. Native gameplay,
-Strict diagnostics and reverse migration require separate evidence.
+and checks the packaged metadata and Java 16 class version. The receipt binds
+the candidate, SDK lock, both reports and the one inspected production JAR by
+SHA-256. The ledger must show the three passes in order and five edits at
+commit, covering two build files, two resources and one Java file.
+Run `python -B -m unittest discover -s backends/fabric-1.16.5-to-fabric-1.17.1/validation`
+from the repository root for the Python-only controls. Native gameplay, Strict
+diagnostics and reverse migration require separate evidence.
