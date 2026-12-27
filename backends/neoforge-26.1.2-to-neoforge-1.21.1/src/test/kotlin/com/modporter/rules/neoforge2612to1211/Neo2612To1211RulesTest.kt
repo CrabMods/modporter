@@ -57,6 +57,143 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun `Java 21 build uses one verified CurseForge plugin and upload Java tag`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val plugin = "id 'net.darkhax.curseforgegradle' version '1.2.30'"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+                $plugin
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+            task publishMod(type: net.darkhax.curseforgegradle.TaskPublishCurseForge) {
+                def artifact = upload(project.id, jar)
+                artifact.addJavaVersion("Java 25")
+            }
+            // $plugin
+        """.trimIndent()
+        fun run(text: String) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to text))
+        for (version in listOf("1.2.30", "1.3.33")) {
+            val (project, result) = run(script.replaceFirst("1.2.30", version))
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+            assertEquals(script.replaceFirst("1.2.30", "1.1.28").replace("of(25)", "of(21)")
+                .replace("Java 25", "Java 21"), project.resolve("build.gradle").readText())
+        }
+        for (bad in listOf(script.replaceFirst(plugin, "$plugin\n    $plugin"),
+            script.replaceFirst(plugin, "$plugin apply false"), script.replace("artifact.add", "other.add"),
+            script.replace("Java 25", "Java 24"))) {
+            val (root, failed) = run(bad)
+            assertTrue(failed.totalErrors > 0)
+            assertEquals(bad, root.resolve("build.gradle").readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+        val comment = script.replaceFirst(plugin, "// $plugin").substringBefore("task publishMod")
+        assertEquals(comment.replace("of(25)", "of(21)"), run(comment).first.resolve("build.gradle").readText())
+    }
+
+    @Test
+    fun `only an exact embedded library pair supplies the exploded development runtime`() {
+        val props = "minecraft_version=26.1.2\nneo_version=26.1.2.29-beta\nsqljet_version=1.1.15\n"
+        val pin = "${'$'}{sqljet_version}"
+        val build = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            dependencies {
+                implementation("org.tmatesoft.sqljet:sqljet:$pin") {
+                }
+                jarJar(group: 'org.tmatesoft.sqljet', name: 'sqljet', version: "$pin") {
+                    version { strictly "$pin" }
+                }
+                jarJar(group: 'org.antlr', name: 'antlr-runtime', version: "3.4") {
+                    version { strictly "3.4" }
+                    transitive(false)
+                }
+            }
+        """.trimIndent()
+        fun run(text: String, properties: String = props) =
+            runPipeline(mapOf("gradle.properties" to properties, "build.gradle" to text))
+        val (project, result) = run(build)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        val updated = project.resolve("build.gradle").readText()
+        for (lib in listOf("org.tmatesoft.sqljet:sqljet:1.1.15", "org.antlr:antlr-runtime:3.4")) {
+            assertTrue("add('additionalRuntimeClasspath', '$lib') { transitive = false }" in updated)
+        }
+        assertEquals(build, updated.lines().filterNot { "additionalRuntimeClasspath" in it }.joinToString("\n"))
+        val publishing = "\npublishing {\n    dependencies {\n    }\n}"
+        assertEquals(updated + publishing, run(build + publishing).first.resolve("build.gradle").readText())
+        val other = build.replace("org.tmatesoft.sqljet", "example.other")
+        assertEquals(other, run(other).first.resolve("build.gradle").readText())
+        for ((bad, pins) in listOf(build.replace("3.4", "3.5") to props, build to props.replace("1.1.15", "1.1.16"),
+            build to (props + "sqljet_version=1.1.15\n"), (build + "\nadditionalRuntimeClasspath 'other:lib:1'") to props,
+            (build + "\ndependencies {}") to props, build.replace("dependencies {", "other.dependencies {") to props,
+            build.replace("    jarJar(group: 'org.antlr'", "}\nother {\n    jarJar(group: 'org.antlr'") to props)) {
+            val (root, failed) = run(bad, pins)
+            assertTrue(failed.totalErrors > 0)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(bad, root.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun `only a resolved direct loot codec may retain default priority`() {
+        fun stub(pkg: String, name: String, body: String = "") {
+            val dir = temp.resolve(pkg.replace('.', '/')).createDirectories()
+            dir.resolve("$name.java").writeText("package $pkg; public class $name$body {}")
+        }
+        stub("net.neoforged.neoforge.common.loot", "LootModifier")
+        stub("net.minecraft.world.level.storage.loot.predicates", "LootItemCondition")
+        stub("com.mojang.serialization", "MapCodec", "<T>")
+        stub("com.mojang.serialization.codecs", "RecordCodecBuilder", "<O, F>")
+        stub("other", "RecordCodecBuilder", "<O, F>")
+        stub("other", "LootModifier")
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        val data = temp.resolve("src/main/resources/data/sample/loot_modifiers/entry.json")
+        data.parent.createDirectories()
+        val source = """
+            import net.neoforged.neoforge.common.loot.LootModifier;
+            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
+            import com.mojang.serialization.MapCodec;
+            import com.mojang.serialization.codecs.RecordCodecBuilder;
+            class Extra extends LootModifier {
+                static final MapCodec<Extra> CODEC = RecordCodecBuilder.mapCodec(i ->
+                    codecStart(i).apply(i, Extra::new));
+                Extra(LootItemCondition[] tests, int rank) { super(tests, rank); }
+            }
+        """.trimIndent()
+        fun rewrite(text: String, resolved: Boolean = true): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            return NeoBackportLootPriority.edits(temp, text, unit, starts, resolved).sortedByDescending { it.offset() }
+                .fold(text) { s, e -> s.replaceRange(e.offset(), e.offset() + e.before().length, e.after()) }
+        }
+        data.writeText("""{"conditions":[]}""")
+        val after = rewrite(source)
+        assertTrue("super(tests); if (rank != 1000)" in after)
+        assertTrue("""Codec.intRange(1000, 1000).optionalFieldOf("priority", 1000)""" in after)
+        data.writeText("""{"conditions":[], "priority":1000}""")
+        assertEquals(after, rewrite(source))
+        val foreign = source.replace("net.neoforged.neoforge.common.loot", "other")
+        assertEquals(foreign, rewrite(foreign))
+        assertFailsWith<IllegalArgumentException> {
+            rewrite(source.replace("com.mojang.serialization.codecs", "other"))
+        }
+        assertFailsWith<IllegalArgumentException> { rewrite(source, false) }
+        for (bad in listOf(source.replace("tests, rank", "tests, rank + 1"),
+            source.replace("Extra::new", "Extra::factory"), source.replace("int rank", "long rank"),
+            source.replace("super(tests", "super(/* retain */tests"))) {
+            assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        }
+        for (priority in listOf("0", "1001", "null", "\"1000\"", "1000.5", "1,\"priority\":1000")) {
+            data.writeText("""{"conditions":[], "priority":$priority}""")
+            assertFailsWith<IllegalArgumentException> { rewrite(source) }
+        }
+    }
+
+    @Test
     fun `closed Minecraft patch range pins the tested target and rejects conflicting bounds`() {
         val path = "gradle.properties"
         val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"

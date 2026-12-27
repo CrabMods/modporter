@@ -357,6 +357,7 @@ internal class Neo2612To1211ApiPass(
                     NeoBackportWorldCalls.edits(before, unit, lineStarts, symbols.resolved)
                 } else emptyList()
                 val injections = NeoBackportExplosionInjection.edits(before, unit, lineStarts, symbols.resolved)
+                val lootPriority = NeoBackportLootPriority.edits(project, before, unit, lineStarts, symbols.resolved)
                 val itemTags = if (symbols.resolved && "SPEARS" in before) {
                     NeoBackportItemTagQueries.edits(before, unit, lineStarts) { screenUnits.values }
                 } else emptyList()
@@ -386,6 +387,7 @@ internal class Neo2612To1211ApiPass(
                 claimed += itemIds
                 claimed += worldCalls
                 claimed += injections
+                claimed += lootPriority
                 claimed += itemTags
                 claimed += stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
@@ -466,6 +468,8 @@ internal class Neo2612To1211ApiPass(
                 }
 
                 if (original != after) {
+                    if (lootPriority.isNotEmpty()) notes += ReportNote(NeoBackportLootPriority.SECTION,
+                        "${project.relativize(file)}: Only default loot priority 1000 is supported. The target codec rejects other priorities.")
                     if (itemTags.isNotEmpty()) notes += ReportNote(NeoBackportItemTagQueries.SECTION,
                         "${project.relativize(file)}: Query minecraft:spears in the target item registry. Membership depends on installed data packs.")
                     if (itemIds.isNotEmpty()) notes += ReportNote("backport-inline-item-id",
@@ -499,6 +503,7 @@ internal class Neo2612To1211ApiPass(
                         }
                     ).joinToString("; ")
                     val ruleId = when {
+                        lootPriority.isNotEmpty() -> NeoBackportLootPriority.SECTION
                         itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named -> "backport-inline-item-id"
                         worldCalls.isNotEmpty() && worldCalls.size == allEdits.size && !named -> NeoBackportWorldCalls.SECTION
                         injections.isNotEmpty() && injections.size == allEdits.size && !named -> NeoBackportExplosionInjection.SECTION
