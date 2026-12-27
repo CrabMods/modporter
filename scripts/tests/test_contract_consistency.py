@@ -136,9 +136,15 @@ class ContractConsistencyTest(unittest.TestCase):
             ("forge.forge1710.gui-config-entries-boolean-entry",
              "cpw.mods.fml.client.config.GuiConfigEntries.BooleanEntry",
              "cpw.mods.fml.client.config.GuiConfigEntries$BooleanEntry"),
+            ("forge.forge1710.fml-handshake-message-client-hello",
+             "cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.ClientHello",
+             "cpw.mods.fml.common.network.handshake.FMLHandshakeMessage$ClientHello"),
             ("minecraft.forge189.particle-spell-witch-factory",
              "net.minecraft.client.particle.EntitySpellParticleFX$WitchFactory",
              "net.minecraft.client.particle.EntitySpellParticleFX.WitchFactory"),
+            ("minecraft.forge189.cartesian-product-product-iterator",
+             "net.minecraft.util.Cartesian$Product$ProductIterator",
+             "net.minecraft.util.Cartesian.Product.ProductIterator"),
         ):
             with self.subTest(contract=cid):
                 spec = self.specs[cid]
@@ -147,6 +153,71 @@ class ContractConsistencyTest(unittest.TestCase):
                 self.assertEqual(len(rel.bind(spec)), 1)
                 with self.assertRaisesRegex(ValueError, "ambiguous type"):
                     rel.bind({**spec, "from": alternate})
+
+    def test_similar_names_cannot_cross_type_owners(self):
+        route = "forge-1.16.5-to-forge-1.18.2"
+        rel, _ = rules.check_backend(ROOT, self.catalog, self.live[route])
+        for left_id, right_id, left_target, right_target in (
+            ("world-item-properties", "item-properties",
+             "net.minecraft.world.item.Item$Properties", "net.minecraft.client.renderer.item.ItemProperties"),
+            ("click-event-action", "hover-event-action",
+             "net.minecraft.network.chat.ClickEvent$Action", "net.minecraft.network.chat.HoverEvent$Action"),
+            ("layer-light-engine", "level-light-engine",
+             "net.minecraft.world.level.lighting.LayerLightEngine", "net.minecraft.world.level.lighting.LevelLightEngine"),
+        ):
+            with self.subTest(target=left_target):
+                left = self.specs["minecraft.forge1165." + left_id]
+                right = self.specs["minecraft.forge1165." + right_id]
+                self.assertEqual((left["to"], right["to"]), (left_target, right_target))
+                for spec, other in ((left, right), (right, left)):
+                    self.assertEqual(len(rel.bind(spec)), 1)
+                    with self.assertRaisesRegex(ValueError, "ambiguous type"):
+                        rel.bind({**spec, "to": other["to"]})
+
+    def test_unresolved_tag_override_has_no_reviewed_projection(self):
+        # The registered TSV says Tag, but the later Kotlin class map selects TagKey.
+        # Its identity entries for Tag$... also need review before binding nested owners.
+        for spec in self.specs.values():
+            if spec["route"] == "forge-1.16.5-to-forge-1.18.2":
+                sources = spec["from"] if spec["operation"] == "merge-types" else [spec["from"]]
+                for source in sources:
+                    self.assertNotEqual(source.partition("$")[0], "net.minecraft.tags.ITag", spec["id"])
+
+    def test_forge_key_mapping_requires_mcp_evidence_and_excludes_both_yarn_spellings(self):
+        spec = self.specs["minecraft.forge1165.key-mapping"]
+        self.assertEqual(spec["from"], "net.minecraft.client.settings.KeyBinding")
+        self.assertEqual(spec["to"], "net.minecraft.client.KeyMapping")
+        rel, _ = rules.check_backend(ROOT, self.catalog, self.live[spec["route"]])
+        self.assertEqual(len(rel.bind(spec)), 1)
+        for package in ("option", "options"):
+            with self.subTest(package=package), self.assertRaisesRegex(ValueError, "ambiguous type"):
+                rel.bind({**spec, "from": f"net.minecraft.client.{package}.KeyBinding"})
+        for row in contracts.project(spec, self.edges):
+            proof = dict.fromkeys(row["requires"], True)
+            self.assertEqual(contracts.classify(row, True, proof), "MATCH")
+            del proof["source-namespace"]
+            self.assertEqual(contracts.classify(row, True, proof), "REJECT")
+
+    def test_backport_choices_do_not_replace_forward_owners(self):
+        registry = self.specs["forge.forge1122.registries"]
+        self.assertEqual(set(registry["from"]), {
+            "net.minecraftforge.fml.common.registry." + name
+            for name in ("GameRegistry", "EntityRegistry", "ForgeRegistries")
+        })
+        _, reverse = contracts.project(registry, self.edges)
+        self.assertEqual(reverse["operation"], "reject-ambiguous")
+        self.assertNotIn("result", reverse)
+        rel, _ = rules.check_backend(ROOT, self.catalog, self.live[registry["route"]])
+        for cid, forward, backport in (
+            ("i-world-info", "net.minecraft.world.storage.IWorldInfo", "net.minecraft.world.storage.IServerWorldInfo"),
+            ("render-system", "com.mojang.blaze3d.systems.RenderSystem", "com.mojang.blaze3d.platform.GlStateManager"),
+        ):
+            with self.subTest(contract=cid):
+                spec = self.specs["minecraft.forge1122." + cid]
+                self.assertEqual(spec["to"], forward)
+                self.assertNotIn("reverse", spec)
+                with self.assertRaisesRegex(ValueError, "ambiguous type"):
+                    rel.bind({**spec, "to": backport})
 
     def test_variant_owners_and_mixed_namespace_jigsaw_aliases(self):
         model = self.specs["minecraft.forge1165.block-model-variant"]

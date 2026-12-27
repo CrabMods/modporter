@@ -6,6 +6,130 @@ neither a reverse implementation nor an SDK or runtime result. A
 `reverse.source` reference identifies inspected implementation text. When
 `reverse.table` is present the inverse row must also bind independently.
 
+## Wave 4 coverage against `f84a67e89`
+
+The catalog grew from 4,220 to **4,570 contracts**. All 350 additions are
+guarded type renames. The totals are 4,511 renames, 58 one-way merges and
+one literal operation. No existing binding or reverse reference changed.
+A table match still requires a resolved, accessible type in the target SDK.
+It grants no member, constructor, enum, wire format or runtime equivalence.
+
+| Forge owner | Added | Total | Source and review boundary |
+| --- | ---: | ---: | --- |
+| [1.7.10 → 1.8.9](pipelines/forge-1.7.10-to-forge-1.8.9.json) | 112 | 301 | The retained FML list supplies 38 common loader, 15 discovery, 37 network, 21 client and one server owner. The 22 nested owners retain dots, as in [ClientHello](contracts/forge.forge1710.fml-handshake-message-client-hello.json). |
+| [1.8.9 → 1.12.2](pipelines/forge-1.8.9-to-forge-1.12.2.json) | 2 | 343 | [Product](contracts/minecraft.forge189.cartesian-product.json) and [ProductIterator](contracts/minecraft.forge189.cartesian-product-product-iterator.json) retain binary nesting. The enclosing `Cartesian` and both descendants match forward class-move lines 266–268 and backport lines 255–257 at `5fc0711cd84b`. |
+| [1.12.2 → 1.16.5](pipelines/forge-1.12.2-to-forge-1.16.5.json) | 0 | 558 | The six unbound non-identity rows still have no exact opposite in `d60dc7db38c0`. See the recheck below. |
+| [1.16.5 → 1.18.2](pipelines/forge-1.16.5-to-forge-1.18.2.json) | 236 | 2,293 | 123 top-level and 113 nested MCP owners. Require namespace proof even when the simple name survives the move. |
+
+**FML.** `Forge1710To189FmlImports.kt` lines 10–15 and 27–49 bind the two
+prefixes and exact suffixes. Limit review to explicit non-static type imports
+and qualified annotations with loader proof. Wildcard packages and static
+members are outside these records. At `53a018ba8e3b`, `JavaBackport.kt`
+lines 19–20 and 74–75 still reject FML imports other than `common.Mod`.
+
+**Class moves.** At 1.8.9, `BlockDirectional → BlockHorizontal` occurs both
+in TSV line 1 and `forge189-1122-api.rules` lines 3457–3458. Even with the
+opposite row at line 2, two primary owners prevent a binding. Leave the 13
+anonymous classes and line 9's `GuiAchievements → GuiEditStructure` pending.
+
+**MCP to Official.** The 236 additions cover Blaze3D (47), client settings,
+input and colors (30), GUI (39), networking and chat (42), resources and
+packs (9), items and block entities (27), loot builders (21), core and
+geometry (11), lighting (8) and chunk storage (2). In particular,
+[Item$Properties](contracts/minecraft.forge1165.world-item-properties.json)
+and [ItemProperties](contracts/minecraft.forge1165.item-properties.json)
+belong to different packages. The [layer](contracts/minecraft.forge1165.layer-light-engine.json)
+and [level](contracts/minecraft.forge1165.level-light-engine.json) light
+engines also have distinct source owners.
+
+For each pair and each enclosing owner, compare `class-renames.tsv` against
+`official-1165-to-1182-classes.tsv`, then require the exact opposite in
+`routes/forge1182to1165/class-renames.tsv` at `a3d62ed44891`. Check
+`ambiguous-exclusions.tsv` and both Kotlin class maps too. The forward
+`Forge1165To1182Mappings.kt` lines 22–26 and reverse
+`Forge1182ToForge1165Mappings.kt` lines 40–43 apply extra moves after the
+tables. None of the 236 pairs relies on a guessed enclosing type.
+
+**Pending tag conflict.** Forward line 3408 maps `net.minecraft.tags.ITag`
+to `net.minecraft.tags.Tag`. Backport line 2112 agrees in reverse. The
+forward Kotlin map at lines 521–529 instead selects `TagKey` for both
+`ITag` and `Tag`, and retains seven `Tag$…` identities. The exact lookup
+at line 74 reads this combined map. Backport line 813 of the Kotlin file
+lists `TagKey` as unsupported. Hold the outer owner and the seven nested
+pairs from TSV lines 3409 and 3411–3416. Line 3410's `ITag$INamedTag`
+is already a semantic exclusion. This is a manual finding outside the
+registered table scan.
+
+### Wave 3 discrepancies rechecked
+
+The comparisons below keep the original revisions and the newer evidence
+separate. The Forge 1.12.2 forward line numbers refer to `class-renames.tsv`
+at `f84a67e89`. The 1.16.5 backport uses `d60dc7db38c0`.
+
+| Question | What the two sources say | Review decision |
+| --- | --- | --- |
+| [ForgeRegistries](contracts/forge.forge1122.registries.json) | Forward lines 15, 17 and 18 collapse `GameRegistry`, `EntityRegistry` and `ForgeRegistries` under `net.minecraftforge.fml.common.registry` to `net.minecraftforge.registries.ForgeRegistries`. Backport comment 2 explicitly excludes the collapse, yet row 21 returns the third origin. `Forge1165To1122TypedApiPass.kt` lines 304–321 skip comments and read data rows. | The row survives the comment. It cannot distinguish the three origins. Keep the one-way merge and reject the inverse. |
+| [WorldInfo](contracts/minecraft.forge1122.i-world-info.json) | Forward line 269 ends at `net.minecraft.world.storage.IWorldInfo`. Backport line 187 starts at `net.minecraft.world.storage.IServerWorldInfo` and returns `WorldInfo`. | Keep the forward owner. No inverse row for `IWorldInfo`. |
+| [GlStateManager](contracts/minecraft.forge1122.render-system.json) | Forward line 439 ends at `com.mojang.blaze3d.systems.RenderSystem`. Backport line 283 starts at `com.mojang.blaze3d.platform.GlStateManager`. The typed pass checks specific fog calls by name and arity at lines 1784–1826. | The call checks do not invert the class move. Keep the forward owner without a reverse binding. |
+
+The other six unbound sources are `ItemFood`, `GameSettings.Options`,
+`ChatFormatting`, `ITextProperties`, `WorldServerDemo` and `renderer.Vector3d`
+(lines 140, 190, 203, 204, 583 and 610). None was promoted from the forward
+table alone.
+
+**Yarn `1.16.5+build.10`.** The [Wave 3 observations](#cross-branch-observations-and-unresolved-disagreements)
+record plural `client.options.KeyBinding` at `1641edf8a966` and singular
+`client.option.KeyBinding` at `dbedd96f007a`. The later snapshots differ
+in what they accept.
+
+- Fabric → Forge at `f106e3c54de6` refuses both spellings pending proof.
+  See `FabricApi.java` lines 65–67, 83 and 240–242 and the two negative
+  cases in `FabricToForge1165Test.kt` starting at line 204.
+- Forge → Fabric at `0f555a30a2af` identifies intermediary `class_304`
+  with singular `option` in `JavaMigration.java` lines 24–25 and 192.
+  Its `validation/smoke_runner.py` lines 82–83 require that class in the
+  named SDK. This is a check in source. No archive or SDK was inspected here.
+
+Keep the cross-loader relationship pending until the pinned Tiny v2 mapping,
+named class and helper signature are verified together. The new Forge-only
+[KeyBinding → KeyMapping](contracts/minecraft.forge1165.key-mapping.json)
+uses MCP `net.minecraft.client.settings.KeyBinding` (forward line 1394,
+backport line 301). Neither Yarn spelling can satisfy that contract.
+
+### Later adjacent snapshots, documentation only
+
+Counts below compare literal **ordered pairs** in each direction's
+`src/main/resources/routes/<route>/class-renames.tsv` at the listed commits.
+An opposite row reverses both fully qualified names. Totals count rows, so
+a many-to-one target may still have one matching opposite. Kotlin-only cases
+are discussed separately. These comparisons add no contracts, providers or
+development pins. The Fabric pairs below still have no registered owner here.
+
+| Loader and versions | Forward / backport commits | Forward / backport rows | Exact opposites | Examples and limits |
+| --- | --- | ---: | ---: | --- |
+| Forge 1.18.2 ↔ 1.19.2 | `f84a67e89` / `43b8f807a3be` | 197 / 192 | 179 | [ChatListener](contracts/minecraft.forge1182.chat-listener.json) moves from `client.gui.chat` to `client.multiplayer.chat` (1 / 1). [EntityJoinWorldEvent → EntityJoinLevelEvent](contracts/forge.entity-join-level-event.json) matches at 144 / 140. |
+| Forge 1.19.2 ↔ 1.20.1 | `f84a67e89` / `43b8f807a3be` | 12 / 12 | 11 | Both snapshots contain identical copies of each table (Git blobs `0a1c6a9776b4` / `5ce2ee385fa4`). All six Mojang math → JOML rows match. Line 10 differs by direction. [BuiltinRegistries](contracts/minecraft.builtin-registries.json) requires field checks. [ItemDisplayContext](contracts/minecraft.item-display-context.json) uses hand-written forward evidence and a shared enum domain. |
+| Fabric 1.18.2 ↔ 1.19.2 | `3eb2c8659918` / `c299bd695106` | 35 / 34 | 34 | Yarn `structure.StructureManager → structure.StructureTemplateManager` (8 / 8), `RandomDeriver → RandomSplitter` (24 / 23) and Fabric API `ItemTooltipCallback` (31 / 30) match. Forward row 17 is asymmetric. |
+| Fabric 1.19.2 ↔ 1.20.1 | `0cd5e1fb22f9` / `bece330aa000` | 54 / 51 | 48 | `OreBlock → ExperienceDroppingBlock` (2 / 2) and `util.registry.RegistryKey → registry.RegistryKey` (50 / 16) match. Six math rows and three nested-type moves need separate treatment. |
+
+- Forge 1.18.2 forward rows 77–78 share `IClientItemExtensions`.
+  Backport row 130 selects only `IItemRenderProperties`. Forward rows
+  102–103 start at `RenderGameOverlayEvent$Post` and `$Pre`, while reverse
+  rows 91–92 end at `$PostLayer` and `$PreLayer`. The Fabric structure pair
+  cannot settle the [Forge StructureManager conflict](LEGACY_FORGE_UNIFICATION_AUDIT.md)
+  between TSV line 76 and `Forge1182SemanticRewriters.kt` line 242.
+- Fabric 1.18.2 row 17 maps `world.gen.random.AbstractRandom` to
+  `util.math.random.Random` under `net.minecraft`. The backport's
+  `Fabric1192TypedApiPass.kt` lines 103–106 and 760–879 handle
+  `java.util.Random` separately. Inferring `AbstractRandom` would lose
+  the distinction.
+- Fabric 1.19.2 rows 6 and 36–40 target JOML. In the backport,
+  `Fabric1201To1192TypedApiPass.kt` lines 214–234 and 256 mark all six
+  unsupported. The opposite discrepancy concerns backport rows 6, 9 and
+  10. Forward `Fabric1192TypedApiPass.kt` lines 174–175, 3146 and 1494–1549
+  handle `ModelTransformation.Mode`, `PlayerPositionLookS2CPacket.Flag`
+  and `EntityPredicate.Extended` outside the TSV.
+
 ## Wave 3 coverage against `94b7cb40b`
 
 The catalog grew from 3,870 to **4,220 contracts**. The 350 new records

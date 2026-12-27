@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.preparable-reload-listener-preparation-barrier",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.resources.IFutureReloadListener$IStage",
+  "to": "net.minecraft.server.packs.resources.PreparableReloadListener$PreparationBarrier",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

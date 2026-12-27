@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.clientbound-player-info-packet-player-update",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.network.play.server.SPlayerListItemPacket$AddPlayerData",
+  "to": "net.minecraft.network.protocol.game.ClientboundPlayerInfoPacket$PlayerUpdate",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
