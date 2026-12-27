@@ -19,7 +19,7 @@
   "packs": [
     {
       "id": "fabric1211-fabric1201",
-      "revision": 2,
+      "revision": 3,
       "requiresSdkPair": true,
       "from": "fabric@1.21.1",
       "to": "fabric@1.20.1",

@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric2612to1211
 
+import com.modporter.core.pipeline.PassSkipReason
+import com.modporter.core.pipeline.Pipeline
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
@@ -909,5 +911,36 @@ class Fabric2612To1211MigrationTest {
             "Expected fail-closed refusal when archiveBase/modId missing for mixin refmap: ${noIdRes.refusals}",
         )
         assertFalse(noIdMixinProj.resolve("build.gradle").readText().contains("mod-refmap.json"))
+    }
+
+    @Test
+    fun `late datapack errors discard build resource and access widener edits before Java`() {
+        for ((index, invalid) in listOf("{", """{"attribute":"minecraft:camera_distance"}""").withIndex()) {
+            val root = tempDir.resolve("atomic-$index")
+            writeProject(root, mapOf("Demo.java" to "import net.minecraft.resources.Identifier; class Demo { Identifier key; }"))
+            val res = root.resolve("src/main/resources")
+            val data = Files.createDirectories(res.resolve("data/demo/enchantment"))
+            data.resolve("a.json").writeText("""{"attribute":"minecraft:step_height"}""")
+            data.resolve("z.json").writeText(invalid)
+            res.resolve("demo.classtweaker").writeText("classTweaker\tv1\tofficial\n")
+            fun snapshot() = Files.walk(root).use { files ->
+                files.filter { Files.isRegularFile(it) }.toList().associateWith { it.readText() }
+            }
+            val before = snapshot()
+            val sdk = Fabric2612To1211SdkContext(null)
+            val passes = listOf(
+                Fabric2612To1211GradleBuildPass(sdk), Fabric2612To1211ApiAndYarnPass(sdk), Fabric2612To1211ValidationPass(sdk),
+            )
+            for (dryRun in listOf(true, false)) {
+                val result = Pipeline(passes, dryRun = dryRun).run(root)
+                val build = result.passResults.single()
+                assertTrue(build.refusals.any { it.ruleId == "fabric.b2612.datapack-attribute-ids" })
+                assertTrue(build.acceptedMatches.isEmpty())
+                assertEquals(0, result.totalChanges)
+                assertEquals(listOf(PassSkipReason.EARLIER_FAILURE, PassSkipReason.EARLIER_FAILURE),
+                    result.unrunPasses.map { it.reason })
+                assertEquals(before, snapshot())
+            }
+        }
     }
 }

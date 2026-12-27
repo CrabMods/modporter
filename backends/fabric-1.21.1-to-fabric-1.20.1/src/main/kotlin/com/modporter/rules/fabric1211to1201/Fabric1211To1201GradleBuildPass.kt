@@ -36,6 +36,7 @@ internal class Fabric1211To1201GradleBuildPass(
         "fabric.b1211.gradle-wrapper",
         "fabric.b1211.loom-plugin",
         DATAGEN_RULE,
+        YARN_RULE,
         "fabric.b1211.java-release",
         "fabric.b1211.gradle-properties",
         "fabric.b1211.dependency-coord",
@@ -48,6 +49,7 @@ internal class Fabric1211To1201GradleBuildPass(
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     companion object {
+        private const val YARN_RULE = "fabric.b1211.literal-yarn"
         private const val DATAGEN_RULE = "fabric.b1211.loom-datagen"
         const val TARGET_GRADLE_VERSION = "8.10.2"
         const val TARGET_GRADLE_SHA256 = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
@@ -98,6 +100,77 @@ internal class Fabric1211To1201GradleBuildPass(
         "(?s)//[^\\r\\n]*|/\\*.*?\\*/|'''(?:\\\\.|(?!''').)*+'''|\"\"\"(?:\\\\.|(?!\"\"\").)*+\"\"\"|" +
             "'(?:\\\\.|[^'\\\\])*+'|\"(?:\\\\.|[^\"\\\\])*+\"|[\\w$]+|\\S"
     )
+
+    // A literal mappings coordinate bypasses gradle.properties. Only a direct, standalone
+    // declaration in the root dependencies block can be tied to this project's SDK pair.
+    private fun backportLiteralYarn(
+        script: String, file: Path, changes: MutableList<Change>, execution: RuleExecution,
+    ): String {
+        if ("net.fabricmc:yarn:" !in script) return script
+        val tokens = groovyToken.findAll(script).filterNot {
+            it.value.startsWith("//") || it.value.startsWith("/*")
+        }.toList()
+        fun token(i: Int) = tokens.getOrNull(i)?.value
+        val sites = tokens.indices.filter { token(it) == "mappings" && token(it - 1) != "." }
+        val literal = sites.firstOrNull { i ->
+            val value = token(i + if (token(i + 1) == "(") 2 else 1) ?: return@firstOrNull false
+            value.drop(1).startsWith("net.fabricmc:yarn:") && !value.drop(1).startsWith("net.fabricmc:yarn:$")
+        } ?: return script
+        val line = 1 + script.take(tokens[literal].range.first).count { it == '\n' }
+        fun reject(reason: String): String {
+            execution.match(YARN_RULE, file, line).refuse("[UNSUPPORTED_LOADER_API] Cannot bind literal Yarn mappings: $reason")
+            return script
+        }
+        val stack = mutableListOf<Int>()
+        for (i in 0 until literal) {
+            when (token(i)) {
+                "{" -> stack.add(i)
+                "}" -> if (stack.isEmpty()) return reject("unbalanced scope") else stack.removeAt(stack.lastIndex)
+            }
+        }
+        // Reject an unbraced conditional even if the guard is on the preceding line.
+        fun guarded(i: Int): Boolean {
+            if (token(i - 1) != ")") return false
+            var depth = 0
+            for (j in i - 1 downTo 0) {
+                when (token(j)) {
+                    ")" -> depth++
+                    "(" -> if (--depth == 0) return token(j - 1) in setOf("if", "while", "for")
+                }
+            }
+            return true
+        }
+        val block = stack.singleOrNull() ?: return reject("expected root dependencies block")
+        fun startsLine(i: Int) = script.substring(0, tokens[i].range.first).substringAfterLast('\n').isBlank()
+        if (sites.size != 1 || token(block - 1) != "dependencies" || guarded(block - 1) || guarded(literal) ||
+            !startsLine(block - 1) || !startsLine(literal) ||
+            token(block - 2) in setOf(".", "=", "else") || token(literal - 1) in setOf(".", "=", "else", "+")
+        ) {
+            return reject("ambiguous or conditional declaration")
+        }
+        val call = token(literal + 1) == "("
+        val arg = literal + if (call) 2 else 1
+        val end = arg + if (call) 1 else 0
+        if (call && token(end) != ")") return reject("expected one argument")
+        val tail = script.substring(tokens[end].range.last + 1).substringBefore('\n').trim()
+        if ((tail.isNotEmpty() && !tail.startsWith("//")) || token(end + 1) in setOf(".", "+", "{", "?")) {
+            return reject("computed coordinate or trailing configuration")
+        }
+        val value = tokens[arg]
+        val source = value.value.drop(1).dropLast(1)
+        val pair = sdk.sdkPair ?: return reject("missing SDK pair")
+        fun yarnJar(paths: List<Path>) = paths.map { it.fileName.toString() }.filter { it.startsWith("yarn-") }.singleOrNull()
+        val sourceJar = yarnJar(pair.sourceClasspath)
+        val targetJar = yarnJar(pair.targetClasspath)
+        if (sourceJar == null || !sourceJar.matches(Regex("""yarn-1\.21\.1\+build\.\d+-v2\.jar""")) ||
+            source != "net.fabricmc:yarn:" + sourceJar.removePrefix("yarn-").removeSuffix("-v2.jar") + ":v2" ||
+            targetJar == null || !targetJar.matches(Regex("""yarn-1\.20\.1\+build\.\d+-v2\.jar"""))
+        ) return reject("coordinate and unique source/target Yarn v2 SDK artifacts must agree")
+        val target = "net.fabricmc:yarn:" + targetJar.removePrefix("yarn-").removeSuffix("-v2.jar") + ":v2"
+        changes.add(Change(file, line, "Retarget literal Yarn mappings from the SDK pair", source, target, Confidence.HIGH, YARN_RULE))
+        execution.match(YARN_RULE, file, line).accept()
+        return script.replaceRange(value.range.first + 1, value.range.last, target)
+    }
 
     private fun backportDatagen(
         script: String, file: Path, changes: MutableList<Change>, execution: RuleExecution,
@@ -326,7 +399,7 @@ internal class Fabric1211To1201GradleBuildPass(
         val buildFile = info.buildGradlePath
         if (buildFile != null && buildFile.isRegularFile()) {
             val orig = origBuildText
-            var updated = datagenBuild
+            var updated = backportLiteralYarn(datagenBuild, buildFile, changes, execution)
 
             val loomGroovyRx = Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
             val loomKtsRx = Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"\s*\)\s+version\s+"[^"]+"""")

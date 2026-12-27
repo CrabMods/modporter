@@ -539,4 +539,71 @@ class Fabric1211To1201MigrationTest {
             "Expected MISSING_TARGET_SDK refusal for hardcoded modmenu coordinate: ${res.refusals}",
         )
     }
+
+    @Test
+    fun `literal mappings follow the paired Yarn artifacts and leave unrelated coordinates alone`() {
+        val root = tempDir.resolve("literal-yarn")
+        writeProject(root, emptyMap())
+        val build = root.resolve("build.gradle")
+        val literal = "net.fabricmc:yarn:1.21.1+build.3:v2"
+        val script = build.readText().replace(Regex("(?m)^    mappings .*"), "    mappings(\"$literal\") // pin") +
+            "// mappings '$literal'\nother.mappings('$literal')\ndef note = \"mappings '$literal'\"\n"
+        build.writeText(script)
+        fun artifact(name: String): String {
+            val file = tempDir.resolve(name)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(file)).use {
+                it.putNextEntry(java.util.zip.ZipEntry("marker"))
+                it.write(name.toByteArray())
+                it.closeEntry()
+            }
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))
+            return """{"path":"$name","sha256":"${java.util.HexFormat.of().formatHex(hash)}"}"""
+        }
+        val lock = tempDir.resolve("sdk-lock.json")
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-1.21.1-to-fabric-1.20.1")!!
+        val context = com.modporter.routes.MigrationContext(
+            route, com.modporter.platforms.PlatformProfiles.get(route.source), com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val src = artifact("source.jar")
+        val dst = artifact("target.jar")
+        val from = artifact("yarn-1.21.1+build.3-v2.jar")
+        val to = artifact("yarn-1.20.1+build.9-v2.jar")
+        fun pass(targets: String): Fabric1211To1201GradleBuildPass {
+            lock.writeText("""{"schema":"modporter.sdk-pair.v1","route":"fabric-1.21.1-to-fabric-1.20.1",
+                "source":$src,"target":$dst,"sourceClasspath":[$from],"targetClasspath":[$targets]}""")
+            val pair = com.modporter.registry.SdkPair.resolve(lock, context)!!
+            return Fabric1211To1201GradleBuildPass(Fabric1211To1201SdkContext(pair, emptyMap()))
+        }
+        root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\n")
+        for (targets in listOf("", "$to," + artifact("yarn-1.20.1+build.10-v2.jar"))) {
+            val failed = pass(targets).apply(root)
+            assertTrue(failed.refusals.any { it.ruleId == "fabric.b1211.literal-yarn" })
+            assertEquals(0, failed.changeCount)
+            assertEquals(script, build.readText())
+        }
+        for (invalid in listOf(script.replace("build.3", "build.2"), script.replace("    mappings(", "    if (flag)\n    mappings("))) {
+            build.writeText(invalid)
+            val refused = pass(to).apply(root)
+            assertTrue(refused.refusals.any { it.ruleId == "fabric.b1211.literal-yarn" })
+            assertEquals(invalid, build.readText())
+        }
+        build.writeText(script)
+        val result = pass(to).apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val output = build.readText()
+        assertTrue("mappings(\"net.fabricmc:yarn:1.20.1+build.9:v2\") // pin" in output, output)
+        assertTrue(output.endsWith(script.substringAfterLast("}\n")))
+    }
+
+    @Test
+    fun `unproven literal Yarn declarations stop both preview and apply without mutation`() {
+        val pin = "mappings 'net.fabricmc:yarn:1.21.1+build.3:v2'"
+        for ((index, site) in listOf(pin, "$pin\n    $pin", "if (flag) { $pin }", "$pin + suffix").withIndex()) {
+            val root = tempDir.resolve("refuse-pin-$index")
+            writeProject(root, rewritableJava)
+            val file = root.resolve("build.gradle")
+            file.writeText(file.readText().replace(Regex("(?m)^    mappings .*"), "    $site"))
+            assertAtomicRefusal(root, "fabric.b1211.literal-yarn")
+        }
+    }
 }

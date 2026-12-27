@@ -2,8 +2,8 @@ package com.modporter.rules.fabric2612to1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.file.Files
@@ -27,10 +27,13 @@ import kotlin.io.path.writeText
  */
 internal class Fabric2612To1211GradleBuildPass(
     private val sdk: Fabric2612To1211SdkContext,
-) : Pass {
+) : ProjectScopedPass {
     override val name = "Fabric 26.1.2 -> 1.21.1 Gradle & Resources"
     override val order = 10
     override val migratesBuildRoot = true
+
+    // Edits live only for this invocation. A refusal must stop the subsequent Java pass.
+    override fun finishProject(projectDir: Path) = Unit
 
     override val registeredRuleIds = setOf(
         "fabric.b2612.gradle-wrapper",
@@ -164,6 +167,7 @@ internal class Fabric2612To1211GradleBuildPass(
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric2612To1211ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
+        val pending = linkedMapOf<Path, String>()
         val execution = RuleExecution()
         val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
 
@@ -193,7 +197,7 @@ internal class Fabric2612To1211GradleBuildPass(
             if (updated != orig) {
                 changes.add(Change(wrapperProps, 1, "Switch Gradle wrapper to $TARGET_GRADLE_VERSION (pinned SHA-256) for Loom-remap $TARGET_LOOM_VERSION", "gradle-wrapper.properties (26.1.2)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "fabric.b2612.gradle-wrapper"))
                 execution.match("fabric.b2612.gradle-wrapper", wrapperProps, 1).accept()
-                if (write) wrapperProps.writeText(updated)
+                pending[wrapperProps] = updated
             }
         }
 
@@ -278,7 +282,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 execution.match("fabric.b2612.gradle-properties", propsFile, insertAt + 1).accept()
                 changed = true
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+            if (changed) pending[propsFile] = outLines.joinToString(nl)
         }
 
         // 3. build.gradle(.kts) -> net.fabricmc.fabric-loom-remap 1.18.2, Java 21, Yarn mappings, mod*, legacy mixin AP
@@ -469,7 +473,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 }
             }
 
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) pending[buildFile] = updated
         }
 
         // 3b. settings.gradle(.kts) -> rewrite net.fabricmc.fabric-loom plugin ID to fabric-loom-remap
@@ -494,7 +498,7 @@ internal class Fabric2612To1211GradleBuildPass(
                     )
                 )
                 execution.match("fabric.b2612.loom-plugin", settingsFile, 1).accept()
-                if (write) settingsFile.writeText(updatedSettings)
+                pending[settingsFile] = updatedSettings
             }
         }
 
@@ -547,7 +551,7 @@ internal class Fabric2612To1211GradleBuildPass(
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                     changes.add(Change(fmj, 1, "Update fabric.mod.json depends (fabricloader, minecraft, java) for 1.21.1", "fabric.mod.json (26.1.2)", "fabric.mod.json (1.21.1)", Confidence.HIGH, "fabric.b2612.fabric-mod-json"))
                     execution.match("fabric.b2612.fabric-mod-json", fmj, 1).accept()
-                    if (write) fmj.writeText(rendered)
+                    pending[fmj] = rendered
                 }
             }
         }
@@ -563,7 +567,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 changes.add(Change(cfgPath, 1, "Update mixin config compatibilityLevel from JAVA_25 to JAVA_21", "JAVA_25", "JAVA_21", Confidence.HIGH, "fabric.b2612.mixin-compat-level"))
                 execution.match("fabric.b2612.mixin-compat-level", cfgPath, 1).accept()
-                if (write) cfgPath.writeText(rendered)
+                pending[cfgPath] = rendered
             }
         }
 
@@ -606,7 +610,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 val afterFmt = if (hasAssets && !hasData) "34" else if (hasData && !hasAssets) "48" else "48 [34..48]"
                 changes.add(Change(metadata, 1, "Backport pack.mcmeta format for Minecraft 1.21.1 ($afterFmt)", "pack.mcmeta (26.1.2)", "pack_format=$afterFmt", Confidence.HIGH, "fabric.b2612.pack-mcmeta"))
                 execution.match("fabric.b2612.pack-mcmeta", metadata, 1).accept()
-                if (write) metadata.writeText(rendered)
+                pending[metadata] = rendered
             }
         }
 
@@ -623,7 +627,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 }.sorted().toList()
             }
             for (awFile in awFiles) {
-                remapAccessWidenerOrClassTweaker(awFile, table, write, changes, execution)
+                remapAccessWidenerOrClassTweaker(awFile, table, pending, changes, execution)
             }
         }
 
@@ -637,17 +641,20 @@ internal class Fabric2612To1211GradleBuildPass(
             for (jf in jsonFiles) {
                 val relParts = dataDir.relativize(jf).map { it.toString() }
                 if (relParts.size < 3 || relParts[1] !in ATTRIBUTE_DATAPACK_DIRS) continue
-                backportDatapackAttributeIds(jf, write, changes, execution)
+                backportDatapackAttributeIds(jf, pending, changes, execution)
             }
         }
 
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
+        if (write) pending.forEach { (path, text) -> path.writeText(text) }
+        return result
     }
 
     private fun remapAccessWidenerOrClassTweaker(
         awFile: Path,
         table: Fabric2612To1211MappingTable,
-        write: Boolean,
+        pending: MutableMap<Path, String>,
         changes: MutableList<Change>,
         execution: RuleExecution,
     ) {
@@ -813,7 +820,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 )
             )
             execution.match("fabric.b2612.access-widener-remap", awFile, headerIdx + 1).accept()
-            if (write) awFile.writeText(rendered)
+            pending[awFile] = rendered
         }
     }
 
@@ -840,14 +847,17 @@ internal class Fabric2612To1211GradleBuildPass(
 
     private fun backportDatapackAttributeIds(
         jsonFile: Path,
-        write: Boolean,
+        pending: MutableMap<Path, String>,
         changes: MutableList<Change>,
         execution: RuleExecution,
     ) {
         val orig = jsonFile.readText()
         val parsed = try {
             Json.parseToJsonElement(orig)
-        } catch (_: Exception) {
+        } catch (_: IllegalArgumentException) {
+            execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1).refuse(
+                "[NON_LOSSLESS_FEATURE] Cannot verify attribute IDs in malformed datapack JSON."
+            )
             return
         }
         val rewrites = mutableListOf<Pair<String, String>>()
@@ -911,7 +921,7 @@ internal class Fabric2612To1211GradleBuildPass(
                 )
             )
             execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1).accept()
-            if (write) jsonFile.writeText(rendered)
+            pending[jsonFile] = rendered
         }
     }
 }
