@@ -46,6 +46,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.readText
 
@@ -119,7 +120,7 @@ internal class NeoToFabric2612ApiPass(
         val exec = RuleExecution()
 
         fun finish(): PassResult {
-            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).safeDecisions(root)
             state.recordBlocking(result)
             return result
         }
@@ -169,9 +170,8 @@ internal class NeoToFabric2612ApiPass(
         for (file in info.allJavaFiles) {
             val res = parser.parse(file)
             if (!res.isSuccessful || res.result.isEmpty) {
-                val msg = res.problems.joinToString("; ") { it.message }
                 exec.match(NeoToFabric2612RuleIds.ENTRYPOINT_MOD_ANNOTATION, file, 1)
-                    .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, "Failed to parse Java AST: $msg")
+                    .refuse(RefusalCategory.NON_LOSSLESS_FEATURE, "Failed to parse Java AST (${res.problems.size} problems).")
                 continue
             }
             parsed[file] = res.result.get()
@@ -432,6 +432,11 @@ internal class NeoToFabric2612ApiPass(
 
             // 1d. MethodCallExpr rewrites (deepest-first)
             val calls = cu.findAll(MethodCallExpr::class.java).sortedByDescending { nodeDepth(it) }
+            // Establish ownership on the source AST before rewriting the inner builder call.
+            val orderedTabs = calls.filter { candidate ->
+                candidate.nameAsString in setOf("withTabsBefore", "withTabsAfter") &&
+                    candidate.scope.map { isCreativeTabBuilderChain(it, resolver) }.orElse(false)
+            }
             for (call in calls) {
                 if (call.findAncestor(CompilationUnit::class.java).isEmpty) continue
                 val line = call.begin.map { it.line }.orElse(1)
@@ -564,23 +569,13 @@ internal class NeoToFabric2612ApiPass(
                     }
                 }
 
-                // NeoForge CreativeModeTab.Builder.withTabsBefore(...) / withTabsAfter(...) ordering hints -> strip from builder chain
-                if ((call.nameAsString == "withTabsBefore" || call.nameAsString == "withTabsAfter") && scope != null) {
-                    if (isCreativeTabBuilderChain(scope, resolver) &&
-                        call.arguments.all { NeoToFabric2612AstResolver.isEvaluationOrderPure(it) }
-                    ) {
-                        val before = call.toString()
-                        val replacement = scope.clone()
-                        call.replace(replacement)
-                        recordEdit(
-                            NeoToFabric2612RuleIds.API_CREATIVE_TABS,
-                            line,
-                            "Drop NeoForge-only CreativeModeTab.Builder.${call.nameAsString}(...) sort hint",
-                            before,
-                            replacement.toString(),
-                        )
-                        continue
-                    }
+                // Even a constant tab key changes user-visible order. Do not discard its evaluation.
+                if (orderedTabs.any { it === call }) {
+                    exec.match(NeoToFabric2612RuleIds.API_CREATIVE_TABS, file, line).refuse(
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "CreativeModeTab.Builder.${call.nameAsString} has no proven Fabric ordering equivalent.",
+                    )
+                    continue
                 }
 
                 // ModContainer.registerConfig (lossless for ModConfig.Type + ModConfigSpec) vs registerExtensionPoint (always refused)
@@ -594,13 +589,24 @@ internal class NeoToFabric2612ApiPass(
                             val specArgFqn = resolveModConfigSpecExprFqn(specArg, resolver)
                             val fileNameOk = if (call.arguments.size == 3) {
                                 val fnArg = call.getArgument(2)
-                                fnArg is StringLiteralExpr || resolver.resolveExprType(fnArg)?.replace('$', '.') == "java.lang.String"
+                                fnArg is StringLiteralExpr && CONFIG_FILE_NAME.matches(fnArg.asString()) &&
+                                    runCatching {
+                                        // The loader repeats this check against its actual runtime config directory.
+                                        state.project.checkFile(root.resolve("config").resolve(fnArg.asString()))
+                                    }.isSuccess
                             } else true
+                            if (!fileNameOk) {
+                                exec.match(NeoToFabric2612RuleIds.API_CONFIG, file, line).refuse(
+                                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                                    "registerConfig requires a proven safe literal config filename.",
+                                )
+                                continue
+                            }
                             val validType = typeArgFqn == "net.neoforged.fml.config.ModConfig.Type" ||
                                 typeArgFqn == "$bridgePkg.ModporterFabricConfig.ModConfig.Type"
                             val validSpec = specArgFqn == "net.neoforged.neoforge.common.ModConfigSpec" ||
                                 specArgFqn == "$bridgePkg.ModporterFabricConfig.ModConfigSpec"
-                            if (validType && validSpec && fileNameOk) {
+                            if (validType && validSpec) {
                                 state.needsConfigBridge = true
                                 state.needsBusBridge = true
                                 state.needsEventsBridge = true
@@ -1587,7 +1593,7 @@ internal class NeoToFabric2612ApiPass(
 
             val allTopTypesArePureDatagen = cu.types.all { td ->
                 if (td !is ClassOrInterfaceDeclaration) return@all false
-                val tdSubMethods = td.findAll(MethodDeclaration::class.java).filter { m ->
+                val tdSubMethods = td.methods.filter { m ->
                     m.annotations.any { resolveAnnotationFqn(it, resolver) == "net.neoforged.bus.api.SubscribeEvent" }
                 }
                 val allTdSubsAreGatherData = tdSubMethods.isNotEmpty() && tdSubMethods.all { m ->
@@ -1599,8 +1605,29 @@ internal class NeoToFabric2612ApiPass(
                     val fqn = resolver.resolveTypeFqn(ext)?.replace('$', '.') ?: return@any false
                     fqn in DATAGEN_BASE_TYPES || fqn.startsWith("net.neoforged.neoforge.common.data.") || fqn.startsWith("net.neoforged.neoforge.client.data.")
                 }
-                val hasOnlyDatagenSubs = tdSubMethods.isEmpty() || allTdSubsAreGatherData
-                (extendsDatagenProvider && hasOnlyDatagenSubs) || allTdSubsAreGatherData
+                if (!extendsDatagenProvider && !allTdSubsAreGatherData) return@all false
+                val mixed = td.isInterface || td.implementedTypes.isNotEmpty() ||
+                    (td.extendedTypes.isNotEmpty() && !extendsDatagenProvider) ||
+                    td.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).size != 1 ||
+                    td.annotations.any { resolveAnnotationFqn(it, resolver) != "net.neoforged.fml.common.EventBusSubscriber" } ||
+                    td.members.any { member ->
+                        when (member) {
+                            is MethodDeclaration -> if (member in tdSubMethods) {
+                                !allTdSubsAreGatherData || !member.isStatic
+                            } else {
+                                !extendsDatagenProvider || !member.isProtected || !member.isAnnotationPresent("Override")
+                            }
+                            is com.github.javaparser.ast.body.ConstructorDeclaration -> !extendsDatagenProvider
+                            else -> true
+                        }
+                    }
+                if (mixed) {
+                    exec.match(NeoToFabric2612RuleIds.BUILD_DATAGEN_CLEANUP, file, 1).refuse(
+                        RefusalCategory.UNSUPPORTED_LOADER_API,
+                        "Mixed datagen class '${td.nameAsString}' may expose runtime members or services.",
+                    )
+                }
+                !mixed
             }
             if (allTopTypesArePureDatagen) {
                 candidateFiles.add(file)
@@ -1622,6 +1649,17 @@ internal class NeoToFabric2612ApiPass(
         val referencedByRuntime = linkedMapOf<Path, Pair<Path, String>>()
         for ((otherFile, otherCu) in parsed) {
             if (otherFile in candidateFiles) continue
+            val dynamicLookup = otherCu.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString in setOf("forName", "loadClass", "findClass", "findLoadedClass")
+            } || otherCu.findAll(MethodReferenceExpr::class.java).any {
+                it.identifier in setOf("forName", "loadClass", "findClass")
+            }
+            val literals = otherCu.findAll(StringLiteralExpr::class.java).map { it.asString() }
+            for ((candidate, path) in candidateTypes) {
+                if (dynamicLookup || literals.any { candidate.substringAfterLast('.') in it }) {
+                    referencedByRuntime.putIfAbsent(path, otherFile to candidate)
+                }
+            }
             val resolver = NeoToFabric2612AstResolver(otherCu, allTypes, false, KNOWN_NEOFORGE_TYPES)
             for (imp in otherCu.imports) {
                 val impName = imp.nameAsString
@@ -1657,13 +1695,31 @@ internal class NeoToFabric2612ApiPass(
                 }
             }
         }
+        // Service providers, entrypoint metadata and reflective class names need no Java caller.
+        for (dir in info.resourceRoots.filter { Files.isDirectory(it) }) {
+            Files.walk(dir).use { files ->
+                files.filter { Files.isRegularFile(it) }.forEach { resource ->
+                    val text = runCatching {
+                        val path = state.project.checkFile(resource)
+                        if (Files.size(path) > 2L * 1024 * 1024) null
+                        else Files.readAllBytes(path).toString(Charsets.ISO_8859_1)
+                    }.getOrNull()
+                    for ((candidate, path) in candidateTypes) {
+                        val simple = candidate.substringAfterLast('.')
+                        if (text == null || simple in text || simple in resource.fileName.toString()) {
+                            referencedByRuntime.putIfAbsent(path, resource to candidate)
+                        }
+                    }
+                }
+            }
+        }
         for (decl in info.mixinDeclarations) {
-            val pkg = decl.packageName?.trim()?.trimEnd('.')
-            val cfgFile = decl.configPath ?: info.modsTomlFile ?: info.root
+            val pkg = decl.packageName
+            val cfgFile = decl.configPath
             for (relClass in decl.commonMixins + decl.clientMixins + decl.serverMixins) {
                 val clean = relClass.trim().replace('/', '.').replace('$', '.')
                 if (clean.isEmpty()) continue
-                val fullFqn = if (pkg.isNullOrEmpty()) clean else "$pkg.$clean"
+                val fullFqn = "$pkg.$clean"
                 val matchedFqn = when {
                     candidateTypes.containsKey(fullFqn) -> fullFqn
                     candidateTypes.containsKey(clean) -> clean
@@ -2198,15 +2254,8 @@ internal class NeoToFabric2612ApiPass(
         var cur: Expression? = expr
         while (cur is MethodCallExpr) {
             if (cur.nameAsString == "builder" && cur.arguments.isEmpty()) {
-                val owner = cur.scope.map {
-                    resolver.resolveStaticTypeExpr(it)?.replace('$', '.') ?: it.toString()
-                }.orElse(null)
-                if (owner == "net.minecraft.world.item.CreativeModeTab" ||
-                    owner == "net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab" ||
-                    owner == "FabricCreativeModeTab"
-                ) {
-                    return true
-                }
+                val owner = cur.scope.map { resolver.resolveStaticTypeExpr(it)?.replace('$', '.') }.orElse(null)
+                if (owner == "net.minecraft.world.item.CreativeModeTab") return true
             }
             cur = cur.scope.orElse(null)
         }

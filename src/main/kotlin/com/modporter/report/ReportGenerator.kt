@@ -8,6 +8,24 @@ import kotlinx.serialization.json.Json
 import java.nio.file.Path
 import kotlin.io.path.writeText
 
+/** Reports may be produced from a temporary preview copy on a different host OS. */
+object ReportPaths {
+    private val absolute = Regex(
+        """(?i)(?:file:/+|(?<![a-z0-9])[a-z]:[\\/]|(?<![:\w./\\])[/\\]{2}|(?<![\w./\\])[/\\](?=[^\s/\\]))[^\r\n|"`'<>]*"""
+    )
+
+    fun text(value: String): String = absolute.replace(value) { "[local path]" }
+
+    fun file(path: Path): String {
+        val value = path.toString().replace('\\', '/')
+        if (!path.isAbsolute && !value.startsWith('/') && !Regex("^[A-Za-z]:").containsMatchIn(value)) {
+            return value.ifBlank { "." }
+        }
+        val source = value.lastIndexOf("/src/")
+        return if (source >= 0) value.substring(source + 1) else "[local path]"
+    }
+}
+
 /**
  * Generates detailed migration reports in Markdown format.
  */
@@ -20,11 +38,14 @@ class ReportGenerator {
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
             passes = result.passResults.map { pass ->
-                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                RulePassReport(ReportPaths.text(pass.passName), "ran", pass.ruleOutcomes(), pass.errors.map(ReportPaths::text),
+                    pass.skipped.map(ReportPaths::text), pass.refusals.map {
+                        RuleDecisionReport(it.ruleId, ReportPaths.file(it.file), it.line, ReportPaths.text(it.reason))
+                    }, pass.fallbacks.map {
+                        RuleDecisionReport(it.ruleId, ReportPaths.file(it.file), it.line, ReportPaths.text(it.reason))
+                    })
             } + result.unrunPasses.map { pass ->
-                RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
+                RulePassReport(ReportPaths.text(pass.passName), pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
                 })
             }
@@ -96,7 +117,7 @@ class ReportGenerator {
                 appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
                 appendLine()
                 for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                    appendLine("- **${ReportPaths.file(fallback.file)}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
                 }
                 appendLine()
             }
@@ -119,7 +140,7 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${ReportPaths.file(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -134,7 +155,7 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${ReportPaths.file(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -171,7 +192,7 @@ class ReportGenerator {
                             appendLine("- $error")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${ReportPaths.file(refusal.file)}:${refusal.line} [${refusal.ruleId}] ${refusal.reason}")
                         }
                         appendLine()
                     }
@@ -199,7 +220,7 @@ class ReportGenerator {
             }
         }
 
-        outputPath.writeText(report)
+        outputPath.writeText(ReportPaths.text(report))
     }
 }
 

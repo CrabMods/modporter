@@ -7,6 +7,8 @@
   "directionSpecific": [
     "NeoToFabric2612Contracts.kt",
     "NeoToFabric2612ProjectLayout.kt",
+    "NeoToFabric2612OwnedProject.kt",
+    "NeoToFabric2612MixinProof.kt",
     "NeoToFabric2612SdkContext.kt",
     "NeoToFabric2612AstResolver.kt",
     "NeoToFabric2612ApiPass.kt",

@@ -64,7 +64,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         val exec = RuleExecution()
 
         fun finish(): PassResult {
-            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).safeDecisions(root)
             state.recordBlocking(result)
             return result
         }
@@ -123,9 +123,38 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             )
             metadataRefused = true
         }
+        if (!modId.matches(Regex("[a-z][a-z0-9_-]{1,63}"))) {
+            exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, modsToml, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE, "Invalid Fabric modId for generated resources.",
+            )
+            return finish()
+        }
+        val breaks = linkedMapOf<String, JsonElement>()
         for (dep in meta.dependencies) {
-            if (!dep.required) continue
-            if (dep.modId.lowercase() in ALLOWED_NEOFORGE_DEPENDS) continue
+            if (dep.owner != modId || dep.type !in setOf("required", "optional", "incompatible") ||
+                dep.side !in setOf("BOTH", "CLIENT", "SERVER")
+            ) {
+                exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, modsToml, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE, "Unsupported dependency type, owner or side for '${dep.modId}' (${dep.type}).",
+                )
+                metadataRefused = true
+                continue
+            }
+            if (dep.type == "incompatible") {
+                val constraint = fabricBreak(dep.versionRange)
+                if (dep.side != "BOTH" || constraint == null || dep.modId in breaks ||
+                    dep.modId in ALLOWED_NEOFORGE_DEPENDS || !dep.modId.matches(Regex("[a-z][a-z0-9_-]{1,63}"))
+                ) {
+                    exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, modsToml, 1).refuse(
+                        RefusalCategory.NON_LOSSLESS_FEATURE, "Cannot preserve incompatible dependency '${dep.modId}' range or side.",
+                    )
+                    metadataRefused = true
+                } else {
+                    breaks[dep.modId] = JsonPrimitive(constraint)
+                }
+                continue
+            }
+            if (dep.type == "optional" || dep.modId.lowercase() in ALLOWED_NEOFORGE_DEPENDS) continue
             exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, modsToml, 1).refuse(
                 RefusalCategory.MISSING_TARGET_SDK,
                 "META-INF/neoforge.mods.toml declares required dependency '${dep.modId}' (${dep.versionRange}) with no pinned Fabric 26.1.2 target.",
@@ -146,26 +175,31 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             return finish()
         }
         val atFile = info.accessTransformerFiles.singleOrNull()
-        if (atFile != null && atFile.isRegularFile()) {
-            convertedAwName = migrateAccessTransformer(atFile, info.primaryResourceRoot, modId, state, changes, exec)
-            state.convertedAccessWidenerFileName = convertedAwName
-        }
-        if (state.autoWidenedAwEntries.isNotEmpty() && !state.hasBlockingFindings) {
-            val awName = convertedAwName ?: "$modId.accesswidener"
+        if (atFile != null || state.autoWidenedAwEntries.isNotEmpty()) {
+            val awName = "$modId.accesswidener"
             val awPath = info.primaryResourceRoot.resolve(awName)
-            val existingText = state.readEffectiveText(awPath)
-            val awLines = linkedSetOf<String>()
-            if (existingText != null) {
-                awLines.addAll(existingText.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() })
-            } else {
-                awLines.add("accessWidener v2 official")
+            val awLines = if (atFile != null) {
+                migrateAccessTransformer(state.project.checkFile(atFile), exec)?.toMutableSet() ?: return finish()
+            } else linkedSetOf("accessWidener v2 official")
+            val prior = awLines.size
+            awLines.addAll(state.autoWidenedAwEntries)
+            val addedCount = awLines.size - prior
+            val content = awLines.joinToString("\n") + "\n"
+            if (!stageResource(info, state, awName, content)) {
+                exec.match(NeoToFabric2612RuleIds.ACCESS_TRANSFORMER, awPath, 1).refuse(
+                    RefusalCategory.AMBIGUOUS_TARGET, "Generated access widener collides with an existing resource.",
+                )
+                return finish()
             }
-            var addedCount = 0
-            for (entry in state.autoWidenedAwEntries) {
-                if (awLines.add(entry)) addedCount++
+            convertedAwName = awName
+            state.convertedAccessWidenerFileName = awName
+            if (atFile != null) {
+                exec.match(NeoToFabric2612RuleIds.ACCESS_TRANSFORMER, awPath, 1).accept()
+                changes.add(Change(awPath, 1, "Convert NeoForge access transformer to Fabric $awName",
+                    atFile.fileName.toString(), awName, Confidence.HIGH, NeoToFabric2612RuleIds.ACCESS_TRANSFORMER))
+                state.stageDelete(atFile)
             }
             if (addedCount > 0) {
-                val content = awLines.joinToString("\n") + "\n"
                 exec.match(NeoToFabric2612RuleIds.ACCESS_TRANSFORMER, awPath, 1).accept()
                 changes.add(
                     Change(
@@ -178,9 +212,6 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                         NeoToFabric2612RuleIds.ACCESS_TRANSFORMER,
                     )
                 )
-                state.stageWrite(awPath, content)
-                convertedAwName = awName
-                state.convertedAccessWidenerFileName = awName
             }
         }
 
@@ -344,14 +375,17 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         }
 
         // 5. META-INF/neoforge.mods.toml -> fabric.mod.json (emit first so build.gradle knows whether Groovy expand is safe/needed)
-        val renderedFabricModJson = migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, changes, exec)
+        val renderedFabricModJson = migrateModsTomlToFabricModJson(modsToml, meta, info, state, convertedAwName, breaks, changes, exec)
+            ?: return finish()
         // Groovy Copy.expand uses SimpleTemplateEngine which unescapes JSON backslash escapes (\n, \", \\) into raw control chars;
         // when fabric.mod.json has JSON escapes and zero ${...} placeholders, do NOT route it through filesMatching expand!
         val rewriteFilesMatchingToFabricModJson = !('\\' in renderedFabricModJson && "\${" !in renderedFabricModJson)
 
         // 6. build.gradle / build.gradle.kts (and applied *.gradle helpers) -> Fabric Loom 1.17.21 + Fabric 26.1.2
-        val anySourceOrResourceUsesJei = hasJeiReferences(info, state)
-        val tomlDeclaresJei = meta.dependencies.any { it.modId.equals("jei", ignoreCase = true) }
+        // Do not infer a dependency's mod id from its Maven group or artifact.
+        val allowOptionalRemoval = meta.dependencies.all {
+            it.type == "required" && it.modId.lowercase() in ALLOWED_NEOFORGE_DEPENDS
+        } && !hasJeiReferences(info, state)
 
         val buildFile = info.buildFile
         if (buildFile != null && buildFile.isRegularFile()) {
@@ -361,7 +395,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 orig = orig,
                 isKts = info.isKotlinDsl,
                 convertedAwName = convertedAwName,
-                allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
+                allowStripUnusedOptionalJei = allowOptionalRemoval,
                 isPrimaryBuildScript = true,
                 rewriteFilesMatchingToFabricModJson = rewriteFilesMatchingToFabricModJson,
                 needsNightConfigCore = state.needsNightConfigCore,
@@ -379,7 +413,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                 orig = orig,
                 isKts = appliedFile.fileName.toString().endsWith(".kts"),
                 convertedAwName = null,
-                allowStripUnusedOptionalJei = !anySourceOrResourceUsesJei && !tomlDeclaresJei,
+                allowStripUnusedOptionalJei = allowOptionalRemoval,
                 isPrimaryBuildScript = false,
                 rewriteFilesMatchingToFabricModJson = rewriteFilesMatchingToFabricModJson,
                 needsNightConfigCore = false,
@@ -392,10 +426,8 @@ internal class NeoToFabric2612BuildAndMetadataPass(
 
         // 7. *.mixins.json -> compatibilityLevel JAVA_25
         for (decl in info.mixinDeclarations) {
-            val cfgPath = decl.configPath ?: continue
-            if (!cfgPath.isRegularFile()) continue
-            val orig = cfgPath.readText()
-            val obj = runCatching { Json.parseToJsonElement(orig).jsonObject.toMutableMap() }.getOrNull() ?: continue
+            val cfgPath = state.project.checkFile(decl.configPath)
+            val obj = decl.document.toMutableMap()
             var changed = false
             if (obj["compatibilityLevel"]?.jsonPrimitive?.content != "JAVA_25") {
                 obj["compatibilityLevel"] = JsonPrimitive("JAVA_25")
@@ -436,7 +468,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         for (jf in info.allJavaFiles) {
             val norm = jf.toAbsolutePath().normalize()
             if (norm in removedNorms || norm in state.stagedDeletes) continue
-            val txt = state.readEffectiveText(norm) ?: continue
+            val txt = state.readEffectiveText(norm) ?: return true
             if (containsJei(txt)) return true
         }
         for (resRoot in info.resourceRoots) {
@@ -446,11 +478,12 @@ internal class NeoToFabric2612BuildAndMetadataPass(
                     .anyMatch { rf ->
                         val norm = rf.toAbsolutePath().normalize()
                         if (norm in state.stagedDeletes) return@anyMatch false
-                        val size = runCatching { Files.size(norm) }.getOrDefault(Long.MAX_VALUE)
-                        if (size > 2L * 1024L * 1024L) return@anyMatch false
+                        if (containsJei(rf.fileName.toString())) return@anyMatch true
+                        val size = runCatching { Files.size(norm) }.getOrNull() ?: return@anyMatch true
+                        if (size > 2L * 1024L * 1024L) return@anyMatch true
                         val txt = state.stagedWrites[norm]
-                            ?: runCatching { Files.readAllBytes(norm).toString(ISO_8859_1) }.getOrNull()
-                            ?: return@anyMatch false
+                            ?: runCatching { Files.readAllBytes(state.project.checkFile(norm)).toString(ISO_8859_1) }.getOrNull()
+                            ?: return@anyMatch true
                         containsJei(txt)
                     }
             }
@@ -459,14 +492,45 @@ internal class NeoToFabric2612BuildAndMetadataPass(
         return false
     }
 
+    private fun stageResource(
+        info: NeoToFabric2612ProjectLayout.ProjectInfo,
+        state: NeoToFabric2612SdkContext.ProjectState,
+        name: String,
+        content: String,
+    ): Boolean {
+        val path = state.project.resolve(info.primaryResourceRoot, name)
+        if (info.resourceRoots.any {
+                val other = state.project.resolve(it, name)
+                other != path && !Files.notExists(other)
+            }) return false
+        return state.stageGenerated(path, content)
+    }
+
+    private fun fabricBreak(range: String): String? {
+        // Only numeric, bounded Maven intervals and exact pins have a reviewed mapping here.
+        val version = """(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){0,2}"""
+        fun components(value: String) = value.split('.').map { it.toIntOrNull() }.let { parts ->
+            if (parts.any { it == null }) null else List(3) { parts.getOrNull(it) ?: 0 }
+        }
+        Regex("""\[($version)]""").matchEntire(range)?.let {
+            val exact = it.groupValues[1]
+            return if (components(exact) != null) "=$exact" else null
+        }
+        val bounds = Regex("""([(\[])($version),($version)([)\]])""").matchEntire(range) ?: return null
+        val (left, low, high, right) = bounds.destructured
+        val lo = components(low) ?: return null
+        val hi = components(high) ?: return null
+        val difference = lo.indices.firstOrNull { lo[it] != hi[it] } ?: return null
+        if (lo[difference] > hi[difference]) return null
+        val lower = if (left == "[") ">=" else ">"
+        val upper = if (right == "]") "<=" else "<"
+        return "$lower$low $upper$high"
+    }
+
     private fun migrateAccessTransformer(
         atFile: Path,
-        primaryResRoot: Path,
-        modId: String,
-        state: NeoToFabric2612SdkContext.ProjectState,
-        changes: MutableList<Change>,
         exec: RuleExecution,
-    ): String? {
+    ): List<String>? {
         val awLines = mutableListOf("accessWidener v2 official")
         var hadRefusal = false
 
@@ -572,26 +636,7 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             }
         }
 
-        if (hadRefusal) return null
-
-        val awName = "$modId.accesswidener"
-        val awPath = primaryResRoot.resolve(awName)
-        val content = awLines.joinToString("\n") + "\n"
-        exec.match(NeoToFabric2612RuleIds.ACCESS_TRANSFORMER, awPath, 1).accept()
-        changes.add(
-            Change(
-                awPath,
-                1,
-                "Convert NeoForge access transformer '${atFile.fileName}' to Fabric $awName",
-                atFile.fileName.toString(),
-                awName,
-                Confidence.HIGH,
-                NeoToFabric2612RuleIds.ACCESS_TRANSFORMER,
-            )
-        )
-        state.stageWrite(awPath, content)
-        state.stageDelete(atFile)
-        return awName
+        return if (hadRefusal) null else awLines
     }
 
     private fun migrateSettingsGradle(
@@ -898,6 +943,14 @@ $fabricRepoSnippet
             }
         }
 
+        // Remove only a complete optional declaration from an unambiguous dependency block.
+        val beforeOptionalRemoval = updated
+        if (allowStripUnusedOptionalJei) updated = stripOptionalJeiDeclarations(updated)
+        if (updated != beforeOptionalRemoval) {
+            exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, 1).accept()
+            changes.add(Change(file, 1, "Remove unreferenced optional NeoForge JEI declarations",
+                JEI_GROUP, "(removed)", Confidence.HIGH, NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT))
+        }
         // 3. Scan dependency lines, clean retired NeoForge processResources property refs, and rewrite filesMatching (comment-aware)
         val outLines = mutableListOf<String>()
         var cleanedProps = false
@@ -906,7 +959,7 @@ $fabricRepoSnippet
         for ((idx, line) in rawLines.withIndex()) {
             val codeOnlyLine = commentMaskedLines.getOrElse(idx) { line }
             val codeTrimmed = codeOnlyLine.trim()
-            if (codeTrimmed.isNotEmpty() && (
+            if (codeTrimmed.isNotEmpty() && ';' !in codeOnlyLine.trimEnd().removeSuffix(";") && (
                     NEO_INPUT_PROP_LINE_RX.matches(codeOnlyLine) ||
                         NEO_IDE_SYNC_LINE_RX.matches(codeOnlyLine) ||
                         GEN_MOD_METADATA_SRCDIR_RX.matches(codeOnlyLine)
@@ -916,13 +969,6 @@ $fabricRepoSnippet
                 continue
             }
             if (codeTrimmed.isNotEmpty() && isUnportedNeoForgeModDepLine(codeTrimmed)) {
-                val isOptionalUnusedJei = allowStripUnusedOptionalJei &&
-                    codeTrimmed.contains("mezz.jei:jei-") &&
-                    (codeTrimmed.startsWith("compileOnly") || codeTrimmed.startsWith("localRuntime") || codeTrimmed.startsWith("runtimeOnly"))
-                if (isOptionalUnusedJei) {
-                    cleanedProps = true
-                    continue
-                }
                 exec.match(NeoToFabric2612RuleIds.BUILD_GRADLE_SCRIPT, file, idx + 1).refuse(
                     RefusalCategory.MISSING_TARGET_SDK,
                     "Required NeoForge-only third-party dependency has no pinned Fabric 26.1.2 target: ${line.trim()}",
@@ -1074,9 +1120,10 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         info: NeoToFabric2612ProjectLayout.ProjectInfo,
         state: NeoToFabric2612SdkContext.ProjectState,
         convertedAwName: String?,
+        breaks: Map<String, JsonElement>,
         changes: MutableList<Change>,
         exec: RuleExecution,
-    ): String {
+    ): String? {
         val allBuildTexts = buildString {
             info.buildGradleText?.let { appendLine(it) }
             for (af in info.appliedGradleFiles) {
@@ -1140,9 +1187,16 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             "java" to JsonPrimitive(">=$TARGET_JAVA"),
         )
         rootObj["depends"] = JsonObject(depends)
+        if (breaks.isNotEmpty()) rootObj["breaks"] = JsonObject(breaks)
 
         val fmjPath = info.primaryResourceRoot.resolve("fabric.mod.json")
         val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(rootObj)) + "\n"
+        if (!stageResource(info, state, "fabric.mod.json", rendered)) {
+            exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, fmjPath, 1).refuse(
+                RefusalCategory.AMBIGUOUS_TARGET, "Generated fabric.mod.json collides with an existing resource.",
+            )
+            return null
+        }
         exec.match(NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON, fmjPath, 1).accept()
         changes.add(
             Change(
@@ -1155,9 +1209,39 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
                 NeoToFabric2612RuleIds.METADATA_FABRIC_MOD_JSON,
             )
         )
-        state.stageWrite(fmjPath, rendered)
         state.stageDelete(modsToml)
         return rendered
+    }
+
+    private fun stripOptionalJeiDeclarations(text: String): String {
+        if (JEI_GROUP !in text) return text
+        val masked = stripGradleCommentsAndStrings(text)
+        val uncommented = maskGradleCommentsPreservingOffsets(text)
+        val spans = mutableListOf<IntRange>()
+        var start = 0
+        while (start < text.length) {
+            val block = findGradleBlock(text, "dependencies", start until text.length) ?: break
+            var statement = block.first + 1
+            var depth = 0
+            for (i in statement..block.last) {
+                val ch = masked[i]
+                if (depth == 0 && (ch == ';' || ch == '\n' || i == block.last)) {
+                    val code = uncommented.substring(statement, i)
+                    val match = OPTIONAL_JEI.matchEntire(code)
+                    if (match != null) {
+                        val call = match.groups[1]!!.range
+                        val span = (statement + call.first)..(statement + call.last)
+                        if (masked[span.first].isLetter() && text.substring(span) == match.groupValues[1]) {
+                            spans.add(span)
+                            if (ch == ';') spans.add(i..i)
+                        }
+                    }
+                    statement = i + 1
+                } else if (ch in "{([") depth++ else if (ch in "})]") depth--
+            }
+            start = block.last + 1
+        }
+        return spans.asReversed().fold(text) { script, span -> script.removeRange(span) }
     }
 
     private fun isUnportedNeoForgeModDepLine(trimmed: String): Boolean {
@@ -1257,6 +1341,10 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             return current
         }
 
+        private const val JEI_GROUP = "mezz.jei"
+        private val OPTIONAL_JEI = Regex(
+            """\s*((?:compileOnly|localRuntime|runtimeOnly)\s*(?:\(\s*(['"])mezz\.jei:jei-[\w.+-]+-neoforge(?:-api)?:[\w.+-]+\2\s*\)|\s+(['"])mezz\.jei:jei-[\w.+-]+-neoforge(?:-api)?:[\w.+-]+\3))\s*"""
+        )
         private val NEOFORGE_ONLY_MOD_COORDS = listOf(
             "top.theillusivec4.curios:curios-neoforge:",
             "software.bernie.geckolib:geckolib-neoforge-",

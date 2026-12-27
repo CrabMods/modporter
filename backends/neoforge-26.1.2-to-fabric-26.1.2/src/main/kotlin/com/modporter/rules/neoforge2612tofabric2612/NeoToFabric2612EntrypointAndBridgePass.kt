@@ -6,10 +6,7 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
-import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * Generates clean, side-isolated Fabric 26.1.2 entrypoint bootstraps (`ModInitializer`,
@@ -47,7 +44,7 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val exec = RuleExecution()
 
         fun finish(): PassResult {
-            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).safeDecisions(root)
             state.recordBlocking(result)
             return result
         }
@@ -89,15 +86,9 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
         val bridgeDirRel = bridgePkg.replace('.', '/')
 
         fun emitFile(ruleId: String, relPath: String, description: String, content: String) {
-            val target = info.primaryJavaRoot.resolve(relPath).toAbsolutePath().normalize()
+            val target = state.project.resolve(info.primaryJavaRoot, relPath)
             val m = exec.match(ruleId, target, 1)
-            val collides = when {
-                target in state.stagedDeletes -> false
-                target in state.stagedWrites -> state.stagedWrites[target] != content
-                Files.exists(target) -> !target.isRegularFile() || target.readText() != content
-                else -> false
-            }
-            if (collides) {
+            if (!state.stageGenerated(target, content)) {
                 m.refuse(
                     RefusalCategory.AMBIGUOUS_TARGET,
                     "Generated Fabric support file '$relPath' collides with existing project file; refusing to overwrite.",
@@ -106,7 +97,6 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             }
             m.accept()
             changes.add(Change(target, 1, description, "(generated)", relPath, Confidence.HIGH, ruleId))
-            state.stageWrite(target, content)
         }
 
         val mainMods = state.modEntrypoints.filter { it.side == NeoToFabric2612SdkContext.TargetSide.BOTH }
@@ -136,6 +126,8 @@ internal class NeoToFabric2612EntrypointAndBridgePass(
             )
         }
         if (needConfig) {
+            state.needsNightConfigCore = true
+            state.needsNightConfigToml = true
             emitFile(
                 NeoToFabric2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE,
                 "$bridgeDirRel/ModporterFabricConfig.java",
@@ -2458,7 +2450,11 @@ public final class ModporterFabricEnumArgument<T extends Enum<T>> implements Arg
 
     private fun generateConfigBridge(bridgePkg: String): String = """package $bridgePkg;
 
+import com.electronwill.nightconfig.toml.TomlParser;
 import java.io.IOException;
+import java.nio.file.LinkOption;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -2483,11 +2479,8 @@ import java.util.function.Supplier;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.loader.api.FabricLoader;
 import org.apache.commons.lang3.tuple.Pair;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 public final class ModporterFabricConfig {
-    private static final Logger LOGGER = LoggerFactory.getLogger("modporter-fabric-config");
 
     private ModporterFabricConfig() {}
 
@@ -2530,6 +2523,35 @@ public final class ModporterFabricConfig {
         public Path getFullPath() { return fullPath; }
     }
 
+    private static Path checkedPath(String name) {
+        if (name == null || !name.matches("${CONFIG_FILE_NAME.pattern}")) {
+            throw new IllegalArgumentException("Unsafe config filename");
+        }
+        Path dir = FabricLoader.getInstance().getConfigDir().toAbsolutePath().normalize();
+        Path file = dir.resolve(name);
+        if (!dir.equals(file.getParent())) throw new IllegalArgumentException("Config path escaped directory");
+        Path part = file.getRoot();
+        for (Path component : file) {
+            part = part.resolve(component);
+            try {
+                BasicFileAttributes attrs = Files.readAttributes(part, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                if (attrs.isSymbolicLink() || attrs.isOther() ||
+                    (part.equals(file) ? !attrs.isRegularFile() : !attrs.isDirectory())) {
+                    throw new IllegalStateException("Linked or invalid config path");
+                }
+                if (part.getFileSystem().getSeparator().equals("\\") &&
+                    (((Integer) Files.getAttribute(part, "dos:attributes", LinkOption.NOFOLLOW_LINKS)) & 0x400) != 0) {
+                    throw new IllegalStateException("Config reparse point");
+                }
+            } catch (java.nio.file.NoSuchFileException missing) {
+                break;
+            } catch (IOException failure) {
+                throw new IllegalStateException("Cannot verify config path", failure);
+            }
+        }
+        return file;
+    }
+
     static ModConfig registerAndLoad(
         String modId,
         ModConfig.Type type,
@@ -2540,7 +2562,7 @@ public final class ModporterFabricConfig {
         if (type == ModConfig.Type.CLIENT && FabricLoader.getInstance().getEnvironmentType() != EnvType.CLIENT) {
             return null;
         }
-        Path fullPath = FabricLoader.getInstance().getConfigDir().resolve(fileName);
+        Path fullPath = checkedPath(fileName);
         ModConfig cfg = new ModConfig(modId, type, spec, fileName, fullPath);
         spec.bindAndLoad(cfg, modBus);
         return cfg;
@@ -2562,7 +2584,9 @@ public final class ModporterFabricConfig {
             Map<List<String>, ConfigValue<?>> map = new LinkedHashMap<>();
             for (ConfigValue<?> entry : entries) {
                 entry.attachSpec(this);
-                map.put(entry.path, entry);
+                if (entry.path.isEmpty() || map.put(entry.path, entry) != null) {
+                    throw new IllegalArgumentException("Missing or duplicate config key");
+                }
             }
             this.byPath = Collections.unmodifiableMap(map);
             this.sectionComments = Collections.unmodifiableMap(new LinkedHashMap<>(sectionComments));
@@ -2586,103 +2610,160 @@ public final class ModporterFabricConfig {
 
         public void afterReload() {}
 
+        private String original;
+        private final Map<List<String>, String> saved = new LinkedHashMap<>();
+
+        private static String readOriginal(ModConfig cfg) {
+            Path path = checkedPath(cfg.getFileName());
+            if (!path.equals(cfg.getFullPath())) throw new IllegalStateException("Config directory changed");
+            if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return null;
+            try {
+                return Files.readString(path, StandardCharsets.UTF_8);
+            } catch (IOException failure) {
+                throw new IllegalStateException("Cannot read config. File left intact", failure);
+            }
+        }
+
         synchronized void bindAndLoad(ModConfig cfg, ModporterFabricBus bus) {
+            this.loaded = false;
+            this.modConfig = null;
+            original = readOriginal(cfg);
+            var parsed = new TomlParser().parse(original == null ? "" : original);
+            saved.clear();
+            boolean dirty = original == null;
+            for (ConfigValue<?> entry : entries) {
+                if (!parsed.contains(entry.path)) {
+                    entry.resetToDefault();
+                    dirty = true;
+                } else {
+                    if (!entry.applyParsedValue(parsed.getRaw(entry.path))) {
+                        throw new IllegalStateException("Invalid config value. File left intact");
+                    }
+                    saved.put(entry.path, formatTomlValue(entry.getRawValue()));
+                }
+            }
+            if (dirty) writeToml(cfg);
             this.modConfig = cfg;
             this.modBus = bus;
-            boolean dirty = false;
-            Path path = cfg.getFullPath();
-            if (Files.isRegularFile(path)) {
-                try {
-                    String text = Files.readString(path, StandardCharsets.UTF_8);
-                    Map<List<String>, Object> parsed = parseToml(text);
-                    for (ConfigValue<?> entry : entries) {
-                        if (parsed.containsKey(entry.path)) {
-                            if (!entry.applyParsedValue(parsed.get(entry.path))) {
-                                entry.resetToDefault();
-                                dirty = true;
-                            }
-                        } else {
-                            entry.resetToDefault();
-                            dirty = true;
-                        }
-                    }
-                } catch (Exception e) {
-                    LOGGER.warn("Could not read TOML config '{}'; regenerating defaults: {}", path, e.toString());
-                    for (ConfigValue<?> entry : entries) {
-                        entry.resetToDefault();
-                    }
-                    dirty = true;
-                }
-            } else {
-                for (ConfigValue<?> entry : entries) {
-                    entry.resetToDefault();
-                }
-                dirty = true;
-            }
             this.loaded = true;
-            if (dirty) {
-                writeToml(path);
-            }
         }
 
         public synchronized void save() {
             ModConfig cfg = this.modConfig;
-            if (cfg == null) return;
-            writeToml(cfg.getFullPath());
+            if (!loaded || cfg == null) throw new IllegalStateException("Config is not loaded");
+            writeToml(cfg);
             ModporterFabricBus bus = this.modBus;
-            if (bus != null) {
-                bus.fireConfigReloading(cfg);
-            }
+            if (bus != null) bus.fireConfigReloading(cfg);
         }
 
-        private void writeToml(Path path) {
-            try {
-                Path parent = path.getParent();
-                if (parent != null) Files.createDirectories(parent);
-                String content = serializeToml();
-                Path tmp = path.resolveSibling(path.getFileName().toString() + ".tmp");
-                Files.writeString(tmp, content, StandardCharsets.UTF_8);
-                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
-            } catch (IOException e) {
-                LOGGER.warn("Could not write TOML config '{}': {}", path, e.toString());
-            }
-        }
-
-        private String serializeToml() {
-            Map<List<String>, List<ConfigValue<?>>> grouped = new LinkedHashMap<>();
+        private void writeToml(ModConfig cfg) {
+            if (!Objects.equals(original, readOriginal(cfg))) throw new IllegalStateException("Config changed since load");
+            String content = mergeToml(original == null ? "" : original);
+            var verified = new TomlParser().parse(content);
             for (ConfigValue<?> entry : entries) {
-                List<String> table = entry.path.size() > 1
-                    ? entry.path.subList(0, entry.path.size() - 1)
-                    : Collections.emptyList();
-                grouped.computeIfAbsent(table, k -> new ArrayList<>()).add(entry);
+                if (!verified.contains(entry.path)) throw new IllegalStateException("Config key changed scope");
             }
-            StringBuilder sb = new StringBuilder();
-            boolean firstSection = true;
-            for (Map.Entry<List<String>, List<ConfigValue<?>>> sec : grouped.entrySet()) {
-                List<String> table = sec.getKey();
-                if (!firstSection) sb.append('\n');
-                firstSection = false;
-                if (!table.isEmpty()) {
-                    List<String> sComments = sectionComments.get(table);
-                    if (sComments != null) {
-                        appendComments(sb, sComments);
-                    }
-                    sb.append('[');
-                    for (int i = 0; i < table.size(); i++) {
-                        if (i > 0) sb.append('.');
-                        sb.append(formatTomlKey(table.get(i)));
-                    }
-                    sb.append("]\n");
+            Path path = checkedPath(cfg.getFileName());
+            Path parent = path.getParent();
+            try {
+                Files.createDirectories(parent);
+                checkedPath(cfg.getFileName());
+                Path tmp = Files.createTempFile(parent, ".modporter-", ".tmp");
+                try {
+                    Files.writeString(tmp, content, StandardCharsets.UTF_8, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
+                    if (!Objects.equals(original, readOriginal(cfg))) throw new IllegalStateException("Concurrent config edit");
+                    Files.move(tmp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(tmp);
                 }
-                for (ConfigValue<?> entry : sec.getValue()) {
-                    if (!entry.comments.isEmpty()) {
-                        appendComments(sb, entry.comments);
-                    }
-                    String key = entry.path.get(entry.path.size() - 1);
-                    sb.append(formatTomlKey(key)).append(" = ").append(formatTomlValue(entry.getRawValue())).append('\n');
+            } catch (IOException failure) {
+                throw new IllegalStateException("Cannot save config", failure);
+            }
+            original = content;
+            for (ConfigValue<?> entry : entries) saved.put(entry.path, formatTomlValue(entry.getRawValue()));
+        }
+
+        // Preserve unowned lines verbatim. Refuse editing syntax for which the value span is uncertain.
+        private String mergeToml(String text) {
+            Map<List<String>, List<ConfigValue<?>>> missing = new LinkedHashMap<>();
+            for (ConfigValue<?> entry : entries) {
+                if (saved.containsKey(entry.path)) continue;
+                List<String> table = entry.path.subList(0, entry.path.size() - 1);
+                missing.computeIfAbsent(table, k -> new ArrayList<>()).add(entry);
+            }
+            StringBuilder out = new StringBuilder();
+            List<String> table = List.of();
+            var seen = new java.util.HashSet<List<String>>();
+            for (String line : text.split("(?<=\\n)", -1)) {
+                String code = stripTomlComment(line);
+                String trimmed = code.trim();
+                if (trimmed.isEmpty()) {
+                    out.append(line);
+                    continue;
+                }
+                if (trimmed.startsWith("[") && trimmed.endsWith("]") && !trimmed.startsWith("[[")) {
+                    appendMissing(out, missing.remove(table));
+                    table = keyPath(trimmed.substring(1, trimmed.length() - 1));
+                    out.append(line);
+                    continue;
+                }
+                int eq = findUnquotedChar(code, '=');
+                if (eq <= 0 || countBracketsOutsideStrings(code) != 0) {
+                    throw new IllegalStateException("Unsupported multiline or table syntax. File left intact");
+                }
+                List<String> key = new ArrayList<>(table);
+                key.addAll(keyPath(code.substring(0, eq)));
+                if (!seen.add(key)) throw new IllegalStateException("Duplicate TOML key");
+                ConfigValue<?> entry = byPath.get(key);
+                if (entry == null || Objects.equals(saved.get(key), formatTomlValue(entry.getRawValue()))) {
+                    out.append(line);
+                } else {
+                    int first = eq + 1, end = code.length();
+                    while (first < end && Character.isWhitespace(code.charAt(first))) first++;
+                    while (end > first && Character.isWhitespace(code.charAt(end - 1))) end--;
+                    out.append(line, 0, first).append(formatTomlValue(entry.getRawValue())).append(line.substring(end));
                 }
             }
-            return sb.toString();
+            if (!seen.containsAll(saved.keySet())) throw new IllegalStateException("Unresolved config key");
+            // TOML has no root reset token. Flush root additions before the first table, even if registered last.
+            appendMissing(out, missing.remove(table));
+            for (var section : missing.entrySet()) {
+                if (section.getKey().isEmpty()) throw new IllegalStateException("Unresolved root scope");
+                out.append('\n');
+                appendComments(out, sectionComments.getOrDefault(section.getKey(), List.of()));
+                out.append('[');
+                for (int i = 0; i < section.getKey().size(); i++) {
+                    if (i > 0) out.append('.');
+                    out.append(formatTomlKey(section.getKey().get(i)));
+                }
+                out.append("]\n");
+                appendMissing(out, section.getValue());
+            }
+            return out.toString();
+        }
+
+        private static void appendMissing(StringBuilder out, List<ConfigValue<?>> additions) {
+            if (additions == null) return;
+            if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+            for (ConfigValue<?> entry : additions) {
+                appendComments(out, entry.comments);
+                out.append(formatTomlKey(entry.path.get(entry.path.size() - 1))).append(" = ")
+                    .append(formatTomlValue(entry.getRawValue())).append('\n');
+            }
+        }
+
+        private static List<String> keyPath(String raw) {
+            List<String> path = new ArrayList<>();
+            String rest = raw.trim();
+            while (true) {
+                int dot = findUnquotedChar(rest, '.');
+                String name = (dot < 0 ? rest : rest.substring(0, dot)).trim();
+                if (name.matches("[A-Za-z0-9_-]+")) path.add(name);
+                else if (name.matches("\"[^\"\\\\]+\"|'[^']+'")) path.add(name.substring(1, name.length() - 1));
+                else throw new IllegalStateException("Unsupported TOML key syntax. File left intact");
+                if (dot < 0) return path;
+                rest = rest.substring(dot + 1);
+            }
         }
 
         private static void appendComments(StringBuilder sb, List<String> comments) {
@@ -2720,8 +2801,8 @@ public final class ModporterFabricConfig {
         private static String formatTomlValue(Object val) {
             if (val instanceof Boolean b) return b ? "true" : "false";
             if (val instanceof Integer || val instanceof Long) return val.toString();
-            if (val instanceof Double d) return Double.isFinite(d) ? Double.toString(d) : "0.0";
-            if (val instanceof Float f) return Float.isFinite(f) ? Float.toString(f) : "0.0";
+            if (val instanceof Double d && Double.isFinite(d)) return Double.toString(d);
+            if (val instanceof Float f && Float.isFinite(f)) return Float.toString(f);
             if (val instanceof Enum<?> e) return formatTomlString(e.name());
             if (val instanceof String s) return formatTomlString(s);
             if (val instanceof List<?> list) {
@@ -2733,58 +2814,7 @@ public final class ModporterFabricConfig {
                 out.append(']');
                 return out.toString();
             }
-            return formatTomlString(String.valueOf(val));
-        }
-
-        private static Map<List<String>, Object> parseToml(String text) {
-            Map<List<String>, Object> result = new LinkedHashMap<>();
-            if (text.startsWith("\uFEFF")) text = text.substring(1);
-            String[] lines = text.split("\\r?\\n");
-            List<String> currentTable = Collections.emptyList();
-            String pendingKey = null;
-            StringBuilder pendingVal = null;
-            int bracketDepth = 0;
-
-            for (String rawLine : lines) {
-                String line = stripTomlComment(rawLine).trim();
-                if (line.isEmpty()) continue;
-
-                if (pendingKey != null) {
-                    pendingVal.append(' ').append(line);
-                    bracketDepth += countBracketsOutsideStrings(line);
-                    if (bracketDepth <= 0) {
-                        List<String> fullPath = new ArrayList<>(currentTable);
-                        fullPath.addAll(splitTomlKeyPath(pendingKey));
-                        result.put(fullPath, parseTomlValue(pendingVal.toString().trim()));
-                        pendingKey = null;
-                        pendingVal = null;
-                        bracketDepth = 0;
-                    }
-                    continue;
-                }
-
-                if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[")) {
-                    String inner = line.substring(1, line.length() - 1).trim();
-                    currentTable = splitTomlKeyPath(inner);
-                    continue;
-                }
-
-                int eq = findUnquotedChar(line, '=');
-                if (eq <= 0) continue;
-                String keyPart = line.substring(0, eq).trim();
-                String valPart = line.substring(eq + 1).trim();
-                int delta = countBracketsOutsideStrings(valPart);
-                if (delta > 0) {
-                    pendingKey = keyPart;
-                    pendingVal = new StringBuilder(valPart);
-                    bracketDepth = delta;
-                } else {
-                    List<String> fullPath = new ArrayList<>(currentTable);
-                    fullPath.addAll(splitTomlKeyPath(keyPart));
-                    result.put(fullPath, parseTomlValue(valPart));
-                }
-            }
-            return result;
+            throw new IllegalStateException("Unsupported config value");
         }
 
         private static String stripTomlComment(String line) {
@@ -2805,6 +2835,7 @@ public final class ModporterFabricConfig {
                     else if (c == '#') return line.substring(0, i);
                 }
             }
+            if (inDouble || inSingle || escape) throw new IllegalStateException("Unresolved TOML string");
             return line;
         }
 
@@ -2850,129 +2881,6 @@ public final class ModporterFabricConfig {
                 }
             }
             return depth;
-        }
-
-        private static List<String> splitTomlKeyPath(String raw) {
-            List<String> parts = new ArrayList<>();
-            StringBuilder cur = new StringBuilder();
-            boolean inDouble = false;
-            boolean inSingle = false;
-            boolean escape = false;
-            for (int i = 0; i < raw.length(); i++) {
-                char c = raw.charAt(i);
-                if (escape) { cur.append(c); escape = false; continue; }
-                if (inDouble) {
-                    if (c == '\\') escape = true;
-                    else if (c == '"') inDouble = false;
-                    else cur.append(c);
-                } else if (inSingle) {
-                    if (c == '\'') inSingle = false;
-                    else cur.append(c);
-                } else {
-                    if (c == '"') inDouble = true;
-                    else if (c == '\'') inSingle = true;
-                    else if (c == '.') {
-                        String p = cur.toString().trim();
-                        if (!p.isEmpty()) parts.add(p);
-                        cur.setLength(0);
-                    } else {
-                        cur.append(c);
-                    }
-                }
-            }
-            String tail = cur.toString().trim();
-            if (!tail.isEmpty()) parts.add(tail);
-            return parts;
-        }
-
-        private static Object parseTomlValue(String raw) {
-            if (raw.isEmpty()) return "";
-            if (raw.equals("true")) return Boolean.TRUE;
-            if (raw.equals("false")) return Boolean.FALSE;
-            if (raw.length() >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
-                return unescapeDoubleQuoted(raw.substring(1, raw.length() - 1));
-            }
-            if (raw.length() >= 2 && raw.startsWith("'") && raw.endsWith("'")) {
-                return raw.substring(1, raw.length() - 1);
-            }
-            if (raw.startsWith("[") && raw.endsWith("]")) {
-                String inner = raw.substring(1, raw.length() - 1).trim();
-                List<Object> list = new ArrayList<>();
-                if (inner.isEmpty()) return list;
-                for (String elem : splitTomlArray(inner)) {
-                    String t = elem.trim();
-                    if (!t.isEmpty()) list.add(parseTomlValue(t));
-                }
-                return list;
-            }
-            String num = raw.replace("_", "");
-            if (num.matches("[+-]?[0-9]+")) {
-                try {
-                    long lv = Long.parseLong(num);
-                    if (lv >= Integer.MIN_VALUE && lv <= Integer.MAX_VALUE) return (int) lv;
-                    return lv;
-                } catch (NumberFormatException ignored) {}
-            }
-            try {
-                double dv = Double.parseDouble(num);
-                if (Double.isFinite(dv)) return dv;
-            } catch (NumberFormatException ignored) {}
-            return raw;
-        }
-
-        private static List<String> splitTomlArray(String inner) {
-            List<String> out = new ArrayList<>();
-            StringBuilder cur = new StringBuilder();
-            boolean inDouble = false;
-            boolean inSingle = false;
-            boolean escape = false;
-            int nested = 0;
-            for (int i = 0; i < inner.length(); i++) {
-                char c = inner.charAt(i);
-                if (escape) { cur.append(c); escape = false; continue; }
-                if (inDouble) {
-                    cur.append(c);
-                    if (c == '\\') escape = true;
-                    else if (c == '"') inDouble = false;
-                } else if (inSingle) {
-                    cur.append(c);
-                    if (c == '\'') inSingle = false;
-                } else {
-                    if (c == '"') { inDouble = true; cur.append(c); }
-                    else if (c == '\'') { inSingle = true; cur.append(c); }
-                    else if (c == '[') { nested++; cur.append(c); }
-                    else if (c == ']') { nested--; cur.append(c); }
-                    else if (c == ',' && nested == 0) {
-                        out.add(cur.toString());
-                        cur.setLength(0);
-                    } else {
-                        cur.append(c);
-                    }
-                }
-            }
-            if (cur.length() > 0) out.add(cur.toString());
-            return out;
-        }
-
-        private static String unescapeDoubleQuoted(String s) {
-            StringBuilder out = new StringBuilder(s.length());
-            for (int i = 0; i < s.length(); i++) {
-                char c = s.charAt(i);
-                if (c == '\\' && i + 1 < s.length()) {
-                    char n = s.charAt(++i);
-                    switch (n) {
-                        case '\\' -> out.append('\\');
-                        case '"' -> out.append('"');
-                        case 'n' -> out.append('\n');
-                        case 'r' -> out.append('\r');
-                        case 't' -> out.append('\t');
-                        default -> out.append(n);
-                    }
-                } else {
-                    out.append(c);
-                }
-            }
-            return out.toString();
         }
 
         public static class ConfigValue<T> implements Supplier<T> {

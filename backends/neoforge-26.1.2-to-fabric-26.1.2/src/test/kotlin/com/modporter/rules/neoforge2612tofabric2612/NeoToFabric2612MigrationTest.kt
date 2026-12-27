@@ -1,12 +1,20 @@
 package com.modporter.rules.neoforge2612tofabric2612
 
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ReportNote
+import com.modporter.core.pipeline.RuleFallback
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.report.ReportGenerator
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -305,7 +313,7 @@ class NeoToFabric2612MigrationTest {
             ),
         )
 
-        val results = runPipeline(proj, write = true)
+        val results = runPipeline(proj, write = true, sdkPair = mixinSdk())
         val allRefusals = results.flatMap { it.refusals }
         assertTrue(allRefusals.isEmpty(), "Expected zero refusals, got: $allRefusals")
 
@@ -786,7 +794,7 @@ class NeoToFabric2612MigrationTest {
                     public static void handle(PingPayload p, IPayloadContext ctx) { ctx.enqueueWork(() -> {}); }
                 }
                 public MdkMod(IEventBus bus) {
-                    CreativeModeTab.Builder tab = CreativeModeTab.builder().withTabsBefore(CreativeModeTabs.COMBAT);
+                    CreativeModeTab.Builder tab = CreativeModeTab.builder();
                     NeoForge.EVENT_BUS.addListener(ServerAboutToStartEvent.class, e -> PacketDistributor.sendToAllPlayers(new PingPayload()));
                 }
                 @Nullable public Object helper() { return null; }
@@ -891,7 +899,6 @@ class NeoToFabric2612MigrationTest {
 
         val mdkJava = proj.resolve("src/main/java/com/synth/mdk/MdkMod.java").readText()
         assertTrue(mdkJava.contains("FabricCreativeModeTab.builder()"))
-        assertFalse(mdkJava.contains("withTabsBefore"))
         assertTrue(mdkJava.contains("import org.jetbrains.annotations.Nullable;"))
         assertFalse(mdkJava.contains("javax.annotation.Nullable"))
     }
@@ -1011,9 +1018,7 @@ class NeoToFabric2612MigrationTest {
         // 4. Target-missing @Mixin and AT class against a real resolved SdkPair JAR lock -> MISSING_TARGET_SDK
         val sdkDir = tempDir.resolve("fake-sdk-lock")
         Files.createDirectories(sdkDir)
-        val markerBytes = NeoToFabric2612ContractsMarker::class.java.getResourceAsStream(
-            "/com/modporter/rules/neoforge2612tofabric2612/NeoToFabric2612MigrationTest\$NeoToFabric2612ContractsMarker.class"
-        )!!.use { it.readBytes() }
+        val markerBytes = markerClass("net.minecraft.world.entity.Entity")
         val srcJar = sdkDir.resolve("source-neo.jar")
         JarOutputStream(Files.newOutputStream(srcJar)).use { jos ->
             jos.putNextEntry(JarEntry("net/minecraft/world/entity/Entity.class"))
@@ -2617,11 +2622,399 @@ class NeoToFabric2612MigrationTest {
         assertFalse(("hiddenMethod" to "()V") in members.publicMethods)
     }
 
+    private val neoToml = "src/main/resources/META-INF/neoforge.mods.toml"
+
+    @Test
+    fun externalTransformerSentinelSurvivesPreviewAndApply() {
+        val sentinel = tempDir.resolve("external.cfg")
+        sentinel.writeText("# never retire this file\n")
+        val absolute = sentinel.toAbsolutePath().toString().replace('\\', '/')
+        val cases = listOf(absolute, "../../../../external.cfg", "C:external.cfg", "C:/external.cfg", "//server/share/input.cfg")
+        for ((i, file) in cases.withIndex()) {
+            val root = tempDir.resolve("at-$i")
+            writeNeoForge2612Project(root, extraDepsToml = "[[accessTransformers]]\nfile = '$file'")
+            val original = root.resolve(neoToml).readText()
+            for (apply in listOf(false, true)) {
+                val refusals = runPipeline(root, write = apply).flatMap { it.refusals }
+                assertTrue(refusals.isNotEmpty())
+                assertTrue(refusals.none { it.file.isAbsolute || absolute in it.reason })
+                assertEquals("# never retire this file\n", sentinel.readText())
+                assertEquals(original, root.resolve(neoToml).readText())
+                assertFalse(root.resolve("src/main/resources/fabric.mod.json").exists())
+            }
+        }
+    }
+
+    @Test
+    fun redirectedSourceMixinAndLinkedTransformerAreRefused() {
+        val external = Files.createDirectories(tempDir.resolve("outside"))
+        val config = external.resolve("linked.json")
+        val body = """{"package":"demo.mixin","mixins":["Outside"]}"""
+        config.writeText(body)
+        for (i in 0..2) {
+            val root = tempDir.resolve("redirect-$i")
+            writeNeoForge2612Project(root)
+            when (i) {
+                0 -> Files.writeString(root.resolve("build.gradle"), "\njava.srcDir '../outside'\n", java.nio.file.StandardOpenOption.APPEND)
+                1 -> Files.writeString(root.resolve(neoToml), "\n[[mixins]]\nconfig='../../../../outside/linked.json'\n", java.nio.file.StandardOpenOption.APPEND)
+                else -> Files.createSymbolicLink(root.resolve("src/main/resources/META-INF/accesstransformer.cfg"), config)
+            }
+            for (apply in listOf(false, true)) {
+                assertTrue(runPipeline(root, apply).any { it.refusals.isNotEmpty() })
+                assertEquals(body, config.readText())
+                assertTrue(root.resolve(neoToml).exists())
+            }
+        }
+    }
+
+    private fun checkRollback(phase: String, breakRestore: Boolean = false) {
+        val root = Files.createDirectories(tempDir.resolve("rollback"))
+        val state = NeoToFabric2612SdkContext().state(root)
+        val first = root.resolve("existing.txt")
+        val nested = root.resolve("generated/deep/new.txt")
+        val retired = listOf(root.resolve("one.cfg"), root.resolve("two.cfg"))
+        first.writeText("old")
+        state.stageWrite(first, "new")
+        state.stageWrite(nested, "generated")
+        for (path in retired) {
+            path.writeText(path.fileName.toString())
+            state.stageDelete(path)
+        }
+        var hits = 0
+        val error = assertThrows(IllegalStateException::class.java) {
+            state.commitStagedToDisk { action, _ ->
+                if (action == phase && ++hits == 2) throw java.io.IOException("Injected $phase failure")
+                if (breakRestore && action == "restore") throw java.io.IOException("Injected rollback failure")
+            }
+        }
+        assertEquals(2, hits)
+        assertFalse(root.resolve("generated").exists())
+        val recovery = Files.list(root).use { files ->
+            files.filter { it.fileName.toString().startsWith(".modporter-recovery-") }.toList()
+        }
+        if (breakRestore) {
+            assertTrue(error.message.orEmpty().contains("Rollback incomplete"))
+            assertEquals("old", recovery.single().resolve("original/existing.txt").readText())
+            assertEquals("one.cfg", recovery.single().resolve("original/one.cfg").readText())
+        } else {
+            assertTrue(recovery.isEmpty())
+            assertEquals("old", first.readText())
+            retired.forEach { assertEquals(it.fileName.toString(), it.readText()) }
+        }
+    }
+
+    @Test
+    fun failedSecondWriteRestoresOriginal() = checkRollback("write")
+
+    @Test
+    fun failureAfterFinalMoveRemovesNewFilesAndRestoresOriginal() = checkRollback("published")
+
+    @Test
+    fun failedSecondDeleteRestoresRetirementsAndNewDirectories() = checkRollback("delete")
+
+    @Test
+    fun rollbackFailureRetainsRecoveryTree() = checkRollback("delete", breakRestore = true)
+
+    @Test
+    fun userOwnedDescriptorAndWidenerBlockRetirement() {
+        for (name in listOf("demo_neo.accesswidener", "fabric.mod.json")) {
+            val root = tempDir.resolve(name)
+            writeNeoForge2612Project(root, accessTransformerContent = "# owned input")
+            val destination = root.resolve("src/main/resources/$name")
+            destination.writeText("hand authored")
+            val result = runPipeline(root)
+            assertTrue(result.flatMap { it.refusals }.any { it.reason.startsWith("[AMBIGUOUS_TARGET]") })
+            assertEquals("hand authored", destination.readText())
+            assertTrue(root.resolve(neoToml).exists())
+            assertEquals("# owned input", root.resolve("src/main/resources/META-INF/accesstransformer.cfg").readText())
+        }
+    }
+
+    @Test
+    fun datagenCannotRetireServiceReflectionOrNestedTypes() {
+        for (case in listOf("provider", "service", "method", "reflection", "nested", "entrypoint")) {
+            val root = tempDir.resolve(case)
+            val extra = when (case) {
+                "provider", "method" -> "public void run() {}"
+                "nested" -> "public static class RuntimeType {}"
+                else -> ""
+            }
+            val source = """
+                package demo;
+                import net.neoforged.bus.api.SubscribeEvent;
+                import net.neoforged.neoforge.data.event.GatherDataEvent;
+                public class Provider ${if (case == "provider") "implements Runnable" else ""} {
+                    @SubscribeEvent public static void gather(GatherDataEvent.Client event) {}
+                    $extra
+                }
+            """.trimIndent()
+            val sources = mutableMapOf("demo/Provider.java" to source)
+            if (case == "reflection") sources["demo/Caller.java"] =
+                """package demo; class Caller { Class<?> find(String n) throws Exception { return Class.forName(n); } }"""
+            writeNeoForge2612Project(root, javaFiles = sources)
+            val resources = root.resolve("src/main/resources")
+            if (case == "provider" || case == "service") {
+                Files.createDirectories(resources.resolve("META-INF/services")).resolve("java.lang.Runnable").writeText("demo.Provider\n")
+            }
+            if (case == "entrypoint") resources.resolve("plugin.json").writeText("""{"main":"demo.Provider"}""")
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            assertTrue(refusals.any { it.ruleId == NeoToFabric2612RuleIds.BUILD_DATAGEN_CLEANUP }, "$case $refusals")
+            assertEquals(source, root.resolve("src/main/java/demo/Provider.java").readText())
+        }
+    }
+
+    @Test
+    fun refusesBothCreativeTabOrderingsIncludingFieldEvaluation() {
+        for (method in listOf("withTabsBefore", "withTabsAfter")) {
+            val root = tempDir.resolve(method)
+            val source = """
+                package demo;
+                import net.minecraft.world.item.CreativeModeTab;
+                import net.minecraft.world.item.CreativeModeTabs;
+                class Tabs {
+                    void build(Tabs holder) {
+                        CreativeModeTab.builder().$method(${if (method == "withTabsBefore") "CreativeModeTabs.COMBAT" else "holder.key"});
+                    }
+                    Object key;
+                }
+            """.trimIndent()
+            writeNeoForge2612Project(root, javaFiles = mapOf("demo/Tabs.java" to source))
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            assertTrue(refusals.any { it.reason.startsWith("[NON_LOSSLESS_FEATURE]") && method in it.reason }, "$refusals")
+            assertEquals(source, root.resolve("src/main/java/demo/Tabs.java").readText())
+        }
+    }
+
+    @Test
+    fun optionalDependencyRemovalPreservesNeighborAndRefusesLargeResources() {
+        for (large in listOf(false, true)) {
+            val root = tempDir.resolve("optional-$large")
+            writeNeoForge2612Project(root)
+            val build = root.resolve("build.gradle")
+            val needed = """implementation("demo:needed:1")"""
+            val original = build.readText() + "\ndependencies {\n    compileOnly(\"mezz.jei:jei-26-neoforge-api:1\"); $needed // keep\n}\n"
+            build.writeText(original)
+            if (large) Files.write(root.resolve("src/main/resources/large.bin"), ByteArray(2 * 1024 * 1024 + 1))
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            if (large) {
+                assertTrue(refusals.any { "mezz.jei" in it.reason })
+                assertEquals(original, build.readText())
+            } else {
+                assertTrue(refusals.isEmpty(), "$refusals")
+                assertTrue("$needed // keep" in build.readText())
+                assertFalse("mezz.jei" in build.readText())
+            }
+        }
+    }
+
+    @Test
+    fun mapsIncompatibleBoundsAndRefusesUnknownTypesOwnersAndSides() {
+        for (case in listOf("both", "client", "owner", "unknown", "complex")) {
+            val root = tempDir.resolve(case)
+            writeNeoForge2612Project(root, extraDepsToml = """
+                [[dependencies.${if (case == "owner") "foreign" else "demo_neo"}]]
+                modId="badlib"
+                type="${if (case == "unknown") "typo" else "incompatible"}"
+                side="${if (case == "client") "CLIENT" else "BOTH"}"
+                versionRange="${if (case == "complex") "(,2],[4,)" else "[2,3)"}"
+            """.trimIndent())
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            if (case == "both") {
+                assertTrue(refusals.isEmpty(), "$refusals")
+                val metadata = root.resolve("src/main/resources/fabric.mod.json").readText()
+                assertTrue("\"breaks\"" in metadata && "\"badlib\": \">=2 <3\"" in metadata)
+            } else {
+                assertTrue(refusals.isNotEmpty(), case)
+                assertTrue(root.resolve(neoToml).exists())
+            }
+        }
+    }
+
+    @Test
+    fun missingMalformedOrInvalidMixinListsBlockMetadataReplacement() {
+        val inputs = listOf(null, "{", "{}", """{"package":"bad/package","client":["A"]}""",
+            """{"package":"demo","required":"true","mixins":["A"]}""",
+            """{"package":"demo","mixins":["A",1]}""", """{"package":"demo","server":"A"}""",
+            """{"package":"demo","mixins":["A"],"injectors":{"defaultRequire":3}}""", "invalid-utf8")
+        for ((index, body) in inputs.withIndex()) {
+            val root = tempDir.resolve("invalid-mixin-$index")
+            writeNeoForge2612Project(root, extraDepsToml = "[[mixins]]\nconfig = 'test.json'")
+            val config = root.resolve("src/main/resources/test.json")
+            if (body == "invalid-utf8") Files.write(config, byteArrayOf(-1)) else body?.let { config.writeText(it) }
+            val original = root.resolve(neoToml).readText()
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            assertTrue(refusals.any { "Mixin" in it.reason }, "$refusals")
+            assertEquals(original, root.resolve(neoToml).readText())
+            assertFalse(root.resolve("src/main/resources/fabric.mod.json").exists())
+        }
+    }
+
+    @Test
+    fun configFilenamesRequireSafeLiteralAndBridgeRechecksEverySave() {
+        for ((i, name) in listOf("\"../other.toml\"", "\"/root.toml\"", "\"C:drive.toml\"", "dynamic()", "\"safe.toml\"").withIndex()) {
+            val root = tempDir.resolve("config-$i")
+            val source = """
+                package demo;
+                import net.neoforged.fml.ModContainer;
+                import net.neoforged.fml.common.Mod;
+                import net.neoforged.fml.config.ModConfig;
+                import net.neoforged.neoforge.common.ModConfigSpec;
+                @Mod("demo_neo")
+                public class Settings {
+                    static final ModConfigSpec SPEC = new ModConfigSpec.Builder().build();
+                    String dynamic() { return "name.toml"; }
+                    public Settings(ModContainer c) { c.registerConfig(ModConfig.Type.COMMON, SPEC, $name); }
+                }
+            """.trimIndent()
+            writeNeoForge2612Project(root, javaFiles = mapOf("demo/Settings.java" to source))
+            val refusals = runPipeline(root).flatMap { it.refusals }
+            if (name != "\"safe.toml\"") {
+                assertTrue(refusals.any { "safe literal" in it.reason }, "$refusals")
+                assertEquals(source, root.resolve("src/main/java/demo/Settings.java").readText())
+            } else {
+                assertTrue(refusals.isEmpty(), "$refusals")
+                val bridge = root.resolve("src/main/java/demo/modporter_fabric/ModporterFabricConfig.java").readText()
+                assertTrue(CONFIG_FILE_NAME.pattern in bridge)
+                assertTrue("attrs.isSymbolicLink()" in bridge && "dos:attributes" in bridge)
+                assertTrue("Files.createTempFile(parent" in bridge && "ATOMIC_MOVE" in bridge)
+                assertFalse("resolveSibling" in bridge)
+                assertTrue("Path path = checkedPath(cfg.getFileName())" in bridge)
+            }
+        }
+    }
+
+    @Test
+    fun configRecoveryKeepsOriginalLinesRootScopeAndSaveFailureOrdering() {
+        val root = tempDir.resolve("config-recovery")
+        writeNeoForge2612Project(root)
+        val sdk = NeoToFabric2612SdkContext()
+        val state = sdk.state(root)
+        state.basePackage = "demo"
+        state.needsConfigBridge = true
+        val result = NeoToFabric2612EntrypointAndBridgePass(sdk).analyze(root)
+        assertTrue(result.refusals.isEmpty())
+        val bridge = state.stagedWrites.entries.single { it.key.fileName.toString() == "ModporterFabricConfig.java" }.value
+        assertFalse("regenerating defaults" in bridge)
+        assertTrue("new TomlParser().parse(original" in bridge)
+        assertTrue("Objects.equals(original, readOriginal(cfg))" in bridge)
+        assertTrue("entry == null ||" in bridge && "out.append(line)" in bridge)
+        assertTrue("append(line.substring(end))" in bridge)
+        val flushRoot = bridge.indexOf("appendMissing(out, missing.remove(table))")
+        assertTrue(flushRoot >= 0 && flushRoot < bridge.indexOf("table = keyPath("))
+        val save = bridge.substringAfter("public synchronized void save()").substringBefore("private void writeToml")
+        assertTrue("writeToml(cfg);" in save && save.indexOf("writeToml(cfg);") < save.indexOf("bus.fireConfigReloading"))
+        assertTrue("throw new IllegalStateException(\"Cannot save config\"" in bridge)
+    }
+
+    private fun markerClass(owner: String): ByteArray {
+        val marker = NeoToFabric2612ContractsMarker::class.java
+        val file = marker.getResourceAsStream("/" + marker.name.replace('.', '/') + ".class")!!.use {
+            javassist.bytecode.ClassFile(java.io.DataInputStream(it))
+        }
+        file.setName(owner)
+        val output = ByteArrayOutputStream()
+        DataOutputStream(output).use { file.write(it) }
+        return output.toByteArray()
+    }
+
+    private fun mixinSdk(): SdkPair {
+        val dir = Files.createDirectories(tempDir.resolve("mixin-sdk"))
+        val source = dir.resolve("neo.jar")
+        val target = dir.resolve("fabric.jar")
+        writeMinimalSdkJar(source, mapOf("demo/Source" to Triple("java/lang/Object", emptyList(), emptyList())))
+        JarOutputStream(Files.newOutputStream(target)).use { output ->
+            for (owner in listOf("demo.First", "demo.Second", "net.minecraft.world.entity.player.Player")) {
+                output.putNextEntry(JarEntry(owner.replace('.', '/') + ".class"))
+                output.write(if (owner == "demo.Second") {
+                    buildMinimalClassBytes("demo/Second", "java/lang/Object", emptyList(), emptyList())
+                } else markerClass(owner))
+                output.closeEntry()
+            }
+        }
+        fun sha(p: Path) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(p)))
+        val lock = dir.resolve("sdk-lock.json")
+        lock.writeText(
+            """
+            {
+              "schema": "modporter.sdk-pair.v1",
+              "route": "neoforge-26.1.2-to-fabric-26.1.2",
+              "source": { "path": "neo.jar", "sha256": "${sha(source)}" },
+              "target": { "path": "fabric.jar", "sha256": "${sha(target)}" },
+              "sourceClasspath": [], "targetClasspath": []
+            }
+            """.trimIndent()
+        )
+        val route = MigrationRoutes.get("neoforge-26.1.2-to-fabric-26.1.2")!!
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target), allowExperimental = true)
+        return SdkPair.resolve(lock, ctx)!!
+    }
+
+    @Test
+    fun mixinMustProveEveryTargetDescriptorSiteOrdinalAndCount() {
+        val sdk = mixinSdk()
+        val invoke = """@At(value="INVOKE", target="Ldemo/First;hiddenMethod()V""""
+        val cases = listOf(
+            Triple("\"demo.First\"", """method="twice()V", at=$invoke), require=2, allow=2""", true),
+            Triple("""{"demo.First","demo.Second"}""", """method="twice()V", at=@At("HEAD")""", false),
+            Triple("\"demo.First\"", """method="twice(I)V", at=@At("HEAD")""", false),
+            Triple("\"demo.First\"", """method="twice*", at=@At("HEAD")""", false),
+            Triple("\"demo.First\"", """method="hiddenMethod()V", at=$invoke)""", false),
+            Triple("\"demo.First\"", """method="twice()V", at=$invoke, ordinal=2)""", false),
+            Triple("\"demo.First\"", """method="twice()V", at=$invoke), allow=1""", false),
+            Triple("\"demo.First\"", """method="twice()V", at=$invoke), require=3""", false),
+            Triple("\"demo.First\"", """method="twice()V", at=@At("UNKNOWN")""", false),
+            Triple("\"demo.Local\"", """method="twice()V", at=@At("HEAD")""", false),
+        )
+        for ((index, case) in cases.withIndex()) {
+            val (targets, args, valid) = case
+            val root = tempDir.resolve("mixin-$index")
+            val source = """
+                package demo;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.Inject;
+                import org.spongepowered.asm.mixin.injection.At;
+                @Mixin(targets = $targets)
+                public abstract class Hook {
+                    @Inject($args) private void handle() {}
+                }
+                class Local {}
+            """.trimIndent()
+            writeNeoForge2612Project(root, javaFiles = mapOf("demo/Hook.java" to source))
+            val result = NeoToFabric2612ValidationPass(NeoToFabric2612SdkContext(sdk)).analyze(root)
+            assertEquals(valid, result.refusals.isEmpty(), "$args ${result.refusals}")
+        }
+    }
+
+    @Test
+    fun reportsRedactUnixWindowsAndUncRootsFromEveryDecision() {
+        val secrets = listOf("/home/private-a/preview/src/Bad.java", "C:\\Users\\private-b\\test.java", "\\\\private-c\\share\\Bad.java")
+        val detail = secrets.joinToString(" ")
+        val pass = PassResult(
+            "test",
+            listOf(Change(Path.of(secrets.first()), 1, detail, detail, detail, Confidence.LOW, "test.rule")),
+            errors = listOf(detail), skipped = listOf(detail), notes = listOf(ReportNote("notes", detail)),
+            refusals = secrets.map { RuleRefusal("test.rule", Path.of(it), 4, "Failed '$it'") },
+            fallbacks = secrets.map { RuleFallback("test.rule", Path.of(it), 5, "Failed '$it'") },
+        )
+        val result = PipelineResult(listOf(pass), dryRun = true)
+        val json = tempDir.resolve("report.json")
+        val markdown = tempDir.resolve("report.md")
+        ReportGenerator().apply {
+            generateRuleReport(result, json)
+            generate(result, markdown)
+        }
+        for (report in listOf(json.readText(), markdown.readText())) {
+            assertTrue("test.rule" in report)
+            for (secret in listOf("private-a", "private-b", "private-c", "/home/", "C:\\")) assertFalse(secret in report, report)
+        }
+    }
+
     internal class NeoToFabric2612ContractsMarker {
         @JvmField
         var markerField: Int = 7
         private var hiddenField: Int = 3
         fun markerMethod(s: String): Boolean = s.isNotEmpty()
         private fun hiddenMethod() { hiddenField++ }
+        fun twice() { hiddenMethod(); hiddenMethod() }
     }
 }

@@ -7,10 +7,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
+import struct
 import subprocess
 import sys
 import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from target_members import parse_class
 
 ROUTE_ID = "neoforge-26.1.2-to-fabric-26.1.2"
 
@@ -294,6 +299,80 @@ def _verify_shadowed_control(path: Path) -> None:
         raise RuntimeError(f"ShadowedOwnerControl erroneously rewrote shadowed ModList to FabricLoader:\n{text}")
 
 
+def _payload_contract(project: Path, source: Path) -> tuple[dict, set[str]]:
+    """Capture the converted descriptor and original mod classes before executing the target build."""
+    metadata = json.loads((project / "src/main/resources/fabric.mod.json").read_text(encoding="utf-8"))
+    entries = metadata.get("entrypoints")
+    if not isinstance(entries, dict) or not entries or not any(k in entries for k in ("main", "client", "server")):
+        raise RuntimeError("Missing generated Fabric entrypoints")
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{1,63}", metadata.get("id", "")):
+        raise RuntimeError("Invalid generated mod identity")
+    required = set()
+    for group in entries.values():
+        if not isinstance(group, list) or not group:
+            raise RuntimeError("Invalid Fabric entrypoint group")
+        for name in group:
+            if not isinstance(name, str) or not re.fullmatch(r"[\w$]+(?:\.[\w$]+)*", name):
+                raise RuntimeError("Unproven Fabric entrypoint class")
+            required.add(name.replace(".", "/") + ".class")
+    for root in (source / "src/main/java", source / "src/client/java"):
+        for java in root.rglob("*.java"):
+            text = java.read_text(encoding="utf-8")
+            # A proven unreachable datagen subscriber may have been retired. @Mod classes may not.
+            if re.search(r"@(?:net\.neoforged\.fml\.common\.)?Mod\s*\(", text) or (
+                re.search(r"@(?:net\.neoforged\.fml\.common\.)?EventBusSubscriber\b", text)
+                and (project / java.relative_to(source)).is_file()
+            ):
+                package = re.search(r"(?m)^\s*package\s+([\w.]+)\s*;", text)
+                prefix = package[1].replace(".", "/") + "/" if package else ""
+                required.add(prefix + java.stem + ".class")
+    return metadata, required
+
+
+def _verify_payload(zf: zipfile.ZipFile, metadata: dict, required: set[str]) -> None:
+    names = set(zf.namelist())
+    if len(names) != len(zf.namelist()) or "fabric.mod.json" not in names:
+        raise RuntimeError("Missing or ambiguous Fabric descriptor")
+    if names.intersection({"META-INF/neoforge.mods.toml", "META-INF/mods.toml", "META-INF/accesstransformer.cfg"}):
+        raise RuntimeError("Fabric payload contains retired loader metadata")
+    built = json.loads(zf.read("fabric.mod.json"))
+    if built.get("schemaVersion") != 1 or not built.get("version") or "${" in built["version"]:
+        raise RuntimeError("Invalid or unresolved Fabric loader metadata")
+    for key in ("id", "entrypoints", "depends", "breaks", "mixins", "accessWidener"):
+        if built.get(key) != metadata.get(key):
+            raise RuntimeError(f"Built Fabric descriptor changed {key}")
+    depends = built.get("depends")
+    if not isinstance(depends, dict) or not all(depends.get(k) for k in ("fabricloader", "fabric-api", "minecraft", "java")):
+        raise RuntimeError("Incomplete Fabric loader dependencies")
+    hooks = {
+        "main": ("ModInitializer", "onInitialize"),
+        "client": ("ClientModInitializer", "onInitializeClient"),
+        "server": ("DedicatedServerModInitializer", "onInitializeServer"),
+    }
+    for name in required:
+        if name not in names:
+            raise RuntimeError(f"Missing required class {name}")
+        try:
+            owner, members, parents = parse_class(zf.read(name))
+        except (ValueError, IndexError, TypeError, struct.error) as exc:
+            raise RuntimeError(f"Invalid class payload {name}") from exc
+        if owner != name.removesuffix(".class"):
+            raise RuntimeError(f"Class identity mismatch for {name}")
+        for group, (interface, method) in hooks.items():
+            if owner.replace("/", ".") not in built["entrypoints"].get(group, []):
+                continue
+            if ("net/fabricmc/api/" + interface, "implements") not in parents or not any(
+                kind == "M" and member == method and desc == "()V" and flags & 0x409 == 1
+                for kind, member, desc, flags, _ in members
+            ):
+                raise RuntimeError(f"Missing Fabric {group} initializer on {name}")
+    resources = list(built.get("mixins", []))
+    if "accessWidener" in built:
+        resources.append(built["accessWidener"])
+    if any(name not in names or not zf.read(name).strip() for name in resources):
+        raise RuntimeError("Missing Fabric Mixin or access widener payload")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, required=True)
@@ -387,12 +466,24 @@ def main(argv: list[str] | None = None) -> int:
     )
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
-        raise RuntimeError(f"Port report recorded errors in {report_path}")
+        raise RuntimeError("Port report recorded errors or skipped inputs")
 
     if not args.source:
         _verify_shadowed_control(
             ported_dir / "src/main/java/com/example/smokeneo2612/ShadowedOwnerControl.java"
         )
+
+    metadata, required = _payload_contract(ported_dir, input_dir)
+    if not args.source:
+        required.update({
+            "com/example/smokeneo2612/SmokeNeo2612Mod.class",
+            "com/example/smokeneo2612/SmokeNeo2612Client.class",
+            "com/example/smokeneo2612/ShadowedOwnerControl.class",
+            "com/example/smokeneo2612/modporter_fabric/ModporterFabricBootstrap.class",
+            "com/example/smokeneo2612/modporter_fabric/ModporterFabricClientBootstrap.class",
+            "com/example/smokeneo2612/modporter_fabric/ModporterFabricRegistry.class",
+            "com/example/smokeneo2612/modporter_fabric/ModporterFabricEvents.class",
+        })
 
     tgt_env = _gradle_env(os.environ, jdk25_home, gradle_home)
     subprocess.run(
@@ -414,26 +505,9 @@ def main(argv: list[str] | None = None) -> int:
     built_jars = _find_built_jars(ported_dir)
     if not built_jars:
         raise RuntimeError("No built JAR produced")
-    for b in built_jars:
-        if not zipfile.is_zipfile(b):
-            raise RuntimeError(f"Invalid JAR: {b}")
-    if not args.source:
-        with zipfile.ZipFile(built_jars[0]) as zf:
-            names = set(zf.namelist())
-            for req in (
-                "fabric.mod.json",
-                "com/example/smokeneo2612/SmokeNeo2612Mod.class",
-                "com/example/smokeneo2612/SmokeNeo2612Client.class",
-                "com/example/smokeneo2612/ShadowedOwnerControl.class",
-                "com/example/smokeneo2612/modporter_fabric/ModporterFabricBootstrap.class",
-                "com/example/smokeneo2612/modporter_fabric/ModporterFabricClientBootstrap.class",
-                "com/example/smokeneo2612/modporter_fabric/ModporterFabricRegistry.class",
-                "com/example/smokeneo2612/modporter_fabric/ModporterFabricEvents.class",
-            ):
-                if req not in names:
-                    raise RuntimeError(f"Built JAR {built_jars[0]} missing expected entry {req}")
-            if "META-INF/neoforge.mods.toml" in names:
-                raise RuntimeError("Built Fabric JAR still contains retired META-INF/neoforge.mods.toml")
+    for built in built_jars:
+        with zipfile.ZipFile(built) as archive:
+            _verify_payload(archive, metadata, required)
 
     args.result.parent.mkdir(parents=True, exist_ok=True)
     args.result.write_text(
@@ -446,6 +520,8 @@ def main(argv: list[str] | None = None) -> int:
                 "ruleReport": rule_report_path.relative_to(work).as_posix(),
                 "project": ported_dir.relative_to(work).as_posix(),
                 "built": [p.relative_to(work).as_posix() for p in built_jars],
+                "requiredClasses": sorted(required),
+                "fixtureOnlyChecksSkipped": ["shadowedOwner", "syntheticClasses"] if args.source else [],
             },
             indent=2,
         )

@@ -7,6 +7,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeS
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.SdkPair
+import javassist.bytecode.ClassFile
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets.UTF_8
@@ -18,7 +19,6 @@ import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Paired SDK context for unobfuscated Java 25 `neoforge@26.1.2 -> fabric@26.1.2`.
@@ -70,7 +70,9 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
         val maxCount: Int,
     )
 
-    class ProjectState {
+    class ProjectState(root: Path) {
+        val project = OwnedProject(root)
+        private val generated = linkedSetOf<Path>()
         var modId: String = ""
         var basePackage: String = ""
         val modEntrypoints: MutableList<ModEntrypointSpec> = mutableListOf()
@@ -124,23 +126,34 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             generatedServerEntrypointFqn.clear()
             stagedWrites.clear()
             stagedDeletes.clear()
+            generated.clear()
             hasBlockingFindings = false
         }
 
+        fun stageGenerated(path: Path, content: String): Boolean {
+            val target = project.checkPath(path)
+            if (!Files.notExists(target) && !target.isRegularFile()) return false
+            if (target in stagedDeletes || stagedWrites[target]?.let { it != content } == true) return false
+            if (!Files.notExists(target) && !Files.readAllBytes(target).contentEquals(content.toByteArray(UTF_8))) return false
+            generated.add(target)
+            stagedWrites[target] = content
+            return true
+        }
+
         fun stageWrite(path: Path, content: String) {
-            val norm = path.toAbsolutePath().normalize()
-            stagedDeletes.remove(norm)
+            val norm = project.checkFile(path)
+            require(norm !in stagedDeletes && norm !in generated) { "Conflicting staged write" }
             stagedWrites[norm] = content
         }
 
         fun stageDelete(path: Path) {
-            val norm = path.toAbsolutePath().normalize()
-            stagedWrites.remove(norm)
+            val norm = project.checkFile(path)
+            require(norm !in stagedWrites) { "Conflicting staged retirement" }
             stagedDeletes.add(norm)
         }
 
         fun readEffectiveText(path: Path): String? {
-            val norm = path.toAbsolutePath().normalize()
+            val norm = project.checkFile(path)
             if (norm in stagedDeletes) return null
             stagedWrites[norm]?.let { return it }
             return if (norm.isRegularFile()) norm.readText() else null
@@ -152,21 +165,14 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
             }
         }
 
-        fun commitStagedToDisk() {
-            if (hasBlockingFindings) {
+        fun commitStagedToDisk(before: (String, Path) -> Unit = { _, _ -> }) {
+            try {
+                if (!hasBlockingFindings) project.publish(stagedWrites, stagedDeletes, generated, before)
+            } finally {
                 stagedWrites.clear()
                 stagedDeletes.clear()
-                return
+                generated.clear()
             }
-            for ((path, content) in stagedWrites) {
-                Files.createDirectories(path.parent)
-                path.writeText(content)
-            }
-            for (path in stagedDeletes) {
-                Files.deleteIfExists(path)
-            }
-            stagedWrites.clear()
-            stagedDeletes.clear()
         }
     }
 
@@ -180,7 +186,7 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
     private val sourceMissingClasses = ConcurrentHashMap.newKeySet<String>()
 
     fun state(projectDir: Path): ProjectState =
-        states.computeIfAbsent(projectDir.toAbsolutePath().normalize()) { ProjectState() }
+        states.computeIfAbsent(projectDir.toAbsolutePath().normalize()) { ProjectState(it) }
 
     private val sourceJars: List<Path> by lazy {
         val pair = sdkPair ?: return@lazy emptyList()
@@ -193,6 +199,14 @@ internal class NeoToFabric2612SdkContext(val sdkPair: SdkPair? = null) {
     }
 
     fun hasTargetSdk(): Boolean = sdkPair != null
+
+    fun targetBytecode(owner: String): ClassFile? {
+        val members = targetClassMembers(owner) ?: return null
+        val actual = members.internalName.replace('/', '.')
+        if (actual != owner && actual.replace('$', '.') != owner) return null
+        val bytes = targetClassBytesCache[candidateClassEntries(owner).first()] ?: return null
+        return runCatching { DataInputStream(ByteArrayInputStream(bytes)).use { ClassFile(it) } }.getOrNull()
+    }
 
     /**
      * Checks whether an internal or dotted class name exists in the pinned Fabric 26.1.2 target

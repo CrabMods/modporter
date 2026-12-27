@@ -5,11 +5,8 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
-import com.github.javaparser.ast.expr.ArrayInitializerExpr
-import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
-import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
@@ -18,8 +15,6 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * Final strict fail-closed AST validation pass for `neoforge@26.1.2 -> fabric@26.1.2`.
@@ -50,6 +45,15 @@ internal class NeoToFabric2612ValidationPass(
         val info = NeoToFabric2612ProjectLayout.inspect(root)
         val state = sdk.state(root)
         val exec = RuleExecution()
+        if (info.modsTomlParseError != null) {
+            exec.match(NeoToFabric2612RuleIds.VALIDATE_NO_NEOFORGE_APIS, root, 1).refuse(
+                RefusalCategory.NON_LOSSLESS_FEATURE, info.modsTomlParseError,
+            )
+            val failed = exec.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)).safeDecisions(root)
+            state.recordBlocking(failed)
+            if (commitToDisk) state.commitStagedToDisk()
+            return failed
+        }
         val parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
@@ -71,12 +75,18 @@ internal class NeoToFabric2612ValidationPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in effectiveJavaFiles.sortedBy { it.toString() }) {
-            val sourceText = state.stagedWrites[file] ?: if (file.isRegularFile()) file.readText() else continue
+            val sourceText = state.readEffectiveText(file)
+            if (sourceText == null) {
+                exec.match(NeoToFabric2612RuleIds.VALIDATE_NO_NEOFORGE_APIS, file, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE, "Missing migrated Java source during validation.",
+                )
+                continue
+            }
             val res = parser.parse(sourceText)
             if (!res.isSuccessful || res.result.isEmpty) {
                 exec.match(NeoToFabric2612RuleIds.VALIDATE_NO_NEOFORGE_APIS, file, 1).refuse(
                     RefusalCategory.NON_LOSSLESS_FEATURE,
-                    "Failed to parse migrated Java AST: ${res.problems.joinToString("; ") { it.message }}",
+                    "Failed to parse migrated Java AST (${res.problems.size} problems).",
                 )
                 continue
             }
@@ -85,8 +95,19 @@ internal class NeoToFabric2612ValidationPass(
 
         val allTypes = NeoToFabric2612AstResolver.collectProjectTypes(parsed)
         val targetSolver = sdk.createTargetSolver(info)
-        var anyResidualError = false
+        var anyResidualError = parsed.size != effectiveJavaFiles.size
         var mixinCount = 0
+        for (config in info.mixinDeclarations) {
+            for (member in config.commonMixins + config.clientMixins + config.serverMixins) {
+                val key = "${config.packageName}.$member".replace('$', '.')
+                if (allTypes[key]?.annotations?.none { it.nameAsString.substringAfterLast('.') == "Mixin" } != false) {
+                    exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, config.configPath, 1).refuse(
+                        RefusalCategory.NON_LOSSLESS_FEATURE, "Mixin configuration member '$key' is missing or unproven.",
+                    )
+                    anyResidualError = true
+                }
+            }
+        }
 
         for ((file, cu) in parsed) {
             val resolver = NeoToFabric2612AstResolver(
@@ -176,19 +197,32 @@ internal class NeoToFabric2612ValidationPass(
                         )
                         mixinOk = false
                         anyResidualError = true
-                    } else if (sdk.hasTargetSdk() && target !in allTypes && !sdk.targetHasClass(target)) {
-                        exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, line).refuse(
-                            RefusalCategory.MISSING_TARGET_SDK,
-                            "@Mixin '${td.nameAsString}' target '$target' was not found in the pinned Fabric 26.1.2 SDK.",
-                        )
-                        mixinOk = false
-                        anyResidualError = true
-                    }
-                }
-                if (mixinOk && sdk.hasTargetSdk()) {
-                    if (!validateMixinMemberTargetsAgainstSdk(td, targets, allTypes, file, exec)) {
-                        mixinOk = false
-                        anyResidualError = true
+                    } else {
+                        val bytecode = if (target in allTypes) null else sdk.targetBytecode(target)
+                        if (bytecode == null) {
+                            exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, line).refuse(
+                                RefusalCategory.MISSING_TARGET_SDK,
+                                "@Mixin '${td.nameAsString}' has no verified Fabric bytecode for target '$target'.",
+                            )
+                            mixinOk = false
+                            anyResidualError = true
+                            continue
+                        }
+                        for (ann in td.findAll(AnnotationExpr::class.java)) {
+                            val simple = ann.nameAsString.substringAfterLast('.')
+                            val fields = (ann as? NormalAnnotationExpr)?.pairs.orEmpty()
+                            if (simple !in MIXIN_INJECTOR_ANNS && fields.none { it.nameAsString in setOf("method", "at") }) continue
+                            if (MixinProof.verify(ann, bytecode)) continue
+                            val selector = fields.firstOrNull { it.nameAsString == "method" }?.value
+                            val site = fields.firstOrNull { it.nameAsString == "at" }?.value
+                            val detail = if (simple == "Inject") "$selector at $site" else "$site"
+                            exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, ann.begin.map { it.line }.orElse(line)).refuse(
+                                RefusalCategory.MISSING_TARGET_SDK,
+                                "Unproven @$simple selector, injection site or multiplicity for '$target' ($detail).",
+                            )
+                            mixinOk = false
+                            anyResidualError = true
+                        }
                     }
                 }
                 if (mixinOk) {
@@ -209,115 +243,12 @@ internal class NeoToFabric2612ValidationPass(
             )
         }
         val result = exec.recordIn(PassResult(name, emptyList(), notes = notes, registeredRuleIds = registeredRuleIds))
+            .safeDecisions(root)
         if (commitToDisk) {
             state.recordBlocking(result)
             state.commitStagedToDisk()
         }
         return result
-    }
-
-    private fun validateMixinMemberTargetsAgainstSdk(
-        td: TypeDeclaration<*>,
-        targets: Set<String>,
-        allTypes: Map<String, TypeDeclaration<*>>,
-        file: Path,
-        exec: RuleExecution,
-    ): Boolean {
-        var ok = true
-        for (ann in td.findAll(AnnotationExpr::class.java)) {
-            val simple = ann.nameAsString.substringAfterLast('.')
-            val annLine = ann.begin.map { it.line }.orElse(1)
-            if (ann is NormalAnnotationExpr && simple in MIXIN_INJECTOR_ANNS) {
-                val methodExpr = ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
-                if (methodExpr != null) {
-                    for (raw in extractStringLiterals(methodExpr)) {
-                        val cleaned = raw.trim()
-                        if (cleaned.isEmpty() || '*' in cleaned || cleaned.startsWith("<clinit>")) continue
-                        val explicitMatch = EXPLICIT_OWNER_METHOD_RX.matchEntire(cleaned)
-                        if (explicitMatch != null) {
-                            val ownerDot = explicitMatch.groupValues[1].replace('/', '.')
-                            val mName = explicitMatch.groupValues[2]
-                            val mDesc = explicitMatch.groupValues[3]
-                            if (ownerDot !in allTypes && sdk.targetHasMemberInHierarchy(ownerDot, mName, mDesc, isMethod = true) == false) {
-                                exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
-                                    RefusalCategory.MISSING_TARGET_SDK,
-                                    "@Mixin '${td.nameAsString}' injector method target '$cleaned' does not exist in pinned Fabric 26.1.2 SDK.",
-                                )
-                                ok = false
-                            }
-                        } else if ('(' in cleaned) {
-                            val idx = cleaned.indexOf('(')
-                            val mName = cleaned.substring(0, idx)
-                            val mDesc = cleaned.substring(idx)
-                            if (mName.isNotEmpty() && mDesc.startsWith("(") && ')' in mDesc && mDesc.indexOf(')') < mDesc.lastIndex) {
-                                val anySdkTargetHas = targets.any { t ->
-                                    t in allTypes || sdk.targetClassMembers(t)?.methods?.contains(mName to mDesc) != false
-                                }
-                                if (!anySdkTargetHas) {
-                                    exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
-                                        RefusalCategory.MISSING_TARGET_SDK,
-                                        "@Mixin '${td.nameAsString}' injector method '$cleaned' was not found in pinned Fabric 26.1.2 SDK target(s) ${targets.joinToString(", ")}.",
-                                    )
-                                    ok = false
-                                }
-                            }
-                        } else if (SIMPLE_METHOD_NAME_RX.matches(cleaned)) {
-                            val anySdkTargetHas = targets.any { t ->
-                                t in allTypes || sdk.targetClassMembers(t)?.methods?.any { it.first == cleaned } != false
-                            }
-                            if (!anySdkTargetHas) {
-                                exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
-                                    RefusalCategory.MISSING_TARGET_SDK,
-                                    "@Mixin '${td.nameAsString}' injector method '$cleaned' was not found in pinned Fabric 26.1.2 SDK target(s) ${targets.joinToString(", ")} (possible NeoForge-patched method).",
-                                )
-                                ok = false
-                            }
-                        }
-                    }
-                }
-            }
-            if (ann is NormalAnnotationExpr && simple == "At") {
-                val targetExpr = ann.pairs.firstOrNull { it.nameAsString == "target" }?.value ?: continue
-                for (raw in extractStringLiterals(targetExpr)) {
-                    val cleaned = raw.trim()
-                    if (cleaned.isEmpty() || '*' in cleaned) continue
-                    val methodRef = EXPLICIT_OWNER_METHOD_RX.matchEntire(cleaned)
-                    if (methodRef != null) {
-                        val ownerDot = methodRef.groupValues[1].replace('/', '.')
-                        val mName = methodRef.groupValues[2]
-                        val mDesc = methodRef.groupValues[3]
-                        if (ownerDot !in allTypes && sdk.targetHasMemberInHierarchy(ownerDot, mName, mDesc, isMethod = true) == false) {
-                            exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
-                                RefusalCategory.MISSING_TARGET_SDK,
-                                "@Mixin '${td.nameAsString}' @At target method '$cleaned' does not exist in pinned Fabric 26.1.2 SDK (possible NeoForge-patched signature).",
-                            )
-                            ok = false
-                        }
-                        continue
-                    }
-                    val fieldRef = EXPLICIT_OWNER_FIELD_RX.matchEntire(cleaned)
-                    if (fieldRef != null) {
-                        val ownerDot = fieldRef.groupValues[1].replace('/', '.')
-                        val fName = fieldRef.groupValues[2]
-                        val fDesc = fieldRef.groupValues[3]
-                        if (ownerDot !in allTypes && sdk.targetHasMemberInHierarchy(ownerDot, fName, fDesc, isMethod = false) == false) {
-                            exec.match(NeoToFabric2612RuleIds.VALIDATE_PORTABLE_MIXINS, file, annLine).refuse(
-                                RefusalCategory.MISSING_TARGET_SDK,
-                                "@Mixin '${td.nameAsString}' @At target field '$cleaned' does not exist in pinned Fabric 26.1.2 SDK (possible NeoForge-patched field).",
-                            )
-                            ok = false
-                        }
-                    }
-                }
-            }
-        }
-        return ok
-    }
-
-    private fun extractStringLiterals(expr: Expression): List<String> = when (expr) {
-        is StringLiteralExpr -> listOf(expr.value)
-        is ArrayInitializerExpr -> expr.values.flatMap { extractStringLiterals(it) }
-        else -> emptyList()
     }
 
     private fun isNeoForgeExclusiveApi(fqn: String): Boolean =
@@ -337,6 +268,7 @@ internal class NeoToFabric2612ValidationPass(
 
     companion object {
         private val MIXIN_INJECTOR_ANNS = setOf(
+            "Group", "Overwrite", "Shadow", "Accessor", "Invoker", "ModifyReceiver",
             "Inject",
             "ModifyArg",
             "ModifyArgs",
@@ -349,8 +281,5 @@ internal class NeoToFabric2612ValidationPass(
             "WrapWithCondition",
             "WrapMethod",
         )
-        private val EXPLICIT_OWNER_METHOD_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$<>]+)(\([^)]*\).+)$""")
-        private val EXPLICIT_OWNER_FIELD_RX = Regex("""^L([A-Za-z0-9_/$]+);([A-Za-z0-9_$]+):(.+)$""")
-        private val SIMPLE_METHOD_NAME_RX = Regex("""^[A-Za-z_][A-Za-z0-9_$]*$""")
     }
 }

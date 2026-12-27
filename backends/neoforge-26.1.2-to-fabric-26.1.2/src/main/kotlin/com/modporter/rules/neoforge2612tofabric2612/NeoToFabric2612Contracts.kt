@@ -1,6 +1,16 @@
 package com.modporter.rules.neoforge2612tofabric2612
 
+import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
+import com.modporter.report.ReportPaths
+import java.nio.file.Path
+
+internal fun PassResult.safeDecisions(root: Path): PassResult = copy(
+    refusals = refusals.map {
+        val relative = if (it.file.startsWith(root)) root.relativize(it.file) else Path.of(ReportPaths.file(it.file))
+        it.copy(file = relative, reason = ReportPaths.text(it.reason))
+    },
+)
 
 /**
  * Unified Rule Architecture v2 refusal categories for `neoforge@26.1.2 -> fabric@26.1.2`.

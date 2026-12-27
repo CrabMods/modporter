@@ -23,7 +23,8 @@ import kotlin.io.path.readText
 internal object NeoToFabric2612ProjectLayout {
     data class DependencyDecl(
         val modId: String,
-        val required: Boolean,
+        val type: String,
+        val owner: String,
         val versionRange: String,
         val side: String,
     )
@@ -47,8 +48,9 @@ internal object NeoToFabric2612ProjectLayout {
 
     data class MixinDeclaration(
         val configName: String,
-        val configPath: Path?,
-        val packageName: String?,
+        val configPath: Path,
+        val packageName: String,
+        val document: JsonObject,
         val required: Boolean,
         val commonMixins: List<String>,
         val clientMixins: List<String>,
@@ -89,12 +91,13 @@ internal object NeoToFabric2612ProjectLayout {
         }
     }
 
-    private val SRC_DIR_RX = Regex("""(java|resources)\.srcDir[s]?\s*\(?\s*['"]([^'"]+)['"]\s*\)?""")
+    private val SRC_DIR_RX = Regex("""(java|resources)\.srcDirs?\b\s*(?:=\s*)?\(?\s*\[?\s*((?:['"][^'"]+['"]\s*,\s*)*['"][^'"]+['"])""")
+    private val SOURCE_LITERAL = Regex("""['"]([^'"]+)['"]""")
     private val AT_FILE_RX = Regex("""accessTransformers\.from\s*\(\s*file\s*\(\s*['"]([^'"]+)['"]\s*\)\s*\)""")
     private val APPLY_FROM_RX = Regex("""apply\s+from\s*:\s*['"]([^'"]+\.gradle(?:\.kts)?)['"]""")
 
     fun parseProperties(root: Path): Map<String, String> {
-        val f = root.resolve("gradle.properties")
+        val f = OwnedProject(root).checkFile(root.resolve("gradle.properties"))
         if (!f.isRegularFile()) return emptyMap()
         val out = linkedMapOf<String, String>()
         for (raw in f.readText().lineSequence()) {
@@ -109,8 +112,24 @@ internal object NeoToFabric2612ProjectLayout {
 
     fun inspect(projectDir: Path): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val buildGroovy = root.resolve("build.gradle")
-        val buildKts = root.resolve("build.gradle.kts")
+        return try {
+            inspectOwned(root, OwnedProject(root))
+        } catch (error: Exception) {
+            val reason = if (error is LayoutError) error.message else "Unsafe, unreadable or malformed project path or metadata"
+            ProjectInfo(
+                root, null, false, null, emptyList(), null, emptyList(), emptyList(),
+                false, null, null, reason, emptyList(), emptyList(), emptyList(), emptyMap(),
+            )
+        }
+    }
+
+    private class LayoutError(message: String) : IllegalArgumentException(message)
+
+    private fun inspectOwned(root: Path, project: OwnedProject): ProjectInfo {
+        fun local(name: String) = project.resolve(root, name)
+        project.checkFile(local("gradle/wrapper/gradle-wrapper.properties"))
+        val buildGroovy = project.checkFile(local("build.gradle"))
+        val buildKts = project.checkFile(local("build.gradle.kts"))
         val buildFile = when {
             buildGroovy.isRegularFile() -> buildGroovy
             buildKts.isRegularFile() -> buildKts
@@ -119,33 +138,41 @@ internal object NeoToFabric2612ProjectLayout {
         val isKotlinDsl = buildFile?.fileName?.toString() == "build.gradle.kts"
         val buildText = buildFile?.readText()
         val settingsFile = listOf("settings.gradle", "settings.gradle.kts")
-            .map { root.resolve(it) }
+            .map { project.checkFile(local(it)) }
             .firstOrNull { it.isRegularFile() }
 
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
-        val hasGenerated = root.resolve("src/main/generated").isDirectory() || root.resolve("src/generated/resources").isDirectory()
-        if (root.resolve("src/main/generated").isDirectory()) resRels.add("src/main/generated")
-        if (root.resolve("src/generated/resources").isDirectory()) resRels.add("src/generated/resources")
-        if (root.resolve("src/main/templates").isDirectory()) resRels.add("src/main/templates")
+        val hasGenerated = local("src/main/generated").isDirectory() || local("src/generated/resources").isDirectory()
+        for (name in listOf("src/main/generated", "src/generated/resources", "src/main/templates")) {
+            if (local(name).isDirectory()) resRels.add(name)
+        }
         val appliedGradleFiles = mutableListOf<Path>()
         if (buildText != null) {
             for (m in APPLY_FROM_RX.findAll(buildText)) {
                 val rel = m.groupValues[1].trim()
-                val f = root.resolve(rel).toAbsolutePath().normalize()
-                if (f.isRegularFile() && f.startsWith(root)) appliedGradleFiles.add(f)
+                val f = project.checkFile(local(rel))
+                if (f.isRegularFile()) appliedGradleFiles.add(f)
             }
             for (m in SRC_DIR_RX.findAll(buildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
-                val rel = m.groupValues[2].trim()
-                if (rel.isNotEmpty()) target.add(rel)
+                for (literal in SOURCE_LITERAL.findAll(m.groupValues[2])) target.add(literal.groupValues[1])
             }
         }
-        val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }.ifEmpty { listOf(root.resolve("src/main/resources")) }
+        fun roots(names: Set<String>): List<Path> = names.map { project.checkedTree(local(it)) }
+            .filter { it.isDirectory() }.ifEmpty { listOf(local(names.first())) }
+        val javaRoots = roots(javaRels)
+        val resRoots = roots(resRels)
+
+        fun resources(name: String) = resRoots.map { project.checkFile(project.resolve(it, name)) }
+            .filter { it.isRegularFile() }
+        fun requiredResource(name: String, kind: String): Path = resources(name).singleOrNull()
+            ?: throw LayoutError("Missing or ambiguous $kind resource")
 
         val props = parseProperties(root)
-        val modsToml = resRoots.map { it.resolve("META-INF/neoforge.mods.toml") }.firstOrNull { it.isRegularFile() }
+        val descriptors = resources("META-INF/neoforge.mods.toml")
+        require(descriptors.size <= 1)
+        val modsToml = descriptors.singleOrNull()
         var metadata: NeoForgeModMetadata? = null
         var parseError: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
@@ -153,43 +180,29 @@ internal object NeoToFabric2612ProjectLayout {
         if (modsToml != null) {
             val parsed = runCatching { parseNeoForgeModsToml(modsToml.readText(), props) }
             if (parsed.isFailure) {
-                parseError = parsed.exceptionOrNull()?.message ?: "Invalid META-INF/neoforge.mods.toml"
+                parseError = (parsed.exceptionOrNull() as? LayoutError)?.message ?: "Invalid META-INF/neoforge.mods.toml"
             } else {
                 metadata = parsed.getOrThrow()
+                metadata.logoFile?.let { name -> resRoots.forEach { project.resolve(it, name) } }
                 for (cfgName in metadata.mixinConfigs) {
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
-                    mixins.add(
-                        MixinDeclaration(
-                            configName = cfgName,
-                            configPath = cfgPath,
-                            packageName = (cfgObj?.get("package") as? JsonPrimitive)?.takeIf { it.isString }?.content,
-                            required = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true,
-                            commonMixins = (cfgObj?.get("mixins") as? JsonArray)
-                                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
-                            clientMixins = (cfgObj?.get("client") as? JsonArray)
-                                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
-                            serverMixins = (cfgObj?.get("server") as? JsonArray)
-                                ?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }.orEmpty(),
-                        )
-                    )
+                    val cfgPath = requiredResource(cfgName, "Mixin config")
+                    mixins.add(readMixin(cfgName, cfgPath))
                 }
             }
         }
 
         val atFiles = linkedSetOf<Path>()
         for (rel in metadata?.accessTransformers.orEmpty()) {
-            resRoots.map { it.resolve(rel) }.firstOrNull { it.isRegularFile() }?.let { atFiles.add(it.toAbsolutePath().normalize()) }
+            atFiles.add(requiredResource(rel, "access transformer"))
         }
         if (buildText != null) {
             for (m in AT_FILE_RX.findAll(buildText)) {
-                val cand = root.resolve(m.groupValues[1].trim())
-                if (cand.isRegularFile()) atFiles.add(cand.toAbsolutePath().normalize())
+                val cand = project.checkFile(local(m.groupValues[1]))
+                if (!cand.isRegularFile()) throw LayoutError("Missing Gradle access transformer")
+                atFiles.add(cand)
             }
         }
-        resRoots.map { it.resolve("META-INF/accesstransformer.cfg") }
-            .firstOrNull { it.isRegularFile() }
-            ?.let { atFiles.add(it.toAbsolutePath().normalize()) }
+        atFiles.addAll(resources("META-INF/accesstransformer.cfg"))
 
         val biomeMods = mutableListOf<Path>()
         for (resRoot in resRoots) {
@@ -224,13 +237,62 @@ internal object NeoToFabric2612ProjectLayout {
         )
     }
 
-    fun isNeoForgeProject(projectDir: Path): Boolean {
-        val root = projectDir.toAbsolutePath().normalize()
-        if (!root.resolve("build.gradle").isRegularFile() && !root.resolve("build.gradle.kts").isRegularFile()) {
-            return false
+    private fun readMixin(name: String, path: Path): MixinDeclaration {
+        try {
+            val obj = Json.parseToJsonElement(path.readText()).jsonObject
+            require(obj.keys.all { it in MIXIN_CONFIG_FIELDS })
+            val identifier = Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*""")
+            fun qualified(value: JsonPrimitive): String {
+                require(value.isString && identifier.matches(value.content))
+                return value.content
+            }
+            fun entries(key: String): List<String> {
+                val list = obj[key] ?: return emptyList()
+                require(list is JsonArray)
+                return list.map { qualified(it.jsonPrimitive) }
+            }
+            val pkg = qualified(obj.getValue("package").jsonPrimitive)
+            val required = obj["required"]?.jsonPrimitive?.let {
+                require(!it.isString)
+                requireNotNull(it.booleanOrNull)
+            } ?: true
+            val common = entries("mixins")
+            val client = entries("client")
+            val server = entries("server")
+            val names = common + client + server
+            require(names.isNotEmpty() && names.size == names.distinct().size)
+            obj["injectors"]?.jsonObject?.let { settings ->
+                require(settings.keys.all { it == "defaultRequire" })
+                settings["defaultRequire"]?.jsonPrimitive?.let { value ->
+                    // Every supported hook must have at least one proven site on each target.
+                    require(!value.isString && value.content in setOf("0", "1"))
+                }
+            }
+            for (key in listOf("compatibilityLevel", "refmap", "minVersion")) {
+                obj[key]?.let { require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank()) }
+            }
+            obj["verbose"]?.jsonPrimitive?.let { require(!it.isString && it.booleanOrNull != null) }
+            for (key in listOf("priority", "mixinPriority")) {
+                obj[key]?.jsonPrimitive?.let { require(!it.isString && it.content.toIntOrNull() != null) }
+            }
+            obj["overwrites"]?.jsonObject?.forEach { (key, value) ->
+                require(key in setOf("conformVisibility", "requireAnnotations"))
+                require(!value.jsonPrimitive.isString && value.jsonPrimitive.booleanOrNull != null)
+            }
+            return MixinDeclaration(name, path, pkg, obj, required, common, client, server)
+        } catch (_: Exception) {
+            throw LayoutError("Unreadable or malformed Mixin config, package or environment member list")
         }
-        val info = inspect(root)
-        return info.modsTomlFile != null || (info.buildGradleText?.contains("net.neoforged.moddev") == true)
+    }
+
+    private val MIXIN_CONFIG_FIELDS = setOf(
+        "required", "minVersion", "compatibilityLevel", "package", "mixins", "client", "server",
+        "refmap", "injectors", "overwrites", "verbose", "priority", "mixinPriority",
+    )
+
+    fun isNeoForgeProject(projectDir: Path): Boolean {
+        val info = inspect(projectDir)
+        return info.modsTomlParseError != null || info.modsTomlFile != null || info.buildGradleText?.contains("net.neoforged.moddev") == true
     }
 
     fun resolvePropertyTemplate(raw: String, props: Map<String, String>): String {
@@ -287,10 +349,7 @@ internal object NeoToFabric2612ProjectLayout {
                 continue
             }
             val eq = trimmed.indexOf('=')
-            if (eq <= 0) {
-                i++
-                continue
-            }
+            if (eq <= 0) throw LayoutError("Malformed NeoForge metadata assignment")
             val key = trimmed.substring(0, eq).trim().trim('"', '\'')
             val rhs = trimmed.substring(eq + 1).trim()
             val value: String
@@ -314,12 +373,13 @@ internal object NeoToFabric2612ProjectLayout {
                         sb.appendLine(ln)
                         i++
                     }
+                    require(i < lines.size)
                     value = sb.toString().trim('\r', '\n')
                 }
             } else {
                 value = parseTomlScalar(rhs)
             }
-            currentMap[key] = value
+            require(currentMap.put(key, value) == null) { "Duplicate TOML key" }
             i++
         }
 
@@ -338,21 +398,27 @@ internal object NeoToFabric2612ProjectLayout {
         val displayURL = firstMod["displayURL"]?.let { resolvePropertyTemplate(it, props).trim() }?.takeIf { it.isNotEmpty() }
         val issueTrackerURL = top["issueTrackerURL"]?.let { resolvePropertyTemplate(it, props).trim() }?.takeIf { it.isNotEmpty() }
 
-        val mixinConfigs = mixins.mapNotNull { it["config"]?.let { c -> resolvePropertyTemplate(c, props).trim() }?.takeIf { c -> c.isNotEmpty() } }
-        val atList = ats.mapNotNull { it["file"]?.let { f -> resolvePropertyTemplate(f, props).trim() }?.takeIf { f -> f.isNotEmpty() } }
-        val depList = deps.mapNotNull { (_, dm) ->
-            val depModId = dm["modId"]?.trim().orEmpty()
-            if (depModId.isEmpty()) return@mapNotNull null
-            val typeStr = dm["type"]?.trim()?.lowercase()
-            val mandatoryStr = dm["mandatory"]?.trim()?.lowercase()
-            val required = when {
-                typeStr != null -> typeStr == "required"
-                mandatoryStr != null -> mandatoryStr == "true"
-                else -> true
+        val mixinConfigs = mixins.map {
+            if (it.keys != setOf("config")) throw LayoutError("Missing or unsupported Mixin config declaration")
+            resolvePropertyTemplate(it.getValue("config"), props).trim().also { name -> require(name.isNotEmpty()) }
+        }
+        require(mixinConfigs.size == mixinConfigs.distinct().size)
+        val atList = ats.map {
+            require(it.keys == setOf("file"))
+            resolvePropertyTemplate(it.getValue("file"), props).trim().also { name -> require(name.isNotEmpty()) }
+        }
+        val depList = deps.map { (owner, dm) ->
+            val depModId = resolvePropertyTemplate(dm["modId"].orEmpty(), props).trim()
+            if (depModId.isEmpty()) throw LayoutError("Missing dependency modId")
+            val type = dm["type"]?.trim()?.lowercase()
+            val mandatory = dm["mandatory"]?.trim()?.lowercase()
+            if (type != null && mandatory != null || mandatory != null && mandatory !in setOf("true", "false")) {
+                throw LayoutError("Ambiguous dependency type")
             }
             DependencyDecl(
                 modId = depModId,
-                required = required,
+                type = type ?: if (mandatory == "false") "optional" else "required",
+                owner = resolvePropertyTemplate(owner, props).trim(),
                 versionRange = resolvePropertyTemplate(dm["versionRange"].orEmpty(), props).trim(),
                 side = dm["side"]?.trim()?.uppercase() ?: "BOTH",
             )
@@ -391,7 +457,7 @@ internal object NeoToFabric2612ProjectLayout {
                         't' -> sb.append('\t')
                         '"' -> sb.append('"')
                         '\\' -> sb.append('\\')
-                        else -> sb.append(n)
+                        else -> throw LayoutError("Unsupported TOML escape")
                     }
                 } else if (c == '"') {
                     break
@@ -400,11 +466,13 @@ internal object NeoToFabric2612ProjectLayout {
                 }
                 i++
             }
+            require(i < s.length && s.substring(i + 1).trim().let { it.isEmpty() || it.startsWith("#") })
             return sb.toString()
         }
         if (s.startsWith("'")) {
             val end = s.indexOf('\'', 1)
-            return if (end >= 1) s.substring(1, end) else s.removePrefix("'")
+            require(end >= 1 && s.substring(end + 1).trim().let { it.isEmpty() || it.startsWith("#") })
+            return s.substring(1, end)
         }
         // Unquoted boolean/number: strip trailing comment
         return s.substringBefore('#').trim()
