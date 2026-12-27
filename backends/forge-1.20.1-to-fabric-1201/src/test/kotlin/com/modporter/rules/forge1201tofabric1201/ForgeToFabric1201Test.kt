@@ -87,6 +87,28 @@ class ForgeToFabric1201Test {
         }
     }
 
+    private fun refusedAt(
+        root: Path,
+        rule: String,
+        expectedFile: String,
+        expectedLine: Int,
+        expectedReason: String,
+        testPass: Pass = pass()
+    ) {
+        val original = snapshot(root)
+        for (write in listOf(false, true)) {
+            val result = if (write) testPass.apply(root) else testPass.analyze(root)
+            val refusal = result.refusals.singleOrNull()
+            assertEquals(rule, refusal?.ruleId, result.toString())
+            assertEquals(expectedFile, refusal?.file.toString(), result.toString())
+            assertEquals(expectedLine, refusal?.line, result.toString())
+            assertEquals(expectedReason, refusal?.reason, result.toString())
+            assertFalse(refusal!!.reason in setOf("Failed requirement.", "List has more than one element.", "List is empty."))
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() && result.fallbacks.isEmpty())
+            assertEquals(original, snapshot(root), "Refusal mutated files or left a temporary directory")
+        }
+    }
+
     @Test fun serviceLoaderDryRunAndCompleteApply(@TempDir root: Path) {
         assertEquals(RouteStatus.EXPERIMENTAL, route.status)
         assertTrue(RulePacks.descriptor(route.rulePacks.single()).requiresSdkPair)
@@ -202,6 +224,178 @@ class ForgeToFabric1201Test {
             Files.writeString(path.resolve(file), "\n$extra\n", StandardOpenOption.APPEND)
             refused(path, GRADLE)
         }
+    }
+
+    @Test fun reportsExactSettingsLocationsAndTypedReasons(@TempDir root: Path) {
+        val multiMaven = project(root)
+        Files.writeString(multiMaven.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                    maven {
+                        name = 'MinecraftForge'
+                        url = 'https://maven.minecraftforge.net/'
+                    }
+                }
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        refusedAt(
+            multiMaven, GRADLE, "settings.gradle", 6,
+            "Expected a single statement in pluginManagement.repositories.maven block, found 2"
+        )
+
+        val extraRepo = project(root)
+        Files.writeString(extraRepo.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net/' }
+                    maven { url = 'https://maven.parchmentmc.org' }
+                }
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        refusedAt(
+            extraRepo, GRADLE, "settings.gradle", 5,
+            "Unsupported additional repository in pluginManagement.repositories"
+        )
+
+        val fourRepos = project(root)
+        Files.writeString(fourRepos.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net/' }
+                    maven { url = 'https://repo.spongepowered.org/repository/maven-public/' }
+                    mavenCentral()
+                }
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        refusedAt(
+            fourRepos, GRADLE, "settings.gradle", 6,
+            "Expected 2 or 3 repositories in pluginManagement.repositories, found 4"
+        )
+
+        val extraTop = project(root)
+        Files.writeString(extraTop.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net/' }
+                }
+            }
+            plugins {
+                id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        refusedAt(
+            extraTop, GRADLE, "settings.gradle", 7,
+            "Unsupported top-level statement in settings.gradle (expected 2 statements, found 3)"
+        )
+
+        val blockInsteadOfName = project(root)
+        Files.writeString(blockInsteadOfName.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net/' }
+                }
+            }
+            plugins {
+                id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
+            }
+        """.trimIndent() + "\n")
+        refusedAt(
+            blockInsteadOfName, GRADLE, "settings.gradle", 7,
+            "Expected rootProject.name assignment, found block statement"
+        )
+
+        val comment = project(root)
+        Files.writeString(comment.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    // comment on line 3
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net/' }
+                }
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        refusedAt(comment, GRADLE, "settings.gradle", 3, "Unsupported Gradle comment")
+
+        val malformed = project(root)
+        Files.writeString(malformed.resolve("settings.gradle"), "rootProject.name = 'signal-lamp'\npluginManagement {\n")
+        refusedAt(malformed, GRADLE, "settings.gradle", 2, "Malformed Gradle DSL syntax (unclosed block)")
+
+        // Counterexample: valid 3-repository Forge layout (mavenCentral + gradlePluginPortal + Forge maven) succeeds.
+        val validThreeRepos = project(root)
+        Files.writeString(validThreeRepos.resolve("settings.gradle"), """
+            pluginManagement {
+                repositories {
+                    mavenCentral()
+                    gradlePluginPortal()
+                    maven { url = 'https://maven.minecraftforge.net' }
+                }
+            }
+            rootProject.name = 'signal-lamp'
+        """.trimIndent() + "\n")
+        assertEquals(0, pass().apply(validThreeRepos).errorCount)
+    }
+
+    @Test fun reportsExactBuildPropertiesAndWrapperLocationsAndReasons(@TempDir root: Path) {
+        val extraBuildStmt = project(root)
+        Files.writeString(extraBuildStmt.resolve("build.gradle"), "\napply plugin: 'org.spongepowered.mixin'\n",
+            StandardOpenOption.APPEND)
+        refusedAt(
+            extraBuildStmt, GRADLE, "build.gradle", 15,
+            "Unsupported top-level statement in build.gradle (expected 6 statements, found 7)"
+        )
+
+        val extraDep = project(root)
+        extraDep.edit(
+            "build.gradle",
+            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\"",
+            "minecraft \"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\"\n    implementation 'org.example:extra:1.0'"
+        )
+        refusedAt(
+            extraDep, GRADLE, "build.gradle", 13,
+            "Expected a single statement in dependencies block, found 2"
+        )
+
+        val badForgeVersion = project(root)
+        badForgeVersion.edit("gradle.properties", "forge_version=47.4.0", "forge_version=47.2.20")
+        refusedAt(badForgeVersion, GRADLE, "gradle.properties", 6, "Expected forge_version=47.4.0")
+
+        val extraProp = project(root)
+        Files.writeString(extraProp.resolve("gradle.properties"), "\nmapping_channel=parchment\n",
+            StandardOpenOption.APPEND)
+        refusedAt(extraProp, GRADLE, "gradle.properties", 8, "Unsupported property mapping_channel in gradle.properties")
+
+        val dupProp = project(root)
+        Files.writeString(dupProp.resolve("gradle.properties"), "\nmod_id=second\n", StandardOpenOption.APPEND)
+        refusedAt(dupProp, GRADLE, "gradle.properties", 8, "Duplicate property mod_id")
+
+        // Sensitive / arbitrary literal values must never be echoed in refusal diagnostics.
+        val badModId = project(root)
+        badModId.edit("gradle.properties", "mod_id=signal_lamp", "mod_id=BAD_SECRET_TOKEN_999")
+        refusedAt(badModId, GRADLE, "gradle.properties", 2, "Unsupported mod_id property value")
+
+        val badWrapperUrl = project(root)
+        badWrapperUrl.edit(WRAPPER, "gradle-8.8-bin.zip", "gradle-8.14-bin.zip")
+        refusedAt(
+            badWrapperUrl, GRADLE, WRAPPER, 3,
+            "Expected Gradle 8.8 distributionUrl in gradle-wrapper.properties"
+        )
+
+        val extraWrapperProp = project(root)
+        Files.writeString(extraWrapperProp.resolve(WRAPPER), "\ncustomKey=value\n", StandardOpenOption.APPEND)
+        refusedAt(
+            extraWrapperProp, GRADLE, WRAPPER, 7,
+            "Unsupported property customKey in gradle-wrapper.properties"
+        )
     }
 
     @Test fun refusesUnownedResourcesAndMultipleModules(@TempDir root: Path) {

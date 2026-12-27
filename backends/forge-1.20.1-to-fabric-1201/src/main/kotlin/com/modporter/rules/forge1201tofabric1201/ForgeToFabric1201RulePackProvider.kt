@@ -29,6 +29,18 @@ internal const val METADATA = "forge2fabric.metadata"
 internal const val LAYOUT = "forge2fabric.layout"
 internal const val SDK = "forge2fabric.sdk"
 
+internal class RouteRefusal(
+    val rule: String,
+    val path: String,
+    val line: Int,
+    message: String
+) : IllegalArgumentException(message) {
+    init {
+        require(line >= 1) { "Refusal line must be positive" }
+        require(message.isNotBlank()) { "Refusal message must not be blank" }
+    }
+}
+
 // The shared Markdown and JSON writers both use Path.toString(), including on Windows.
 private data class ReportFile(val relative: Path) : Path by relative {
     override fun toString() = relative.joinToString("/")
@@ -45,7 +57,8 @@ private val hostPath = Regex("""(?i)(?:[a-z]:[/\\]|\\\\|file:/|(?:^|[\s('"=])/(?
 private fun diagnostic(failure: Exception): String {
     // Filesystem, SDK and parser exceptions can embed arbitrary paths or complete inputs.
     val message = failure.message.orEmpty()
-    if (failure is JavaMigration.Refusal || failure.javaClass == IllegalArgumentException::class.java ||
+    if (failure is RouteRefusal || failure is JavaMigration.Refusal ||
+        failure.javaClass == IllegalArgumentException::class.java ||
         failure.javaClass == IllegalStateException::class.java) {
         if (message.isNotBlank() && !hostPath.containsMatchIn(message)) return message
     }
@@ -111,6 +124,10 @@ internal class ForgeToFabricPass(
             rule = LAYOUT
             file = "."
             require(ProjectInventory.inspect(root) == before) { "Project changed while planning migration" }
+        } catch (e: RouteRefusal) {
+            rule = e.rule
+            file = e.path
+            return refused(e, e.line)
         } catch (e: JavaMigration.Refusal) {
             rule = e.rule
             file = e.path

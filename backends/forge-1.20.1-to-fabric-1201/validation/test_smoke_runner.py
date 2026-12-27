@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import tempfile
 import unittest
 import zipfile
 
@@ -89,6 +90,47 @@ class RuleReportTest(unittest.TestCase):
         self.step["rules"][0]["accepted"] = 1
         with self.assertRaises(ValueError):
             self.check(refusal_file=file)
+
+    def test_verify_and_unpack_components_zip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            good_zip = root / "good.zip"
+            files = {
+                "modporter": b"#!/bin/sh\necho ok\n",
+                "modporter.cmd": b"@echo off\r\necho ok\r\n",
+                "core/modporter.jar": b"jar-bytes",
+            }
+            lock = {
+                "format": 1,
+                "api": 1,
+                "producerSha256": "a" * 64,
+                "files": {k: hashlib.sha256(v).hexdigest() for k, v in files.items()},
+            }
+            with zipfile.ZipFile(good_zip, "w") as z:
+                for k, v in files.items():
+                    z.writestr(k, v)
+                z.writestr("components.lock.json", json.dumps(lock))
+            launcher, prod_sha, zip_sha = runner.verify_and_unpack_components(good_zip, root / "dist")
+            self.assertTrue(launcher.is_file())
+            self.assertEqual("a" * 64, prod_sha)
+            self.assertEqual(runner.digest(good_zip), zip_sha)
+
+            tampered = root / "tampered.zip"
+            with zipfile.ZipFile(tampered, "w") as z:
+                for k, v in files.items():
+                    z.writestr(k, v if k != "core/modporter.jar" else b"evil")
+                z.writestr("components.lock.json", json.dumps(lock))
+            with self.assertRaises(ValueError):
+                runner.verify_and_unpack_components(tampered, root / "dist2")
+
+            extra = root / "extra.zip"
+            with zipfile.ZipFile(extra, "w") as z:
+                for k, v in files.items():
+                    z.writestr(k, v)
+                z.writestr("untracked.txt", b"x")
+                z.writestr("components.lock.json", json.dumps(lock))
+            with self.assertRaises(ValueError):
+                runner.verify_and_unpack_components(extra, root / "dist3")
 
 
 if __name__ == "__main__":
