@@ -1,5 +1,11 @@
 package com.modporter.rules.neoforge262tofabric262
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslToken
+import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.GradleStringQuoteStyle
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 
@@ -9,6 +15,10 @@ internal const val API = "0.161.0+26.2"
 private const val LOOM = "1.17.21"
 private const val WRAPPER = "gradle/wrapper/gradle-wrapper.properties"
 private const val PROPS = "gradle.properties"
+
+private fun validName(value: String, extra: String = "") = value.isNotEmpty() && value.all {
+    it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "_.-" || it in extra
+}
 
 /** A closed grammar for a single MDG module. Every token must have an owner. */
 internal class GradlePass(private val plan: Plan) {
@@ -39,7 +49,7 @@ internal class GradlePass(private val plan: Plan) {
             if (line.isBlank() || line.trimStart().startsWith('#') || line.trimStart().startsWith('!')) continue
             val key = line.substringBefore('=').trim()
             val value = line.substringAfter('=').trim()
-            require('=' in line && key.matches(Regex("[a-zA-Z0-9_.-]+")) && value.isNotEmpty() &&
+            require('=' in line && validName(key) && value.isNotEmpty() &&
                 ('\\' !in line || key == "distributionUrl" && value.count { it == '\\' } == 1 &&
                     value.startsWith("https\\://")) && put(key, value) == null) {
                 "Ambiguous, escaped or duplicate property $key"
@@ -54,12 +64,11 @@ internal class GradlePass(private val plan: Plan) {
         require(suffix != null && listOf(".gradle", ".gradle.kts").filter { exists("settings$it") } == listOf(suffix)) {
             "Expected one matching build/settings DSL pair"
         }
-        val kotlin = suffix.endsWith("kts")
         val settings = "settings$suffix"
         plan.at(Rule.BUILD, settings)
-        val settingsDsl = Dsl(plan.read(settings), kotlin)
+        val settingsDsl = Dsl(plan.read(settings), settings)
         val projectName = settingsDsl.settings()
-        plan.stage(settings, """
+        plan.stage(settings, settingsDsl.output("""
             pluginManagement {
                 repositories {
                     maven { url = uri("https://maven.fabricmc.net/") }
@@ -68,13 +77,13 @@ internal class GradlePass(private val plan: Plan) {
                 }
             }
             rootProject.name = "$projectName"
-        """.trimIndent() + "\n", Rule.BUILD, "Resolve the unobfuscated Loom plugin from Fabric Maven")
+        """.trimIndent()), Rule.BUILD, "Resolve the unobfuscated Loom plugin from Fabric Maven")
 
         val path = "build$suffix"
         plan.at(Rule.BUILD, path)
-        val build = Dsl(plan.read(path), kotlin)
+        val build = Dsl(plan.read(path), path)
         val declarations = build.module(mod, values)
-        plan.stage(path, """
+        plan.stage(path, build.output("""
             plugins {
                 id("${build.javaPlugin}")
                 id("net.fabricmc.fabric-loom") version "$LOOM"
@@ -86,7 +95,7 @@ internal class GradlePass(private val plan: Plan) {
                 implementation("net.fabricmc:fabric-loader:$LOADER")
                 implementation("net.fabricmc.fabric-api:fabric-api:$API")
             }
-        """.trimIndent() + "\n", Rule.BUILD, "Replace the verified MDG module with unobfuscated Loom")
+        """.trimIndent()), Rule.BUILD, "Replace the verified MDG module with unobfuscated Loom")
 
         plan.at(Rule.WRAPPER, WRAPPER)
         val wrapper = assignments(plan.read(WRAPPER))
@@ -105,152 +114,186 @@ internal class GradlePass(private val plan: Plan) {
     }
 }
 
-private class Dsl(text: String, private val kotlin: Boolean) {
-    private val tokens = mutableListOf<String>()
-    private var index = 0
+/** Route policy operates only on directly owned statements from the shared parser. */
+private class Dsl(text: String, private val path: String) {
+    private val dialect = GradleDslDialect.fromFileName(path)
+    private val kotlin = dialect == GradleDslDialect.KOTLIN
+    private val document = GradleDslParser.parse(text, dialect).requireBalanced()
     lateinit var javaPlugin: String
         private set
 
     init {
-        // No interpolation, slashy strings, line continuations, nested comments or opaque blocks.
-        val token = Regex("""\s+|//[^\r\n]*|/\*(?:(?!/\*|\*/)[\s\S])*\*/|"[^"\r\n\\$]*"|'[^'\r\n\\$]*'|[A-Za-z_0-9]+|[.{}()=;]""")
-        var offset = 0
-        while (offset < text.length) {
-            val raw = requireNotNull(token.matchAt(text, offset)) { "Unsupported Gradle syntax at offset $offset" }.value
-            offset += raw.length
-            if (!raw.isBlank() && !raw.startsWith('/')) {
-                require(!kotlin || !raw.startsWith('\'')) { "Groovy string in Kotlin DSL" }
-                tokens.add(raw)
+        // Never turn a template, escape, slashy string or closure parameter
+        // into a different literal by printing it into another DSL context.
+        for (token in document.tokens) {
+            if (token.isTrivia) {
+                require(token.kind != GradleDslTokenKind.BLOCK_COMMENT || "/*" !in token.text.drop(2))
+                continue
+            }
+            when (token.kind) {
+                GradleDslTokenKind.STRING -> literal(token)
+                GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.NUMBER ->
+                    require(validName(token.text) && '.' !in token.text && '-' !in token.text)
+                GradleDslTokenKind.LBRACE, GradleDslTokenKind.RBRACE, GradleDslTokenKind.LPAREN,
+                GradleDslTokenKind.RPAREN, GradleDslTokenKind.ASSIGN, GradleDslTokenKind.DOT,
+                GradleDslTokenKind.NEWLINE -> Unit
+                GradleDslTokenKind.SEMICOLON -> require(document.allStatements.none { statement ->
+                    statement.tokens.any { it.endOffset <= token.startOffset } &&
+                        statement.tokens.any { it.startOffset >= token.endOffset }
+                })
+                else -> error("Unsupported Gradle expression")
             }
         }
     }
 
-    private fun eat(token: String): Boolean {
-        if (tokens.getOrNull(index) != token) return false
-        index++
-        return true
+    private fun literal(token: GradleDslToken): String {
+        require(token.quoteStyle == GradleStringQuoteStyle.DOUBLE ||
+            !kotlin && token.quoteStyle == GradleStringQuoteStyle.SINGLE)
+        require(!token.hasInterpolation && token.text.none { it == '\\' || it == '$' || it == '\n' || it == '\r' })
+        return requireNotNull(token.unquotedLiteralOrNull(dialect))
     }
 
-    private fun expect(vararg sequence: String) {
-        for (token in sequence) require(eat(token)) { "Expected $token at Gradle token $index, saw ${tokens.getOrNull(index)}" }
+    private fun GradleDslStatement.words() = tokens.map { it.text }
+
+    private fun GradleDslStatement.block(name: String): List<GradleDslStatement> {
+        val body = requireNotNull(trailingBlock)
+        require(words() == listOf(name) && body.ownerChain == ownerChain + name && body.closureParameters.isEmpty())
+        return body.statements
     }
 
-    private fun literal(): String {
-        val value = tokens.getOrNull(index++)
-        require(value != null && (value.startsWith('"') || value.startsWith('\''))) { "Expected literal at token $index" }
-        return value.drop(1).dropLast(1)
-    }
-
-    private fun done() {
-        eat(";")
-        require(index == tokens.size) { "Unsupported trailing Gradle tokens at $index" }
+    private fun GradleDslStatement.value(name: String): List<GradleDslToken> {
+        require(assignmentTarget == name && trailingBlock == null)
+        val span = requireNotNull(assignmentValueSpan)
+        return tokens.filter { it.startOffset >= span.startOffset && it.endOffset <= span.endOffset }
     }
 
     fun settings(): String {
-        if (eat("pluginManagement")) {
-            expect("{", "repositories", "{")
+        val top = document.topLevelStatements
+        require(top.size in 1..2)
+        if (top.size == 2) {
+            val repos = top.first().block("pluginManagement").single().block("repositories")
             val seen = mutableSetOf<String>()
-            while (!eat("}")) {
-                val name = tokens[index++]
-                require(seen.add(name)) { "Repeated repository $name" }
+            for (repo in repos) {
+                val name = repo.tokens.first().text
+                require(seen.add(name))
                 when (name) {
-                    "gradlePluginPortal", "mavenCentral" -> expect("(", ")")
+                    "gradlePluginPortal", "mavenCentral" -> require(repo.trailingBlock == null &&
+                        repo.words() == listOf(name, "(", ")"))
                     "maven" -> {
-                        expect("{")
-                        if (eat("name")) {
-                            expect("=")
-                            require(literal() == "NeoForged")
-                            eat(";")
+                        val body = repo.block(name)
+                        require(body.size in 1..2)
+                        if (body.size == 2) require(literal(body.first().value("name").single()) == "NeoForged")
+                        val url = body.last().value("url")
+                        val token = if (url.size == 1 && !kotlin) url.single() else {
+                            require(url.size == 4 && url[0].text == "uri" && url[1].text == "(" && url[3].text == ")")
+                            url[2]
                         }
-                        expect("url", "=")
-                        val uri = eat("uri")
-                        if (uri) expect("(")
-                        require(literal().removeSuffix("/") == "https://maven.neoforged.net/releases")
-                        if (uri) expect(")")
-                        eat(";")
-                        expect("}")
+                        require(literal(token).removeSuffix("/") == "https://maven.neoforged.net/releases")
                     }
-                    else -> error("Unsupported repository policy $name")
+                    else -> error("Unsupported repository policy")
                 }
-                eat(";")
             }
-            expect("}")
-            eat(";")
         }
-        expect("rootProject", ".", "name", "=")
-        val name = literal()
-        require(name.matches(Regex("[A-Za-z0-9_.-]+"))) { "Dynamic project name" }
-        done()
-        return name
+        return literal(top.last().value("rootProject.name").single()).also { require(validName(it)) }
+    }
+
+    private fun plugins(statements: List<GradleDslStatement>) {
+        val seen = mutableSetOf<String>()
+        for (stmt in statements) {
+            require(stmt.trailingBlock == null)
+            val tokens = stmt.tokens
+            val plugin: String
+            val rest: List<GradleDslToken>
+            when {
+                kotlin && stmt.words() == listOf("java") -> {
+                    plugin = "java"
+                    rest = emptyList()
+                }
+                tokens.first().text == "id" && tokens[1].text == "(" -> {
+                    require(tokens[3].text == ")")
+                    plugin = literal(tokens[2])
+                    rest = tokens.drop(4)
+                }
+                !kotlin && tokens.first().text == "id" -> {
+                    plugin = literal(tokens[1])
+                    rest = tokens.drop(2)
+                }
+                else -> error("Unsupported plugin declaration")
+            }
+            require(seen.add(plugin))
+            when (plugin) {
+                "java", "java-library" -> {
+                    require(rest.isEmpty())
+                    javaPlugin = plugin
+                }
+                "net.neoforged.moddev" -> require(rest.size == 2 && rest[0].text == "version" &&
+                    literal(rest[1]) == "2.0.151")
+                else -> error("Unsupported plugin")
+            }
+        }
+        require("net.neoforged.moddev" in seen && seen.size == 2)
+    }
+
+    private fun neoForge(stmt: GradleDslStatement, mod: ModInfo) {
+        val body = stmt.block("neoForge")
+        require(body.size == 1 || !kotlin && body.size == 2)
+        val version = body.first().value("version")
+        require(!kotlin && version.map { it.text } == listOf("project", ".", "neo_version") ||
+            version.size == 1 && literal(version.single()) == NEO_VERSION)
+        if (body.size == 2) {
+            val sourceSet = body.last().block("mods").single().block(mod.id).single()
+            require(sourceSet.trailingBlock == null &&
+                sourceSet.words() == listOf("sourceSet", "(", "sourceSets", ".", "main", ")"))
+        }
     }
 
     fun module(mod: ModInfo, props: Map<String, String>): String {
-        expect("plugins", "{")
-        val plugins = mutableSetOf<String>()
-        while (!eat("}")) {
-            val plugin = if (kotlin && eat("java")) "java" else {
-                expect("id")
-                val parens = eat("(")
-                require(parens || !kotlin)
-                val id = literal()
-                if (parens) expect(")")
-                id
-            }
-            require(plugins.add(plugin)) { "Duplicate plugin $plugin" }
-            when (plugin) {
-                "java", "java-library" -> javaPlugin = plugin
-                "net.neoforged.moddev" -> {
-                    expect("version")
-                    require(literal() == "2.0.151") { "Unpinned ModDevGradle version" }
-                }
-                else -> error("Unsupported plugin $plugin")
-            }
-            eat(";")
-        }
-        require("net.neoforged.moddev" in plugins && plugins.size == 2) { "Expected MDG and one explicit Java plugin" }
+        val top = document.topLevelStatements
+        plugins(top.first().block("plugins"))
         val seen = mutableSetOf<String>()
         val declarations = mutableListOf<String>()
-        eat(";")
-        while (index < tokens.size) {
-            val name = tokens[index++]
-            require(seen.add(name)) { "Repeated Gradle declaration $name" }
+        for (stmt in top.drop(1)) {
+            val name = stmt.tokens.first().text
+            require(seen.add(name))
             when (name) {
                 "group", "version" -> {
-                    expect("=")
                     val key = if (name == "group") "mod_group_id" else "mod_version"
-                    val value = if (!kotlin && eat("project")) {
-                        expect(".", key)
+                    val rhs = stmt.value(name)
+                    val value = if (!kotlin && rhs.map { it.text } == listOf("project", ".", key)) {
                         props.getValue(key)
-                    } else literal()
-                    require(value.matches(Regex("[A-Za-z0-9_.+-]+")) && (name != "version" || value == mod.version)) {
-                        "Dynamic or conflicting $name"
-                    }
+                    } else literal(rhs.single())
+                    require(validName(value, "+") && (name != "version" || value == mod.version))
                     declarations.add("$name = \"$value\"")
                 }
                 "java" -> {
-                    expect(".", "toolchain", ".", "languageVersion")
-                    val setter = eat(".")
-                    if (setter) expect("set", "(") else expect("=")
-                    expect("JavaLanguageVersion", ".", "of", "(", "25", ")")
-                    if (setter) expect(")")
+                    val target = listOf("java", ".", "toolchain", ".", "languageVersion")
+                    val release = listOf("JavaLanguageVersion", ".", "of", "(", "25", ")")
+                    require(stmt.trailingBlock == null && (stmt.words() == target + "=" + release ||
+                        stmt.words() == target + listOf(".", "set", "(") + release + ")"))
                 }
-                "neoForge" -> {
-                    expect("{", "version", "=")
-                    if (!kotlin && eat("project")) expect(".", "neo_version")
-                    else require(literal() == NEO_VERSION) { "Unexpected NeoForge version" }
-                    eat(";")
-                    if (!kotlin && eat("mods")) {
-                        expect("{", mod.id, "{", "sourceSet", "(", "sourceSets", ".", "main", ")")
-                        eat(";")
-                        expect("}", "}")
-                    }
-                    expect("}")
-                }
-                else -> error("Unsupported top-level Gradle declaration $name")
+                "neoForge" -> neoForge(stmt, mod)
+                else -> error("Unsupported top-level Gradle declaration")
             }
-            eat(";")
         }
-        require("neoForge" in seen) { "Missing neoForge configuration" }
+        require("neoForge" in seen)
         return declarations.joinToString("\n            ")
+    }
+
+    fun output(body: String): String {
+        // The closed conversion replaces the whole script. Retain the original
+        // comment tokens in order, with line breaks separating them from code.
+        val comments = document.tokens.filter { it.isTrivia }.map { it.span.slice(document.source) }
+        val result = comments.joinToString("") { it + "\n" } + body + "\n"
+        val checked = GradleDslParser.parse(result, dialect).requireBalanced()
+        require(checked.tokens.filter { it.isTrivia }.map { it.text } == comments)
+        if (path.startsWith("settings.")) {
+            require(checked.blocks("pluginManagement", "repositories", "maven").size == 1 &&
+                checked.assignments(emptyList(), "rootProject.name").size == 1)
+        } else {
+            require(checked.blocks("plugins").single().statements.size == 2 &&
+                checked.blocks("dependencies").single().statements.map { it.callTarget } ==
+                    listOf("minecraft", "implementation", "implementation"))
+        }
+        return result
     }
 }

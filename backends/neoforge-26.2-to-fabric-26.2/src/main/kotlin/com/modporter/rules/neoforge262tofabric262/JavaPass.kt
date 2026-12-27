@@ -60,7 +60,9 @@ internal class JavaSource(val plan: Plan, val path: String) {
             s.first <= span.last && span.first <= s.last
         }) { "Overlapping rewrite or comment inside $old" }
         edits.add(span to replacement)
-        plan.change(rule, path, r.begin.line, "Migrate ${rule.suffix}", old, replacement)
+        // The source slice may contain literals, paths or credentials.
+        plan.change(rule, path, r.begin.line, "Migrate ${rule.suffix}", node.javaClass.simpleName,
+            if (replacement.isEmpty()) "(removed)" else "(rewritten)")
     }
 
     fun bind(fqn: String, anchor: Node) {
@@ -263,6 +265,9 @@ internal class JavaPass(private val plan: Plan, private val mod: ModInfo) {
         for (file in sources) {
             plan.at(Rule.SCOPE, file.path)
             require(file.unit.findAll(ObjectCreationExpr::class.java).none { it.type.nameAsString in constructors } &&
+                file.unit.findAll(ClassOrInterfaceDeclaration::class.java).none { type ->
+                    type.extendedTypes.any { it.nameAsString in constructors }
+                } &&
                 file.unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "new" &&
                     it.scope.toString().substringAfterLast('.') in constructors }) { "External caller of rewritten constructor" }
             events.checkReferences(file)
@@ -286,17 +291,17 @@ internal class JavaPass(private val plan: Plan, private val mod: ModInfo) {
         val ctor: ConstructorDeclaration = ctors.single()
         require(ctor.isPublic && ctor.thrownExceptions.isEmpty() && ctor.typeParameters.isEmpty() &&
             ctor.parameters.size <= 1) { "Unsupported @Mod constructor" }
+        val listeners = events.listeners(file, ctor, client)
         if (ctor.parameters.isNotEmpty()) {
             val bus = ctor.parameters.single()
             require(!client && bus.typeAsString == "IEventBus" && !bus.isVarArgs && bus.annotations.isEmpty()) {
                 "Only the common mod bus can be consumed"
             }
             file.bind("net.neoforged.bus.api.IEventBus", bus)
-            RegistryPass(file, mod).migrate(ctor, bus)
+            RegistryPass(file, mod).migrate(ctor, bus, listeners)
             file.edit(bus, "", Rule.REGISTRY)
             constructors.add(owner.nameAsString)
         }
-        events.listeners(file, ctor, client)
     }
 
     private fun emit(file: JavaSource, calls: List<String>, client: Boolean, subscriber: Boolean, declared: Set<String>) {

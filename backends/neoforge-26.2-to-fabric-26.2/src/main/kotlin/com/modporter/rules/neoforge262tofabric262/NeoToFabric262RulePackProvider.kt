@@ -11,8 +11,6 @@ import com.modporter.rules.RulePackProvider
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import kotlin.io.path.invariantSeparatorsPathString
 
 class NeoToFabric262RulePackProvider : RulePackProvider {
@@ -34,6 +32,34 @@ internal enum class Rule(val suffix: String) {
     REGISTRY("registry.items"), SCOPE("java.scope"), REFLECTION("java.reflection"), VALIDATE("validate");
 
     val id get() = "neo262-fabric262.$suffix"
+
+    // Parser, filesystem and SDK exceptions can contain arbitrary source or
+    // machine paths. Only publish diagnostics from this closed vocabulary.
+    fun reason(failure: Exception): String = when (failure) {
+        is java.nio.file.NoSuchFileException -> "Required project input is missing"
+        is java.nio.file.AccessDeniedException -> "Access to required input was denied"
+        is java.io.IOException -> "Unable to read or verify the required input"
+        else -> when (this) {
+            LAYOUT -> "Expected a single project with unaliased source paths"
+            SDK -> "Required SDK owner or exact member signature could not be verified"
+            BUILD -> "Expected a supported, unambiguous ModDevGradle build and settings pair"
+            PROPERTIES -> "Check property names, duplicates, escaping and pinned versions"
+            WRAPPER -> "Check wrapper distribution, checksum and property syntax"
+            METADATA -> "Unsupported or conflicting loader metadata, dependency or resource"
+            ENTRY -> "Check entrypoint identity, constructor and initializer ownership"
+            EVENT, CLIENT, COMMAND -> "Unsupported callback signature, distribution or event use"
+            REGISTRY -> "Cannot prove item factory ownership, binding order or post-registration reads"
+            SCOPE -> "Cannot prove Java syntax or unique lexical ownership"
+            REFLECTION -> "Unproven reflective lookup or method reference"
+            VALIDATE -> "Input changed or an unconsumed loader reference remains"
+        }
+    }
+}
+
+// The shared report writers call Path.toString(), including on Windows.
+// This value is for display only. All I/O uses the original filesystem Path.
+private data class ReportPath(val relative: Path) : Path by relative {
+    override fun toString() = relative.invariantSeparatorsPathString
 }
 
 // One engine pass owns the entire transaction. No earlier PassResult can report
@@ -58,9 +84,8 @@ internal class AtomicMigration(private val sdk: Symbols) : Pass {
             metadata.emit(mod, entries)
             plan.verify()
         } catch (failure: Exception) {
-            val reason = failure.message?.takeIf { it.isNotBlank() } ?: failure.javaClass.simpleName
             return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds,
-                refusals = listOf(RuleRefusal(plan.rule.id, plan.file, plan.line, reason)))
+                refusals = listOf(RuleRefusal(plan.rule.id, plan.reportFile(), plan.line, plan.rule.reason(failure))))
         }
         // I/O failure is a transaction failure, never a successful rule or a semantic refusal.
         if (apply) plan.commit()
@@ -75,11 +100,11 @@ internal const val JAVA = "src/main/java/"
 
 internal class Plan(val root: Path, val sdk: Symbols) {
     var rule = Rule.LAYOUT
-    var file = root
+    private var file = root
     var line = 1
     val files = sortedSetOf<String>()
     val changes = mutableListOf<Change>()
-    private val originals = linkedMapOf<Path, String?>()
+    private val inputs = OwnedFiles(root)
     private val outputs = linkedMapOf<Path, String?>()
 
     fun at(rule: Rule, path: String, line: Int = 1) {
@@ -88,8 +113,18 @@ internal class Plan(val root: Path, val sdk: Symbols) {
         this.line = line
     }
 
+    fun reportFile(path: Path = file): Path {
+        if (path == root || !path.startsWith(root) || path.normalize() != path) return Path.of(".")
+        val relative = root.relativize(path)
+        if (relative.any { part -> part.toString().any { it == '\\' || it == ':' || it.isISOControl() } }) {
+            return Path.of(".")
+        }
+        return ReportPath(relative)
+    }
+
     fun inspect() {
         require(root.toRealPath() == root) { "Aliased project root" }
+        inputs.observeDirectory(root)
         val tree = root.resolve("src")
         require(Files.isDirectory(tree, NOFOLLOW_LINKS)) { "Expected a single src/main project" }
         for (name in listOf("buildSrc", "build-logic", "gradle/libs.versions.toml", "gradle/verification-metadata.xml",
@@ -101,7 +136,10 @@ internal class Plan(val root: Path, val sdk: Symbols) {
                 val rel = root.relativize(path).invariantSeparatorsPathString
                 at(Rule.LAYOUT, rel)
                 require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Aliased source path $rel" }
-                if (Files.isDirectory(path)) return@forEach
+                if (Files.isDirectory(path, NOFOLLOW_LINKS)) {
+                    inputs.observeDirectory(path)
+                    return@forEach
+                }
                 require(Files.isRegularFile(path) && (rel.startsWith(JAVA) && rel.endsWith(".java") ||
                     rel.startsWith(RES) && !rel.endsWith(".java"))) { "Unsupported source layout $rel" }
                 if (rel.startsWith(RES) && rel != TOML) {
@@ -130,7 +168,7 @@ internal class Plan(val root: Path, val sdk: Symbols) {
         val p = root.resolve(path)
         require(p.normalize() == p && p.startsWith(root) && Files.isRegularFile(p, NOFOLLOW_LINKS) &&
             p.toRealPath() == p) { "Missing or aliased input $path" }
-        return requireNotNull(originals.getOrPut(p) { Files.readString(p) })
+        return inputs.read(p)
     }
 
     fun stage(path: String, text: String?, rule: Rule, description: String, create: Boolean = false) {
@@ -143,62 +181,19 @@ internal class Plan(val root: Path, val sdk: Symbols) {
             require(Files.notExists(p, NOFOLLOW_LINKS) && (files + outputs.keys.map {
                 root.relativize(it).invariantSeparatorsPathString
             }).none { it.equals(path, ignoreCase = true) }) { "Output already exists: $path" }
-            originals[p] = null
-        } else read(path)
-        if (originals[p] == text) return
+            inputs.expectAbsent(p)
+        } else if (read(path) == text) return
         outputs[p] = text
         change(rule, path, 1, description, if (create) "(absent)" else path, if (text == null) "(removed)" else path)
     }
 
     fun change(rule: Rule, path: String, line: Int, description: String, before: String, after: String) {
-        changes.add(Change(root.resolve(path), line, description, before, after, Confidence.HIGH, rule.id))
+        changes.add(Change(reportFile(root.resolve(path)), line, description, before, after, Confidence.HIGH, rule.id))
     }
 
     fun verify() {
-        for ((path, old) in originals) {
-            at(Rule.VALIDATE, root.relativize(path).toString())
-            require(if (old == null) Files.notExists(path, NOFOLLOW_LINKS)
-                else path.toRealPath() == path && Files.readString(path) == old) { "Input changed during migration: $path" }
-        }
+        inputs.verify { at(Rule.VALIDATE, root.relativize(it).invariantSeparatorsPathString) }
     }
 
-    fun commit() {
-        // All paths have existing parents. Publish new files without replacing
-        // a competing creator, replace existing files atomically, retire TOML last.
-        fun replace(path: Path, text: String) {
-            val temp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-            try {
-                Files.writeString(temp, text)
-                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temp)
-            }
-        }
-        val applied = mutableListOf<Path>()
-        try {
-            for ((path, text) in outputs.entries.sortedBy { it.value == null }) {
-                when {
-                    text == null -> Files.delete(path)
-                    originals[path] == null -> {
-                        Files.createFile(path)
-                        applied.add(path)
-                        Files.writeString(path, text)
-                        continue
-                    }
-                    else -> replace(path, text)
-                }
-                applied.add(path)
-            }
-        } catch (failure: Exception) {
-            for (path in applied.asReversed()) {
-                try {
-                    val old = originals[path]
-                    if (old == null) Files.delete(path) else replace(path, old)
-                } catch (rollback: Exception) {
-                    failure.addSuppressed(rollback)
-                }
-            }
-            throw failure
-        }
-    }
+    fun commit(beforeInstall: (Path) -> Unit = {}) = inputs.publish(outputs, beforeInstall)
 }

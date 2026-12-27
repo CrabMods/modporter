@@ -2,10 +2,12 @@ package com.modporter.rules.neoforge262tofabric262
 
 import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.Statement
 
 private const val REGISTRIES = "net.neoforged.neoforge.registries"
 private const val ITEM = "net.minecraft.world.item.Item"
@@ -14,7 +16,7 @@ private const val IDENTIFIER = "net.minecraft.resources.Identifier"
 
 /** A private, single-bus register of simple items. No eager static item construction. */
 internal class RegistryPass(private val file: JavaSource, private val mod: ModInfo) {
-    fun migrate(ctor: ConstructorDeclaration, bus: Parameter) {
+    fun migrate(ctor: ConstructorDeclaration, bus: Parameter, listeners: List<Statement>) {
         val fields = file.owner.fields
         val register = fields.singleOrNull { field -> field.variables.any { it.typeAsString == "DeferredRegister.Items" } }
         file.locate(Rule.REGISTRY, ctor)
@@ -41,9 +43,12 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
         val consumed = mutableListOf(groupUse)
         val paths = mutableSetOf<String>()
         val registrations = mutableListOf<String>()
+        val factories = mutableListOf(register)
+        var readsHolder = false
         for (field in fields) {
             if (field.variables.none { it.typeAsString == "DeferredItem<Item>" }) continue
             val holder = privateField(field)
+            factories.add(field)
             file.bind("$REGISTRIES.DeferredItem", holder)
             file.bind(ITEM, holder)
             file.locate(Rule.REGISTRY, holder)
@@ -71,16 +76,38 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
             for (use in references(holder)) {
                 file.unshadowed(name, use, holder)
                 val get = use.parentNode.orElse(null) as? MethodCallExpr
+                val method = use.findAncestor(MethodDeclaration::class.java).orElse(null)
                 file.locate(Rule.REGISTRY, use)
                 require(get != null && get.scope.orElse(null) === use && get.nameAsString == "get" &&
                     get.arguments.isEmpty() && !get.typeArguments.isPresent &&
-                    use.findAncestor(MethodDeclaration::class.java).isPresent) { "Deferred holder escapes before registration" }
+                    method != null && !method.isStatic && method.parentNode.orElse(null) === file.owner) {
+                    "Deferred holder read requires a direct instance method"
+                }
+                readsHolder = true
                 file.edit(get, name, Rule.REGISTRY)
             }
         }
         file.locate(Rule.REGISTRY, group)
         require(registrations.isNotEmpty() && references(group).all { use -> consumed.any { it === use } }) {
             "Escaped register or incomplete set of item factories"
+        }
+        if (readsHolder) {
+            // register(bus) schedules a later event. Until then no project code may
+            // obtain the instance, invoke a helper or observe an unbound holder.
+            // Only listener references already verified by EventPass may escape.
+            for (statement in ctor.body.statements.drop(1)) {
+                file.locate(Rule.REGISTRY, statement)
+                require(listeners.any { it === statement }) { "Unproven call before the registration event" }
+            }
+            for (member in file.owner.members) {
+                file.locate(Rule.REGISTRY, member)
+                require(member !is InitializerDeclaration) { "Unproven initializer before registration" }
+                if (member is FieldDeclaration && factories.none { it === member }) {
+                    require(member.variables.all { variable ->
+                        !variable.initializer.isPresent || variable.initializer.get().unwrap() is LiteralExpr
+                    }) { "Unproven field initialization before registration" }
+                }
+            }
         }
         file.locate(Rule.SDK, group)
         val sdk = file.plan.sdk

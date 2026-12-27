@@ -14,6 +14,16 @@ ROUTE = "neoforge-26.2-to-fabric-26.2"
 SPEC = json.loads((Path(__file__).resolve().parents[1] / "component.json").read_bytes())
 SOURCE, TARGET = SPEC["profiles"]
 API = "0.161.0+26.2"
+PROBE = "src/main/java/probe/Probe.java"
+PREFIX = "neo262-fabric262."
+# This fixed probe emits 13 import removals, three source writes, two
+# common annotation removals and two common initializers under entrypoint.
+COUNTS = {
+    "layout": 0, "sdk": 0, "build.loom": 2, "build.properties": 1, "build.wrapper": 1,
+    "metadata.fabric-mod-json": 2, "entrypoint": 20, "event.lifecycle": 3,
+    "event.client": 4, "event.commands": 3, "registry.items": 5,
+    "java.scope": 0, "java.reflection": 0, "validate": 0,
+}
 
 
 def sha(path):
@@ -27,7 +37,7 @@ def write(path, text):
         stream.write(text)
 
 
-def project(root, profile):
+def project(root, profile, *, early_read=False):
     version = profile["gradleVersion"]
     wrapper = root / "gradle/wrapper"
     write(wrapper / "gradle-wrapper.properties",
@@ -65,7 +75,7 @@ type="required"
 versionRange="[26.2]"
 """)
     src = root / "src/main/java/probe"
-    write(src / "Probe.java", """package probe;
+    probe = """package probe;
 
 import net.minecraft.world.item.Item;
 import net.neoforged.bus.api.IEventBus;
@@ -79,17 +89,24 @@ import net.neoforged.neoforge.registries.DeferredRegister;
 public final class Probe {
     private static final DeferredRegister.Items ITEMS = DeferredRegister.createItems("portcheck");
     private static final DeferredItem<Item> GEM = ITEMS.registerSimpleItem("gem");
+    private Item observed;
 
     public Probe(IEventBus bus) {
         ITEMS.register(bus);
         NeoForge.EVENT_BUS.addListener(this::onStarted);
     }
 
+    private Item item() { return GEM.get(); }
+
     private void onStarted(ServerStartedEvent event) {
-        if (event.getServer() == null || GEM.get() == null) throw new AssertionError();
+        observed = item();
+        if (event.getServer() == null || observed == null) throw new AssertionError();
     }
 }
-""")
+"""
+    if early_read:
+        probe = probe.replace("ITEMS.register(bus);", "ITEMS.register(bus);\n        observed = item();")
+    write(root / PROBE, probe)
     write(src / "CommandsHook.java", """package probe;
 
 import net.minecraft.commands.Commands;
@@ -119,9 +136,104 @@ public final class Client {
     public Client() { throw new AssertionError("Static registration only"); }
 
     @SubscribeEvent
-    public static void tick(ClientTickEvent.Post event) {}
+    public static void tick(ClientTickEvent.Post event) { ticks++; }
+    private static int ticks;
 }
 """)
+
+
+def verify_ledger(ledger, *, early_read=False):
+    if (ledger["route"] != ROUTE or ledger["dryRun"] is not False or len(ledger["passes"]) != 1):
+        raise ValueError("Expected one applied migration pass")
+    row = ledger["passes"][0]
+    if (row["pass"] != "NeoForge 26.2 to Fabric 26.2" or row["status"] != "ran"
+            or any(row[k] != [] for k in ("errors", "skipped", "fallbacks"))):
+        raise ValueError("Incomplete port or unexpected rule outcomes")
+    refusals = row["refusals"]
+    registry = PREFIX + "registry.items"
+    if early_read:
+        if (len(refusals) != 1 or refusals[0]["ruleId"] != registry or refusals[0]["file"] != PROBE
+                or not refusals[0]["reason"].strip() or refusals[0]["line"] <= 0):
+            raise ValueError("Missing explicit pre-event registry refusal")
+    elif refusals != []:
+        raise ValueError("Unexpected refusal")
+    rules = {rule["ruleId"]: rule for rule in row["rules"]}
+    if len(rules) != len(row["rules"]) or rules.keys() != {PREFIX + name for name in COUNTS}:
+        raise ValueError("Unexpected, missing or duplicate rule IDs")
+    for name, count in COUNTS.items():
+        rule = rules[PREFIX + name]
+        matched = 0 if early_read else count
+        counts = {"changes": matched, "accepted": matched, "hiddenChanges": 0,
+                  "refused": int(early_read and rule["ruleId"] == registry), "fallbacks": 0}
+        if rule["registered"] is not True or any(type(rule[k]) is not int or rule[k] != v for k, v in counts.items()):
+            raise ValueError(f"Unexpected outcomes for {name}")
+
+
+# Compare whole fixture sources, including enclosing methods. A comment, dead
+# branch or unrelated method containing the right call is not a positive match.
+EXPECTED_SOURCES = {
+    "Probe": """package probe;
+import net.minecraft.world.item.Item;
+public final class Probe {
+    private static net.minecraft.world.item.Item GEM;
+    private Item observed;
+    public Probe() {
+        net.minecraft.resources.ResourceKey<net.minecraft.world.item.Item> mpKey_GEM = net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, net.minecraft.resources.Identifier.fromNamespaceAndPath("portcheck", "gem"));
+        GEM = net.minecraft.core.Registry.register(net.minecraft.core.registries.BuiltInRegistries.ITEM, mpKey_GEM, new net.minecraft.world.item.Item(new net.minecraft.world.item.Item.Properties().setId(mpKey_GEM)));
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents.SERVER_STARTED.register(this::onStarted);
+    }
+    private Item item() { return GEM; }
+    private void onStarted(net.minecraft.server.MinecraftServer event) {
+        observed = item();
+        if (event == null || observed == null) throw new AssertionError();
+    }
+}""",
+    "CommandsHook": """package probe;
+import net.minecraft.commands.Commands;
+public final class CommandsHook {
+    public CommandsHook() { throw new AssertionError("Static registration only"); }
+    public static void registerCommands(com.mojang.brigadier.CommandDispatcher<net.minecraft.commands.CommandSourceStack> event, net.minecraft.commands.CommandBuildContext mpBuildContext, net.minecraft.commands.Commands.CommandSelection mpSelection) {
+        event.register(Commands.literal("portcheck"));
+    }
+}""",
+    "Client": """package probe;
+public final class Client {
+    public Client() { throw new AssertionError("Static registration only"); }
+    public static void tick(net.minecraft.client.Minecraft event) { ticks++; }
+    private static int ticks;
+}""",
+    "ProbeFabricModInitializer": """package probe;
+public final class ProbeFabricModInitializer implements net.fabricmc.api.ModInitializer {
+    @Override
+    public void onInitialize() {
+        new Probe();
+    }
+}""",
+    "CommandsHookFabricSubscriber": """package probe;
+public final class CommandsHookFabricSubscriber implements net.fabricmc.api.ModInitializer {
+    @Override
+    public void onInitialize() {
+        net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback.EVENT.register(CommandsHook::registerCommands);
+    }
+}""",
+    "ClientFabricSubscriber": """package probe;
+public final class ClientFabricSubscriber implements net.fabricmc.api.ClientModInitializer {
+    @Override
+    public void onInitializeClient() {
+        net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(Client::tick);
+    }
+}""",
+}
+
+
+def verify_sources(root):
+    def lines(text):
+        return [line.strip() for line in text.splitlines() if line.strip()]
+
+    for name, expected in EXPECTED_SOURCES.items():
+        code = (root / "src/main/java/probe" / (name + ".java")).read_text(encoding="utf-8")
+        if lines(code) != lines(expected):
+            raise ValueError(f"Incorrect generated registration or handler in {name}")
 
 
 def jdk(major):
@@ -182,7 +294,8 @@ def main():
     digest = sha(jar)
     work = args.work.resolve()
     source, target, out = work / "source", work / "target-sdk", work / "ported"
-    if any(p.exists() for p in (source, target, out, args.result)):
+    negative, negative_rules = work / "pre-event", work / "pre-event.json"
+    if any(p.exists() for p in (source, target, out, negative, negative_rules, args.result)):
         raise FileExistsError("Smoke requires fresh output directories")
     project(source, SOURCE)
     project(target, TARGET)
@@ -190,14 +303,22 @@ def main():
     write(lock, json.dumps({"schema": "modporter.sdk-pair.v1", "route": ROUTE,
                             **capture(source, work, "source"), **capture(target, work, "target")}))
     report, rules = work / "report.md", work / "rules.json"
-    subprocess.run([jdk(21), "-jar", jar, "port", "--experimental", "--offline", "--sdk-lock", lock,
-                    "--src", source, "--out", out, "--from", SOURCE["platform"], "--to", TARGET["platform"],
+    port = [jdk(21), "-jar", jar, "port", "--experimental", "--offline", "--sdk-lock", lock,
+            "--from", SOURCE["platform"], "--to", TARGET["platform"]]
+    project(negative, SOURCE, early_read=True)
+
+    def snapshot():
+        return {p.relative_to(negative): sha(p) if p.is_file() else None for p in negative.rglob("*")}
+
+    before = snapshot()
+    refused = subprocess.run([*port, "--src", negative, "--out", negative, "--rule-report", negative_rules])
+    if refused.returncode <= 0 or before != snapshot():
+        raise ValueError("Pre-event holder read must be refused without writing")
+    verify_ledger(json.loads(negative_rules.read_bytes()), early_read=True)
+    subprocess.run([*port, "--src", source, "--out", out,
                     "--report", report, "--rule-report", rules], check=True)
-    ledger = json.loads(rules.read_bytes())
-    if ledger["route"] != ROUTE or ledger["dryRun"] or not ledger["passes"] or any(
-            row["status"] != "ran" or any(row[k] for k in ("errors", "skipped", "refusals", "fallbacks"))
-            for row in ledger["passes"]):
-        raise ValueError("Incomplete port or unexpected rule outcomes")
+    verify_ledger(json.loads(rules.read_bytes()))
+    verify_sources(out)
     build(out, "jar")
     built = [p for p in (out / "build/libs").glob("*.jar") if not p.name.endswith(("-sources.jar", "-javadoc.jar"))]
     if len(built) != 1 or sha(jar) != digest:
@@ -208,10 +329,10 @@ def main():
         expected = {"main": ["probe.ProbeFabricModInitializer", "probe.CommandsHookFabricSubscriber"],
                     "client": ["probe.ClientFabricSubscriber"]}
         if metadata["entrypoints"] != expected or "META-INF/neoforge.mods.toml" in names or any(
-                owner.replace(".", "/") + ".class" not in names for group in expected.values() for owner in group):
+                "probe/" + name + ".class" not in names for name in EXPECTED_SOURCES):
             raise ValueError("Unexpected Fabric entrypoints or residual NeoForge descriptor")
     write(args.result, json.dumps({"passed": True, "producer": digest, "sdkLock": sha(lock),
-          "report": report.name, "ruleReport": rules.name, "project": out.name,
+          "report": report.name, "ruleReport": rules.name, "preEventReport": negative_rules.name, "project": out.name,
           "built": [built[0].relative_to(work).as_posix()]}, indent=2) + "\n")
 
 

@@ -5,6 +5,7 @@ import com.github.javaparser.ast.body.ConstructorDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.Statement
 
 private const val LIFE = "net.fabricmc.fabric.api.event.lifecycle.v1"
 private const val COMMAND = "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback"
@@ -50,7 +51,8 @@ internal class EventPass {
         return calls
     }
 
-    fun listeners(file: JavaSource, ctor: ConstructorDeclaration, client: Boolean) {
+    fun listeners(file: JavaSource, ctor: ConstructorDeclaration, client: Boolean): List<Statement> {
+        val registrations = mutableListOf<Statement>()
         for (statement in ctor.body.statements) {
             if (!statement.isExpressionStmt) continue
             val call = statement.asExpressionStmt().expression as? MethodCallExpr ?: continue
@@ -67,7 +69,9 @@ internal class EventPass {
             listenerRefs.add(ref)
             val binding = rewrite(file, method, client)
             file.edit(call, "${binding.api}.${binding.field}.register(this::${ref.identifier})", binding.rule)
+            registrations.add(statement)
         }
+        return registrations
     }
 
     private fun rewrite(file: JavaSource, method: MethodDeclaration, client: Boolean): Binding {

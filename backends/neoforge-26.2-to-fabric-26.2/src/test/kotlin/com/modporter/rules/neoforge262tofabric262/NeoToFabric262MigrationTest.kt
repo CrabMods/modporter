@@ -1,7 +1,10 @@
 package com.modporter.rules.neoforge262tofabric262
 
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.RulePackProvider
@@ -12,6 +15,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.ServiceLoader
@@ -274,6 +278,39 @@ class NeoToFabric262MigrationTest {
         assertFalse(code.contains("Deferred"))
     }
 
+    @Test fun rejectHolderReadsReachableBeforeTheRegistrationEvent() {
+        val field = items.replace("public Main(", "Item observed; public Main(")
+        for (code in listOf(
+            field.replace("ITEMS.register(bus);", "ITEMS.register(bus); observed = item();"),
+            field.replace("ITEMS.register(bus);", "ITEMS.register(bus); try { observed = item(); } catch (RuntimeException ignored) {}"),
+            field.replace("public Main(", "void helper() { observed = item(); } public Main(")
+                .replace("ITEMS.register(bus);", "ITEMS.register(bus); helper();"),
+            field.replace("ITEMS.register(bus);", "ITEMS.register(bus); observed = ((java.util.function.Supplier<Item>) this::item).get();"),
+            field.replace("Item observed;", "Item observed = item();"),
+            field.replace("Item observed;", "Item observed; { observed = item(); }"),
+            field.replace("public Item item()", "static { item(); } public static Item item()"),
+            field.replace("ITEMS.register(bus);", "ITEMS.register(bus); observed = FIRST.get();")
+        )) {
+            val root = project()
+            write(root, main, code)
+            refuse(root, Rule.REGISTRY)
+        }
+    }
+
+    @Test fun allowHolderReadsFromRegisteredServerListener() {
+        val root = project()
+        write(root, main, items.replace("package demo;", """
+            package demo;
+            import net.neoforged.neoforge.common.NeoForge;
+            import net.neoforged.neoforge.event.server.ServerStartedEvent;
+        """.trimIndent()).replace("ITEMS.register(bus);", "ITEMS.register(bus); NeoForge.EVENT_BUS.addListener(this::started);")
+            .replace("public Item item() { return FIRST.get(); }",
+                "private void started(ServerStartedEvent e) { if (FIRST.get() == null) throw new AssertionError(); }"))
+        accept(root)
+        val code = root.resolve(main).readText()
+        assertTrue(code.contains("SERVER_STARTED.register(this::started)") && code.contains("if (FIRST == null)"))
+    }
+
     @Test fun refuseAmbiguousDslAndUnsupportedPlugins() {
         for (addition in listOf("\nneoForge { version = project.neo_version }", "\napply from: 'other.gradle'",
             "\nrepositories { mavenLocal() }", "\ndependencies { implementation 'a:b:c' }",
@@ -292,6 +329,31 @@ class NeoToFabric262MigrationTest {
         val policy = project()
         write(policy, "settings.gradle", "dependencyResolutionManagement { repositoriesMode.set(FAIL_ON_PROJECT_REPOS) }")
         refuse(policy, Rule.BUILD)
+    }
+
+    @Test fun sharedParserKeepsCommentsAndRejectsWrongOwnersAndTemplates() {
+        for (kts in listOf(false, true)) {
+            val suffix = if (kts) ".gradle.kts" else ".gradle"
+            val root = project(kts)
+            val script = root.resolve("build$suffix")
+            val comment = "// neoForge { version = wrong }"
+            val inline = "/* plugins { } */"
+            script.writeText(comment + "\n" + script.readText().replace("neoForge {", "neoForge $inline {"))
+            accept(root)
+            assertTrue(script.readText().startsWith("$comment\n$inline\n"))
+
+            for (transform in listOf<(String) -> String>(
+                { it.replace("neoForge {", "outer { neoForge {") + "\n}" },
+                { it.replace("2.0.151", "${'$'}{pluginVersion}") },
+                { it.replace("neoForge {", "neoForge { ignored ->") },
+                { it.replace("plugins {", "plugins { id(\"extra\")\n") },
+            )) {
+                val bad = project(kts)
+                val build = bad.resolve("build$suffix")
+                build.writeText(transform(build.readText()))
+                refuse(bad, Rule.BUILD)
+            }
+        }
     }
 
     @Test fun refuseDuplicateEscapedPropertiesAndUnknownWrapper() {
@@ -442,5 +504,181 @@ class NeoToFabric262MigrationTest {
             write(root, client, clientHook)
             refuse(root, Rule.SDK, FixtureSymbols(name))
         }
+    }
+
+    @Test fun reportsAreIndependentOfHostPathsAndExceptionPayloads() {
+        val roots = listOf(project(), project())
+        val reports = roots.map { root ->
+            val good = AtomicMigration(FixtureSymbols()).analyze(root)
+            assertEquals(0, good.errorCount)
+            assertTrue(good.changes.any { it.file.toString() == main })
+            assertTrue(good.changes.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
+            val sdk = object : Symbols by FixtureSymbols() {
+                override fun source(owner: String) {
+                    throw IllegalArgumentException("secret-canary ${root.resolve(main)} ${temp.resolve("private.jar")}")
+                }
+            }
+            val bad = AtomicMigration(sdk).analyze(root)
+            assertEquals(main, bad.refusals.single().file.toString())
+            assertEquals(Rule.SDK.id, bad.refusals.single().ruleId)
+            // The shared Markdown writer lists individual edits only below HIGH.
+            val visible = good.copy(changes = good.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+            val result = PipelineResult(listOf(visible, bad), dryRun = true)
+            val json = Files.createTempFile(temp, "report-", ".json")
+            val markdown = Files.createTempFile(temp, "report-", ".md")
+            val writer = ReportGenerator()
+            writer.generateRuleReport(result, json)
+            writer.generate(result, markdown)
+            val decision = Json.parseToJsonElement(json.readText()).jsonObject.getValue("passes").jsonArray
+                .last().jsonObject.getValue("refusals").jsonArray.single().jsonObject
+            assertEquals(main, decision.getValue("file").jsonPrimitive.content)
+            assertTrue(markdown.readText().contains("**$main:"))
+            listOf(json.readText(), markdown.readText()).also { texts ->
+                for (text in texts) for (canary in listOf("secret-canary", "private.jar",
+                    temp.fileName.toString(), root.fileName.toString())) assertFalse(text.contains(canary))
+            }
+        }
+        assertEquals(reports.first(), reports.last())
+    }
+
+    private val generated = "${RES}fabric.mod.json"
+
+    private fun publication(root: Path) = Plan(root, FixtureSymbols()).also { plan ->
+        plan.inspect()
+        plan.read("gradle.properties")
+        plan.stage(main, "rewritten", Rule.ENTRY, "Replace source")
+        plan.stage(generated, "complete", Rule.METADATA, "Create descriptor", create = true)
+        plan.stage(TOML, null, Rule.METADATA, "Retire descriptor")
+        plan.verify()
+    }
+
+    @Test fun lateEditsAndSameByteReplacementsAreNeverRetired() {
+        for (path in listOf(main, TOML)) for (replace in listOf(false, true)) {
+            val root = project()
+            val file = root.resolve(path)
+            val before = snapshot(root)
+            val plan = publication(root)
+            val saved = temp.resolve(root.fileName.toString() + ".saved")
+            val error = assertThrows(IOException::class.java) {
+                plan.commit { target ->
+                    if (target == file) {
+                        if (path == TOML) {
+                            assertEquals("rewritten", root.resolve(main).readText())
+                            assertEquals("complete", root.resolve(generated).readText())
+                        }
+                        if (replace) {
+                            Files.move(file, saved)
+                            Files.copy(saved, file)
+                        } else file.writeText("concurrent edit")
+                    }
+                }
+            }
+            assertTrue(error.suppressed.isEmpty())
+            if (!replace) assertEquals("concurrent edit", file.readText())
+            else assertFalse(Files.isSameFile(file, saved))
+            val key = root.relativize(file).toString()
+            assertEquals(before - key, snapshot(root) - key)
+        }
+    }
+
+    @Test fun neverPublishOverCompetingCreatorOrReplacedParent() {
+        val root = project()
+        val plan = publication(root)
+        assertThrows(IOException::class.java) {
+            plan.commit { path -> if (path == root.resolve(generated)) path.writeText("competing file") }
+        }
+        assertEquals("competing file", root.resolve(generated).readText())
+        assertEquals(mod, root.resolve(main).readText())
+        assertEquals(toml, root.resolve(TOML).readText())
+
+        val other = project()
+        val transaction = publication(other)
+        val file = other.resolve(TOML)
+        val prior = temp.resolve("previous-parent")
+        assertThrows(IOException::class.java) {
+            transaction.commit { path ->
+                if (path == file) {
+                    Files.move(file.parent, prior)
+                    Files.createDirectory(file.parent)
+                    // Preserve both the file key and content, changing only the parent.
+                    Files.move(prior.resolve(file.fileName), file)
+                }
+            }
+        }
+        assertEquals(toml, file.readText())
+        assertEquals(mod, other.resolve(main).readText())
+        assertFalse(Files.exists(other.resolve(generated)))
+    }
+
+    @Test fun rollbackLeavesInterveningEditsAndReplacementsAlone() {
+        for (path in listOf(main, generated)) for (replace in listOf(false, true)) {
+            val root = project()
+            val plan = publication(root)
+            val file = root.resolve(path)
+            val error = assertThrows(IOException::class.java) {
+                plan.commit { target ->
+                    if (target == root.resolve(TOML)) {
+                        if (replace) {
+                            val saved = Files.move(file, temp.resolve(root.fileName.toString() + ".saved"))
+                            Files.copy(saved, file)
+                        } else file.writeText("later work")
+                        throw IOException("injected failure at $target")
+                    }
+                }
+            }
+            assertEquals(1, error.suppressed.size)
+            assertFalse(error.stackTraceToString().contains(root.toString()))
+            assertEquals(if (!replace) "later work" else if (path == main) "rewritten" else "complete", file.readText())
+            if (path != main) assertEquals(mod, root.resolve(main).readText())
+            if (path != generated) assertFalse(Files.exists(root.resolve(generated)))
+            assertEquals(toml, root.resolve(TOML).readText())
+        }
+    }
+
+    @Test fun finalValidationFailureRestoresRetiredInputAndRemovesNewOutput() {
+        val root = project()
+        val plan = publication(root)
+        val before = snapshot(root)
+        assertThrows(IOException::class.java) {
+            plan.commit { path ->
+                if (path == root.resolve(TOML)) root.resolve("gradle.properties").writeText("later work")
+            }
+        }
+        assertEquals("later work", root.resolve("gradle.properties").readText())
+        assertEquals(before - "gradle.properties", snapshot(root) - "gradle.properties")
+    }
+
+    @Test fun changedRecoveryCopyCannotReplaceTheInstalledFile() {
+        val root = project()
+        val file = root.resolve(main)
+        val plan = publication(root)
+        val error = assertThrows(IOException::class.java) {
+            plan.commit { target ->
+                if (target == root.resolve(generated)) {
+                    val slot = Files.list(file.parent).use { paths ->
+                        paths.toList().single { it.fileName.toString().startsWith(".modporter-") }
+                    }
+                    slot.resolve(file.fileName).writeText("untrusted replacement")
+                    throw IOException("stop after first install")
+                }
+            }
+        }
+        assertEquals(1, error.suppressed.size)
+        assertEquals("rewritten", file.readText())
+        assertFalse(Files.exists(root.resolve(generated)))
+    }
+
+    @Test fun publicationExposesCompleteNewFilesAndCleansPrivateSlots() {
+        val root = project()
+        val order = mutableListOf<Path>()
+        publication(root).commit { target ->
+            order.add(target)
+            if (target == root.resolve(generated)) assertFalse(Files.exists(target))
+            if (target == root.resolve(TOML)) assertEquals("complete", root.resolve(generated).readText())
+        }
+        assertEquals(listOf(main, generated, TOML).map { root.resolve(it) }, order)
+        assertEquals("rewritten", root.resolve(main).readText())
+        assertFalse(Files.exists(root.resolve(TOML)))
+        assertTrue(Files.walk(root).use { paths -> paths.noneMatch { it.fileName.toString().startsWith(".modporter-") } })
     }
 }
