@@ -800,11 +800,16 @@ internal class Fabric262To2612GradleAndResourcePass(
                     continue
                 }
                 if (!resolvedVer.contains('$')) {
-                    val transitive262 = sdk.findCachedTransitive262Deps(group, artifact, resolvedVer)
-                    if (transitive262.isNotEmpty()) {
+                    val inspection = sdk.inspectCachedTransitive262Deps(group, artifact, resolvedVer)
+                    if (inspection.incompatible262.isNotEmpty()) {
                         reported.add(coordKey)
                         exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${transitive262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
+                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${inspection.incompatible262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
+                        )
+                    } else if (inspection.inspectionErrors.isNotEmpty()) {
+                        reported.add(coordKey)
+                        exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                            "[AMBIGUOUS_OWNERSHIP] Cannot prove 26.1.2 compatibility for cached dependency '$coordKey' due to unreadable/malformed metadata or unsupported version predicate(s): ${inspection.inspectionErrors.joinToString(", ")}."
                         )
                     }
                 }

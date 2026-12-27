@@ -115,6 +115,7 @@ internal class Fabric262To2612ApiPass(
             val idsFqn: String,
             val idsInternal: String,
             val targetHolderInternal: String,
+            val targetFieldBaseInternal: String,
             val registriesField: String,
         )
 
@@ -123,29 +124,34 @@ internal class Fabric262To2612ApiPass(
                 "net.minecraft.world.entity.EntityTypeIds",
                 "net/minecraft/world/entity/EntityTypeIds",
                 "net/minecraft/world/entity/EntityType",
+                "net/minecraft/world/entity/EntityType",
                 "ENTITY_TYPE",
             ),
             ResourceKeyIdsSpec(
                 "net.minecraft.references.BlockIds",
                 "net/minecraft/references/BlockIds",
                 "net/minecraft/world/level/block/Blocks",
+                "net/minecraft/world/level/block/Block",
                 "BLOCK",
             ),
             ResourceKeyIdsSpec(
                 "net.minecraft.references.ItemIds",
                 "net/minecraft/references/ItemIds",
                 "net/minecraft/world/item/Items",
+                "net/minecraft/world/item/Item",
                 "ITEM",
             ),
             ResourceKeyIdsSpec(
                 "net.minecraft.world.item.alchemy.PotionIds",
                 "net/minecraft/world/item/alchemy/PotionIds",
                 "net/minecraft/world/item/alchemy/Potions",
+                "net/minecraft/core/Holder",
                 "POTION",
             ),
             ResourceKeyIdsSpec(
                 "net.minecraft.world.level.block.entity.BlockEntityTypeIds",
                 "net/minecraft/world/level/block/entity/BlockEntityTypeIds",
+                "net/minecraft/world/level/block/entity/BlockEntityType",
                 "net/minecraft/world/level/block/entity/BlockEntityType",
                 "BLOCK_ENTITY_TYPE",
             ),
@@ -153,6 +159,7 @@ internal class Fabric262To2612ApiPass(
                 "net.minecraft.world.level.material.FluidIds",
                 "net/minecraft/world/level/material/FluidIds",
                 "net/minecraft/world/level/material/Fluids",
+                "net/minecraft/world/level/material/Fluid",
                 "FLUID",
             ),
         ).associateBy { it.idsFqn }
@@ -2292,44 +2299,48 @@ internal class Fabric262To2612ApiPass(
         val delegateInvoke = "L$gvInternal;acceptRenderable$acceptRenderableDesc"
 
         fun processMembers(anchor: Node, members: NodeList<com.github.javaparser.ast.body.BodyDeclaration<*>>) {
-            val md = members.filterIsInstance<MethodDeclaration>().firstOrNull { m ->
-                m.nameAsString == "acceptRenderable" &&
+            fun matchesSingleParamVoid(m: MethodDeclaration, expectedParamFqn: String): Boolean =
+                !m.isStatic &&
+                    m.type.isVoidType &&
                     m.parameters.size == 1 &&
-                    resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') == trFqn
+                    resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') == expectedParamFqn
+
+            val md = members.filterIsInstance<MethodDeclaration>().firstOrNull { m ->
+                m.nameAsString == "acceptRenderable" && matchesSingleParamVoid(m, trFqn)
             } ?: return
             val hasOverride = md.annotations.any { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
-            val hasGlyph = members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == "acceptGlyph" && it.parameters.size == 1 }
-            val hasEffect = members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == "acceptEffect" && it.parameters.size == 1 }
+            val hasGlyph = members.filterIsInstance<MethodDeclaration>().any { m ->
+                m.nameAsString == "acceptGlyph" && matchesSingleParamVoid(m, styledFqn)
+            }
+            val hasEffect = members.filterIsInstance<MethodDeclaration>().any { m ->
+                m.nameAsString == "acceptEffect" && matchesSingleParamVoid(m, trFqn)
+            }
             if (!hasOverride && hasGlyph && hasEffect) return
 
             val line = md.begin.map { it.line }.orElse(1)
-            if (sdk.sourceClassIndex.isNotEmpty()) {
-                val srcGv = sdk.declaredMembersInSource(gvInternal)
-                val srcOk = srcGv != null &&
-                    acceptRenderableDesc in srcGv.methodDescriptors["acceptRenderable"].orEmpty() &&
-                    delegateInvoke in srcGv.methodInvokes["acceptGlyph$acceptGlyphDesc"].orEmpty() &&
-                    delegateInvoke in srcGv.methodInvokes["acceptEffect$acceptEffectDesc"].orEmpty()
-                if (!srcOk) {
-                    exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
-                        "[MISSING_SOURCE_SDK] Source 26.2 SDK does not prove Font.GlyphVisitor acceptGlyph/acceptEffect delegation to acceptRenderable."
-                    )
-                    return
-                }
+            val srcGv = if (sdk.sourceClassIndex.isNotEmpty()) sdk.declaredMembersInSource(gvInternal) else null
+            val srcOk = srcGv != null &&
+                acceptRenderableDesc in srcGv.methodDescriptors["acceptRenderable"].orEmpty() &&
+                delegateInvoke in srcGv.methodInvokes["acceptGlyph$acceptGlyphDesc"].orEmpty() &&
+                delegateInvoke in srcGv.methodInvokes["acceptEffect$acceptEffectDesc"].orEmpty()
+            if (!srcOk) {
+                exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
+                    "[MISSING_SOURCE_SDK] Source 26.2 SDK does not prove Font.GlyphVisitor acceptGlyph/acceptEffect delegation to acceptRenderable."
+                )
+                return
             }
-            if (sdk.targetClassIndex.isNotEmpty()) {
-                val dstGv = sdk.declaredMembersInTarget(gvInternal)
-                if (dstGv != null && acceptRenderableDesc in dstGv.methodDescriptors["acceptRenderable"].orEmpty()) {
-                    return
-                }
-                val dstOk = dstGv != null &&
-                    acceptGlyphDesc in dstGv.methodDescriptors["acceptGlyph"].orEmpty() &&
-                    acceptEffectDesc in dstGv.methodDescriptors["acceptEffect"].orEmpty()
-                if (!dstOk) {
-                    exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
-                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK Font.GlyphVisitor does not declare acceptGlyph(TextRenderable.Styled) and acceptEffect(TextRenderable)."
-                    )
-                    return
-                }
+            val dstGv = if (sdk.targetClassIndex.isNotEmpty()) sdk.declaredMembersInTarget(gvInternal) else null
+            if (dstGv != null && acceptRenderableDesc in dstGv.methodDescriptors["acceptRenderable"].orEmpty()) {
+                return
+            }
+            val dstOk = dstGv != null &&
+                acceptGlyphDesc in dstGv.methodDescriptors["acceptGlyph"].orEmpty() &&
+                acceptEffectDesc in dstGv.methodDescriptors["acceptEffect"].orEmpty()
+            if (!dstOk) {
+                exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK Font.GlyphVisitor does not declare acceptGlyph(TextRenderable.Styled) and acceptEffect(TextRenderable)."
+                )
+                return
             }
             val callsSuper = md.findAll(MethodCallExpr::class.java).any {
                 it.nameAsString == "acceptRenderable" && it.scope.map { s -> s is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
@@ -2367,7 +2378,15 @@ internal class Fabric262To2612ApiPass(
                 gMethod.addParameter(Parameter(typeNode(styledFqn), "glyph"))
                 gMethod.setBody(
                     com.github.javaparser.ast.stmt.BlockStmt(
-                        NodeList(ExpressionStmt(MethodCallExpr(null, "acceptRenderable", NodeList(NameExpr("glyph")))))
+                        NodeList(
+                            ExpressionStmt(
+                                MethodCallExpr(
+                                    ThisExpr(),
+                                    "acceptRenderable",
+                                    NodeList(CastExpr(typeNode(trFqn), NameExpr("glyph"))),
+                                )
+                            )
+                        )
                     )
                 )
                 members.add(gMethod)
@@ -2381,7 +2400,15 @@ internal class Fabric262To2612ApiPass(
                 eMethod.addParameter(Parameter(typeNode(trFqn), "effect"))
                 eMethod.setBody(
                     com.github.javaparser.ast.stmt.BlockStmt(
-                        NodeList(ExpressionStmt(MethodCallExpr(null, "acceptRenderable", NodeList(NameExpr("effect")))))
+                        NodeList(
+                            ExpressionStmt(
+                                MethodCallExpr(
+                                    ThisExpr(),
+                                    "acceptRenderable",
+                                    NodeList(CastExpr(typeNode(trFqn), NameExpr("effect"))),
+                                )
+                            )
+                        )
                     )
                 )
                 members.add(eMethod)
@@ -3525,30 +3552,58 @@ internal class Fabric262To2612ApiPass(
 
         fun rewriteOne(node: Expression, spec: ResourceKeyIdsSpec, fieldName: String) {
             val line = node.begin.map { it.line }.orElse(1)
+            val rkDesc = "Lnet/minecraft/resources/ResourceKey;"
+            val rkCreateDesc = "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;"
+            val idWithDefaultDesc = "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;"
+
             val srcMembers = sdk.declaredMembersInSource(spec.idsInternal)
             val idStr = srcMembers?.clinitStringFields?.get(fieldName)
-            if (idStr == null) {
+            val srcFieldOk = srcMembers != null &&
+                (srcMembers.classAccess and 0x0001) != 0 &&
+                ((srcMembers.fieldAccess[fieldName] ?: 0) and 0x0009) == 0x0009 &&
+                srcMembers.fieldDescriptors[fieldName] == rkDesc
+            if (idStr == null || !srcFieldOk) {
                 exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
-                    "[MISSING_SOURCE_SDK] Cannot prove exact registry ID string for ${spec.idsFqn}.$fieldName from source 26.2 SDK bytecode."
+                    "[MISSING_SOURCE_SDK] Cannot prove public static ResourceKey field and exact registry ID string for ${spec.idsFqn}.$fieldName from source 26.2 SDK bytecode."
                 )
                 return
             }
             val targetHolder = sdk.declaredMembersInTarget(spec.targetHolderInternal)
-            if (targetHolder == null || fieldName !in targetHolder.fields) {
+            val targetFieldDesc = targetHolder?.fieldDescriptors?.get(fieldName)
+            val targetFieldOk = targetHolder != null &&
+                (targetHolder.classAccess and 0x0001) != 0 &&
+                ((targetHolder.fieldAccess[fieldName] ?: 0) and 0x0009) == 0x0009 &&
+                targetFieldDesc != null &&
+                targetFieldDesc.startsWith("L") &&
+                targetFieldDesc.endsWith(";") &&
+                sdk.isInternalSubtypeOrEqualInTarget(
+                    targetFieldDesc.substring(1, targetFieldDesc.length - 1),
+                    spec.targetFieldBaseInternal,
+                )
+            if (!targetFieldOk) {
                 exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
-                    "[MISSING_TARGET_SDK] ${spec.idsFqn}.$fieldName has no corresponding entry in Minecraft 26.1.2 SDK (${spec.targetHolderInternal.replace('/', '.')})."
+                    "[MISSING_TARGET_SDK] ${spec.idsFqn}.$fieldName has no matching public static registry entry of expected type in Minecraft 26.1.2 SDK (${spec.targetHolderInternal.replace('/', '.')})."
                 )
                 return
             }
-            val regOk = sdk.declaredMembersInTarget("net/minecraft/core/registries/Registries")
-                ?.fields?.contains(spec.registriesField) == true
-            val rkOk = sdk.declaredMembersInTarget("net/minecraft/resources/ResourceKey")
-                ?.methods?.contains("create") == true
-            val idOk = sdk.declaredMembersInTarget("net/minecraft/resources/Identifier")
-                ?.methods?.contains("withDefaultNamespace") == true
+            val regCls = sdk.declaredMembersInTarget("net/minecraft/core/registries/Registries")
+            val regOk = regCls != null &&
+                (regCls.classAccess and 0x0001) != 0 &&
+                ((regCls.fieldAccess[spec.registriesField] ?: 0) and 0x0009) == 0x0009 &&
+                regCls.fieldDescriptors[spec.registriesField] == rkDesc
+            val rkCls = sdk.declaredMembersInTarget("net/minecraft/resources/ResourceKey")
+            val rkOk = rkCls != null &&
+                (rkCls.classAccess and 0x0001) != 0 &&
+                rkCreateDesc in rkCls.methodDescriptors["create"].orEmpty() &&
+                ((rkCls.methodAccess["create$rkCreateDesc"] ?: 0) and 0x0009) == 0x0009
+            val idCls = sdk.declaredMembersInTarget("net/minecraft/resources/Identifier")
+            val idOk = idCls != null &&
+                (idCls.classAccess and 0x0001) != 0 &&
+                idWithDefaultDesc in idCls.methodDescriptors["withDefaultNamespace"].orEmpty() &&
+                ((idCls.methodAccess["withDefaultNamespace$idWithDefaultDesc"] ?: 0) and 0x0009) == 0x0009
             if (!regOk || !rkOk || !idOk) {
                 exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
-                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK lacks ResourceKey.create / Registries.${spec.registriesField} / Identifier.withDefaultNamespace."
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK lacks public static ResourceKey.create(ResourceKey, Identifier) / Registries.${spec.registriesField}:ResourceKey / Identifier.withDefaultNamespace(String)."
                 )
                 return
             }
@@ -3642,40 +3697,55 @@ internal class Fabric262To2612ApiPass(
 
             val line = mc.begin.map { it.line }.orElse(1)
             val expectedSrcDesc = if (arity == 3) desc3 else desc4
-            if (sdk.sourceClassIndex.isNotEmpty()) {
-                val srcExtra = sdk.declaredMembersInSource("net/minecraft/util/ExtraCodecs")
-                val descs = srcExtra?.methodDescriptors?.get("optionalAlwaysPresentFieldOf").orEmpty()
-                if (expectedSrcDesc !in descs) {
-                    exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
-                        "[MISSING_SOURCE_SDK] Source 26.2 SDK does not declare ExtraCodecs.optionalAlwaysPresentFieldOf with expected $arity-arg signature."
-                    )
-                    continue
-                }
+            val srcExtra = if (sdk.sourceClassIndex.isNotEmpty()) sdk.declaredMembersInSource("net/minecraft/util/ExtraCodecs") else null
+            val srcAccess = srcExtra?.methodAccess?.get("optionalAlwaysPresentFieldOf$expectedSrcDesc") ?: 0
+            val srcOk = srcExtra != null &&
+                (srcExtra.classAccess and 0x0001) != 0 &&
+                expectedSrcDesc in srcExtra.methodDescriptors["optionalAlwaysPresentFieldOf"].orEmpty() &&
+                (srcAccess and 0x0009) == 0x0009
+            if (!srcOk) {
+                exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                    "[MISSING_SOURCE_SDK] Source 26.2 SDK does not declare accessible public static ExtraCodecs.optionalAlwaysPresentFieldOf with expected $arity-arg signature."
+                )
+                continue
             }
-            if (sdk.targetClassIndex.isNotEmpty()) {
-                val targetExtra = sdk.declaredMembersInTarget("net/minecraft/util/ExtraCodecs")
-                if (targetExtra != null && expectedSrcDesc in targetExtra.methodDescriptors["optionalAlwaysPresentFieldOf"].orEmpty()) {
-                    continue
-                }
-                val targetCodec = sdk.declaredMembersInTarget("com/mojang/serialization/Codec")
-                if (targetCodec != null && targetOptFieldDesc !in targetCodec.methodDescriptors["optionalField"].orEmpty()) {
-                    exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
-                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK Codec does not provide optionalField(String, Codec, boolean)."
-                    )
-                    continue
-                }
+            if (sdk.targetClassIndex.isEmpty()) {
+                exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK class index is empty; cannot verify Codec.optionalField(String, Codec, boolean)."
+                )
+                continue
+            }
+            val targetExtra = sdk.declaredMembersInTarget("net/minecraft/util/ExtraCodecs")
+            if (targetExtra != null &&
+                (targetExtra.classAccess and 0x0001) != 0 &&
+                expectedSrcDesc in targetExtra.methodDescriptors["optionalAlwaysPresentFieldOf"].orEmpty() &&
+                ((targetExtra.methodAccess["optionalAlwaysPresentFieldOf$expectedSrcDesc"] ?: 0) and 0x0009) == 0x0009
+            ) {
+                continue
+            }
+            val targetCodec = sdk.declaredMembersInTarget("com/mojang/serialization/Codec")
+            val targetOptAccess = targetCodec?.methodAccess?.get("optionalField$targetOptFieldDesc") ?: 0
+            val targetCodecOk = targetCodec != null &&
+                (targetCodec.classAccess and 0x0001) != 0 &&
+                targetOptFieldDesc in targetCodec.methodDescriptors["optionalField"].orEmpty() &&
+                (targetOptAccess and 0x0009) == 0x0009
+            if (!targetCodecOk) {
+                exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK does not provide accessible public static Codec.optionalField(String, Codec, boolean)."
+                )
+                continue
             }
 
             val codecArg = mc.getArgument(0)
             val nameArg = mc.getArgument(1)
             val defaultArg = mc.getArgument(2)
             val lenientArg = if (arity == 4) mc.getArgument(3) else null
-            if (!isPureConstantOrLiteralExpr(nameArg) ||
-                !isPureConstantOrLiteralExpr(defaultArg) ||
-                (lenientArg != null && !isPureConstantOrLiteralExpr(lenientArg))
+            if (!isProvenImmutableConstant(nameArg, cu, resolver) ||
+                !isProvenImmutableConstant(defaultArg, cu, resolver) ||
+                (lenientArg != null && !isProvenImmutableConstant(lenientArg, cu, resolver))
             ) {
                 exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
-                    "[EVALUATION_ORDER_UNSAFE] ExtraCodecs.optionalAlwaysPresentFieldOf($mc) requires pure constant/literal field name, default value, and lenient flag to preserve evaluation order and lambda capture semantics."
+                    "[EVALUATION_ORDER_UNSAFE] ExtraCodecs.optionalAlwaysPresentFieldOf($mc) requires proven immutable constant/literal field name, default value, and lenient flag to prevent argument reordering or repeated mutable field reads during decode."
                 )
                 continue
             }
@@ -3725,15 +3795,112 @@ internal class Fabric262To2612ApiPass(
         return changed
     }
 
-    private fun isPureConstantOrLiteralExpr(expr: Expression): Boolean = when (expr) {
-        is com.github.javaparser.ast.expr.LiteralExpr -> true
-        is UnaryExpr -> (expr.operator == UnaryExpr.Operator.MINUS ||
-            expr.operator == UnaryExpr.Operator.PLUS ||
-            expr.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) &&
-            isPureConstantOrLiteralExpr(expr.expression)
-        is EnclosedExpr -> isPureConstantOrLiteralExpr(expr.inner)
-        is FieldAccessExpr -> isSideEffectFreeExpr(expr.scope)
-        else -> false
+    private fun isProvenImmutableConstant(
+        expr: Expression,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        depth: Int = 0,
+    ): Boolean {
+        if (depth > 8) return false
+        return when (expr) {
+            is com.github.javaparser.ast.expr.LiteralExpr -> true
+            is UnaryExpr -> (expr.operator == UnaryExpr.Operator.MINUS ||
+                expr.operator == UnaryExpr.Operator.PLUS ||
+                expr.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT ||
+                expr.operator == UnaryExpr.Operator.BITWISE_COMPLEMENT) &&
+                isProvenImmutableConstant(expr.expression, cu, resolver, depth + 1)
+            is EnclosedExpr -> isProvenImmutableConstant(expr.inner, cu, resolver, depth + 1)
+            is FieldAccessExpr -> {
+                val ownerFqn = resolver.resolveStaticTypeExpr(expr.scope)?.replace('$', '.') ?: return false
+                isStaticFinalImmutableField(ownerFqn, expr.nameAsString, cu, resolver, depth + 1)
+            }
+            is NameExpr -> {
+                val name = expr.nameAsString
+                if (isShadowedByLocalOrParam(expr, name)) return false
+                val encl = resolver.findEnclosingTypeAndFqn(expr)
+                if (encl != null) {
+                    val f = encl.first.members.filterIsInstance<FieldDeclaration>()
+                        .firstOrNull { fd -> fd.variables.any { it.nameAsString == name } }
+                    if (f != null) {
+                        val init = f.variables.first { it.nameAsString == name }.initializer.orElse(null)
+                        return f.isStatic && f.isFinal && init != null &&
+                            isProvenImmutableConstant(init, cu, resolver, depth + 1)
+                    }
+                }
+                val ownerFqn = resolver.staticImportOwnerFor(name)?.replace('$', '.') ?: return false
+                isStaticFinalImmutableField(ownerFqn, name, cu, resolver, depth + 1)
+            }
+            else -> false
+        }
+    }
+
+    private fun isShadowedByLocalOrParam(node: Node, name: String): Boolean {
+        var cur: Node? = node
+        while (cur != null) {
+            val parent = cur.parentNode.orElse(null) ?: break
+            when (parent) {
+                is com.github.javaparser.ast.stmt.BlockStmt -> {
+                    for (stmt in parent.statements) {
+                        if (stmt === cur) break
+                        if (stmt is ExpressionStmt) {
+                            val vde = stmt.expression as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+                            if (vde != null && vde.variables.any { it.nameAsString == name }) return true
+                        }
+                    }
+                }
+                is com.github.javaparser.ast.stmt.ForEachStmt -> {
+                    if (parent.variable.variables.any { it.nameAsString == name }) return true
+                }
+                is com.github.javaparser.ast.stmt.ForStmt -> {
+                    if (parent.initialization.filterIsInstance<com.github.javaparser.ast.expr.VariableDeclarationExpr>()
+                            .any { v -> v.variables.any { it.nameAsString == name } }
+                    ) return true
+                }
+                is com.github.javaparser.ast.stmt.CatchClause -> {
+                    if (parent.parameter.nameAsString == name) return true
+                }
+                is LambdaExpr -> {
+                    if (parent.parameters.any { it.nameAsString == name }) return true
+                }
+                is com.github.javaparser.ast.body.CallableDeclaration<*> -> {
+                    if (parent.parameters.any { it.nameAsString == name }) return true
+                }
+                is TypeDeclaration<*> -> return false
+            }
+            cur = parent
+        }
+        return false
+    }
+
+    private fun isStaticFinalImmutableField(
+        ownerFqn: String,
+        fieldName: String,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        depth: Int,
+    ): Boolean {
+        // Check same-CU static final declaration with proven constant initializer
+        val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val tdFqn = if (pkg.isEmpty()) td.nameAsString else "$pkg.${td.nameAsString}"
+            if (tdFqn == ownerFqn) {
+                val fd = td.members.filterIsInstance<FieldDeclaration>()
+                    .firstOrNull { d -> d.variables.any { it.nameAsString == fieldName } } ?: return false
+                val init = fd.variables.first { it.nameAsString == fieldName }.initializer.orElse(null) ?: return false
+                return fd.isStatic && fd.isFinal && isProvenImmutableConstant(init, cu, resolver, depth + 1)
+            }
+        }
+        // Check paired SDK bytecode: must be public static final primitive/String or enum constant in both source & target
+        val immDescs = setOf("Z", "B", "C", "S", "I", "J", "F", "D", "Ljava/lang/String;")
+        val src = sdk.declaredMembersInSource(ownerFqn) ?: return false
+        val dst = sdk.declaredMembersInTarget(ownerFqn) ?: return false
+        val srcAcc = src.fieldAccess[fieldName] ?: return false
+        val dstAcc = dst.fieldAccess[fieldName] ?: return false
+        val srcDesc = src.fieldDescriptors[fieldName] ?: return false
+        val dstDesc = dst.fieldDescriptors[fieldName] ?: return false
+        val staticFinal = 0x0019 // public static final
+        val isImm = srcDesc == dstDesc && (srcDesc in immDescs || ((srcAcc and 0x4000) != 0 && (dstAcc and 0x4000) != 0))
+        return (srcAcc and staticFinal) == staticFinal && (dstAcc and staticFinal) == staticFinal && isImm
     }
 
     private fun isSideEffectFreeExpr(expr: Expression): Boolean = when (expr) {

@@ -160,6 +160,27 @@ internal class Fabric262To2612ValidationPass(
                 val reportedMethods = mutableSetOf<Pair<Int, String>>()
                 for (mc in cu.findAll(MethodCallExpr::class.java)) {
                     val sc = mc.scope.orElse(null) ?: continue
+                    // If calling `this.m(...)` and the enclosing class or anonymous class declares `m`, it resolves to the local declaration, not the SDK supertype.
+                    if (sc is com.github.javaparser.ast.expr.ThisExpr && sc.typeName.isEmpty) {
+                        var cur: com.github.javaparser.ast.Node? = mc.parentNode.orElse(null)
+                        var declaredLocally = false
+                        while (cur != null) {
+                            if (cur is com.github.javaparser.ast.expr.ObjectCreationExpr && cur.anonymousClassBody.isPresent) {
+                                declaredLocally = cur.anonymousClassBody.get()
+                                    .filterIsInstance<com.github.javaparser.ast.body.MethodDeclaration>()
+                                    .any { it.nameAsString == mc.nameAsString && it.parameters.size == mc.arguments.size }
+                                break
+                            }
+                            if (cur is com.github.javaparser.ast.body.TypeDeclaration<*>) {
+                                declaredLocally = cur.methods.any {
+                                    it.nameAsString == mc.nameAsString && it.parameters.size == mc.arguments.size
+                                }
+                                break
+                            }
+                            cur = cur.parentNode.orElse(null)
+                        }
+                        if (declaredLocally) continue
+                    }
                     val recvFqn = (resolver.resolveExprType(sc) ?: resolver.resolveStaticTypeExpr(sc))
                         ?.replace('$', '.')
                         ?: continue
@@ -192,6 +213,94 @@ internal class Fabric262To2612ValidationPass(
                 }
 
                 // Paired-SDK @Override verification on anonymous and named subclasses of SDK types
+                val cuPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+                val typeResolvers = mutableMapOf<CompilationUnit, Fabric262To2612AstResolver>()
+                typeResolvers[cu] = resolver
+
+                fun resolveParamTypeWith(
+                    r: Fabric262To2612AstResolver,
+                    param: com.github.javaparser.ast.body.Parameter,
+                ): String? {
+                    val rawType = param.type
+                    val base: String? = when (rawType) {
+                        is com.github.javaparser.ast.type.PrimitiveType -> rawType.type.asString()
+                        is com.github.javaparser.ast.type.ArrayType -> {
+                            val elem = rawType.elementType
+                            val elemStr = if (elem is com.github.javaparser.ast.type.PrimitiveType) {
+                                elem.type.asString()
+                            } else {
+                                r.resolveTypeFqn(elem)?.replace('$', '.')
+                            }
+                            elemStr?.let { it + "[]".repeat(rawType.arrayLevel) }
+                        }
+                        else -> r.resolveTypeFqn(rawType)?.replace('$', '.')
+                    }
+                    return if (param.isVarArgs && base != null) "$base[]" else base
+                }
+
+                fun nonSdkSupersProvideOverride(
+                    nonSdkSupers: List<String>,
+                    mName: String,
+                    expectedParams: List<String?>,
+                ): Boolean {
+                    val queue = ArrayDeque<String>()
+                    val visited = mutableSetOf<String>()
+                    queue.addAll(nonSdkSupers)
+                    while (queue.isNotEmpty() && visited.size < 64) {
+                        val cur = queue.removeFirst()
+                        if (!visited.add(cur)) continue
+                        if (cur.startsWith("java.")) {
+                            if (sdk.jdkClassHasOverridableMethod(cur.replace('.', '/'), mName, expectedParams)) {
+                                return true
+                            }
+                            continue
+                        }
+                        if (SDK_PREFIXES.any { cur.startsWith(it) }) {
+                            if (sdk.hasOverridableMethodInTargetHierarchy(cur, mName, expectedParams, cuPkg)) {
+                                return true
+                            }
+                            continue
+                        }
+                        val td = allTypes[cur]
+                        if (td == null) {
+                            // Unindexed external third-party library supertype: cannot disprove it declares the override
+                            return true
+                        }
+                        val ownerCu = td.findCompilationUnit().orElse(null)
+                        val ownerResolver = if (ownerCu != null) {
+                            typeResolvers.getOrPut(ownerCu) {
+                                Fabric262To2612AstResolver(
+                                    cu = ownerCu,
+                                    allTypes = allTypes,
+                                    knownTypeFqns = forbiddenTypes,
+                                    sdk = sdk,
+                                )
+                            }
+                        } else resolver
+                        val ownerPkg = ownerCu?.packageDeclaration?.map { it.nameAsString }?.orElse("") ?: ""
+                        val isInterface = td is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration && td.isInterface
+                        for (om in td.methods) {
+                            if (om.nameAsString != mName || om.parameters.size != expectedParams.size) continue
+                            if (om.isStatic || om.isPrivate || om.isFinal) continue
+                            val accessible = isInterface || om.isPublic || om.isProtected || ownerPkg == cuPkg
+                            if (!accessible) continue
+                            val omParams = om.parameters.map { resolveParamTypeWith(ownerResolver, it) }
+                            val matches = expectedParams.indices.all { i ->
+                                val e = expectedParams[i]
+                                val a = omParams[i]
+                                e == null || a == null || e == a || a == "java.lang.Object"
+                            }
+                            if (matches) return true
+                        }
+                        if (td is com.github.javaparser.ast.body.ClassOrInterfaceDeclaration) {
+                            for (st in td.extendedTypes + td.implementedTypes) {
+                                ownerResolver.resolveTypeFqn(st)?.replace('$', '.')?.let { queue.add(it) }
+                            }
+                        }
+                    }
+                    return false
+                }
+
                 fun checkOverrides(
                     superFqns: List<String>,
                     methods: List<com.github.javaparser.ast.body.MethodDeclaration>,
@@ -202,23 +311,27 @@ internal class Fabric262To2612ValidationPass(
                             sdk.hasClassInTargetSdk(fqn)
                     }
                     if (sdkSupers.isEmpty()) return
-                    val hasNonSdkSuper = superFqns.any { fqn -> SDK_PREFIXES.none { fqn.startsWith(it) } }
+                    val nonSdkSupers = superFqns.filter { fqn -> SDK_PREFIXES.none { fqn.startsWith(it) } }
                     for (md in methods) {
                         val hasOverride = md.annotations.any {
                             it.nameAsString == "Override" || it.nameAsString == "java.lang.Override"
                         }
                         if (!hasOverride) continue
                         val mName = md.nameAsString
-                        val arity = md.parameters.size
-                        val srcOwner = sdkSupers.firstOrNull { sdk.hasMethodWithArityInSourceHierarchy(it, mName, arity) }
-                            ?: continue
-                        val existsInAnyTarget = sdkSupers.any { sdk.hasMethodWithArityInTargetHierarchy(it, mName, arity) }
-                        if (!existsInAnyTarget && !hasNonSdkSuper) {
+                        val expectedParams = md.parameters.map { resolveParamTypeWith(resolver, it) }
+                        val srcOwner = sdkSupers.firstOrNull {
+                            sdk.hasOverridableMethodInSourceHierarchy(it, mName, expectedParams, cuPkg)
+                        } ?: continue
+                        val existsInAnyTargetSdk = sdkSupers.any {
+                            sdk.hasOverridableMethodInTargetHierarchy(it, mName, expectedParams, cuPkg)
+                        }
+                        if (!existsInAnyTargetSdk && !nonSdkSupersProvideOverride(nonSdkSupers, mName, expectedParams)) {
                             val line = md.begin.map { it.line }.orElse(1)
-                            val key = "override:$srcOwner.$mName/$arity"
+                            val sigDesc = expectedParams.joinToString(",") { it ?: "?" }
+                            val key = "override:$srcOwner.$mName($sigDesc)"
                             if (reportedMethods.add(line to key)) {
                                 exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
-                                    "[MISSING_TARGET_SDK] @Override method '$srcOwner.$mName($arity args)' does not exist with compatible arity in Minecraft/Fabric 26.1.2 SDK."
+                                    "[MISSING_TARGET_SDK] @Override method '$srcOwner.$mName($sigDesc)' does not exist with compatible descriptor and accessibility in Minecraft/Fabric 26.1.2 SDK."
                                 )
                                 foundViolation = true
                             }

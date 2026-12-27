@@ -212,7 +212,13 @@ internal object Fabric262To2612ProjectLayout {
                 val gp = parent.parentNode.orElse(null)
                 if (gp !is VariableDeclarationExpr) return false
                 val ggp = gp.parentNode.orElse(null)
-                ggp is ForEachStmt || ggp is ExpressionStmt || ggp is ForStmt || ggp is TryStmt
+                when (ggp) {
+                    is ForEachStmt -> ggp.variable === gp
+                    is ExpressionStmt -> parent.initializer.isPresent
+                    is ForStmt -> ggp.initialization.any { it === gp } && parent.initializer.isPresent
+                    is TryStmt -> ggp.resources.any { it === gp } && parent.initializer.isPresent
+                    else -> false
+                }
             }
             is TypePatternExpr -> true
             else -> false

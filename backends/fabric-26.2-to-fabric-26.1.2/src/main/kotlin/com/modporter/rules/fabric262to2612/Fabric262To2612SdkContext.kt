@@ -37,6 +37,10 @@ internal class Fabric262To2612SdkContext(
     private val gradleCacheRootOverride: Path? = null,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
+    data class TransitiveDepInspection(
+        val incompatible262: List<String> = emptyList(),
+        val inspectionErrors: List<String> = emptyList(),
+    )
     data class ClassMembers(
         val fields: Set<String>,
         val methods: Set<String>,
@@ -50,6 +54,8 @@ internal class Fabric262To2612SdkContext(
         val methodAccess: Map<String, Int> = emptyMap(),
         val clinitStringFields: Map<String, String> = emptyMap(),
         val fieldSignatures: Map<String, String> = emptyMap(),
+        val fieldDescriptors: Map<String, String> = emptyMap(),
+        val fieldAccess: Map<String, Int> = emptyMap(),
         val classAccess: Int = 0x0001,
     )
     data class ParsedMethodDescriptor(
@@ -176,8 +182,13 @@ internal class Fabric262To2612SdkContext(
      * [group]:[artifact]:[version] and returns any transitive Minecraft 26.2 / Fabric 26.2
      * dependencies declared by that artifact. Performs zero network I/O.
      */
-    fun findCachedTransitive262Deps(group: String, artifact: String, version: String): List<String> {
-        if (group.isBlank() || artifact.isBlank() || version.isBlank() || version.contains('$')) return emptyList()
+    fun findCachedTransitive262Deps(group: String, artifact: String, version: String): List<String> =
+        inspectCachedTransitive262Deps(group, artifact, version).incompatible262
+
+    fun inspectCachedTransitive262Deps(group: String, artifact: String, version: String): TransitiveDepInspection {
+        if (group.isBlank() || artifact.isBlank() || version.isBlank() || version.contains('$')) {
+            return TransitiveDepInspection()
+        }
         val metadataFiles = linkedSetOf<Path>()
         val jarFiles = linkedSetOf<Path>()
 
@@ -224,82 +235,166 @@ internal class Fabric262To2612SdkContext(
             }
         }
 
-        if (metadataFiles.isEmpty() && jarFiles.isEmpty()) return emptyList()
+        if (metadataFiles.isEmpty() && jarFiles.isEmpty()) return TransitiveDepInspection()
         val hits = linkedSetOf<String>()
+        val errors = linkedSetOf<String>()
         for (mf in metadataFiles) {
-            val text = runCatching { mf.readText(UTF_8) }.getOrNull() ?: continue
             val fn = mf.fileName.toString()
+            val text = try {
+                mf.readText(UTF_8)
+            } catch (e: Exception) {
+                errors.add("unreadable-metadata:$fn(${e.javaClass.simpleName})")
+                continue
+            }
             if (fn.endsWith(".pom")) {
                 collect262DepsFromPom(text, hits)
             } else if (fn.endsWith(".module")) {
-                collect262DepsFromGradleModule(text, hits)
+                collect262DepsFromGradleModule(text, fn, hits, errors)
             }
         }
         for (jf in jarFiles) {
-            collect262DepsFromFabricModJar(jf, hits)
+            collect262DepsFromFabricModJar(jf, hits, errors)
         }
-        return hits.sorted()
+        return TransitiveDepInspection(incompatible262 = hits.sorted(), inspectionErrors = errors.sorted())
     }
 
-    private fun collect262DepsFromFabricModJar(jarPath: Path, out: MutableSet<String>) {
-        fun inspectFmjJson(rawJson: String) {
-            val root = runCatching { Json.parseToJsonElement(rawJson).jsonObject }.getOrNull() ?: return
-            val modId = (root["id"] as? JsonPrimitive)?.content?.takeIf { it.isNotBlank() } ?: "unknown"
-            val deps = root["depends"] as? JsonObject ?: return
+    private fun collect262DepsFromFabricModJar(
+        jarPath: Path,
+        out: MutableSet<String>,
+        errors: MutableSet<String>,
+    ) {
+        fun inspectFmjJson(rawJson: String, sourceLabel: String) {
+            val root = try {
+                Json.parseToJsonElement(rawJson).jsonObject
+            } catch (e: Exception) {
+                errors.add("malformed-fabric-mod-json:$sourceLabel(${e.javaClass.simpleName})")
+                return
+            }
+            val modId = (root["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() } ?: "unknown"
+            val depsEl = root["depends"] ?: return
+            val deps = depsEl as? JsonObject ?: run {
+                errors.add("malformed-fabric-mod-json-depends:$sourceLabel:$modId")
+                return
+            }
             val mcEl = deps["minecraft"] ?: return
-            val clauses = when (mcEl) {
-                is JsonPrimitive -> listOf(mcEl.content)
-                is JsonArray -> mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
-                else -> emptyList()
-            }.filter { it.isNotBlank() }
-            if (clauses.isEmpty()) return
-            // Refuse only when the cached JAR's fabric.mod.json specifically requires 26.2 (accepts 26.2 and excludes 26.1.2)
-            val accepts2612 = clauses.any { fabricMcRangeAccepts(it, 26, 1, 2) }
-            val accepts262 = clauses.any { fabricMcRangeAccepts(it, 26, 2, 0) }
+            val clauses: List<String> = when (mcEl) {
+                is JsonPrimitive -> {
+                    if (!mcEl.isString || mcEl.content.isBlank()) {
+                        errors.add("malformed-minecraft-range:$sourceLabel:$modId")
+                        return
+                    }
+                    listOf(mcEl.content)
+                }
+                is JsonArray -> {
+                    if (mcEl.isEmpty()) {
+                        errors.add("malformed-minecraft-range:$sourceLabel:$modId(empty)")
+                        return
+                    }
+                    val parsed = mutableListOf<String>()
+                    for (el in mcEl) {
+                        val prim = el as? JsonPrimitive
+                        if (prim == null || !prim.isString || prim.content.isBlank()) {
+                            errors.add("malformed-minecraft-range:$sourceLabel:$modId")
+                            return
+                        }
+                        parsed.add(prim.content)
+                    }
+                    parsed
+                }
+                else -> {
+                    errors.add("malformed-minecraft-range:$sourceLabel:$modId")
+                    return
+                }
+            }
+            val eval2612 = clauses.map { it to fabricMcRangeAccepts(it, 26, 1, 2) }
+            val eval262 = clauses.map { it to fabricMcRangeAccepts(it, 26, 2, 0) }
+            val unsupported = (eval2612 + eval262).filter { it.second == null }.map { it.first }.distinct()
+            if (unsupported.isNotEmpty()) {
+                for (bad in unsupported) {
+                    errors.add("unsupported-minecraft-range:$sourceLabel:$modId($bad)")
+                }
+                return
+            }
+            val accepts2612 = eval2612.any { it.second == true }
+            val accepts262 = eval262.any { it.second == true }
             if (!accepts2612 && accepts262) {
                 out.add("fabric.mod.json:$modId(minecraft=${clauses.joinToString(" || ")})")
             }
         }
 
-        runCatching {
+        try {
             JarFile(jarPath.toFile()).use { jf ->
                 jf.getJarEntry("fabric.mod.json")?.let { e ->
-                    inspectFmjJson(jf.getInputStream(e).readBytes().toString(UTF_8))
+                    inspectFmjJson(jf.getInputStream(e).readBytes().toString(UTF_8), jarPath.fileName.toString())
                 }
                 val entries = jf.entries()
                 while (entries.hasMoreElements()) {
                     val e = entries.nextElement()
                     if (!e.isDirectory && e.name.startsWith("META-INF/jars/") && e.name.endsWith(".jar")) {
-                        val nestedBytes = jf.getInputStream(e).use { it.readBytes() }
-                        readZipEntry(nestedBytes, "fabric.mod.json")?.let { fmjBytes ->
-                            inspectFmjJson(fmjBytes.toString(UTF_8))
+                        try {
+                            val nestedBytes = jf.getInputStream(e).use { it.readBytes() }
+                            readZipEntryStrict(nestedBytes, "fabric.mod.json")?.let { fmjBytes ->
+                                inspectFmjJson(fmjBytes.toString(UTF_8), "${jarPath.fileName}!${e.name}")
+                            }
+                        } catch (ex: Exception) {
+                            errors.add("unreadable-nested-jar:${jarPath.fileName}!${e.name}(${ex.javaClass.simpleName})")
                         }
                     }
                 }
             }
+        } catch (ex: Exception) {
+            errors.add("unreadable-jar:${jarPath.fileName}(${ex.javaClass.simpleName})")
         }
     }
 
-    private fun fabricMcRangeAccepts(rangeExpr: String, tMaj: Int, tMin: Int, tPat: Int): Boolean {
-        val tokens = rangeExpr.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
-        if (tokens.isEmpty()) return true
-        return tokens.all { fabricMcSinglePredicateAccepts(it, tMaj, tMin, tPat) }
+    private fun readZipEntryStrict(zipBytes: ByteArray, entryName: String): ByteArray? {
+        if (zipBytes.size < 4 || zipBytes[0] != 0x50.toByte() || zipBytes[1] != 0x4B.toByte()) {
+            throw java.util.zip.ZipException("Invalid ZIP magic bytes in nested archive")
+        }
+        var sawEntry = false
+        var hit: ByteArray? = null
+        java.util.zip.ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var ze = zis.nextEntry
+            while (ze != null) {
+                sawEntry = true
+                if (ze.name == entryName) {
+                    hit = zis.readBytes()
+                }
+                zis.closeEntry()
+                ze = zis.nextEntry
+            }
+        }
+        if (!sawEntry) {
+            throw java.util.zip.ZipException("Empty or truncated nested archive")
+        }
+        return hit
     }
 
-    private fun fabricMcSinglePredicateAccepts(pred: String, tMaj: Int, tMin: Int, tPat: Int): Boolean {
+    private fun fabricMcRangeAccepts(rangeExpr: String, tMaj: Int, tMin: Int, tPat: Int): Boolean? {
+        val tokens = rangeExpr.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        var allTrue = true
+        for (tok in tokens) {
+            val res = fabricMcSinglePredicateAccepts(tok, tMaj, tMin, tPat) ?: return null
+            if (!res) allTrue = false
+        }
+        return allTrue
+    }
+
+    private fun fabricMcSinglePredicateAccepts(pred: String, tMaj: Int, tMin: Int, tPat: Int): Boolean? {
         val p = pred.trim()
         if (p == "*" || p == "x" || p == "X") return true
         val m = Regex("""^(>=|<=|>|<|=|~|\^)?(\d+)(?:\.(\d+|x|X|\*))?(?:\.(\d+|x|X|\*))?(-[A-Za-z0-9._-]+)?(?:\+[A-Za-z0-9._-]+)?$""")
-            .matchEntire(p) ?: return true
+            .matchEntire(p) ?: return null
         val op = m.groupValues[1]
-        val maj = m.groupValues[2].toIntOrNull() ?: return true
+        val maj = m.groupValues[2].toIntOrNull() ?: return null
         val minRaw = m.groupValues[3]
         val patRaw = m.groupValues[4]
         val pre = m.groupValues[5]
         val isMinWild = minRaw.isEmpty() || minRaw.equals("x", true) || minRaw == "*"
         val isPatWild = patRaw.isEmpty() || patRaw.equals("x", true) || patRaw == "*"
-        val min = if (isMinWild) 0 else minRaw.toIntOrNull() ?: return true
-        val pat = if (isPatWild) 0 else patRaw.toIntOrNull() ?: return true
+        val min = if (isMinWild) 0 else minRaw.toIntOrNull() ?: return null
+        val pat = if (isPatWild) 0 else patRaw.toIntOrNull() ?: return null
         val isPre = pre.isNotEmpty()
 
         // Compare target (tMaj, tMin, tPat, non-prerelease) against bound (maj, min, pat, isPre)
@@ -332,7 +427,7 @@ internal class Fabric262To2612SdkContext(
                 else if (patRaw.equals("x", true) || patRaw == "*") tMaj == maj && tMin == min
                 else cmp == 0
             }
-            else -> true
+            else -> null
         }
     }
 
@@ -357,8 +452,18 @@ internal class Fabric262To2612SdkContext(
         }
     }
 
-    private fun collect262DepsFromGradleModule(moduleJson: String, out: MutableSet<String>) {
-        val rootObj = runCatching { Json.parseToJsonElement(moduleJson).jsonObject }.getOrNull() ?: return
+    private fun collect262DepsFromGradleModule(
+        moduleJson: String,
+        sourceLabel: String,
+        out: MutableSet<String>,
+        errors: MutableSet<String>,
+    ) {
+        val rootObj = try {
+            Json.parseToJsonElement(moduleJson).jsonObject
+        } catch (e: Exception) {
+            errors.add("malformed-gradle-module:$sourceLabel(${e.javaClass.simpleName})")
+            return
+        }
         val variants = rootObj["variants"] as? JsonArray ?: return
         for (vEl in variants) {
             val vObj = vEl as? JsonObject ?: continue
@@ -599,6 +704,202 @@ internal class Fabric262To2612SdkContext(
         }
     }
 
+    fun isInternalSubtypeOrEqualInTarget(subInternal: String, baseInternal: String): Boolean {
+        if (subInternal == baseInternal) return true
+        val queue = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
+        queue.add(subInternal)
+        while (queue.isNotEmpty() && visited.size < 64) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            if (cur == baseInternal) return true
+            if (cur == "java/lang/Object") continue
+            val members = declaredMembersInTarget(cur) ?: continue
+            members.superInternalName?.let { queue.add(it) }
+            members.interfaceInternalNames.forEach { queue.add(it) }
+        }
+        return false
+    }
+
+    private fun isMethodOverridableBy(ownerInternal: String, mAccess: Int, callerPackage: String): Boolean {
+        if ((mAccess and 0x0008) != 0) return false // static
+        if ((mAccess and 0x0002) != 0) return false // private
+        if ((mAccess and 0x0010) != 0) return false // final
+        if ((mAccess and 0x0001) != 0 || (mAccess and 0x0004) != 0) return true // public or protected
+        val ownerPkg = ownerInternal.substringBeforeLast('/', "").replace('/', '.')
+        return ownerPkg == callerPackage
+    }
+
+    private fun parseGenericMethodSigParamTokens(sig: String?): List<String>? {
+        if (sig == null) return null
+        val open = sig.indexOf('(')
+        val close = sig.indexOf(')', open + 1)
+        if (open < 0 || close < 0) return null
+        val out = mutableListOf<String>()
+        var i = open + 1
+        while (i < close) {
+            val start = i
+            while (i < close && sig[i] == '[') i++
+            if (i >= close) return null
+            when (sig[i]) {
+                'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z' -> {
+                    i++
+                    out.add(sig.substring(start, i))
+                }
+                'T' -> {
+                    val semi = sig.indexOf(';', i + 1)
+                    if (semi < 0 || semi > close) return null
+                    i = semi + 1
+                    out.add(sig.substring(start, i))
+                }
+                'L' -> {
+                    var depth = 0
+                    i++
+                    while (i < close) {
+                        when (sig[i]) {
+                            '<' -> depth++
+                            '>' -> depth--
+                            ';' -> if (depth == 0) {
+                                i++
+                                break
+                            }
+                        }
+                        i++
+                    }
+                    out.add(sig.substring(start, i))
+                }
+                else -> return null
+            }
+        }
+        return out
+    }
+
+    private fun descriptorMatchesOverrideParams(
+        mDesc: String,
+        mSig: String?,
+        expectedParamFqns: List<String?>,
+    ): Boolean {
+        val parsed = parseMethodDescriptor(mDesc) ?: return false
+        if (parsed.paramTypes.size != expectedParamFqns.size) return false
+        val sigTokens = parseGenericMethodSigParamTokens(mSig)
+        for (i in expectedParamFqns.indices) {
+            val act = parsed.paramTypes[i]
+            val exp = expectedParamFqns[i]
+            val actIsPrim = act in PRIMITIVE_TYPES
+            if (exp == null) {
+                if (actIsPrim) return false
+                continue
+            }
+            val expNorm = exp.replace('$', '.')
+            if (expNorm == act) continue
+            val expIsPrim = expNorm in PRIMITIVE_TYPES
+            if (actIsPrim || expIsPrim) return false
+            val sigTok = sigTokens?.getOrNull(i)
+            val isErasedTypeVar = sigTok != null && sigTok.startsWith("T") && sigTok.endsWith(";")
+            if (act == "java.lang.Object" && isErasedTypeVar) continue
+            return false
+        }
+        return true
+    }
+
+    fun jdkClassHasOverridableMethod(
+        internalName: String,
+        methodName: String,
+        expectedParamFqns: List<String?>,
+    ): Boolean {
+        if (!internalName.startsWith("java/")) return false
+        val cls = runCatching { Class.forName(internalName.replace('/', '.')) }.getOrNull() ?: return false
+        return cls.methods.any { m ->
+            if (m.name != methodName) return@any false
+            val mod = m.modifiers
+            if (java.lang.reflect.Modifier.isStatic(mod) ||
+                java.lang.reflect.Modifier.isPrivate(mod) ||
+                java.lang.reflect.Modifier.isFinal(mod)
+            ) return@any false
+            val params = m.parameterTypes
+            if (params.size != expectedParamFqns.size) return@any false
+            params.indices.all { i ->
+                val exp = expectedParamFqns[i]
+                val act = params[i].canonicalName?.replace('$', '.') ?: params[i].name.replace('$', '.')
+                if (exp == null) !params[i].isPrimitive
+                else exp.replace('$', '.') == act || (act == "java.lang.Object" && !params[i].isPrimitive)
+            }
+        }
+    }
+
+    fun hasOverridableMethodInSourceHierarchy(
+        fqnOrInternal: String,
+        methodName: String,
+        expectedParamFqns: List<String?>,
+        callerPackage: String,
+    ): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        val queue = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
+        queue.add(root)
+        while (queue.isNotEmpty() && visited.size < 64) {
+            val cur = queue.removeFirst()
+            if (cur == "java/lang/Object" || !visited.add(cur)) continue
+            val members = declaredMembersInSource(cur) ?: continue
+            val descs = members.methodDescriptors[methodName].orEmpty()
+            for (d in descs) {
+                val key = "$methodName$d"
+                val acc = members.methodAccess[key] ?: 0
+                if (isMethodOverridableBy(cur, acc, callerPackage) &&
+                    descriptorMatchesOverrideParams(d, members.methodSignatures[key], expectedParamFqns)
+                ) {
+                    return true
+                }
+            }
+            members.superInternalName?.let { queue.add(it) }
+            members.interfaceInternalNames.forEach { queue.add(it) }
+        }
+        return false
+    }
+
+    fun hasOverridableMethodInTargetHierarchy(
+        fqnOrInternal: String,
+        methodName: String,
+        expectedParamFqns: List<String?>,
+        callerPackage: String,
+    ): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        val queue = ArrayDeque<String>()
+        val visited = mutableSetOf<String>()
+        var hasUnindexedNonJdkSupertype = false
+        queue.add(root)
+        while (queue.isNotEmpty() && visited.size < 64) {
+            val cur = queue.removeFirst()
+            if (!visited.add(cur)) continue
+            if (cur == "java/lang/Object") {
+                if (jdkClassHasOverridableMethod(cur, methodName, expectedParamFqns)) return true
+                continue
+            }
+            val members = declaredMembersInTarget(cur)
+            if (members == null) {
+                if (cur.startsWith("java/")) {
+                    if (jdkClassHasOverridableMethod(cur, methodName, expectedParamFqns)) return true
+                } else {
+                    hasUnindexedNonJdkSupertype = true
+                }
+                continue
+            }
+            val descs = members.methodDescriptors[methodName].orEmpty()
+            for (d in descs) {
+                val key = "$methodName$d"
+                val acc = members.methodAccess[key] ?: 0
+                if (isMethodOverridableBy(cur, acc, callerPackage) &&
+                    descriptorMatchesOverrideParams(d, members.methodSignatures[key], expectedParamFqns)
+                ) {
+                    return true
+                }
+            }
+            members.superInternalName?.let { queue.add(it) }
+            members.interfaceInternalNames.forEach { queue.add(it) }
+        }
+        return hasUnindexedNonJdkSupertype
+    }
+
     fun lookupMethodReturnTypeInSource(fqnOrInternal: String, methodName: String, arity: Int): String? {
         val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
         val queue = ArrayDeque<String>()
@@ -711,12 +1012,15 @@ internal class Fabric262To2612SdkContext(
 
             val fields = linkedSetOf<String>()
             val fieldSignatures = linkedMapOf<String, String>()
+            val fieldDescriptors = linkedMapOf<String, String>()
+            val fieldAccess = linkedMapOf<String, Int>()
             val fieldCount = dis.readUnsignedShort()
             repeat(fieldCount) {
-                dis.skipExact(2) // access
+                val fAccess = dis.readUnsignedShort()
                 val nameIdx = dis.readUnsignedShort()
-                dis.skipExact(2) // desc
+                val descIdx = dis.readUnsignedShort()
                 val fName = utf8.getOrNull(nameIdx)
+                val fDesc = utf8.getOrNull(descIdx)
                 val fAttrCount = dis.readUnsignedShort()
                 repeat(fAttrCount) {
                     val attrNameIdx = dis.readUnsignedShort()
@@ -728,7 +1032,11 @@ internal class Fabric262To2612SdkContext(
                         dis.skipExact(attrLen)
                     }
                 }
-                if (fName != null) fields.add(fName)
+                if (fName != null) {
+                    fields.add(fName)
+                    fieldAccess[fName] = fAccess
+                    if (fDesc != null) fieldDescriptors[fName] = fDesc
+                }
             }
 
             val methods = linkedSetOf<String>()
@@ -804,6 +1112,8 @@ internal class Fabric262To2612SdkContext(
                 methodAccess = methodAccess,
                 clinitStringFields = clinitStringFields,
                 fieldSignatures = fieldSignatures,
+                fieldDescriptors = fieldDescriptors,
+                fieldAccess = fieldAccess,
                 classAccess = classAccess,
             )
         }.getOrNull()
@@ -937,6 +1247,7 @@ internal class Fabric262To2612SdkContext(
     }
 
     companion object {
+        private val PRIMITIVE_TYPES = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
         private val MC_262_VERSION_RX = Regex("""(?i)(?:\+26\.2(?:\.[0-9]+)?|(?:^|[+_-])mc26\.2(?:\.[0-9]+)?)(?:$|[+_-])""")
         private val FAPI_262_VERSION_RX = Regex("""(?i)(?:^|[+_-])(?:mc)?26\.2(?:\.[0-9]+)?(?:$|[+_-])""")
 

@@ -9,6 +9,7 @@ import java.util.jar.JarOutputStream
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
@@ -42,8 +43,10 @@ class Fabric262To2612M9RulesTest {
     private fun minimalClassBytes(
         internalName: String,
         fields: List<String> = emptyList(),
+        fieldDescs: Map<String, String> = emptyMap(),
         methods: List<String> = emptyList(),
         methodDescs: Map<String, String> = emptyMap(),
+        methodAccess: Int = 0x0009,
     ): ByteArray {
         val baos = ByteArrayOutputStream()
         val dos = DataOutputStream(baos)
@@ -54,9 +57,9 @@ class Fabric262To2612M9RulesTest {
 
         val thisIdx = addClass(internalName)
         val superIdx = addClass("java/lang/Object")
-        val fieldDescIdx = addUtf8("I")
+        val defFieldDescIdx = addUtf8("I")
         val defDescIdx = addUtf8("()V")
-        val fIdxs = fields.map { addUtf8(it) }
+        val fIdxs = fields.map { f -> addUtf8(f) to (fieldDescs[f]?.let { addUtf8(it) } ?: defFieldDescIdx) }
         val mIdxs = methods.map { m -> addUtf8(m) to (methodDescs[m]?.let { addUtf8(it) } ?: defDescIdx) }
 
         dos.writeInt(0xCAFEBABE.toInt())
@@ -71,9 +74,9 @@ class Fabric262To2612M9RulesTest {
         }
         dos.writeShort(0x0021); dos.writeShort(thisIdx); dos.writeShort(superIdx); dos.writeShort(0)
         dos.writeShort(fIdxs.size)
-        for (fi in fIdxs) { dos.writeShort(0x0019); dos.writeShort(fi); dos.writeShort(fieldDescIdx); dos.writeShort(0) }
+        for ((fn, fd) in fIdxs) { dos.writeShort(0x0019); dos.writeShort(fn); dos.writeShort(fd); dos.writeShort(0) }
         dos.writeShort(mIdxs.size)
-        for ((mn, md) in mIdxs) { dos.writeShort(0x0009); dos.writeShort(mn); dos.writeShort(md); dos.writeShort(0) }
+        for ((mn, md) in mIdxs) { dos.writeShort(methodAccess); dos.writeShort(mn); dos.writeShort(md); dos.writeShort(0) }
         dos.writeShort(0)
         dos.flush()
         return baos.toByteArray()
@@ -183,6 +186,8 @@ class Fabric262To2612M9RulesTest {
             "method-param" to "public class Bad { void f(int _) {} }",
             "ref" to "public class Bad { void f() { int x = _; } }",
             "method-name" to "public class Bad { void _() {} }",
+            "uninit-local" to "public class Bad { void f() { int _; } }",
+            "uninit-for" to "public class Bad { void f() { for (int _; ; ) {} } }",
         )
         for ((name, src) in badCases) {
             val badDir = tempDir.resolve("jep456-bad-$name")
@@ -203,8 +208,38 @@ class Fabric262To2612M9RulesTest {
                 ),
             ),
         )
+        val rkDesc = "Lnet/minecraft/resources/ResourceKey;"
+        val etDesc = "Lnet/minecraft/world/entity/EntityType;"
+        val rkCreateDesc = "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;"
+        val idWithDefaultDesc = "(Ljava/lang/String;)Lnet/minecraft/resources/Identifier;"
         val dstJar = writeJar(
             tempDir.resolve("mc-2612-ids.jar"),
+            mapOf(
+                "net/minecraft/world/entity/EntityType" to minimalClassBytes(
+                    "net/minecraft/world/entity/EntityType",
+                    fields = listOf("PIG", "WOLF"),
+                    fieldDescs = mapOf("PIG" to etDesc, "WOLF" to etDesc),
+                ),
+                "net/minecraft/core/registries/Registries" to minimalClassBytes(
+                    "net/minecraft/core/registries/Registries",
+                    fields = listOf("ENTITY_TYPE"),
+                    fieldDescs = mapOf("ENTITY_TYPE" to rkDesc),
+                ),
+                "net/minecraft/resources/ResourceKey" to minimalClassBytes(
+                    "net/minecraft/resources/ResourceKey",
+                    methods = listOf("create"),
+                    methodDescs = mapOf("create" to rkCreateDesc),
+                ),
+                "net/minecraft/resources/Identifier" to minimalClassBytes(
+                    "net/minecraft/resources/Identifier",
+                    methods = listOf("withDefaultNamespace"),
+                    methodDescs = mapOf("withDefaultNamespace" to idWithDefaultDesc),
+                ),
+            ),
+        )
+        // Refusal control (07-03): fake int/'()V' descriptors must NOT satisfy ResourceKey proof
+        val fakeDescDstJar = writeJar(
+            tempDir.resolve("mc-2612-ids-fake-descs.jar"),
             mapOf(
                 "net/minecraft/world/entity/EntityType" to minimalClassBytes(
                     "net/minecraft/world/entity/EntityType",
@@ -277,6 +312,28 @@ class Fabric262To2612M9RulesTest {
             },
             "${badTargetRes.refusals}",
         )
+
+        // Negative (07-03): fake int / ()V target descriptors must fail closed [MISSING_TARGET_SDK]
+        val fakeDescDir = tempDir.resolve("ids-fake-descs")
+        val fakeDescSrc = """
+            package com.synth.demo;
+            import net.minecraft.world.entity.EntityTypeIds;
+            public class FakeDescCase {
+                public Object key() { return EntityTypeIds.PIG; }
+            }
+        """.trimIndent() + "\n"
+        writeProject(fakeDescDir, mapOf("com/synth/demo/FakeDescCase.java" to fakeDescSrc))
+        val fakeDescRes = Fabric262To2612ApiPass(
+            Fabric262To2612SdkContext(sourceJarOverride = srcJar, targetJarOverride = fakeDescDstJar)
+        ).apply(fakeDescDir)
+        assertTrue(
+            fakeDescRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_RESOURCE_KEY_IDS_TO_CREATE &&
+                    it.reason.contains("[MISSING_TARGET_SDK]")
+            },
+            "${fakeDescRes.refusals}",
+        )
+        assertEquals(fakeDescSrc, fakeDescDir.resolve("src/main/java/com/synth/demo/FakeDescCase.java").readText())
 
         // Negative: no source SDK -> fails closed [MISSING_SOURCE_SDK]
         val noSrcRes = Fabric262To2612ApiPass(
@@ -374,33 +431,79 @@ class Fabric262To2612M9RulesTest {
         val out4 = okDir4.resolve("src/main/java/com/synth/demo/MyCodecs4.java").readText()
         assertTrue(out4.contains("Codec.optionalField(\"count\", ExtraCodecs.UNSIGNED_BYTE, true).xmap(opt -> opt.orElse(1), Optional::of)"), out4)
 
-        // Negative: impure field name or default value -> [EVALUATION_ORDER_UNSAFE]
-        val badDir = tempDir.resolve("codecs-impure")
-        writeProject(
-            badDir,
-            mapOf(
-                "com/synth/demo/ImpureCodecs.java" to """
-                    package com.synth.demo;
-                    import net.minecraft.util.ExtraCodecs;
-                    public class ImpureCodecs {
-                        private String nextName() { return "a"; }
-                        public Object build(int x) {
-                            return ExtraCodecs.optionalAlwaysPresentFieldOf(ExtraCodecs.UNSIGNED_BYTE, nextName(), x);
-                        }
-                    }
-                """.trimIndent() + "\n",
-            ),
-        )
-        val badRes = Fabric262To2612ApiPass(
+        // Negative 1 (07-08): impure name + literal default -> [EVALUATION_ORDER_UNSAFE], unchanged source
+        val badNameDir = tempDir.resolve("codecs-impure-name")
+        val badNameSrc = """
+            package com.synth.demo;
+            import net.minecraft.util.ExtraCodecs;
+            public class ImpureNameCodec {
+                private String nextName() { return "a"; }
+                public Object build() {
+                    return ExtraCodecs.optionalAlwaysPresentFieldOf(ExtraCodecs.UNSIGNED_BYTE, nextName(), 0);
+                }
+            }
+        """.trimIndent() + "\n"
+        writeProject(badNameDir, mapOf("com/synth/demo/ImpureNameCodec.java" to badNameSrc))
+        val badNameRes = Fabric262To2612ApiPass(
             Fabric262To2612SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
-        ).apply(badDir)
+        ).apply(badNameDir)
         assertTrue(
-            badRes.refusals.any {
+            badNameRes.refusals.any {
                 it.ruleId == Fabric262To2612ApiPass.RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT &&
                     it.reason.contains("[EVALUATION_ORDER_UNSAFE]")
             },
-            "${badRes.refusals}",
+            "${badNameRes.refusals}",
         )
+        assertEquals(badNameSrc, badNameDir.resolve("src/main/java/com/synth/demo/ImpureNameCodec.java").readText())
+
+        // Negative 2 (07-08): literal name + impure default -> [EVALUATION_ORDER_UNSAFE], unchanged source
+        val badDefDir = tempDir.resolve("codecs-impure-default")
+        val badDefSrc = """
+            package com.synth.demo;
+            import net.minecraft.util.ExtraCodecs;
+            public class ImpureDefaultCodec {
+                public Object build(int x) {
+                    return ExtraCodecs.optionalAlwaysPresentFieldOf(ExtraCodecs.UNSIGNED_BYTE, "Slot", x);
+                }
+            }
+        """.trimIndent() + "\n"
+        writeProject(badDefDir, mapOf("com/synth/demo/ImpureDefaultCodec.java" to badDefSrc))
+        val badDefRes = Fabric262To2612ApiPass(
+            Fabric262To2612SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
+        ).apply(badDefDir)
+        assertTrue(
+            badDefRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT &&
+                    it.reason.contains("[EVALUATION_ORDER_UNSAFE]")
+            },
+            "${badDefRes.refusals}",
+        )
+        assertEquals(badDefSrc, badDefDir.resolve("src/main/java/com/synth/demo/ImpureDefaultCodec.java").readText())
+
+        // Negative 3 (07-08): literal name + literal default + impure leniency flag -> [EVALUATION_ORDER_UNSAFE], unchanged source
+        val badLenDir = tempDir.resolve("codecs-impure-lenient")
+        val badLenSrc = """
+            package com.synth.demo;
+            import net.minecraft.util.ExtraCodecs;
+            public class ImpureLenientCodec {
+                private boolean isLenient() { return true; }
+                public Object build() {
+                    return ExtraCodecs.optionalAlwaysPresentFieldOf(ExtraCodecs.UNSIGNED_BYTE, "Slot", 0, isLenient());
+                }
+            }
+        """.trimIndent() + "\n"
+        writeProject(badLenDir, mapOf("com/synth/demo/ImpureLenientCodec.java" to badLenSrc))
+        val badLenRes = Fabric262To2612ApiPass(
+            Fabric262To2612SdkContext(sourceJarOverride = srcJar4, targetJarOverride = dstJar)
+        ).apply(badLenDir)
+        assertTrue(
+            badLenRes.refusals.any {
+                it.ruleId == Fabric262To2612ApiPass.RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT &&
+                    it.reason.contains("[EVALUATION_ORDER_UNSAFE]")
+            },
+            "${badLenRes.refusals}",
+        )
+        assertEquals(badLenSrc, badLenDir.resolve("src/main/java/com/synth/demo/ImpureLenientCodec.java").readText())
     }
 
     @Test
@@ -502,6 +605,7 @@ class Fabric262To2612M9RulesTest {
                     gvInternal,
                     methods = listOf("acceptGlyph", "acceptEffect"),
                     methodDescs = mapOf("acceptGlyph" to agDesc, "acceptEffect" to arDesc),
+                    methodAccess = 0x0001,
                 ),
             ),
         )
@@ -530,8 +634,8 @@ class Fabric262To2612M9RulesTest {
         val gvOut = gvDir.resolve("src/main/java/com/synth/demo/MyVisitor.java").readText()
         assertTrue(gvOut.contains("acceptGlyph(TextRenderable.Styled glyph)"), gvOut)
         assertTrue(gvOut.contains("acceptEffect(TextRenderable effect)"), gvOut)
-        assertTrue(gvOut.contains("acceptRenderable(glyph)"), gvOut)
-        assertTrue(gvOut.contains("acceptRenderable(effect)"), gvOut)
+        assertTrue(gvOut.contains("this.acceptRenderable((TextRenderable) glyph)"), gvOut)
+        assertTrue(gvOut.contains("this.acceptRenderable((TextRenderable) effect)"), gvOut)
         val gvVal = Fabric262To2612ValidationPass(gvSdk).apply(gvDir)
         assertTrue(gvVal.refusals.isEmpty(), "${gvVal.refusals}")
 
