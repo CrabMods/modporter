@@ -1,5 +1,11 @@
 package com.modporter.rules.neoforge2612to1211
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.PlatformProfiles
@@ -48,6 +54,94 @@ class Neo2612To1211RulesTest {
         val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
         val result = Pipeline(passes, dryRun = false, migrationContext = context()).run(project)
         return project to result
+    }
+
+    @Test
+    fun `inline item factories preserve the function and remove only the matching registry identity`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.world.item.Item", """
+            public class Item {
+                public Item(Properties props) {}
+                public static class Properties {
+                    public Properties setId(Object key) { return this; }
+                    public Properties stacksTo(int count) { return this; }
+                }
+            }
+        """)
+        sdk("net.minecraft.core.registries.Registries", "public class Registries { public static final Object ITEM = new Object(); }")
+        sdk("net.minecraft.resources.ResourceKey", "public class ResourceKey { public static Object create(Object registry, Object id) { return id; } }")
+        sdk("net.neoforged.neoforge.registries.DeferredRegister", """
+            public class DeferredRegister {
+                public static Items createItems(String name) { return new Items(); }
+                public static class Items {
+                    public Object register(String key, java.util.function.Function<String, Object> f) { return f.apply(key); }
+                }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(source: String): String {
+            val unit = JavaParser(config).parse(source).result.orElseThrow()
+            val edits = NeoBackportStaticItemFactories.inlineItemIds(source, unit, true)
+            return edits.sortedByDescending { it.offset() }.fold(source) { result, edit ->
+                assertEquals(edit.before(), source.substring(edit.offset(), edit.offset() + edit.before().length))
+                result.replaceRange(edit.offset(), edit.offset() + edit.before().length, edit.after())
+            }
+        }
+        val suffix = ".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, entry))"
+        val source = """
+            package demo;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.minecraft.world.item.Item;
+            class Catalog {
+                static final DeferredRegister.Items REG = DeferredRegister.createItems("demo");
+                static final Object A = REG.register("a", entry -> new Item(new Item.Properties()$suffix));
+                static final Object B = REG.register("b", entry -> new Item(new Item.Properties().stacksTo(1)$suffix));
+                String hint = "setId";
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        assertEquals(source.replace(suffix, ""), rewrite(source))
+        val foreign = source.replace("net.minecraft.world.item.Item", "other.Item")
+        assertEquals(foreign, rewrite(foreign))
+        for ((from, to) in listOf(
+            "ITEM, entry" to "ITEM, different",
+            "ITEM, entry" to "ITEM, compute(entry)",
+            "Registries.ITEM" to "Registries.BLOCK",
+            "ResourceKey.create" to "ResourceKey.other",
+            "net.minecraft.resources.ResourceKey.create" to "foreign.ResourceKey.create",
+            "static final Object B" to "static Object B",
+            "new Item.Properties()" to "shared",
+            ".setId(" to ".setId(/* preserve */",
+            "createItems" to "createBlocks",
+            "class Catalog {" to "class Catalog { static Object net;"
+        )) {
+            assertFailsWith<IllegalArgumentException>(to) { rewrite(source.replaceFirst(from, to)) }
+        }
+    }
+
+    @Test
+    fun `unresolved inline item registration refuses before applying unrelated edits`() {
+        val path = "src/main/java/demo/Catalog.java"
+        val source = """
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            class Catalog {
+                static final DeferredRegister.Items REG = DeferredRegister.createItems("demo");
+                static final Object A = REG.register("a", id -> new Item(new Item.Properties().setId(
+                    net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, id))));
+            }
+        """.trimIndent()
+        val inputs = mapOf(path to source, "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n")
+        val (project, result) = runPipeline(inputs)
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Inline Item.Properties.setId requires" in it })
+        inputs.forEach { (file, before) -> assertEquals(before, project.resolve(file).readText()) }
     }
 
     @Test

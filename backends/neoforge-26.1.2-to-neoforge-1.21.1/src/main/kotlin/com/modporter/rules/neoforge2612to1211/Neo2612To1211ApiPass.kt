@@ -270,6 +270,7 @@ internal class Neo2612To1211ApiPass(
                 val mayMoveReverseField = reverseTable.fieldsByName.keys.any { it in before }
                 val mayMoveLoadedDist = "FMLLoader" in before && "getCurrent" in before && "getDist" in before
                 val mayMoveItemApis = NeoBackportItemApis.candidate(before)
+                val mayBindItemId = "setId" in before && "register" in before && "Item" in before
                 val mayRestoreShim = NeoBackportGeneratedShims.candidate(before, shimPlan)
                 val mayCheckImports = "net.minecraft." in before || "net.neoforged.neoforge." in before
 
@@ -280,7 +281,7 @@ internal class Neo2612To1211ApiPass(
                     !mayMoveImport && !mayMoveScreen && !mayMoveSpecial && !mayMoveCustomRecipe &&
                     !mayMoveToolDurability && !mayMoveToolMaterial && !mayMoveTagAppender && !mayMoveArgb &&
                     !mayMoveReverseType && !mayMoveReverseMethod && !mayMoveReverseField && !mayMoveLoadedDist &&
-                    !mayMoveItemApis && !mayRestoreShim && !mayCheckImports
+                    !mayMoveItemApis && !mayBindItemId && !mayRestoreShim && !mayCheckImports
                 ) {
                     updatedJavaTexts[file] = original
                     continue
@@ -351,6 +352,7 @@ internal class Neo2612To1211ApiPass(
                     NeoBackportModelLight.edits(project, file, before, unit, lineStarts, screenUnits, symbols.resolved)
                 } else emptyList()
                 val argb = if (mayMoveArgb) NeoBackportArgbScalar.edits(before, unit) else emptyList()
+                val itemIds = if (mayBindItemId) NeoBackportStaticItemFactories.inlineItemIds(before, unit, symbols.resolved) else emptyList()
 
                 // Collect all existing edit ranges so reverse table edits never double-own a span.
                 val claimed = mutableListOf<NeoBackportItemPredicateOwner.Edit>()
@@ -374,6 +376,7 @@ internal class Neo2612To1211ApiPass(
                 claimed += sent
                 claimed += overlay
                 claimed += argb
+                claimed += itemIds
                 claimed += stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
@@ -453,6 +456,8 @@ internal class Neo2612To1211ApiPass(
                 }
 
                 if (original != after) {
+                    if (itemIds.isNotEmpty()) notes += ReportNote("backport-inline-item-id",
+                        "${project.relativize(file)}: Preserved ${itemIds.size} DeferredRegister.Items factories with matching registration keys.")
                     if (resourceKey.isNotEmpty()) notes += ReportNote(NeoBackportResourceKey.SECTION, "${project.relativize(file)}: ${NeoBackportResourceKey.POLICY}")
                     if (callbacks.isNotEmpty()) notes += ReportNote(NeoBackportRecipeCallbacks.SECTION, "${project.relativize(file)}: ${NeoBackportRecipeCallbacks.POLICY}")
                     if (recipeId.isNotEmpty()) notes += ReportNote(NeoBackportRecipeOutputId.SECTION, "${project.relativize(file)}: ${NeoBackportRecipeOutputId.POLICY}")
@@ -481,7 +486,8 @@ internal class Neo2612To1211ApiPass(
                             (claimed.size - identifierOffsets.size - compound.size - compoundChild.size) > 0
                         }
                     ).joinToString("; ")
-                    edits += Projection(file, original, after, description, "backport-identifier")
+                    val ruleId = if (itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named) "backport-inline-item-id" else "backport-identifier"
+                    edits += Projection(file, original, after, description, ruleId)
                 }
             } catch (err: RuntimeException) {
                 errors += "${project.relativize(file)}: ${err.message}"
