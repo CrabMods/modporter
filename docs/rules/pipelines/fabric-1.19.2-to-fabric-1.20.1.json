@@ -13,6 +13,7 @@
     "Fabric1192GradleBuildPass.kt",
     "Fabric1192ItemGroupRewriter.kt",
     "Fabric1192ArmorRewriter.kt",
+    "Fabric1192RecipePredicateRewriter.kt",
     "Fabric1192DrawContextRewriter.kt",
     "Fabric1192TypedApiPass.kt",
     "Fabric1192ResourcePass.kt"

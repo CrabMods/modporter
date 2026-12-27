@@ -44,6 +44,7 @@ internal class Fabric1192GradleBuildPass(
         "fabric1192.loom-plugin",
         "fabric1192.gradle-properties",
         "fabric1192.yarn-build",
+        "fabric1192.literal-sdk-coordinate",
         "fabric1192.dependency-coord",
         "fabric1192.gradle-8-compat",
     )
@@ -500,10 +501,6 @@ internal class Fabric1192GradleBuildPass(
         val mc = literal("minecraft_version")
         val number = literal("yarn_build")
         val pair = sdk.sdkPair ?: return reject("[MISSING_TARGET_SDK] Split Yarn coordinates need a paired SDK lock.")
-        fun lockedBuild(jars: List<Path>, version: String): String? {
-            val pattern = Regex("""yarn-${Regex.escape(version)}\+build\.(\d+)-v2\.jar""")
-            return jars.mapNotNull { pattern.matchEntire(it.fileName.toString())?.groupValues?.get(1) }.singleOrNull()
-        }
         val source = lockedBuild(pair.sourceClasspath, "1.19.2")
         val target = lockedBuild(pair.targetClasspath, "1.20.1")
         if (source == null || target == null) return reject("[MISSING_TARGET_SDK] Expected one Yarn v2 mapping per SDK.")
@@ -512,6 +509,11 @@ internal class Fabric1192GradleBuildPass(
             return reject("[AMBIGUOUS_TARGET] Split Yarn properties do not uniquely match the source SDK.")
         }
         return target
+    }
+
+    private fun lockedBuild(jars: List<Path>, version: String): String? {
+        val pattern = Regex("""yarn-${Regex.escape(version)}\+build\.(\d+)-v2\.jar""")
+        return jars.mapNotNull { pattern.matchEntire(it.fileName.toString())?.groupValues?.get(1) }.singleOrNull()
     }
 
     private fun isPropertyReferenced(key: String, scripts: List<GradleDslDocument>): Boolean {
@@ -602,6 +604,7 @@ internal class Fabric1192GradleBuildPass(
         if (includeBuildRules) {
             collectRelease16Edits(doc, file, edits, changes, accepted)
             collectArchiveClassifierEdits(doc, file, edits, changes, accepted)
+            collectLiteralSdkEdits(doc, file, edits, changes, refusals, accepted)
             collectDependencyCoordEdits(doc, file, edits, changes, refusals, accepted)
             collectRetiredRepoEdits(doc, file, edits, changes, accepted)
         }
@@ -870,6 +873,56 @@ internal class Fabric1192GradleBuildPass(
                     )
                 )
                 accepted.add("fabric1192.gradle-8-compat")
+            }
+        }
+    }
+
+    /** Gradle properties cannot retarget a dependency whose version is written directly in the DSL. */
+    private fun collectLiteralSdkEdits(
+        doc: GradleDslDocument,
+        file: Path,
+        edits: MutableList<GradleDslTextEdit>,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+        accepted: MutableList<String>,
+    ) {
+        val rule = "fabric1192.literal-sdk-coordinate"
+        val dependencies = doc.blocks("dependencies").flatMap { it.statements }
+        for ((configuration, prefix) in mapOf("minecraft" to "com.mojang:minecraft:", "mappings" to "net.fabricmc:yarn:")) {
+            val calls = dependencies.filter { it.callTarget == configuration }
+            for (call in calls) {
+                val tokens = call.tokens
+                val token = tokens.firstOrNull {
+                    stripStringDelimiters(it)?.startsWith("${prefix}1.19") == true
+                } ?: continue
+                val line = lineOf(doc.source, token.startOffset)
+                fun reject(reason: String) {
+                    refusals.add(RuleRefusal(rule, file, line, reason))
+                }
+                val direct = tokens.size == 2 && tokens[1] === token && doc.dialect == GradleDslDialect.GROOVY ||
+                    tokens.size == 4 && tokens[1].kind == GradleDslTokenKind.LPAREN &&
+                    tokens[2] === token && tokens[3].kind == GradleDslTokenKind.RPAREN
+                if (!direct || call.trailingBlock != null || calls.size != 1 || token.hasInterpolation) {
+                    reject("[AMBIGUOUS_TARGET] Expected one direct literal $configuration dependency.")
+                    continue
+                }
+                val pair = sdk.sdkPair
+                val source = pair?.let { lockedBuild(it.sourceClasspath, "1.19.2") }
+                val target = pair?.let { lockedBuild(it.targetClasspath, "1.20.1") }
+                if (source == null || target == null) {
+                    reject("[MISSING_TARGET_SDK] Literal $configuration needs a unique Yarn v2 lock on both SDKs.")
+                    continue
+                }
+                val yarn = configuration == "mappings"
+                val before = prefix + if (yarn) "1.19.2+build.$source:v2" else "1.19.2"
+                val after = prefix + if (yarn) "1.20.1+build.$target:v2" else "1.20.1"
+                if (stripStringDelimiters(token) != before) {
+                    reject("[AMBIGUOUS_TARGET] Literal $configuration does not match the source SDK.")
+                    continue
+                }
+                edits.add(GradleDslTextEdit(token.startOffset, token.endOffset, token.text.replace(before, after)))
+                changes.add(Change(file, line, "Retarget locked $configuration dependency", before, after, Confidence.HIGH, rule))
+                accepted.add(rule)
             }
         }
     }

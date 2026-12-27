@@ -14,7 +14,7 @@ class Fabric1192MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
-    private fun pairedSdk(): Fabric1192SdkContext {
+    private fun pairedSdk(recipes: Boolean = false): Fabric1192SdkContext {
         fun fixture(target: Boolean): Path {
             val dir = Files.createDirectories(tempDir.resolve(if (target) "target-sdk" else "source-sdk"))
             val param = if (target) "ArmorItem.Type" else "net.minecraft.entity.EquipmentSlot"
@@ -49,7 +49,39 @@ class Fabric1192MigrationTest {
                     }
                 """,
             )
-            val files = sources.map { (name, text) -> dir.resolve("$name.java").also { it.writeText(text) }.toString() }
+            val registry = if (target) "net.minecraft.registry" else "net.minecraft.util.registry"
+            val argument = if (target) "$registry.DynamicRegistryManager registries" else ""
+            val recipeSources = if (!recipes) emptyMap() else mapOf(
+                "ItemStack" to "package net.minecraft.item; public class ItemStack {}",
+                "TagKey" to "package ${if (target) "net.minecraft.registry.tag" else "net.minecraft.tag"}; public final class TagKey<T> {}",
+                "Recipe" to """
+                    package net.minecraft.recipe;
+                    public interface Recipe<T> { net.minecraft.item.ItemStack getOutput($argument); }
+                """,
+                "RecipeManager" to "package net.minecraft.recipe; public class RecipeManager {}",
+                "DynamicRegistryManager" to """
+                    package $registry;
+                    public interface DynamicRegistryManager { interface Immutable extends DynamicRegistryManager {} }
+                """,
+                "MinecraftServer" to """
+                    package net.minecraft.server;
+                    public abstract class MinecraftServer {
+                        public abstract net.minecraft.recipe.RecipeManager getRecipeManager();
+                        public abstract $registry.DynamicRegistryManager.Immutable getRegistryManager();
+                    }
+                """,
+                "Event" to "package net.fabricmc.fabric.api.event; public interface Event<T> { void register(T callback); }",
+                "ServerLifecycleEvents" to """
+                    package net.fabricmc.fabric.api.event.lifecycle.v1;
+                    public class ServerLifecycleEvents {
+                        public interface ServerStarted { void onServerStarted(net.minecraft.server.MinecraftServer server); }
+                        public static final net.fabricmc.fabric.api.event.Event<ServerStarted> SERVER_STARTED = null;
+                    }
+                """,
+            )
+            val files = (sources + recipeSources).map { (name, text) ->
+                dir.resolve("$name.java").also { it.writeText(text) }.toString()
+            }
             val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
             assertEquals(0, compiler.run(null, null, null, "-d", dir.toString(), *files.toTypedArray()))
             val jar = dir.resolveSibling("${dir.fileName}.jar")
@@ -146,6 +178,161 @@ class Fabric1192MigrationTest {
             val failed = Fabric1192GradleBuildPass(pair).apply(root)
             assertTrue(failed.refusals.any { it.ruleId == "fabric1192.yarn-build" }, root.fileName.toString())
             before.forEach { (path, text) -> assertEquals(text, path.readText()) }
+        }
+    }
+
+    @Test
+    fun `literal Minecraft and Yarn dependencies use the paired SDK in both dialects`() {
+        val sdk = pairedSdk()
+        for (kotlin in listOf(false, true)) {
+            val root = tempDir.resolve("literal-$kotlin")
+            writeProject(root, emptyMap())
+            val build = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+            if (kotlin) Files.move(root.resolve("build.gradle"), build)
+            val game = "com.mojang:minecraft:1.19.2"
+            val yarn = "net.fabricmc:yarn:1.19.2+build.28:v2"
+            val mapping = if (kotlin) "mappings(\"$yarn\")" else "mappings '$yarn'"
+            build.writeText("""
+                plugins { id("fabric-loom") version "1.0-SNAPSHOT" }
+                dependencies {
+                    minecraft("$game")
+                    $mapping
+                    // $mapping
+                    implementation("$yarn")
+                }
+                funExample { mappings("$yarn") }
+            """.trimIndent())
+            val result = Fabric1192GradleBuildPass(sdk).apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            assertEquals(2, result.changes.count { it.ruleId == "fabric1192.literal-sdk-coordinate" })
+            val output = build.readText()
+            assertTrue("minecraft(\"com.mojang:minecraft:1.20.1\")" in output)
+            assertTrue(mapping.replace("1.19.2+build.28", "1.20.1+build.10") in output)
+            assertTrue("// $mapping" in output && "implementation(\"$yarn\")" in output)
+            assertTrue("funExample { mappings(\"$yarn\") }" in output)
+        }
+    }
+
+    @Test
+    fun `literal coordinates refuse conflicting or unverified bindings atomically`() {
+        val sdk = pairedSdk()
+        val mapping = "mappings 'net.fabricmc:yarn:1.19.2+build.28:v2'"
+        for ((i, line) in listOf(
+            mapping.replace("28", "27"),
+            "$mapping\n    $mapping",
+            "$mapping + suffix",
+            mapping.replace("28", "\${buildNumber}").replace("'", "\""),
+            mapping,
+        ).withIndex()) {
+            val root = tempDir.resolve("ambiguous-$i")
+            writeProject(root, emptyMap(), mappingsLine = line)
+            val before = snapshotProjectFiles(root)
+            val pair = if (line == mapping) Fabric1192SdkContext() else sdk
+            val result = Fabric1192GradleBuildPass(pair).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "fabric1192.literal-sdk-coordinate" }, line)
+            assertEquals(before, snapshotProjectFiles(root))
+        }
+    }
+
+    private val recipeFilters = """
+        package demo;
+        import net.minecraft.recipe.Recipe;
+        import net.minecraft.recipe.RecipeManager;
+        import net.minecraft.item.ItemStack;
+        import java.util.function.Predicate;
+        import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+        class Filters {
+            static void install(ItemStack target) {
+                ServerLifecycleEvents.SERVER_STARTED.register(game -> {
+                    final RecipeManager recipes = game.getRecipeManager();
+                    select(recipes, target);
+                });
+            }
+            private static void select(RecipeManager source, ItemStack item) {
+                select(source, entry -> entry.getOutput() == item);
+            }
+            private static void select(RecipeManager source, Predicate<Recipe<?>> test) {}
+        }
+    """.trimIndent()
+
+    @Test
+    fun `a private recipe predicate receives the registry belonging to its server`() {
+        val sdk = pairedSdk(recipes = true)
+        val root = tempDir.resolve("recipe-filter")
+        writeProject(root, mapOf("demo/Filters.java" to recipeFilters))
+        val result = Fabric1192TypedApiPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val output = root.resolve("src/main/java/demo/Filters.java").readText()
+        assertTrue("select(recipes, target, game.getRegistryManager())" in output, output)
+        assertTrue("net.minecraft.registry.DynamicRegistryManager modporterRegistries" in output, output)
+        assertTrue("select(source, entry -> entry.getOutput(modporterRegistries) == item)" in output, output)
+        assertEquals(3, result.changes.count { it.ruleId == Fabric1192RecipePredicateRewriter.RULE })
+        val unrelated = tempDir.resolve("other-filter")
+        val custom = recipeFilters.replace("import net.minecraft.recipe.Recipe;", "import demo.other.Recipe;")
+        writeProject(unrelated, mapOf("demo/Filters.java" to custom))
+        val other = Fabric1192TypedApiPass(sdk).apply(unrelated)
+        assertTrue(other.refusals.isEmpty() && other.changes.none { it.ruleId == Fabric1192RecipePredicateRewriter.RULE })
+        assertEquals(custom, unrelated.resolve("src/main/java/demo/Filters.java").readText())
+    }
+
+    @Test
+    fun `recipe filter overload resolution uses source field types before TagKey moves in either file order`() {
+        val sdk = pairedSdk(recipes = true)
+        for (holder in listOf("EarlyTags", "LateTags")) {
+            val root = tempDir.resolve(holder)
+            val filters = recipeFilters
+                .replace("import net.minecraft.recipe.Recipe;", "import net.minecraft.recipe.Recipe; import net.minecraft.tag.TagKey;")
+                .replace("select(recipes, target);", "select(recipes, $holder.FIRST); select(recipes, $holder.SECOND);")
+                .replace("class Filters {", """
+                    class Filters {
+                        private static void select(RecipeManager manager, TagKey<?> tag) {
+                            int count = select(manager, recipe -> {
+                                final ItemStack output = recipe.getOutput();
+                                return output != null;
+                            });
+                        }
+                """.trimIndent())
+                .replace("private static void select(RecipeManager source, Predicate<Recipe<?>> test) {}",
+                    "private static int select(RecipeManager source, Predicate<Recipe<?>> test) { return 0; }")
+            val tags = """
+                package demo;
+                import net.minecraft.tag.TagKey;
+                public final class $holder {
+                    public static final TagKey<net.minecraft.item.ItemStack> FIRST = null;
+                    public static final TagKey<net.minecraft.item.ItemStack> SECOND = null;
+                }
+            """.trimIndent()
+            writeProject(root, mapOf("demo/Filters.java" to filters, "demo/$holder.java" to tags))
+            val result = Fabric1192TypedApiPass(sdk).apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val out = root.resolve("src/main/java/demo/Filters.java").readText()
+            assertEquals(2, out.split(".getOutput(modporterRegistries)").size - 1, out)
+            assertEquals(2, out.split("game.getRegistryManager()").size - 1, out)
+            assertTrue("import net.minecraft.registry.tag.TagKey;" in out, out)
+            assertTrue("import net.minecraft.registry.tag.TagKey;" in root.resolve("src/main/java/demo/$holder.java").readText())
+        }
+    }
+
+    @Test
+    fun `unverified callback ownership overloads and escaping recipe filters refuse without writing`() {
+        val sdk = pairedSdk(recipes = true)
+        for ((i, source) in listOf(
+            recipeFilters.replace("final RecipeManager", "RecipeManager"),
+            recipeFilters.replace("game.getRecipeManager()", "another.getRecipeManager()"),
+            recipeFilters.replace("SERVER_STARTED", "OTHER_EVENT"),
+            recipeFilters.replace("private static void", "public static void"),
+            recipeFilters.replace("select(recipes, target);", "select(recipes, null);"),
+            recipeFilters.replace("select(recipes, target);", "select(recipes, target); use(Filters::select);"),
+            recipeFilters.replace("ItemStack item", "ItemStack modporterRegistries"),
+            recipeFilters,
+        ).withIndex()) {
+            val root = tempDir.resolve("unverified-filter-$i")
+            writeProject(root, mapOf("demo/Filters.java" to source))
+            val before = snapshotProjectFiles(root)
+            val pair = if (source == recipeFilters) Fabric1192SdkContext() else sdk
+            val result = Fabric1192TypedApiPass(pair).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == Fabric1192RecipePredicateRewriter.RULE }, source)
+            assertEquals(before, snapshotProjectFiles(root))
         }
     }
 

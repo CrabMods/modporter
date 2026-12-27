@@ -106,6 +106,7 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.world-api",
         "fabric1192.text-api",
         "fabric1192.recipe-api",
+        Fabric1192RecipePredicateRewriter.RULE,
     )
 
     internal sealed class LvtAlignment {
@@ -469,6 +470,17 @@ internal class Fabric1192TypedApiPass(
         }
         val allTypes = Fabric1192AstResolver.collectProjectTypes(parsed)
         val projectModifiedFiles = linkedSetOf<Path>()
+
+        // Resolve callers against source declarations before any cross-file import moves.
+        // A field supplying a filter argument may be declared in an earlier file.
+        for ((file, cu) in parsed) {
+            val resolver = Fabric1192AstResolver(cu, allTypes, typeSolver = sourceSolver, symbolSolverActive = hasSolver)
+            Fabric1192RecipePredicateRewriter.rewrite(file, cu, resolver, sdk, refusals) { rule, line, desc, before, after ->
+                projectModifiedFiles.add(file)
+                accepted.add(rule)
+                changes.add(Change(file, line, desc, before, after, Confidence.HIGH, rule))
+            }
+        }
 
         Fabric1192ArmorRewriter.rewriteProject(
             parsed, allTypes, sourceSolver, sdk, changes, refusals, accepted, projectModifiedFiles,
