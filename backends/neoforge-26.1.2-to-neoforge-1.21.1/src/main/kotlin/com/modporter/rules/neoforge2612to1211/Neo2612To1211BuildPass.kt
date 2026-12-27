@@ -21,6 +21,9 @@ internal class Neo2612To1211BuildPass(
     private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge build bootstrap to 1.21.1"
+    override val registeredRuleIds = setOf(
+        "backport-neoforge-build-pins"
+    )
     override val order = 1
     override val migratesBuildRoot = true
 
@@ -39,8 +42,8 @@ internal class Neo2612To1211BuildPass(
     private val wrapper921Sha = "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
     private val wrapper8144Sha = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
 
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false).report(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true).report(projectDir, staging)
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val propsFile = project.resolve("gradle.properties")
@@ -326,8 +329,8 @@ internal class Neo2612To1211BuildPass(
         }
         return PassResult(
             name,
-            edits.map { (file, pair) ->
-                Change(file, 1, name, pair.first, pair.second, Confidence.HIGH, "backport-neoforge-build-pins")
+            edits.keys.map { file ->
+                Change(file, 1, name, "26.1.2 build configuration", "1.21.1 build configuration", Confidence.HIGH, "backport-neoforge-build-pins")
             },
             errors = errors
         )
@@ -366,7 +369,7 @@ internal class Neo2612To1211BuildPass(
         val code = SourceMask.mask(build, literals = false)
         val syntax = SourceMask.mask(build)
         val jar = Regex("""(?m)^[ \t]*jarJar\(group: 'org\.tmatesoft\.sqljet',""")
-        if (jar.findAll(code).none { syntax[it.range.first + it.value.indexOf("jarJar")] == 'j' }) return build
+        if (!jar.containsMatchIn(code) && !("org.tmatesoft.sqljet" in code && "jarJar" in syntax)) return build
         val pin = "${'$'}{sqljet_version}"
         val library = """implementation("org.tmatesoft.sqljet:sqljet:$pin") {"""
         val sql = """jarJar(group: 'org.tmatesoft.sqljet', name: 'sqljet', version: "$pin") {"""
@@ -387,26 +390,35 @@ internal class Neo2612To1211BuildPass(
             "Unproved project dependencies receiver"
         }
         val brace = block.range.last
-        fun statement(text: String): Int {
-            val match = Regex("""(?m)^[ \t]*(${Regex.escape(text)})[ \t]*\r?$""").findAll(code).singleOrNull()
-            val offset = requireNotNull(match?.groups?.get(1)) { "Unproved embedded library declaration" }.range.first
-            require(syntax.startsWith(text.substringBefore('('), offset) && owner(offset) == brace) {
-                "Unproved embedded library owner"
+        // Accept the entire reviewed statement sequence. A brace owner alone also
+        // admits single-statement if/else, loops, labels and chained invocations.
+        var depth = 1
+        var end = brace + 1
+        while (end < syntax.length && depth > 0) {
+            when (syntax[end++]) {
+                '{' -> depth++
+                '}' -> depth--
             }
-            return offset
         }
-        val implementation = statement(library)
-        val first = statement(sql)
-        val second = statement(antlr)
-        require(version == "1.1.15" && implementation < first && first < second &&
+        val prefix = code.substring(0, block.range.first).trimEnd()
+        require(depth == 0 && (prefix.isEmpty() || prefix.endsWith('}')) &&
+            code.substring(end).substringBefore('\n').isBlank()) { "Unproved direct dependencies block" }
+        val body = code.substring(brace + 1, end - 1).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val excludes = listOf(
+            "exclude group: 'org.antlr', module: 'ST4'",
+            "exclude group: 'org.antlr', module: 'stringtemplate'",
+            "exclude group: 'antlr', module: 'antlr'"
+        )
+        fun reviewed(exclusions: List<String>) =
+            listOf(library) + exclusions + listOf("}", sql, """version { strictly "$pin" }""",
+                "}", antlr, """version { strictly "3.4" }""") + exclusions + listOf("transitive(false)", "}")
+        require(version == "1.1.15" && (body == reviewed(emptyList()) || body == reviewed(excludes)) &&
             Regex("""\bjarJar\b""").findAll(syntax).count() == 2 &&
             Regex("""\bsqljet_version\b""").findAll(code).count() == 3 &&
             Regex("""\borg\.tmatesoft\.sqljet\b""").findAll(code).count() == 2 &&
             Regex("""\bantlr-runtime\b""").findAll(code).count() == 1 &&
-            "additionalRuntimeClasspath" !in code && "resolutionStrategy" !in syntax &&
-            code.substring(first + sql.length).trimStart().startsWith("""version { strictly "$pin" }""") &&
-            code.substring(second + antlr.length).trimStart().startsWith("""version { strictly "3.4" }""")) {
-            "Conflicting embedded library versions or runtime bindings"
+            "additionalRuntimeClasspath" !in code && "resolutionStrategy" !in syntax) {
+            "Conflicting or conditional embedded library versions or runtime bindings"
         }
         val nl = if ("\r\n" in build) "\r\n" else "\n"
         val extra = listOf("org.tmatesoft.sqljet:sqljet:$version", "org.antlr:antlr-runtime:3.4")

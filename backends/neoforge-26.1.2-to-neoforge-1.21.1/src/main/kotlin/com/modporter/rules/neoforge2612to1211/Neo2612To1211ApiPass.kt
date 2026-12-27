@@ -59,6 +59,48 @@ internal class Neo2612To1211ApiPass(
     private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 Java APIs to 1.21.1"
+    override val registeredRuleIds = setOf(
+        "backport-identifier",
+        "backport-item-predicate",
+        NeoBackportFluidValue.SECTION,
+        NeoBackportResourceKey.SECTION,
+        NeoBackportRecipeOutputId.SECTION,
+        NeoBackportRecipeCallbacks.SECTION,
+        NeoBackportNativeImports.SECTION,
+        "backport-special-recipe",
+        "backport-recipe-category",
+        NeoBackportTagScalar.SECTION,
+        NeoBackportTagSwitch.SECTION,
+        NeoBackportTagKeys.SECTION,
+        NeoBackportAssembly.SECTION,
+        "backport-model-light",
+        "backport-tool-durability",
+        "backport-list-tag",
+        NeoBackportManualBreak.SECTION,
+        NeoBackportClientPayload.SECTION,
+        NeoBackportPlayerOverlay.SECTION,
+        "backport-argb",
+        "backport-inline-item-id",
+        NeoBackportWorldCalls.SECTION,
+        NeoBackportExplosionInjection.SECTION,
+        NeoBackportLootPriority.SECTION,
+        NeoBackportItemTagQueries.SECTION,
+        "backport-item-lookup",
+        "backport-direction",
+        "backport-key-query",
+        "backport-screen-key",
+        "backport-inventory",
+        "backport-compound-string",
+        "backport-compound-child",
+        "backport-item-api",
+        NeoBackportGeneratedShims.SECTION,
+        "backport-reverse-type",
+        "backport-reverse-field",
+        "backport-reverse-method",
+        "backport-reverse-override",
+        "backport-unnamed-lambda",
+        "backport-loaded-dist"
+    )
     override val order = 5
     override val migratesBuildRoot = true
 
@@ -75,7 +117,7 @@ internal class Neo2612To1211ApiPass(
         val fieldsByName: Map<String, List<ReverseField>>,
         val ambiguousTypes: Map<String, String>
     )
-    private data class Projection(val file: Path, val before: String, val after: String, val description: String, val ruleId: String)
+    private data class Projection(val file: Path, val before: String, val after: String, val spans: List<Change>)
 
     private data class TargetIndex(
         val owners: Set<String>,
@@ -177,8 +219,8 @@ internal class Neo2612To1211ApiPass(
         return ReverseTable(types, methods, fields, ambiguous)
     }
 
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false).report(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true).report(projectDir, staging)
 
     private fun screenOwnership(project: Path, parser: JavaParser): Map<Path, CompilationUnit> {
         val paths = Files.walk(project).use { all ->
@@ -358,72 +400,80 @@ internal class Neo2612To1211ApiPass(
                     NeoBackportWorldCalls.edits(before, unit, lineStarts, symbols.resolved)
                 } else emptyList()
                 val injections = NeoBackportExplosionInjection.edits(before, unit, lineStarts, symbols.resolved)
-                val lootPriority = NeoBackportLootPriority.edits(project, before, unit, lineStarts, symbols.resolved)
+                val lootPriority = NeoBackportLootPriority.edits(project, before, unit, lineStarts, symbols.resolved) {
+                    screenUnits.filterKeys { it != file }.values
+                }
                 val itemTags = if (symbols.resolved && "SPEARS" in before) {
                     NeoBackportItemTagQueries.edits(before, unit, lineStarts) { screenUnits.values }
                 } else emptyList()
 
                 // Collect all existing edit ranges so reverse table edits never double-own a span.
-                val claimed = mutableListOf<NeoBackportItemPredicateOwner.Edit>()
-                claimed += identifierOffsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") }
-                claimed += predicates
-                claimed += fluid
-                claimed += resourceKey
-                claimed += recipeId
-                claimed += callbacks
-                claimed += nativeImports
-                claimed += special
-                claimed += customRecipe
-                claimed += scalar
-                claimed += tagDispatch
-                claimed += keyViews
-                claimed += assembly
-                claimed += modelLight
-                claimed += toolDurabilityEdits
-                claimed += listTagEdits
-                claimed += veto
-                claimed += sent
-                claimed += overlay
-                claimed += argb
-                claimed += itemIds
-                claimed += worldCalls
-                claimed += injections
-                claimed += lootPriority
-                claimed += itemTags
-                claimed += stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
-                claimed += direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
-                claimed += keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
-                claimed += screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
-                claimed += inventory.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
-                claimed += (compound + compoundChild).map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
+                val owners = linkedMapOf<NeoBackportItemPredicateOwner.Edit, String>()
+                fun own(rule: String, spans: List<NeoBackportItemPredicateOwner.Edit>) {
+                    for (span in spans) {
+                        val previous = owners.putIfAbsent(span, rule)
+                        require(previous == null || previous == rule) { "Conflicting API edit ownership" }
+                    }
+                }
+                own("backport-identifier", identifierOffsets.map { NeoBackportItemPredicateOwner.Edit(it, "Identifier", "ResourceLocation") })
+                own("backport-item-predicate", predicates)
+                own(NeoBackportFluidValue.SECTION, fluid)
+                own(NeoBackportResourceKey.SECTION, resourceKey)
+                own(NeoBackportRecipeOutputId.SECTION, recipeId)
+                own(NeoBackportRecipeCallbacks.SECTION, callbacks)
+                own(NeoBackportNativeImports.SECTION, nativeImports)
+                own("backport-special-recipe", special)
+                own("backport-recipe-category", customRecipe)
+                own(NeoBackportTagScalar.SECTION, scalar)
+                own(NeoBackportTagSwitch.SECTION, tagDispatch)
+                own(NeoBackportTagKeys.SECTION, keyViews)
+                own(NeoBackportAssembly.SECTION, assembly)
+                own("backport-model-light", modelLight)
+                own("backport-tool-durability", toolDurabilityEdits)
+                own("backport-list-tag", listTagEdits)
+                own(NeoBackportManualBreak.SECTION, veto)
+                own(NeoBackportClientPayload.SECTION, sent)
+                own(NeoBackportPlayerOverlay.SECTION, overlay)
+                own("backport-argb", argb)
+                own("backport-inline-item-id", itemIds)
+                own(NeoBackportWorldCalls.SECTION, worldCalls)
+                own(NeoBackportExplosionInjection.SECTION, injections)
+                own(NeoBackportLootPriority.SECTION, lootPriority)
+                own(NeoBackportItemTagQueries.SECTION, itemTags)
+                own("backport-item-lookup", stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-direction", direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-key-query", keyQuery.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-screen-key", screenKey.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-inventory", inventory.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-compound-string", compound.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
+                own("backport-compound-child", compoundChild.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) })
 
-                val claimedRanges = claimed.map { it.offset() until (it.offset() + it.before().length) }
+                val claimedRanges = owners.keys.map { it.offset() until (it.offset() + it.before().length) }
                 fun overlapsClaimed(start: Int, end: Int): Boolean =
                     claimedRanges.any { r -> start < r.last + 1 && r.first < end }
 
                 // Apply SDK-verified reverse type/method/field renames strictly where owner is proven & non-overlapping
-                val tableEdits = mutableListOf<NeoBackportItemPredicateOwner.Edit>()
-                if (mayMoveItemApis) {
-                    tableEdits += NeoBackportItemApis.edits(before, unit, lineStarts, symbols.resolved, ::overlapsClaimed)
-                }
                 fun overlapsAll(start: Int, end: Int): Boolean =
-                    overlapsClaimed(start, end) || tableEdits.any { e -> start < e.offset() + e.before().length && e.offset() < end }
+                    owners.keys.any { e -> start < e.offset() + e.before().length && e.offset() < end }
+                if (mayMoveItemApis) {
+                    own("backport-item-api", NeoBackportItemApis.edits(before, unit, lineStarts, symbols.resolved, ::overlapsClaimed))
+                }
                 val shimEdits = if (mayRestoreShim) {
                     NeoBackportGeneratedShims.edits(before, unit, lineStarts, shimPlan, ::overlapsAll)
                 } else emptyList()
-                tableEdits += shimEdits
+                own(NeoBackportGeneratedShims.SECTION, shimEdits)
                 if (mayMoveReverseType) {
-                    tableEdits += collectVerifiedReverseTypeEdits(before, unit, lineStarts, ::overlapsAll)
+                    own("backport-reverse-type", collectVerifiedReverseTypeEdits(before, unit, lineStarts, ::overlapsAll))
                 }
                 if (mayMoveReverseField && symbols.resolved) {
-                    tableEdits += collectVerifiedReverseFieldEdits(before, unit, lineStarts, ::overlapsAll)
+                    own("backport-reverse-field", collectVerifiedReverseFieldEdits(before, unit, lineStarts, ::overlapsAll))
                 }
                 if (mayMoveReverseMethod && symbols.resolved) {
-                    tableEdits += collectVerifiedReverseMethodEdits(before, unit, lineStarts, ::overlapsAll)
-                    tableEdits += collectVerifiedReverseOverrideEdits(before, unit, lineStarts, ::overlapsAll)
+                    own("backport-reverse-method", collectVerifiedReverseMethodEdits(before, unit, lineStarts, ::overlapsAll))
+                    own("backport-reverse-override", collectVerifiedReverseOverrideEdits(before, unit, lineStarts, ::overlapsAll))
                 }
 
-                val allEdits = (claimed + tableEdits).distinctBy { Triple(it.offset(), it.before(), it.after()) }
+                val allEdits = owners.keys.toList()
                 val interim = StringBuilder(before).also { b ->
                     var preceding = before.length
                     for (token in allEdits.sortedByDescending { it.offset() }) {
@@ -448,6 +498,7 @@ internal class Neo2612To1211ApiPass(
                         require(reparsed.isSuccessful) { "Rewritten Java source failed to parse: ${reparsed.problems}" }
                         reparsed.result.orElseThrow()
                     }
+                    if (lootPriority.isNotEmpty()) NeoBackportLootPriority.verifyGenerated(afterUnit, lootPriority.size / 2)
                     val missingImports = afterUnit.imports
                         .filter { !it.isStatic && !it.isAsterisk }
                         .map { it.nameAsString }
@@ -492,26 +543,26 @@ internal class Neo2612To1211ApiPass(
                     if (overlay.isNotEmpty()) notes += ReportNote(NeoBackportPlayerOverlay.SECTION, "${project.relativize(file)}: ${NeoBackportPlayerOverlay.POLICY}")
                     if (shimEdits.isNotEmpty()) notes += ReportNote(NeoBackportGeneratedShims.SECTION, "${project.relativize(file)}: ${NeoBackportGeneratedShims.POLICY}")
 
-                    val description = listOfNotNull(
-                        "Lower unused lambda parameters for Java 21".takeIf { named },
-                        "Retain ResourceLocation on 1.21.1".takeIf { identifierOffsets.isNotEmpty() },
-                        "Preserve CompoundTag empty-string default".takeIf { compound.isNotEmpty() },
-                        "Preserve ListTag empty-string/empty-compound default".takeIf { listTagEdits.isNotEmpty() },
-                        "Preserve CompoundTag child read".takeIf { compoundChild.isNotEmpty() },
-                        "Apply SDK-verified 26.1.2->1.21.1 API mappings".takeIf { tableEdits.isNotEmpty() },
-                        "Apply proven semantic backport rules".takeIf {
-                            (claimed.size - identifierOffsets.size - compound.size - compoundChild.size) > 0
-                        }
-                    ).joinToString("; ")
-                    val ruleId = when {
-                        lootPriority.isNotEmpty() -> NeoBackportLootPriority.SECTION
-                        itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named -> "backport-inline-item-id"
-                        worldCalls.isNotEmpty() && worldCalls.size == allEdits.size && !named -> NeoBackportWorldCalls.SECTION
-                        injections.isNotEmpty() && injections.size == allEdits.size && !named -> NeoBackportExplosionInjection.SECTION
-                        itemTags.isNotEmpty() && itemTags.size == allEdits.size && !named -> NeoBackportItemTagQueries.SECTION
-                        else -> "backport-identifier"
+                    val spans = mutableListOf<Change>()
+                    fun record(rule: String, line: Int, old: String, new: String) {
+                        spans += Change(file, line, rule, old, new, Confidence.HIGH, rule)
                     }
-                    edits += Projection(file, original, after, description, ruleId)
+                    if (named) {
+                        NeoBackportUnnamedLambda.lower(original) { line, fresh ->
+                            record("backport-unnamed-lambda", line, "_", fresh)
+                        }
+                    }
+                    for ((span, rule) in owners.entries.sortedBy { it.key.offset() }) {
+                        val index = lineStarts.binarySearch(span.offset())
+                        record(rule, if (index >= 0) index + 1 else -index - 1, span.before(), span.after())
+                    }
+                    if (interim != after) {
+                        val start = interim.commonPrefixWith(after).length
+                        val suffix = interim.drop(start).commonSuffixWith(after.drop(start)).length
+                        record("backport-loaded-dist", interim.take(start).count { it == '\n' } + 1,
+                            interim.substring(start, interim.length - suffix), after.substring(start, after.length - suffix))
+                    }
+                    edits += Projection(file, original, after, spans)
                 }
             } catch (err: RuntimeException) {
                 errors += "${project.relativize(file)}: ${err.message}"
@@ -562,7 +613,7 @@ internal class Neo2612To1211ApiPass(
         }
         return PassResult(
             name,
-            edits.map { Change(it.file, 1, it.description, it.before, it.after, Confidence.HIGH, it.ruleId) } + removalChanges,
+            edits.flatMap { it.spans } + removalChanges,
             errors = errors,
             notes = notes
         )

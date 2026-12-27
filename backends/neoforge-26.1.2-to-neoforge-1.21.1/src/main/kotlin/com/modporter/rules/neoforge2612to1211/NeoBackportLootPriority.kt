@@ -3,6 +3,9 @@ package com.modporter.rules.neoforge2612to1211
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.modporter.rules.neoforge2612to1211.NeoBackportItemPredicateOwner.Edit
 import java.io.IOException
@@ -21,7 +24,10 @@ internal object NeoBackportLootPriority {
     private const val DEFAULT = 1000
     private val resource = Regex("src/[^/]+/resources/data/[^/]+/loot_modifiers/.+[.]json")
 
-    fun edits(project: Path, source: String, unit: CompilationUnit, starts: List<Int>, resolved: Boolean): List<Edit> {
+    fun edits(
+        project: Path, source: String, unit: CompilationUnit, starts: List<Int>, resolved: Boolean,
+        otherSources: () -> Collection<CompilationUnit> = { emptyList() }
+    ): List<Edit> {
         if ("LootModifier" !in source || "codecStart" !in source) return emptyList()
         fun offset(n: Node) = n.begin.orElseThrow().let { starts[it.line - 1] + it.column - 1 }
         fun raw(n: Node) = n.end.orElseThrow().let { source.substring(offset(n), starts[it.line - 1] + it.column) }
@@ -66,6 +72,12 @@ internal object NeoBackportLootPriority {
                 instance != "modporterLoot" && type.findAll(SimpleName::class.java).none { it.identifier == "modporterLoot" }) {
                 "Unproved loot modifier codec shape"
             }
+            require(type.isTopLevelType && unit.findAll(SimpleName::class.java).none {
+                it.identifier in setOf("com", "java")
+            } && unit.imports.none { it.name.identifier in setOf("com", "java") }) {
+                "Ambiguous generated loot package root"
+            }
+            checkCallers(unit, init, type, otherSources())
             checkResources(project)
             // Keep the constructor signature and guard direct callers too. The codec
             // uses a strict optional field so external data cannot silently lose order.
@@ -73,9 +85,58 @@ internal object NeoBackportLootPriority {
                 ".<$name>forGetter(modporterLoot -> $DEFAULT)"
             edits += Edit(offset(init) + raw(init).indexOf(start), start, "$start.and($extra)")
             edits += Edit(offset(call), raw(call), "super($conditions); if ($priority != $DEFAULT) " +
-                "throw new IllegalArgumentException(\"Unsupported loot modifier priority\");")
+                "throw new java.lang.IllegalArgumentException(\"Unsupported loot modifier priority\");")
         }
         return edits
+    }
+
+    private fun checkCallers(
+        unit: CompilationUnit, init: Node, type: ClassOrInterfaceDeclaration, others: Collection<CompilationUnit>
+    ) {
+        val name = type.nameAsString
+        val owner = type.fullyQualifiedName.orElseThrow()
+        for (source in listOf(unit) + others) {
+            for (call in source.findAll(ObjectCreationExpr::class.java)) {
+                if (call.type.nameAsString != name) continue
+                val target = call.resolve().declaringType().qualifiedName
+                if (target != owner) continue
+                val priority = call.arguments.getOrNull(1)
+                require(call.arguments.size == 2 && priority != null && priority.isIntegerLiteralExpr &&
+                    priority.asIntegerLiteralExpr().value == DEFAULT.toString() && call.anonymousClassBody.isEmpty) {
+                    "Nondefault or unproved loot modifier constructor priority"
+                }
+            }
+            for (ref in source.findAll(MethodReferenceExpr::class.java)) {
+                if (ref.identifier != "new" || ref.scope.toString().substringAfterLast('.') != name) continue
+                require(source === unit && init.isAncestorOf(ref)) { "Unproved loot modifier constructor reference" }
+            }
+            require(source.findAll(ClassOrInterfaceDeclaration::class.java).none { cls ->
+                cls.extendedTypes.any { it.nameAsString == name && it.resolve().asReferenceType().qualifiedName == owner }
+            }) { "Unproved loot modifier subclass constructor" }
+        }
+    }
+
+    /** Bind the newly introduced expression on the reparsed projection, not a detached snippet. */
+    fun verifyGenerated(unit: CompilationUnit, expected: Int) {
+        val getters = unit.findAll(MethodCallExpr::class.java).filter { method ->
+            method.nameAsString == "forGetter" && method.arguments.singleOrNull()?.let {
+                it.isLambdaExpr && it.asLambdaExpr().parameters.singleOrNull()?.nameAsString == "modporterLoot"
+            } == true
+        }
+        require(getters.size == expected) { "Missing generated loot codec" }
+        for (getter in getters) {
+            val optional = getter.scope.orElseThrow().asMethodCallExpr()
+            val range = optional.scope.orElseThrow().asMethodCallExpr()
+            val declaration = range.resolve()
+            require(range.scope.orElseThrow().toString() == "$SERIAL.Codec" &&
+                declaration.declaringType().qualifiedName == "$SERIAL.Codec" && declaration.isStatic &&
+                declaration.name == "intRange" && declaration.numberOfParams == 2 &&
+                (0..1).all { declaration.getParam(it).type.describe() == "int" } &&
+                optional.nameAsString == "optionalFieldOf" && optional.resolve().declaringType().qualifiedName == "$SERIAL.Codec" &&
+                getter.parentNode.orElseThrow().let { it is MethodCallExpr && it.nameAsString == "and" }) {
+                "Unbound generated loot codec"
+            }
+        }
     }
 
     private fun checkResources(project: Path) {

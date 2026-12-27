@@ -29,14 +29,20 @@ internal class Neo2612To1211ResourcesPass(
     private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 pack metadata and recipe carriers to 1.21.1"
+    override val registeredRuleIds = setOf(
+        "backport-standard-pack-envelope",
+        "neo2612to1211-recipe-ingredient",
+        "backport-looting-eligibility",
+        NeoBackportItemModelResources.RULE_ID
+    )
     override val order = 15
     override val migratesBuildRoot = false
 
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
-    override fun analyze(projectDir: Path): PassResult = process(projectDir, apply = false)
-    override fun apply(projectDir: Path): PassResult = process(projectDir, apply = true)
+    override fun analyze(projectDir: Path): PassResult = process(projectDir, apply = false).report(projectDir)
+    override fun apply(projectDir: Path): PassResult = process(projectDir, apply = true).report(projectDir, staging)
 
     private data class PlannedTextWrite(val file: Path, val before: String, val after: String, val isNewFile: Boolean = false)
 

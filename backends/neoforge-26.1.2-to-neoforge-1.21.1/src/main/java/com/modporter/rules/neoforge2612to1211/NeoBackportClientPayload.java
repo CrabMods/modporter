@@ -85,8 +85,9 @@ final class NeoBackportClientPayload {
                 .filter(n -> n.asString().equals("ClientPacketDistributor")).count();
             long expectedSimpleCount = calls.size();
             var resolvedEdits = new ArrayList<Edit>();
-            boolean ok = !collision && !shadowed && !calls.isEmpty() && simpleCount == expectedSimpleCount;
-            if (ok && directImport != null) {
+            require(!collision && !shadowed && !calls.isEmpty() && simpleCount == expectedSimpleCount,
+                "ambiguous resolved distributor ownership");
+            if (directImport != null) {
                 if (hasTargetImport) {
                     var begin = directImport.getBegin().orElseThrow();
                     var end = directImport.getEnd().orElseThrow();
@@ -100,30 +101,19 @@ final class NeoBackportClientPayload {
                     var begin = nameNode.getBegin().orElseThrow();
                     var end = nameNode.getEnd().orElseThrow();
                     int start = starts.get(begin.line - 1) + begin.column - 1;
-                    if (starts.get(end.line - 1) + end.column == start + SOURCE.length() && text.startsWith(SOURCE, start)) {
-                        resolvedEdits.add(new Edit(start, SOURCE, TARGET));
-                    } else {
-                        ok = false;
-                    }
+                    require(starts.get(end.line - 1) + end.column == start + SOURCE.length() && text.startsWith(SOURCE, start),
+                        "distributor import token drift");
+                    resolvedEdits.add(new Edit(start, SOURCE, TARGET));
                 }
             }
             for (var call : calls) {
-                if (!ok) break;
                 try {
                     var sym = call.resolve();
-                    if (!SOURCE.equals(sym.declaringType().getQualifiedName()) || !SEND.equals(sym.getName()) ||
-                        sym.getNumberOfParams() < 1 || call.getArguments().isEmpty()) {
-                        ok = false;
-                        break;
+                    require(SOURCE.equals(sym.declaringType().getQualifiedName()) && SEND.equals(sym.getName()) &&
+                        sym.getNumberOfParams() >= 1 && !call.getArguments().isEmpty(), "unproved resolved payload method");
+                    for (var arg : call.getArguments()) {
+                        require(isCustomPayload(arg.calculateResolvedType()), "unproved resolved payload argument");
                     }
-                    for (int i = 0; i < call.getArguments().size(); i++) {
-                        var argType = call.getArgument(i).calculateResolvedType();
-                        if (!isCustomPayload(argType, sources)) {
-                            ok = false;
-                            break;
-                        }
-                    }
-                    if (!ok) break;
                     var scope = call.getScope().orElseThrow();
                     var scopeStr = scope.toString();
                     var replacement = SOURCE.equals(scopeStr) ? TARGET : "PacketDistributor";
@@ -134,11 +124,11 @@ final class NeoBackportClientPayload {
                         "owner trivia or token drift");
                     resolvedEdits.add(new Edit(start, scopeStr, replacement));
                 } catch (RuntimeException ex) {
-                    ok = false;
-                    break;
+                    throw new IllegalArgumentException("Client payload attribution failed: " +
+                        ex.getClass().getSimpleName(), ex);
                 }
             }
-            if (ok) return resolvedEdits;
+            return resolvedEdits;
         }
         var owner = top(unit);
         graph.unique(owner);
@@ -167,35 +157,11 @@ final class NeoBackportClientPayload {
         return edits;
     }
 
-    private static boolean isCustomPayload(
-            com.github.javaparser.resolution.types.ResolvedType type,
-            Map<Path, CompilationUnit> units) {
+    private static boolean isCustomPayload(com.github.javaparser.resolution.types.ResolvedType type) {
         if (!type.isReferenceType()) return false;
         var ref = type.asReferenceType();
-        String qn = ref.getQualifiedName();
-        if (CUSTOM.equals(qn)) return true;
-        try {
-            if (ref.getAllAncestors().stream().anyMatch(a -> CUSTOM.equals(a.getQualifiedName()))) return true;
-        } catch (RuntimeException ignored) {
-            // JavaParser can throw on Java record/generic ancestors; check source AST below.
-        }
-        for (var u : units.values()) {
-            String pkg = u.getPackageDeclaration().map(p -> p.getNameAsString() + ".").orElse("");
-            for (var t : u.findAll(TypeDeclaration.class)) {
-                String tName = pkg + t.getNameAsString();
-                if (!tName.equals(qn)) continue;
-                boolean hasImport = u.getImports().stream().anyMatch(i ->
-                    !i.isStatic() && !i.isAsterisk() && i.getNameAsString().equals(CUSTOM));
-                List<com.github.javaparser.ast.type.ClassOrInterfaceType> impls = List.of();
-                if (t instanceof RecordDeclaration rd) impls = rd.getImplementedTypes();
-                else if (t instanceof ClassOrInterfaceDeclaration cd) impls = cd.getImplementedTypes();
-                for (var impl : impls) {
-                    String s = impl.getNameWithScope();
-                    if (s.equals(CUSTOM) || (hasImport && s.equals("CustomPacketPayload"))) return true;
-                }
-            }
-        }
-        return false;
+        return CUSTOM.equals(ref.getQualifiedName()) ||
+            ref.getAllAncestors().stream().anyMatch(a -> CUSTOM.equals(a.getQualifiedName()));
     }
 
     private static ObjectCreationExpr fresh(MethodCallExpr call) {

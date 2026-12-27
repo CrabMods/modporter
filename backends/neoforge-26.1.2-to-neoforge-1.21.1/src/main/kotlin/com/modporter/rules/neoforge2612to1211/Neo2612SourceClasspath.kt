@@ -38,6 +38,7 @@ class Neo2612SourceClasspath internal constructor(
     constructor(profile: PlatformProfile, offline: Boolean) : this(profile, offline, null)
 
     override val name = "${profile.platform} source classpath"
+    override val registeredRuleIds = setOf("backport-source-classpath")
     override val order = -2
     override val migratesBuildRoot = true
 
@@ -147,8 +148,7 @@ class Neo2612SourceClasspath internal constructor(
                     error("Source classpath resolution timed out after 30 minutes; see $log")
                 }
                 require(proc.exitValue() == 0 && Files.isRegularFile(manifest, NOFOLLOW_LINKS)) {
-                    val tail = runCatching { log.readLines().takeLast(30).joinToString("\n") }.getOrDefault("")
-                    "Source classpath resolution failed (exit ${proc.exitValue()}); log tail:\n$tail"
+                    "Source classpath resolution failed (exit ${proc.exitValue()})"
                 }
                 val doc = Json.parseToJsonElement(manifest.readText()).jsonObject
                 val version = doc.getValue("loaderVersion").jsonPrimitive.content
@@ -229,7 +229,7 @@ class Neo2612SourceClasspath internal constructor(
                 }
             }
         } catch (ex: Exception) {
-            PassResult(name, emptyList(), errors = listOf("Source classpath resolution failed: ${ex.message ?: ex.javaClass.simpleName}"))
+            PassResult(name, emptyList(), errors = listOf("Source classpath resolution failed: ${ex.javaClass.simpleName}"))
         }
     }
 

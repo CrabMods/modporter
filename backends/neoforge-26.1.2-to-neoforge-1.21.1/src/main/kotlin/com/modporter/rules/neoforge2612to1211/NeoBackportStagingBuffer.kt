@@ -8,17 +8,26 @@ import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
+import com.modporter.core.pipeline.Change
 
 /**
  * In-memory staging buffer shared across all passes of one `neoforge@26.1.2 -> neoforge@1.21.1`
  * pipeline run so that any refusal, error, or skipped shape in ANY pass leaves the output tree
  * completely untouched on disk (0 created, 0 modified, 0 deleted files).
  */
-internal class NeoBackportStagingBuffer {
+internal class NeoBackportStagingBuffer(
+    private val checkpoint: (NeoBackportPublication.Step, Path) -> Unit = { _, _ -> }
+) {
+    private val planned = mutableListOf<Change>()
+
+    fun defer(result: PassResult): PassResult {
+        if (result.errorCount == 0 && result.skipped.isEmpty()) planned += result.changes
+        return result.copy(changes = emptyList())
+    }
+
     private data class StagedText(val originalBefore: String?, val after: String)
-    private data class StagedBinary(val bytes: ByteArray, val allowOverwrite: Boolean)
-    private data class StagedDelete(val pruneEmptyParentNamed: String?)
+    private data class StagedBinary(val bytes: ByteArray, val original: ByteArray?)
+    private data class StagedDelete(val pruneEmptyParentNamed: String?, val original: ByteArray?)
 
     private val textWrites = linkedMapOf<Path, StagedText>()
     private val binaryWrites = linkedMapOf<Path, StagedBinary>()
@@ -56,7 +65,7 @@ internal class NeoBackportStagingBuffer {
         require(!Files.isSymbolicLink(key)) { "Refusing to stage binary write through symbolic link: $file" }
         deletes.remove(key)
         textWrites.remove(key)
-        binaryWrites[key] = StagedBinary(bytes.copyOf(), allowOverwrite)
+        binaryWrites[key] = StagedBinary(bytes.copyOf(), if (allowOverwrite) snapshot(key) else null)
     }
 
     fun stageDelete(file: Path, pruneEmptyParentNamed: String? = null) {
@@ -64,91 +73,30 @@ internal class NeoBackportStagingBuffer {
         require(!Files.isSymbolicLink(key)) { "Refusing to stage delete of symbolic link: $file" }
         textWrites.remove(key)
         binaryWrites.remove(key)
-        deletes[key] = StagedDelete(pruneEmptyParentNamed)
+        deletes[key] = StagedDelete(pruneEmptyParentNamed, snapshot(key))
     }
 
-    fun commit(projectRoot: Path) {
-        val root = projectRoot.toAbsolutePath().normalize()
-        fun verifyOwned(target: Path) {
-            require(target.startsWith(root)) { "Staged path escapes project root: $target" }
-            var cur: Path? = target
-            while (cur != null && cur != root) {
-                require(!Files.isSymbolicLink(cur)) { "Symbolic link on staged path: $cur" }
-                cur = cur.parent
-            }
-        }
+    private fun snapshot(path: Path): ByteArray? {
+        if (Files.notExists(path, NOFOLLOW_LINKS)) return null
+        require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Expected an ordinary staged file" }
+        return Files.readAllBytes(path)
+    }
 
-        // Phase 1: Validate every staged mutation before touching disk.
-        for ((target, staged) in textWrites) {
-            verifyOwned(target)
-            if (staged.originalBefore == null) {
-                require(!Files.exists(target, NOFOLLOW_LINKS)) {
-                    "New staged file already exists before commit: $target"
-                }
-            } else {
-                require(Files.isRegularFile(target, NOFOLLOW_LINKS)) {
-                    "Target file disappeared before commit: $target"
-                }
-                require(target.readText() == staged.originalBefore) {
-                    "Target file changed after planning before commit: $target"
-                }
-            }
+    fun commit(projectRoot: Path): PassResult {
+        val publication = NeoBackportPublication(projectRoot, checkpoint)
+        for ((path, text) in textWrites) {
+            publication.add(path, text.originalBefore?.toByteArray(), text.after.toByteArray())
         }
-        for ((target, staged) in binaryWrites) {
-            verifyOwned(target)
-            if (!staged.allowOverwrite) {
-                require(!Files.exists(target, NOFOLLOW_LINKS)) {
-                    "New staged binary file already exists before commit: $target"
-                }
-            }
-        }
-        for (target in deletes.keys) {
-            verifyOwned(target)
-            require(!Files.exists(target, NOFOLLOW_LINKS) || Files.isRegularFile(target, NOFOLLOW_LINKS)) {
-                "Refusing to delete non-regular staged file: $target"
-            }
-        }
-
-        // Phase 2: Commit all validated writes and deletes atomically in deterministic order.
-        fun ensureParentDirs(target: Path) {
-            val relParent = root.relativize(target).parent ?: return
-            var cur = root
-            for (segment in relParent) {
-                cur = cur.resolve(segment)
-                if (!Files.exists(cur, NOFOLLOW_LINKS)) {
-                    Files.createDirectory(cur)
-                }
-                require(Files.isDirectory(cur, NOFOLLOW_LINKS)) {
-                    "Staged parent path is not an ordinary directory: $cur"
-                }
-            }
-        }
-
-        for ((target, staged) in textWrites) {
-            ensureParentDirs(target)
-            target.writeText(staged.after)
-        }
-        for ((target, staged) in binaryWrites) {
-            ensureParentDirs(target)
-            Files.write(target, staged.bytes)
-        }
-        for ((target, staged) in deletes) {
-            Files.deleteIfExists(target)
-            val pruneName = staged.pruneEmptyParentNamed
-            if (pruneName != null) {
-                val parent = target.parent
-                if (parent != null && parent.startsWith(root) && parent != root &&
-                    parent.fileName?.toString() == pruneName && Files.isDirectory(parent, NOFOLLOW_LINKS)
-                ) {
-                    val empty = Files.list(parent).use { it.findAny().isEmpty }
-                    if (empty) Files.deleteIfExists(parent)
-                }
-            }
-        }
+        for ((path, binary) in binaryWrites) publication.add(path, binary.original, binary.bytes)
+        for ((path, delete) in deletes) publication.add(path, delete.original, null, delete.pruneEmptyParentNamed)
+        val notes = publication.install()
+        val result = PassResult(NeoBackportCommitGatePass.NAME, planned.toList(), notes = notes)
         clear()
+        return result
     }
 
     fun clear() {
+        planned.clear()
         textWrites.clear()
         binaryWrites.clear()
         deletes.clear()
@@ -163,7 +111,12 @@ internal class NeoBackportStagingBuffer {
 internal class NeoBackportCommitGatePass(
     private val staging: NeoBackportStagingBuffer
 ) : OutcomeGatePass, ProjectScopedPass {
-    override val name = "Commit staged NeoForge 1.21.1 backport changes"
+    companion object {
+        const val NAME = "Commit staged NeoForge 1.21.1 backport changes"
+        const val RULE = "backport-atomic-commit"
+    }
+    override val name = NAME
+    override val registeredRuleIds = setOf(RULE)
     override val order = 100
     override val migratesBuildRoot = true
     override val abortOnErrors = false
@@ -192,11 +145,17 @@ internal class NeoBackportCommitGatePass(
             return PassResult(name, emptyList(), notes = notes)
         }
         return try {
-            staging.commit(projectDir)
-            PassResult(name, emptyList())
+            staging.commit(projectDir).let { result ->
+                result.copy(registeredRuleIds = result.changes.mapTo(mutableSetOf()) { it.ruleId })
+            }
         } catch (err: Exception) {
             staging.clear()
-            PassResult(name, emptyList(), errors = listOf("Atomic commit failed: ${err.message ?: err.javaClass.simpleName}"))
+            val reason = if (err is NeoBackportPublication.IncompleteRecovery) {
+                "Atomic commit failed. Recovery incomplete. Preserve .modporter-recovery-* files for manual recovery."
+            } else "Atomic commit failed (${err.javaClass.simpleName}). No staged changes committed."
+            PassResult(name, emptyList(), refusals = listOf(
+                com.modporter.core.pipeline.RuleRefusal(RULE, Path.of("."), 1, reason)
+            ))
         }
     }
 

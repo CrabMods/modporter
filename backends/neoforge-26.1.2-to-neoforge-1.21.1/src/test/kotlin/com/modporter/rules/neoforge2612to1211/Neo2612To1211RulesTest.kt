@@ -127,9 +127,16 @@ class Neo2612To1211RulesTest {
         for ((bad, pins) in listOf(build.replace("3.4", "3.5") to props, build to props.replace("1.1.15", "1.1.16"),
             build to (props + "sqljet_version=1.1.15\n"), (build + "\nadditionalRuntimeClasspath 'other:lib:1'") to props,
             (build + "\ndependencies {}") to props, build.replace("dependencies {", "other.dependencies {") to props,
-            build.replace("    jarJar(group: 'org.antlr'", "}\nother {\n    jarJar(group: 'org.antlr'") to props)) {
+            build.replace("    jarJar(group: 'org.antlr'", "}\nother {\n    jarJar(group: 'org.antlr'") to props,
+            build.replace("jarJar(group: 'org.antlr'", "if (false)\n    jarJar(group: 'org.antlr'") to props,
+            build.replace("jarJar(group: 'org.tmatesoft", "while (enabled)\n    jarJar(group: 'org.tmatesoft") to props,
+            build.replace("dependencies {", "if (false)\ndependencies {") to props,
+            build.replace("transitive(false)", "transitive(false)\n        version { prefer '3.5' }") to props,
+            build.replace("strictly \"$pin\"", "strictly \"1.1.14\"") to props,
+            build.replace("dependencies {", "def sqljet_version = '1.1.14'\ndependencies {") to props)) {
             val (root, failed) = run(bad, pins)
             assertTrue(failed.totalErrors > 0)
+            assertEquals(0, failed.totalChanges)
             assertEquals(pins, root.resolve("gradle.properties").readText())
             assertEquals(bad, root.resolve("build.gradle").readText())
         }
@@ -137,45 +144,41 @@ class Neo2612To1211RulesTest {
 
     @Test
     fun `only a resolved direct loot codec may retain default priority`() {
-        fun stub(pkg: String, name: String, body: String = "") {
-            val dir = temp.resolve(pkg.replace('.', '/')).createDirectories()
-            dir.resolve("$name.java").writeText("package $pkg; public class $name$body {}")
-        }
-        stub("net.neoforged.neoforge.common.loot", "LootModifier")
-        stub("net.minecraft.world.level.storage.loot.predicates", "LootItemCondition")
-        stub("com.mojang.serialization", "MapCodec", "<T>")
-        stub("com.mojang.serialization.codecs", "RecordCodecBuilder", "<O, F>")
-        stub("other", "RecordCodecBuilder", "<O, F>")
-        stub("other", "LootModifier")
-        val solver = CombinedTypeSolver()
-        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
-        solver.add(JavaParserTypeSolver(temp, config))
-        solver.add(ReflectionTypeSolver())
+        val fixture = LootCodecFixture(temp)
+        val config = fixture.config
         val data = temp.resolve("src/main/resources/data/sample/loot_modifiers/entry.json")
         data.parent.createDirectories()
-        val source = """
-            import net.neoforged.neoforge.common.loot.LootModifier;
-            import net.minecraft.world.level.storage.loot.predicates.LootItemCondition;
-            import com.mojang.serialization.MapCodec;
-            import com.mojang.serialization.codecs.RecordCodecBuilder;
-            class Extra extends LootModifier {
-                static final MapCodec<Extra> CODEC = RecordCodecBuilder.mapCodec(i ->
-                    codecStart(i).apply(i, Extra::new));
-                Extra(LootItemCondition[] tests, int rank) { super(tests, rank); }
-            }
-        """.trimIndent()
+        val source = fixture.source
+        assertTrue(fixture.compiles(source, target = false))
         fun rewrite(text: String, resolved: Boolean = true): String {
             val unit = JavaParser(config).parse(text).result.orElseThrow()
             val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
-            return NeoBackportLootPriority.edits(temp, text, unit, starts, resolved).sortedByDescending { it.offset() }
+            val edits = NeoBackportLootPriority.edits(temp, text, unit, starts, resolved)
+            val result = edits.sortedByDescending { it.offset() }
                 .fold(text) { s, e -> s.replaceRange(e.offset(), e.offset() + e.before().length, e.after()) }
+            if (edits.isNotEmpty()) NeoBackportLootPriority.verifyGenerated(
+                JavaParser(config).parse(result).result.orElseThrow(), 1
+            )
+            return result
         }
         data.writeText("""{"conditions":[]}""")
         val after = rewrite(source)
+        assertTrue(fixture.compiles(after, target = true))
+        assertFalse(fixture.compiles(after.replace(".and(", ".unknown("), target = true))
+        assertFalse(fixture.compiles(after.replace("<Extra>forGetter", "<String>forGetter"), target = true))
         assertTrue("super(tests); if (rank != 1000)" in after)
         assertTrue("""Codec.intRange(1000, 1000).optionalFieldOf("priority", 1000)""" in after)
         data.writeText("""{"conditions":[], "priority":1000}""")
         assertEquals(after, rewrite(source))
+        val field = "static final MapCodec"
+        fun member(declaration: String) = source.replace(field, "$declaration\n    $field")
+        fun factory(rank: String) = member("static Extra make(LootItemCondition[] xs, int n) { return new Extra(xs, $rank); }")
+        assertTrue(fixture.compiles(rewrite(factory("1000")), target = true))
+        for (bad in listOf(member("static final int com = 1;"), factory("7"), factory("n"), factory("500 + 500"),
+            member("static java.util.function.BiFunction<LootItemCondition[],Integer,Extra> make = Extra::new;"))) {
+            assertTrue(fixture.compiles(bad, target = false))
+            assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        }
         val foreign = source.replace("net.neoforged.neoforge.common.loot", "other")
         assertEquals(foreign, rewrite(foreign))
         assertFailsWith<IllegalArgumentException> {
@@ -191,6 +194,75 @@ class Neo2612To1211RulesTest {
             data.writeText("""{"conditions":[], "priority":$priority}""")
             assertFailsWith<IllegalArgumentException> { rewrite(source) }
         }
+    }
+
+    @Test
+    fun mixedLootAndIdentifierKeepIndividualSpansAndRejectExternalCallers() {
+        val fixture = LootCodecFixture(temp)
+        val folder = temp.resolve("src/main/java/example").createDirectories()
+        val file = folder.resolve("Extra.java")
+        val source = fixture.source.replace("package example;", "package example;\nimport net.minecraft.resources.Identifier;")
+            .replace("static final MapCodec", "Identifier id;\n    static final MapCodec")
+        file.writeText(source)
+        val cp = Neo2612SourceClasspath(context().source, true)
+        for ((key, value) in mapOf("resolved" to true, "solver" to fixture.solver)) {
+            cp.javaClass.getDeclaredField(key).apply { isAccessible = true }.set(cp, value)
+        }
+        val pass = Neo2612To1211ApiPass(context(), cp, "/rules/neoforge2612to1211/target-members-1.21.1.tsv.gz",
+            "/rules/neoforge2612to1211/api-types.json")
+        val result = pass.analyze(temp)
+        assertEquals(0, result.errorCount, result.errors.toString())
+        val loot = result.changes.filter { it.ruleId == NeoBackportLootPriority.SECTION }
+        assertEquals(2, loot.size)
+        assertTrue(loot.all { "Identifier" !in it.before && it.line > 1 })
+        val ids = result.changes.filter { it.ruleId == "backport-identifier" }
+        assertEquals(2, ids.size)
+        assertTrue(ids.all { it.before == "Identifier" && it.after == "ResourceLocation" })
+        folder.resolve("Other.java").writeText("package example; class Other { Extra bad() { return new Extra(null, 7); } }")
+        assertTrue(pass.apply(temp).errorCount > 0)
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun reportAndRegistrationSurviveInactiveAndRefusedProjects() {
+        val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
+        assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
+        assertTrue(passes.any { NeoBackportLootPriority.SECTION in it.registeredRuleIds })
+        assertTrue(passes.any { NeoBackportCommitGatePass.RULE in it.registeredRuleIds })
+        val (_, stopped) = runPipeline(mapOf("src/main/java/Bad.java" to "class Bad {"))
+        assertTrue(stopped.unrunPasses.any { NeoBackportLootPriority.SECTION in it.registeredRuleIds })
+        val props = "minecraft_version=26.1.2\nneo_version=26.1.2.76\npassword=CANARY_SECRET\norg.gradle.java.home=$temp\n"
+        val (root, ok) = runPipeline(mapOf("gradle.properties" to props))
+        assertTrue(ok.totalChanges > 0)
+        assertTrue(ok.passResults.flatMap { it.changes }.all { !it.file.isAbsolute && "CANARY" !in it.before })
+        val raw = com.modporter.core.pipeline.PassResult("test", emptyList(),
+            errors = listOf("failed: C:\\CANARY_PATH\\sdk", "failed: /home/CANARY_PATH", "token=CANARY_SECRET"),
+            refusals = listOf(com.modporter.core.pipeline.RuleRefusal("rule", root.resolve("src/Example.java"), 2,
+                "caught: $root/CANARY_PATH")))
+        val result = ok.copy(passResults = ok.passResults + raw.report(root))
+        val generator = com.modporter.report.ReportGenerator()
+        val md = temp.resolve("report.md")
+        val json = temp.resolve("report.json")
+        generator.generate(result, md)
+        generator.generateRuleReport(result, json)
+        for (report in listOf(md.readText(), json.readText())) {
+            assertTrue("src/Example.java" in report.replace("\\\\", "/").replace('\\', '/'))
+            assertFalse("CANARY" in report || temp.toString() in report)
+        }
+    }
+
+    @Test
+    fun failedPayloadAttributionIsTerminal() {
+        val text = "package example;\nclass Send { void send(){ ${NeoBackportClientPayload.SOURCE}.sendToServer(new Unknown()); } }"
+        val file = temp.resolve("src/main/java/example/Send.java")
+        file.parent.createDirectories()
+        file.writeText(text)
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(ReflectionTypeSolver())))
+        val unit = parser.parse(text).result.orElseThrow()
+        val payload = NeoBackportClientPayload(temp, mapOf(file to unit))
+        val failure = assertFailsWith<IllegalArgumentException> { payload.edits(file, text, listOf(0, 17), true) }
+        assertTrue(failure.message.orEmpty().contains("attribution failed"), failure.message)
+        assertTrue(failure.cause != null)
     }
 
     @Test
@@ -942,7 +1014,7 @@ class Neo2612To1211RulesTest {
 
     @Test
     fun `compound tag getStringOr contract rewrites empty literal and rejects nonempty or computed defaults`() {
-        val (_, okResult) = runPipeline(
+        val (project, okResult) = runPipeline(
             mapOf(
                 "src/main/java/com/example/NbtOk.java" to """
                     package com.example;
@@ -956,7 +1028,10 @@ class Neo2612To1211RulesTest {
             )
         )
         assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString())
-        val edited = okResult.passResults.flatMap { it.changes }.single().after
+        val edits = okResult.passResults.flatMap { it.changes }
+        assertEquals(listOf("getStringOr", ", \"\""), edits.map { it.before })
+        assertTrue(edits.all { it.ruleId == "backport-compound-string" && it.line == 5 })
+        val edited = project.resolve("src/main/java/com/example/NbtOk.java").readText()
         assertTrue("tag.getString(key)" in edited, edited)
 
         val (_, nonemptyResult) = runPipeline(
@@ -2546,6 +2621,8 @@ class Neo2612To1211RulesTest {
             result.passResults.flatMap { it.notes }.any { it.section == "Atomic staging" && "zero files modified on disk" in it.text },
             "Expected atomic staging abort note"
         )
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.all { it.hiddenRuleChanges.isEmpty() })
         assertTreeUnchanged(beforeSnap, project, "ApiPass refusal")
     }
 

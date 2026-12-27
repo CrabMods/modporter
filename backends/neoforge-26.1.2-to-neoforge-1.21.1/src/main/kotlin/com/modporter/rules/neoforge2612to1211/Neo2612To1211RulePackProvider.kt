@@ -52,6 +52,7 @@ class Neo2612To1211RulePackProvider : RulePackProvider {
 /** Reject unparseable Java 25 sources before any build or source writes take place. */
 internal class Neo2612SyntaxGate : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 source syntax"
+    override val registeredRuleIds = setOf("backport-source-syntax")
     override val order = -3
     override val migratesBuildRoot = false
 
@@ -78,11 +79,11 @@ internal class Neo2612SyntaxGate : ProjectScopedPass {
                     }
                     val parsed = parser.parse(lowered)
                     if (!parsed.isSuccessful) {
-                        errors += "${project.relativize(file)}: ${parsed.problems.joinToString()}"
+                        errors += "${project.relativize(file)}: Java syntax could not be certified (${parsed.problems.size} problems)"
                     }
                 }
             }
         }
-        return PassResult(name, emptyList(), errors)
+        return PassResult(name, emptyList(), errors).report(project)
     }
 }

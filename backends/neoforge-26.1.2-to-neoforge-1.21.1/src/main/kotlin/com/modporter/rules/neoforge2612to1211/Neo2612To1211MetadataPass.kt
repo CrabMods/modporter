@@ -27,6 +27,11 @@ internal class Neo2612To1211MetadataPass(
     private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge 26.1.2 mod metadata to 1.21.1"
+    override val registeredRuleIds = setOf(
+        "backport-literal-mod-metadata",
+        "backport-access-transformer-types",
+        "backport-mixin-compatibility-level"
+    )
     override val order = 19
     override val migratesBuildRoot = true
 
@@ -69,8 +74,8 @@ internal class Neo2612To1211MetadataPass(
         }
     }
 
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false).report(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true).report(projectDir, staging)
 
     private enum class Table { ROOT, MOD, DEP, BUILTIN }
     private data class Row(val text: String, val offset: Int)
