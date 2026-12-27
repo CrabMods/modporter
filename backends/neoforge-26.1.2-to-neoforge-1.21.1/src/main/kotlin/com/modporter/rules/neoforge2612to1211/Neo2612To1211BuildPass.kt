@@ -86,6 +86,26 @@ internal class Neo2612To1211BuildPass(
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
+                    // A closed patch interval covering the source permits only the tested target patch.
+                    val closedPatch = Regex("""(?m)^[ \t]*minecraft_version_range[ \t]*=[ \t]*\[26\.1,26\.1\.""")
+                    if (closedPatch.containsMatchIn(next)) {
+                        val rangeKey = "minecraft_version_range"
+                        val sourceRange = "[26.1,26.1.2]"
+                        val targetRange = "[${context.target.coordinate.minecraft}]"
+                        fun effective(text: String): String? {
+                            val props = object : java.util.Properties() {
+                                override fun put(key: Any, value: Any): Any? {
+                                    require(key != rangeKey || !containsKey(key)) { "Duplicate Minecraft patch range" }
+                                    return super.put(key, value)
+                                }
+                            }
+                            props.load(text.reader())
+                            return props.getProperty(rangeKey)?.trimEnd(' ', '\t')
+                        }
+                        require(effective(next) == sourceRange) { "Unverified closed Minecraft patch range" }
+                        next = replaceExactPin(next, listOf(rangeKey), sourceRange, targetRange)
+                        require(effective(next) == targetRange) { "Ambiguous Minecraft patch range" }
+                    }
                     val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1(?:\.[12])?(?:,26\.2[\)\]]|,?\)|\]|\))(?:[ \t]*)(?=\r?$)""")
                     if (mcRange.containsMatchIn(next)) {
                         next = mcRange.replace(next) { "${it.groupValues[1]}[1.21.1,1.22)" }

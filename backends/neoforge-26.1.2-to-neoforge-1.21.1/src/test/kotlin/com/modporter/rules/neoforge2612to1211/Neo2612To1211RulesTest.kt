@@ -57,6 +57,26 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun `closed Minecraft patch range pins the tested target and rejects conflicting bounds`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"
+        val source = "minecraft_version_range = [26.1,26.1.2]  \r\n"
+        val (project, result) = runPipeline(mapOf(path to pins + source))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("minecraft_version_range = [1.21.1]  \r\n"))
+        for (bad in listOf(
+            source.replace("26.1.2]", "26.1.1]"),
+            source.replace("26.1.2]", "26.1.2)"),
+            source + source,
+            source + "minecraft_version_range: [26.1,26.1.2]\n"
+        )) {
+            val (failed, report) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(report.totalErrors > 0, bad)
+            assertEquals(pins + bad, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
     fun `native leash flags and nullable loot calls preserve their resolved operation`() {
         fun sdk(name: String, body: String) {
             val path = temp.resolve(name.replace('.', '/') + ".java")
