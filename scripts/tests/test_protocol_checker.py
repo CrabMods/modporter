@@ -6,12 +6,14 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import check_protocol as protocol
 import check_components
 import ci_scope
 import components
+import rules
 from scripts.tests.test_unified_rule_v2 import make_rule_set, rl_rule
 
 
@@ -192,10 +194,11 @@ class ProtocolTest(unittest.TestCase):
         self.check(False, "without component registration")
 
     def test_protocol_tooling_does_not_change_the_producer(self):
-        paths = ["scripts/check_protocol.py", "docs/rules/protocol-baseline.json", "docs/rules/PROTOCOL_V1.md"]
+        paths = ["scripts/check_protocol.py", "docs/rules/protocol-baseline.json", "docs/rules/PROTOCOL_V1.md",
+                 "scripts/rules.py", "scripts/tests/test_protocol_checker.py"]
         self.assertTrue(ci_scope.unchanged_package(paths))
         plan = check_components.plan(paths, components.load(self.root))
-        self.assertEqual(["test_protocol_checker.py"], plan["python"])
+        self.assertEqual(["test_protocol_checker.py", "test_rule_catalog.py"], plan["python"])
         self.assertEqual([], plan["tasks"])
         self.assertEqual([], plan["routes"])
 
@@ -215,6 +218,199 @@ class ProtocolTest(unittest.TestCase):
                      "m.acceptFallback /* why */ (reason)"]:
             write(self.gradle, GRADLE + "\n" + call)
             self.check(False, "unauthorized fallback")
+
+    def assert_source_violation(self, code, source, name="Candidate.kt"):
+        path = self.provider.with_name(name)
+        write(path, source)
+        row = self.check(False, code.replace("_", " "))
+        self.assertTrue(row["required_black_box"])
+        self.assertFalse(row["new_route_required"])
+        finding = next(f for f in row["findings"] if f["code"] == code)
+        self.assertEqual(path.relative_to(self.main).as_posix(), finding["file"])
+        self.assertGreater(finding["line"], 0)
+        self.assertTrue(finding["hint"])
+        path.unlink()
+        return finding
+
+    def test_new_route_rejects_swallowed_catches(self):
+        self.floor(None)
+        for body in ["", "/* ignore */", "return", "return null", "return false", "true", "Unit",
+                     "return 0", 'return ""', "return original", "return@mapNotNull null", "continue",
+                     "emptyList()", "return emptySet<String>()", "return PassResult(name, emptyList())",
+                     "return PassResult.unchanged()", "return PassResult.noChanges(name)",
+                     'logger.error("broken", ex)', "return Result.success(input)",
+                     "if (fatal) return reject(ex); return null",
+                     'log.warn("skipped", ex); return input', 'if (optional) { return false } else { throw ex }']:
+            with self.subTest(body=body):
+                self.assert_source_violation("silent_fallback", "try { migrate() } catch /* why */\n"
+                                             "(ex: Exception) {\n" + body + "\n}")
+        for body in ["return;", "return Collections.emptyList();", "return Optional.empty();",
+                     "return Result.NO_OP;", "return input;", "ex.printStackTrace();"]:
+            with self.subTest(java=body):
+                self.assert_source_violation("silent_fallback", "try { run(); } catch (Exception ex) { " +
+                                             body + " }", "Candidate.java")
+
+    def test_soft_branches_and_result_defaults(self):
+        self.floor(None)
+        for body in ["return fallback()", "if (ok) strict() else fallbackToLegacy()",
+                     "if (allowFallback) return input", "if (!hasProof) return original",
+                     "val converted = rewrite(input) ?: useFallback(input)",
+                     "val converted = if (valid) rewrite() else original",
+                     "when (proof) { null -> fallbackValue }", "runCatching { run() }.getOrElse { input }",
+                     "runCatching { rewrite(it) }.getOrDefault(false)",
+                     "runCatching { resolve(it) }.getOrDefault(original)",
+                     "runCatching { rewrite(it) }.recover { emptyList() }"]:
+            with self.subTest(body=body):
+                self.assert_source_violation("silent_fallback", body)
+
+    def test_failure_propagation_and_unrelated_lookups_are_safe(self):
+        self.floor(None)
+        write(self.provider.with_name("Candidate.kt"), '''
+            try { rewrite() } catch (e: Exception) { logger.error("bad", e); throw e }
+            try { rewrite() } catch (e: Exception) { return refuse(e.message) }
+            try { rewrite() } catch (e: Exception) { return REJECT }
+            try { rewrite() } catch (e: Exception) { refusals.add(RuleRefusal(id, e)); return null }
+            try { rewrite() } catch (e: Exception) { return PassResult(name, emptyList(), errors = listOf(e.message)) }
+            runCatching { rewrite() }.getOrElse { throw it }
+            runCatching { resolve() }.getOrDefault(false)
+            val label = map.getOrDefault(key, "fallback")
+            if (unrelated) return original
+            val fallbackReason = diagnostic.reason
+        ''')
+        self.check(True)
+
+    def test_independent_proof_or_terminal_refusal_in_a_handler(self):
+        self.floor(None)
+        source = '''try { bind() } catch (e: Exception) {
+            if (uniqueOwner) { planTemplate(); return }
+            unresolvedAt(unit, expr, e)
+            return
+        }'''
+        write(self.provider.with_name("Handler.kt"), source)
+        self.check(True)
+        self.assert_source_violation("silent_fallback", source.replace("planTemplate(); return", "return false"))
+        self.assert_source_violation("silent_fallback", source.replace("unresolvedAt(unit, expr, e)", ""))
+
+    def test_identity_branching_both_operand_orders_and_selectors(self):
+        self.floor(None)
+        for body in ['if (ctx.modId == "sample_mod") onlyHere()', 'if ("sample_mod" != modID) return',
+                     'if (metadata.id.equals("sample_mod")) edit()', 'if (mod.id == "sample_mod") edit()',
+                     'if ("sample_mod".equalsIgnoreCase(ctx.getModId())) edit();',
+                     'if (Objects.equals(modId, "sample_mod")) edit();',
+                     'if (Objects.equals("sample_mod", modId)) edit();',
+                     'if (targetModId.lowercase() in setOf("forge", "sample_mod")) edit()',
+                     'when (context.modId) { "forge", "sample_mod" -> edit() }',
+                     'switch (project.getModId()) { case "sample_mod": edit(); break; }',
+                     'if (packageName.startsWith(/* owner */ "org.sample.")) edit()',
+                     'if (pkg == "net.minecraftcopy") edit()', 'if (basePackage.contains("sample")) edit()',
+                     'if (namespace == "sample_mod") edit()', 'if (targetPackage == """org.sample""") edit()']:
+            with self.subTest(body=body):
+                self.assert_source_violation("hardcoded_target", body)
+
+    def test_platform_packages_metadata_and_dynamic_owners_are_safe(self):
+        self.floor(None)
+        write(self.provider.with_name("Candidate.kt"), '''
+            val modId = "example"
+            val packageName = "org.example"
+            if (modId == expected || packageName == declaredPackage) preserve()
+            if (packageName.startsWith("$owner.") || pkg.startsWith("net.minecraft.")) inspect()
+            if ("forge".equals(modId) || namespace == "minecraft") inspect()
+            when (modId) { "neoforge" -> log("example", "org.example") }
+            if (modId.matches("[a-z][a-z0-9_]+")) inspect()
+            if (methodName == "sample_mod") inspect()
+        ''')
+        self.check(True)
+
+    def test_write_before_late_refusal_validation_or_acceptance(self):
+        self.floor(None)
+        for mutation, gate in [
+            ("file.writeText(after)", "if (!valid) return refuse(reason)"),
+            ("Files.writeString(path, after)", "validateAll(plan)"),
+            ("Files.write(path, bytes)", "require(complete)"),
+            ("source.delete()", "return reject(reason)"),
+            ("Files.deleteIfExists(input)", "if (missing) refusals.add(problem)"),
+            ("Files.move(tmp, input)", "match.accept()"),
+            ("Files.copy(source, target)", "verifyOwnership()"),
+            ("if (write) { target.writeBytes(data) }", "if (!ok) return false"),
+            ("files.forEach { it.writeText(value) }", "if (!ok) throw IllegalStateException()"),
+            ("file.appendText(after)", "if (refusals.isNotEmpty()) return blocked"),
+            ("target.writeText(after)", "if (!accepted) return result"),
+        ]:
+            with self.subTest(mutation=mutation, gate=gate):
+                f = self.assert_source_violation("early_mutation",
+                    "fun publish() {\n  validateFirst()\n  " + mutation + "\n  " + gate + "\n}")
+                self.assertEqual((3, 4), (f["line"], f["gateLine"]))
+        self.assert_source_violation("early_mutation",
+            "class X { void publish() throws IOException { Files.write(path, data); check(plan); } }",
+            "Candidate.java")
+
+    def test_staging_opposite_branches_arguments_and_independent_methods_are_safe(self):
+        self.floor(None)
+        write(self.provider.with_name("Candidate.kt"), '''
+            fun publish() {
+                Files.writeString(tmp, plan)
+                staging.resolve(name).writeText(after)
+                if (!validateAll(plan)) return refuse(reason)
+                match.accept()
+                Files.move(tmp, input)
+            }
+            fun independent() { check(other) }
+            fun commit() { if (accepted) { file.writeText(after) } else { return reject(reason) } }
+            fun writeChecked() { target.writeBytes(requireNotNull(bytes)) }
+            fun install() { try { Files.move(tmp, input) } catch (e: Exception) { rollback(); throw e } }
+            fun other() { validate(plan); Files.writeString(path, after) }
+        ''')
+        write(self.provider.with_name("Separate.java"), '''
+            class Separate {
+                void publish() throws IOException { Files.write(target, data); }
+                void inspect() { require(isValid()); }
+            }
+        ''')
+        self.check(True)
+
+    def test_comments_literals_and_test_sources_do_not_trigger_new_checks(self):
+        self.floor(None)
+        bad = 'if (modId == "bad") { file.writeText(x); validate(); } catch (e: Exception) { return null }'
+        write(self.main.parent / "test/kotlin/Fixture.kt", bad)
+        write(self.provider.with_name("Notes.ktfrag"), '// ' + bad + '\n/* ' + bad +
+              ' */\nval a = """' + bad + '"""\nval b = "else fallback()"\nval c = \'}\'')
+        self.check(True)
+        self.assert_source_violation("early_mutation", bad, "Live.ktfrag")
+
+    def test_pins_are_site_and_route_specific_with_no_format_exemptions(self):
+        self.shadow_only()
+        self.shadow.unlink()
+        for kind, source in [("silent_fallback", "try { run() } catch (_: Exception) { return false }"),
+                             ("hardcoded_target", 'if (modId == "sample") edit()'),
+                             ("early_mutation", "fun edit() { file.writeText(x); validate() }")]:
+            with self.subTest(kind=kind):
+                self.floor("LEGACY", parser=False)
+                path = self.provider.with_name("Old.kt")
+                source = "// original site\n" + source
+                write(path, source)
+                self.check(False, kind.replace("_", " "))
+                hit, = protocol.source_findings(source, protocol.mask(source))
+                pin = protocol.finding_key(path.relative_to(self.main).as_posix(), hit[0], source, *hit[1:])
+                baseline = protocol.read(self.base)
+                baseline["routes"][ROUTE]["reviewedFindings"] = [pin]
+                write(self.base, baseline)
+                self.assertEqual({kind: 1}, self.check(True)["informational"]["reviewedFindings"])
+                write(path, source + "\n" + source)
+                self.check(False, kind.replace("_", " "))
+                write(path, "/* changed */ " + source)
+                self.check(False)
+                write(path, source)
+                self.assert_source_violation(kind, source, "Copy.kt")
+                self.floor(None)
+                self.assertTrue(self.check(False)["newRoute"])
+                path.unlink()
+
+    def test_bad_static_pin_is_not_a_wildcard(self):
+        baseline = protocol.read(self.base)
+        for pin in ["*", "silent_fallback:*", "unknown:Candidate.kt#" + "a" * 64, None]:
+            baseline["routes"][ROUTE]["reviewedFindings"] = [pin]
+            write(self.base, baseline)
+            self.assertFalse(protocol.audit(self.root)["ok"])
 
     def test_bespoke_scanner_even_with_shared_parser(self):
         for code in [GRADLE.replace("GradleDslParser.parse(text)", 'Regex("plugins")'),
@@ -239,6 +435,103 @@ class ProtocolTest(unittest.TestCase):
                 self.assertEqual(1, protocol.main(self.root))
             self.assertNotIn("private", stream.getvalue())
             self.assertFalse(json.loads(stream.getvalue())["ok"])
+
+    def run_cli(self, *args, wrapper=False):
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            try:
+                if wrapper:
+                    with patch.object(sys, "argv", ["rules.py", "check-protocol", *args]), patch.object(
+                            rules, "ROOT", self.root):
+                        rules.main()
+                else:
+                    status = protocol.main(self.root, list(args))
+            except SystemExit as exc:
+                status = exc.code
+        self.assertEqual("", err.getvalue())
+        report = json.loads(out.getvalue())
+        self.assertFalse(protocol.has_host_path(report))
+        self.assertNotIn(self.root.name, out.getvalue())
+        return status, report
+
+    def test_json_and_markdown_summary_helpers_detect_profile_paths(self):
+        for leaked in [r"C:\Users\secret\work", "s:/private/repo", r"\\server\share\secret",
+                       "/var/lib/mp-lane-07/work", "/home/secret/mod", "/Users/secret/files", "/root/secret",
+                       r"\Users\secret\file", "~/secret/log", r"%USERPROFILE%\secret", "$HOME/secret",
+                       "$" + "{HOME}/secret", r"$env:USERPROFILE\secret", "file:///home/secret/build"]:
+            with self.subTest(path=leaked):
+                payload = {"runs": [{leaked: ["relative/file"]}]}
+                self.assertTrue(protocol.has_host_path(payload))
+                for suffix, data in [(".json", payload), (".md", "Report [input](" + leaked + ")")]:
+                    path = self.root / ("summary" + suffix)
+                    write(path, data)
+                    self.assertEqual("host_path", protocol.check_summary(path))
+        # Decode JSON strings before inspection. Raw text alone misses these paths.
+        path = self.root / "escaped.json"
+        write(path, r'{"runs": [{"log":"\/home\/secret\/mod", "input":"\u0053:\u005cprivate"}]}')
+        self.assertEqual("host_path", protocol.check_summary(path))
+
+    def test_safe_summaries_check_both_entry_points_and_stay_read_only(self):
+        md = self.root / "report.md"
+        data = self.root / "result.JSON"
+        write(md, "## Lane 3\n[docs](https://example.org/docs) - build/reports/result.json")
+        write(data, {"runs": [{"file": "src/main/resources/home/icon.png", "count": 1}, None, True]})
+        original = (md.read_bytes(), data.read_bytes(), self.base.read_bytes())
+        for wrapper in (True, False):
+            status, report = self.run_cli("--json", "--summary", str(md), "--summary", str(data), wrapper=wrapper)
+            self.assertEqual(0, status)
+            self.assertEqual({"checked": 2, "findings": []}, report["summaries"])
+            self.assertTrue(report["ok"])
+        self.assertEqual(original, (md.read_bytes(), data.read_bytes(), self.base.read_bytes()))
+
+    def test_summary_failures_report_index_and_hint_without_input_or_filename(self):
+        clean = self.root / "good.json"
+        bad = self.root / "secret-name.md"
+        malformed = self.root / "secret-name.json"
+        write(clean, {})
+        write(bad, "Output at /var/lib/mp-lane-19/secret-value")
+        write(malformed, '{"secret":0,"secret":1}')
+        status, report = self.run_cli("--json", "--summary", str(clean), "--summary", str(bad),
+                                      "--summary", str(malformed), "--summary", str(self.root / "missing.json"))
+        self.assertEqual(1, status)
+        self.assertFalse(report["ok"])
+        self.assertEqual(3, report["required_black_box"]["summaryErrors"])
+        self.assertEqual(0, report["required_black_box"]["failedRoutes"])
+        self.assertEqual([(2, "host_path"), (3, "invalid_summary"), (4, "invalid_summary")],
+                         [(f["summary"], f["code"]) for f in report["summaries"]["findings"]])
+        self.assertTrue(all(f["hint"] for f in report["summaries"]["findings"]))
+        self.assertNotIn("secret", json.dumps(report))
+        self.assertNotIn("mp-lane", json.dumps(report))
+        self.assertEqual("invalid_summary", protocol.check_summary(self.root / "unknown.log"))
+        write(malformed, '{"value": NaN}')
+        self.assertEqual("invalid_summary", protocol.check_summary(malformed))
+        malformed.write_bytes(b"\xff\xfe\xff")
+        self.assertEqual("invalid_summary", protocol.check_summary(malformed))
+
+    def test_explicit_json_preserves_scorecard_and_adds_remediation(self):
+        self.floor(None)
+        write(self.gradle, GRADLE.replace("GradleDslParser", "Private") + '\nif (modId=="secret") edit()')
+        for wrapper in (True, False):
+            status, report = self.run_cli("--json", wrapper=wrapper)
+            self.assertEqual(1, status)
+            self.assertEqual("modporter.protocol-scorecard.v1", report["schema"])
+            self.assertEqual(1, report["required_black_box"]["failedRoutes"])
+            self.assertEqual(1, report["new_route_required"]["failedRoutes"])
+            row, = report["routes"]
+            self.assertIn("GradleDslParser", " ".join(row["hints"]))
+            self.assertEqual("hardcoded_target", row["findings"][0]["code"])
+            self.assertNotIn("secret", json.dumps(report))
+        write(self.base, "not valid JSON")
+        status, report = self.run_cli("--json")
+        self.assertEqual(1, status)
+        self.assertTrue(report["hints"])
+
+    def test_invalid_arguments_exit_two_without_echoing_private_values(self):
+        for args in [("--summary",), ("--route", "/home/secret"), ("--json", "--unknown=secret")]:
+            status, report = self.run_cli(*args, wrapper=True)
+            self.assertEqual(2, status)
+            self.assertEqual("invalid_arguments", report["code"])
+            self.assertTrue(report["hint"])
+            self.assertNotIn("secret", json.dumps(report))
 
     def test_malformed_or_stale_baseline_fails_closed(self):
         for data in ["{}", '{"schema":1,"schema":2}', "not json"]:

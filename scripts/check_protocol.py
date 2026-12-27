@@ -1,4 +1,5 @@
 """Option 1. Audit the pipeline boundary without prescribing a backend rule engine."""
+import argparse
 from collections import Counter
 import json
 from pathlib import Path
@@ -6,7 +7,7 @@ import re
 import sys
 
 from components import Catalog, require
-from rule_inventory import fields, read_json, validate_unified_v2
+from rule_inventory import digest, fields, read_json, unique, validate_unified_v2
 from rules import LEGACY, check_descriptor
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,8 +26,21 @@ PASS = re.compile(r'\boverride\s+fun\s+apply\s*\(\s*\w+\s*:\s*Path\b|\bPassResul
 REGISTRATION = re.compile(r'\boverride\s+(?:val|var)\s+registeredRuleIds\b|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{')
 PARSER = re.compile(r'\bGradleDslParser\s*\.\s*parse\s*\(')
 SCANNER = re.compile(r'\b(?:Regex|toRegex|Pattern\s*\.\s*compile)\s*\(|\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\(')
-HOST = re.compile(r'(?i)(?:\b[a-z]:[\\/]|\\\\[^\\]+\\|/(?:home|Users|var/lib|tmp|mnt|opt|private|root)/)')
-BAD_INPUT = (ValueError, TypeError, KeyError, OSError, UnicodeError, AttributeError)
+HOST = re.compile(
+    r'\b[a-z]:[\\/]|\\\\[^\\/\s]+[\\/]|'
+    r'(?<![\w.-])(?:[\\/](?:home|Users|var/lib|tmp|mnt|opt|private|root|Documents and Settings)[\\/]'
+    r'|~[\w.-]*[\\/]|%(?:USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)%'
+    r'|\$(?:env:)?(?:HOME|USERPROFILE|HOMEPATH)\b|\$\{(?:HOME|USERPROFILE)\})', re.I)
+BAD_INPUT = (ValueError, TypeError, KeyError, OSError, UnicodeError, AttributeError, RecursionError)
+
+HINTS = {
+    "silent_fallback": "Propagate the failure or record a blocking refusal instead of returning a default.",
+    "hardcoded_target": "Use resolved owner and API evidence instead of a project ID or package literal.",
+    "early_mutation": "Stage changes in isolation. Complete every validation and refusal gate before publishing.",
+    "host_path": "Replace machine paths with project-relative paths, logical IDs or digests.",
+    "invalid_summary": "Supply readable UTF-8 Markdown or valid JSON with unique keys.",
+}
+SOURCE_CHECKS = {"silent_fallback", "hardcoded_target", "early_mutation"}
 
 
 def read(path):
@@ -39,6 +53,217 @@ def mask(text):
         marker = " " if token.startswith("/") else "@"
         return marker + re.sub(r"[^\n]", " ", token[1:])
     return LEXEME.sub(blank, text)
+
+
+def delimiters(code):
+    """Index balanced blocks and calls in masked source. Keep original source offsets."""
+    stack, pairs = [], {}
+    for token in re.finditer(r'[{}()]', code):
+        if token[0] in "({":
+            stack.append(token.start())
+        elif stack:
+            start = stack.pop()
+            pairs[start] = token.start()
+    return pairs
+
+
+HANDLER = re.compile(r'\bcatch\s*\([^()]*\)\s*\{|\.\s*(?:getOrElse|recover)\s*\{')
+RUN_CATCHING = re.compile(r'\brunCatching\s*\{')
+GET_DEFAULT = re.compile(r'\s*\.\s*getOrDefault\s*\(')
+TRANSFORM = re.compile(r'\b(?:apply|rewrite|transform|migrate|convert|validate|verify|reparse)\w*\s*\(')
+DEFAULT = (r'(?:null|true|false|Unit|[-+]?\d+(?:\.\d+)?[fFlL]?|@|'
+           r'(?:\w+\.)*(?:EMPTY|DEFAULT|NO_?OP|UNCHANGED|SKIP|original|input|source|text|fallback|defaultValue)|'
+           r'(?:\w+\.)*(?:empty\w*|listOf|setOf|mapOf|of|noOp|noChanges?|unchanged|success|identity|ofNullable)'
+           r'\s*(?:<[^{}()]*>)?\s*\(\s*\))')
+SOFT_EXIT = re.compile(r'\b(?:continue|break)(?:@\w+)?\s*;?$|\breturn(?:@\w+)?\s*'
+                       r'(?!(?:reject(?:ed)?|refus(?:ed|al)|fail(?:ed|ure)|error)\b)'
+                       r'(?:(?:' + DEFAULT + r'|\w+)\s*)?(?=;|$|\})', re.I)
+SOFT_VALUE = re.compile(DEFAULT + r'\s*;?', re.I)
+REFUSAL = re.compile(r'\b(?:refusals?|errors?|failures?|unresolved|held)\s*(?:\+=|\+\+|\.\s*add(?:All)?\s*\()'
+                     r'|\b(?:refuse|reject|fail|hold|RuleRefusal|unresolvedAt)\s*\(')
+TERMINAL_REFUSAL = re.compile(r'(?:^|[};])\s*(?:refuse|reject|fail|hold|unresolvedAt)\s*'
+                              r'\([^{};]*\)\s*;?\s*return\s*;?$')
+LOG_ONLY = re.compile(r'(?:log(?:ger)?\s*\.\s*(?:warn|error|debug|info|trace)|println|'
+                      r'\w+\s*\.\s*printStackTrace)\s*\([^;{}]*\)\s*;?', re.I)
+FALLBACK_BRANCH = re.compile(
+    r'(?:\b(?:else|return|yield)\b|\?:|->)\s*\{?\s*(?:return\s+)?(?:\w+\s*\.\s*)*'
+    r'(?:fallback\w*|useFallback|softFail|degradeGracefully|retryWithDefault|defaultValue)\b'
+    r'|(?:\belse\b|\?:)\s*(?:->\s*)?\{?\s*(?:return\s+)?(?:original|unchanged|default|noOp)\b'
+    r'|\bif\s*\(\s*!(?:hasProof|canRewrite|validated|verified)\s*\)\s*\{?\s*return\s+(?:original|input|text)\b'
+    r'|\bif\s*\(\s*(?:\w+\.)*(?:allowFallback|useFallback|fallbackEnabled|softFail)\b'
+    r'|\b(?:fallback\w*|softFail|degradeGracefully)\s*\(', re.I)
+
+
+def soft_handlers(code, pairs):
+    for match in HANDLER.finditer(code):
+        end = pairs.get(match.end() - 1)
+        if end is None:
+            continue
+        body = code[match.end():end].strip().lstrip(";").strip()
+        # An unconditional refusal may legitimately be followed by a bare return.
+        # A refusal confined to one arm cannot excuse a default in another.
+        if REFUSAL.search(body):
+            if not re.search(r'\b(?:if|when|switch)\b', body):
+                continue
+            if TERMINAL_REFUSAL.search(body) and not re.search(r'\breturn\s+[\w@]', body):
+                continue
+        if (not body or (LOG_ONLY.fullmatch(body) and not re.search(r'\bthrow\b', body))
+                or SOFT_EXIT.search(body) or SOFT_VALUE.fullmatch(body)
+                or re.fullmatch(r'(?:return\s+)?PassResult\s*\(\s*(?:\w+\s*,\s*)?'
+                                r'(?:(?:changes\s*=\s*)?emptyList\s*\(\s*\))?\s*\)\s*;?', body)
+                or re.search(r'\b(?:success|unchanged|noOp|noChanges?)\s*\(\s*\w*\s*\)\s*;?$', body, re.I)):
+            yield match.start(), end + 1
+    # A negative SDK lookup predicate alone is not a migration default.
+    for match in RUN_CATCHING.finditer(code):
+        end = pairs.get(match.end() - 1)
+        call = GET_DEFAULT.match(code, end + 1) if end is not None else None
+        if not call or call.end() - 1 not in pairs:
+            continue
+        close = pairs[call.end() - 1]
+        value = code[call.end():close].strip()
+        if (TRANSFORM.search(code, match.end(), end) or
+                re.match(r'(?:input|source|original|unchanged|fallback|PassResult|defaultValue)\b', value, re.I)):
+            yield match.start(), close + 1
+
+
+# Match comparisons in code first. Recover only their actual literal operands from the source.
+IDENTITY = (r'\b(?:\w*(?:mod_?id|package(?:name)?|pkg|namespace)|(?:mod|metadata)\s*\.\s*id)'
+            r'\b(?:\s*\(\s*\))?(?:\s*\.\s*(?:lowercase|toLowerCase|trim)\s*\(\s*\))?')
+COMPARE = r'(?:[!=]==?|\??\.\s*(?:equals(?:IgnoreCase)?|startsWith|endsWith|contains|matches)\s*\()'
+DIRECT = re.compile(IDENTITY + r'\s*' + COMPARE + r'\s*(?P<literal>@)', re.I)
+REVERSE = re.compile(r'(?P<literal>@)\s*' + COMPARE + r'\s*(?:\w+\s*\.\s*)*' + IDENTITY, re.I)
+SELECT = re.compile(r'\b(?:when|switch)\s*\(\s*(?:\w+\s*\.\s*)*' + IDENTITY + r'\s*\)\s*\{', re.I)
+CASE = re.compile(r'(?:\bcase\s+)?@(?:\s*,\s*@)*\s*(?=->|:)')
+MARKER = re.compile('@')
+MEMBERSHIP = re.compile(IDENTITY + r'\s+!?in\s+(?:setOf|listOf)\s*\(', re.I)
+EQUALS = re.compile(r'\b(?:Objects|Intrinsics)\s*\.\s*(?:equals|areEqual)\s*\(\s*'
+                    r'(?:(?:\w+\s*\.\s*)*' + IDENTITY + r'\s*,\s*(?P<right>@)|'
+                    r'(?P<left>@)\s*,\s*(?:\w+\s*\.\s*)*' + IDENTITY + r')', re.I)
+PLATFORM_ID = {"minecraft", "forge", "neoforge", "fabric", "fabricloader", "fabric-api", "java"}
+PLATFORM_PACKAGE = ("net.minecraft", "net.minecraftforge", "net.neoforged", "net.fabricmc",
+                    "com.mojang", "com.modporter.generated", "java", "javax", "kotlin")
+
+
+def target_literals(text, code, pairs):
+    def operands():
+        for pattern in (DIRECT, REVERSE, EQUALS):
+            for match in pattern.finditer(code):
+                yield match.start(match.lastgroup), match[0]
+        for selector in SELECT.finditer(code):
+            for match in CASE.finditer(code, selector.end(), pairs.get(selector.end() - 1, selector.end())):
+                for token in MARKER.finditer(code, match.start(), match.end()):
+                    yield token.start(), selector[0]
+        for member in MEMBERSHIP.finditer(code):
+            end = pairs.get(member.end() - 1, member.end())
+            for match in MARKER.finditer(code, member.end(), end):
+                yield match.start(), member[0]
+
+    for pos, comparison in operands():
+        token = LEXEME.match(text, pos)
+        if not token or not token[0].startswith('"'):
+            continue
+        literal = token[0].strip('"')
+        if literal in {"", ".", ".."} or "$" in literal:
+            continue
+        if re.search(r'\bmatches\s*\(', comparison, re.I) and not re.fullmatch(r'[\w.-]+', literal):
+            continue
+        if re.search(r'package|pkg', comparison, re.I) or ("." in literal and "namespace" in comparison.lower()):
+            if (literal in {"net", "org", "client", "client."} or re.fullmatch(r'\.\w+', literal)
+                    or any(literal == prefix or literal.startswith(prefix + ".") for prefix in PLATFORM_PACKAGE)):
+                continue
+        elif literal in PLATFORM_ID:
+            continue
+        yield pos, token.end()
+
+
+WRITE = re.compile(
+    r'\bFiles\s*\.\s*(?:write(?:String)?|newBufferedWriter|newOutputStream|copy|move|delete(?:IfExists)?|'
+    r'create(?:File|Director(?:y|ies)))\s*\(|'
+    r'\b(?:writeText|writeBytes|writeLines|writeString|writeFile|appendText|appendBytes|deleteRecursively|'
+    r'deleteIfExists|renameTo|moveTo|copyTo|createNewFile)\s*\(|\bdelete\s*\((?=\s*\))')
+GATE = re.compile(
+    r'\b(?:require(?:NotNull)?|check(?:NotNull)?|validate\w*|verify\w*|reparse\w*|accept(?:ed)?|'
+    r'reject(?:ed)?|refuse(?:d)?|RuleRefusal|has(?:Blocking)?Refusals?)\s*\('
+    r'|\brefusals?\s*(?:\+=|\.\s*(?:add(?:All)?|isNotEmpty|isEmpty)\s*\()'
+    r'|\bif\s*\(\s*!\s*(?:\w+\.)*(?:accepted|valid|validated|approved|isValid|isAccepted)\b')
+IF = re.compile(r'\bif\s*\(')
+BLOCKING_EXIT = re.compile(r'\s*\{?\s*(?:throw\b|return\s+(?:false|REJECT|REFUSED)\b)')
+METHOD = re.compile(r'\b(?:fun\s+(?:<[^{}()]+>\s*)?[\w.]+|'
+                    r'[\w.<>?\[\]]+\s+(?!(?:if|for|while|when|switch|catch)\b)\w+)\s*\(')
+BODY = re.compile(r'\s*(?::\s*[\w.<>?, \t]+|throws\s+[\w., \t]+)?\s*\{')
+STAGING = r'\b(?:tmp|temp|temporary|stage|staged|staging|scratch)(?:File|Path|Dir|Root)?\b'
+STAGE_ARGUMENT = re.compile(r'\s*' + STAGING)
+STAGE_RECEIVER = re.compile(STAGING + r'(?:\s*\.\s*resolve\([^()]*\))?\s*\.\s*$')
+ELSE_BLOCK = re.compile(r'\}\s*else\s*\{')
+
+
+def early_mutations(code, pairs):
+    """Compare writes and later gates within one method, including nested control blocks."""
+    writes = list(WRITE.finditer(code))
+    if not writes:
+        return
+    gates = [gate for gate in GATE.finditer(code)
+             if not re.search(r'\bfun\s+$', code[max(0, gate.start() - 16):gate.start()])]
+    for guard in IF.finditer(code):
+        close = pairs.get(guard.end() - 1)
+        if close is not None and BLOCKING_EXIT.match(code, close + 1):
+            gates.append(guard)
+    if not gates:
+        return
+    methods = []
+    for header in METHOD.finditer(code):
+        close = pairs.get(header.end() - 1)
+        body = BODY.match(code, close + 1) if close is not None else None
+        if body and body.end() - 1 in pairs:
+            methods.append((body.end(), pairs[body.end() - 1]))
+
+    def scope(pos):
+        return next((span for span in reversed(methods) if span[0] <= pos < span[1]), None)
+
+    # A write in the success arm cannot reach a refusal confined to the opposite arm.
+    opening = {end: start for start, end in pairs.items()}
+    alternatives = [(opening[m.start()], m.start(), pairs[m.end() - 1])
+                    for m in ELSE_BLOCK.finditer(code) if m.start() in opening and m.end() - 1 in pairs]
+    gates.sort(key=lambda match: match.start())
+    for write in writes:
+        # A staged write is private. Moving the temporary file onto an input is publication.
+        if "move" not in write[0] and "copy" not in write[0] and "rename" not in write[0]:
+            if "Files" in write[0] and STAGE_ARGUMENT.match(code, write.end()):
+                continue
+            if STAGE_RECEIVER.search(code, max(0, write.start() - 128), write.start()):
+                continue
+        owner = scope(write.start())
+        for gate in gates:
+            if gate.start() <= pairs.get(write.end() - 1, write.start()) or scope(gate.start()) != owner:
+                continue
+            if any(start < write.start() < split < gate.start() < end for start, split, end in alternatives):
+                continue
+            yield write.start(), gate.end()
+            break
+
+
+def source_findings(text, code):
+    pairs = delimiters(code)
+    for start, end in soft_handlers(code, pairs):
+        yield "silent_fallback", start, end
+    for match in FALLBACK_BRANCH.finditer(code):
+        if not re.search(r'\bfun\s+$', code[max(0, match.start() - 16):match.start()]):
+            yield "silent_fallback", match.start(), match.end()
+    for start, end in target_literals(text, code, pairs):
+        yield "hardcoded_target", start, end
+    for start, end in early_mutations(code, pairs):
+        yield "early_mutation", start, end
+
+
+def finding_key(rel, kind, text, start, end):
+    """Bind one legacy observation to its source, including the preceding line and full statement lines."""
+    line = text.rfind("\n", 0, start)
+    first = text.rfind("\n", 0, max(0, line)) + 1
+    last = text.find("\n", end)
+    snippet = text[first:last if last >= 0 else len(text)]
+    # Two operands on the same line are distinct sites. Ignore unrelated line shifts.
+    signature = f"{start - first}:{end - first}:{snippet}"
+    return f"{kind}:{rel}#{digest(signature.encode('utf-8'))}"
 
 
 def literal_registrations(sources):
@@ -64,14 +289,38 @@ def unregistered_passes(code):
         yield "anonymous"
 
 
-def safe(value):
+def has_host_path(value):
+    """Inspect decoded JSON (including keys) or Markdown without returning the matched text."""
     if isinstance(value, str):
-        return not HOST.search(value)
+        return bool(HOST.search(value))
     if isinstance(value, list):
-        return all(map(safe, value))
+        return any(map(has_host_path, value))
     if isinstance(value, dict):
-        return all(safe(k) and safe(v) for k, v in value.items())
-    return True
+        return any(has_host_path(k) or has_host_path(v) for k, v in value.items())
+    return False
+
+
+def safe(value):
+    return not has_host_path(value)
+
+
+def check_summary(path):
+    """Return a safe error code or None. Never expose a supplied filename or parse exception."""
+    def reject_constant(_):
+        raise ValueError("non-JSON number")
+
+    try:
+        path = Path(path)
+        if path.suffix.lower() == ".json":
+            value = json.loads(path.read_text(encoding="utf-8-sig"), object_pairs_hook=unique,
+                               parse_constant=reject_constant)
+        elif path.suffix.lower() in {".md", ".markdown"}:
+            value = path.read_text(encoding="utf-8-sig")
+        else:
+            return "invalid_summary"
+        return "host_path" if has_host_path(value) else None
+    except BAD_INPUT:
+        return "invalid_summary"
 
 
 def baseline(root):
@@ -79,7 +328,7 @@ def baseline(root):
     fields(doc, {"schema", "routes"})
     require(doc["schema"] == SCHEMA and isinstance(doc["routes"], dict) and safe(doc), "invalid baseline")
     for item in doc["routes"].values():
-        fields(item, {"informational", "adopted", "missingRegistrations", "fallbacks"})
+        fields(item, {"informational", "adopted", "missingRegistrations", "fallbacks"}, {"reviewedFindings"})
         info = item["informational"]
         fields(info, {"tier", "formats"})
         require(info["tier"] in TIERS and isinstance(info["formats"], list)
@@ -90,9 +339,32 @@ def baseline(root):
                     and values == sorted(set(values)), "invalid exception list")
         require(set(item["fallbacks"]) <= {"legacy-enchantment-post-hurt"}, "unknown fallback")
         require(set(item["adopted"]) <= SHARED_COMPONENTS, "unknown shared component")
+        pins = item.get("reviewedFindings", [])
+        require(isinstance(pins, list) and pins == sorted(set(pins))
+                and all(pin.partition(":")[0] in SOURCE_CHECKS and
+                        re.fullmatch(r'\w+:[\w./-]+\.(?:kt|ktfrag|java)#[0-9a-f]{64}', pin) for pin in pins),
+                "invalid static finding")
         require(info["tier"] != "LIVE_UNIFIED" or "UnifiedRulePassAdapter" in item["adopted"],
                 "live adoption must be protected")
     return doc["routes"]
+
+
+def check_sources(main, sources, pins):
+    reviewed, known, findings = set(pins), Counter(), []
+    for path, (text, code) in sources.items():
+        rel = path.relative_to(main).as_posix()
+        for kind, start, end in source_findings(text, code):
+            pin = finding_key(rel, kind, text, start, end)
+            if pin in reviewed:
+                reviewed.remove(pin)
+                known[kind] += 1
+                continue
+            line = text.count("\n", 0, start) + 1
+            finding = dict(code=kind, file=rel, line=line, hint=HINTS[kind])
+            if kind == "early_mutation":
+                finding["gateLine"] = text.count("\n", 0, end) + 1
+            findings.append(finding)
+    return findings, dict(known)
 
 
 def scan(root, main):
@@ -153,7 +425,10 @@ def audit_route(root, catalog, key, floor, seen):
     check_descriptor(spec)
     require(safe(spec) and spec["id"] == key and spec["packs"] == edge["rulePacks"] and spec["packs"],
             "registration mismatch")
+    existing = floor or {}
     sources, missing, scanners, shared, gradle, fallbacks, errors, formats = scan(root, main)
+    findings, known = check_sources(main, sources, existing.get("reviewedFindings", []))
+    errors.extend(f"{f['code'].replace('_', ' ')} in {f['file']} at line {f['line']}" for f in findings)
     names = Counter(path.name for path in sources)
     if any(names[name] != 1 for name in spec["directionSpecific"]):
         errors.append("missing or ambiguous directional implementation")
@@ -213,7 +488,6 @@ def audit_route(root, catalog, key, floor, seen):
     tier = "LIVE_UNIFIED" if wired == set(providers) else "SHADOW_ONLY" if documents else "LEGACY"
     # Compare explicit commitments, never the relative ordering of internal formats.
     new_route = floor is None
-    existing = floor or {}
     adopted = set(existing.get("adopted", []))
     if "UnifiedRulePassAdapter" in adopted and tier != "LIVE_UNIFIED":
         errors.append("adopted UnifiedRulePassAdapter missing from production")
@@ -227,14 +501,15 @@ def audit_route(root, catalog, key, floor, seen):
     day_one = ["new route requires shared GradleDslParser"] if new_route and gradle != "SHARED" else []
     return dict(id=key, tier=tier, registered=True, rules=len(ids), newRoute=new_route,
                 required_black_box=required, new_route_required=day_one, adopted=sorted(adopted),
-                informational=dict(formats=formats, baseline=existing.get("informational")),
+                informational=dict(formats=formats, baseline=existing.get("informational"), reviewedFindings=known),
+                findings=findings,
                 literalRegistrations=len(literals),
                 gradle=gradle, parserUsed=shared, scannerCandidates=scanners,
                 missingRegistrations=missing, fallbacks=fallbacks, customAst=len(custom),
                 errors=required + day_one)
 
 
-def audit(root=ROOT):
+def audit(root=ROOT, summaries=()):
     rows, errors, seen = [], [], set()
     try:
         floors = baseline(root)
@@ -264,10 +539,16 @@ def audit(root=ROOT):
             rows.append(row)
     except BAD_INPUT as exc:
         errors.append("invalid baseline or catalog: " + type(exc).__name__)
+    summary_errors = []
+    for index, path in enumerate(summaries, 1):
+        code = check_summary(path)
+        if code:
+            summary_errors.append(dict(summary=index, code=code, hint=HINTS[code]))
     return dict(schema="modporter.protocol-scorecard.v1", policy="black-box-io",
-                ok=not errors and all(not r["errors"] for r in rows),
+                ok=not errors and not summary_errors and all(not r["errors"] for r in rows),
                 required_black_box=dict(failedRoutes=sum(bool(r["required_black_box"]) for r in rows),
-                                        catalogErrors=len(errors)),
+                                        catalogErrors=len(errors), summaryErrors=len(summary_errors)),
+                summaries=dict(checked=len(summaries), findings=summary_errors),
                 new_route_required=dict(routes=sum(bool(r.get("newRoute")) for r in rows),
                                         failedRoutes=sum(bool(r["new_route_required"]) for r in rows)),
                 backends=len(rows), rules=sum(r.get("rules", 0) for r in rows),
@@ -275,11 +556,43 @@ def audit(root=ROOT):
                 errors=errors, routes=rows)
 
 
-def main(root=ROOT):
-    report = audit(root)
+def remediation(error):
+    for code in SOURCE_CHECKS:
+        if error.startswith(code.replace("_", " ")):
+            return HINTS[code]
+    if "host path" in error:
+        return HINTS["host_path"]
+    if "fallback" in error:
+        return HINTS["silent_fallback"]
+    if "GradleDslParser" in error:
+        return "Use GradleDslParser.parse in production and remove bespoke Gradle scanners."
+    if "registeredRuleIds" in error or "rule ID" in error:
+        return "Register each rule exactly once with a unique nonblank ID."
+    if "unified" in error or "resource" in error or "UnifiedRulePassAdapter" in error:
+        return "Check the v2 schema, pack metadata, resource inventory and live provider binding."
+    return "Check the baseline, component manifests and pipeline inventories with scripts/rules.py check."
+
+
+class ProtocolParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse normally quotes the offending argument, which may be a private filename.
+        print(json.dumps(dict(ok=False, code="invalid_arguments", hint="Use --json and repeat --summary FILE.")))
+        self.exit(2)
+
+
+def main(root=ROOT, argv=(), *, prog=None):
+    parser = ProtocolParser(prog=prog, description=__doc__, allow_abbrev=False)
+    parser.add_argument("--json", action="store_true", help="Include structured remediation hints in the scorecard")
+    parser.add_argument("--summary", action="append", default=[], metavar="FILE",
+                        help="Also check one JSON or Markdown summary for host paths (repeatable)")
+    args = parser.parse_args(argv)
+    report = audit(root, args.summary)
+    if args.json:
+        for item in [report, *report["routes"]]:
+            item["hints"] = sorted({remediation(error) for error in item["errors"]})
     print(json.dumps(report, sort_keys=True, separators=(",", ":")))
     return 0 if report["ok"] else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(argv=sys.argv[1:]))

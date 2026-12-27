@@ -47,6 +47,9 @@ unsupported semantics. Never invent a default or retry a weaker rule.
   `RuleFallback`. The single historical reporting statement identified in
   `scripts/rules.py` is pinned to its exact file, text and occurrence count.
   A copy, relocation or new call fails.
+* Select rewrites by resolved API and owner evidence. Do not enable or
+  disable them for one project's literal mod ID, namespace or package.
+  A platform package check still needs the usual overload and SDK proof.
 * Structured artifacts must contain zero host paths. Use project-relative
   slash-separated paths, stable logical identifiers or content digests.
   Exclude machine paths, credentials and raw game logs from public JSON,
@@ -100,6 +103,36 @@ The checker never writes the baseline. Remove resolved registration and
 fallback exceptions when their fixes land. Never broaden an exception to
 make a failing change pass.
 
+### Static source checks
+
+The checker masks comments, character literals and strings in production
+Kotlin, Kotlin fragments and Java. It pairs braces and parentheses and reads
+back the original string operands for identity checks. The following findings
+block existing and new routes.
+
+| Code | What the checker looks for | How to address it |
+| --- | --- | --- |
+| `silent_fallback` | Empty or logging-only handlers, default or no-op returns in catches and recovery blocks, direct fallback branches and defaults after a failed transformation | Propagate the failure or record a blocking refusal. Keep negative lookup predicates separate from migration outcomes. |
+| `hardcoded_target` | Literal project ID or package comparisons, including reversed operands, membership, Kotlin `when` and Java `switch` | Prove ownership and match the applicable API. Metadata values alone and standard platform package prefixes do not select projects. |
+| `early_mutation` | A file write, move, copy, creation or deletion followed by a validation, acceptance or refusal gate in the same method | Stage the entire change, validate it, then publish atomically. The finding gives the write line and the first later gate line. |
+
+The checker accounts for argument evaluation, explicitly named temporary
+destinations and separate braced success and refusal arms. Moving a temporary
+file onto an input counts as publication. These patterns cannot resolve
+aliases, prove that a staging path is private or follow calls into helpers.
+Verify those properties with the provider's refusal and rollback tests.
+
+The optional `reviewedFindings` list records pre-existing source patterns
+from `e1412b0d2` separately from the format inventory. Some are probes,
+transaction checks or match reporting after output. A recorded pattern
+does not establish runtime safety. Each entry binds one check and one
+`src/main`-relative file within its route to the SHA-256 of the matched
+span offsets and source lines, including the preceding line. Offsets are
+relative to that excerpt. Each entry covers one occurrence. A changed
+excerpt, another copy, a different file or a new route gets no exemption.
+The original fallback API and registration checks remain independent.
+Review any change to this list separately and remove resolved entries.
+
 ### Optional v2 adoption
 
 Routes choosing `modporter.unified-rules.v2` follow its schema, guard,
@@ -124,20 +157,36 @@ Run from the repository root.
 ```sh
 python -B scripts/rules.py check --snapshots
 python -B scripts/rules.py check-protocol
+python -B scripts/rules.py check-protocol --json
+python -B scripts/check_protocol.py --json --summary summary.json --summary report.md
 python -B -m unittest scripts/tests/test_protocol_checker.py
 ```
 
 The component runner invokes the ordinary catalog and protocol checks
 before selected tests. The snapshot option separately checks pinned source
 objects. The protocol command audits the full catalog and emits one
-`modporter.protocol-scorecard.v1` JSON object. A failed check exits nonzero.
+`modporter.protocol-scorecard.v1` JSON object. Both entry points preserve
+the compact JSON output by default. Explicit `--json` adds remediation
+`hints` for catalog and route errors. Exit status is 0 for a clean audit,
+1 for violations or unreadable audit inputs and 2 for invalid arguments.
+Invalid arguments produce a short JSON error without echoing supplied paths.
 
 * `required_black_box` reports registration, ID, fallback, path and
   adopted-component violations. Catalog failures also block the command.
 * `new_route_required` reports the extra shared-parser requirement for
   routes absent from the baseline.
 * `informational` and `tiers` expose format observations. The scorecard
-  includes scanner candidates, known gaps and historical reporting debt.
+  includes scanner candidates, known gaps, historical reporting debt and
+  counts of matched legacy findings. Route `findings` include a stable code,
+  relative file, line and remediation hint for each new source violation.
+* Repeat `--summary FILE` to check explicit fleet summaries alongside the
+  full catalog. The checker scans decoded JSON keys and values and Markdown
+  text for drive paths, UNC shares, user profiles, home directories and
+  lane workspaces. Missing, malformed and unsupported files fail closed.
+  `summaries.findings` uses one-based argument positions and never prints
+  the filename or payload. Python callers can reuse `has_host_path(value)`
+  for decoded JSON or text and `check_summary(path)` for a file. The latter
+  returns `None`, `host_path` or `invalid_summary`.
 
 Static checks inspect component and pipeline declarations, v2 documents,
 direct literal registrations, production source patterns and the emitted

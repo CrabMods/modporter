@@ -236,6 +236,10 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
 
 
 def main():
+    if sys.argv[1:2] == ["check-protocol"]:
+        from check_protocol import main as check_protocol
+        sys.exit(check_protocol(ROOT, sys.argv[2:], prog="rules.py check-protocol"))
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("check", "check-protocol", "list", "index", "contracts", "candidates", "intake", "drift"))
     parser.add_argument("--route", help="Exact route id")
@@ -245,10 +249,7 @@ def main():
     args = parser.parse_args()
 
     if args.action == "check-protocol":
-        from check_protocol import main as check_protocol
-        if args.route or args.find or args.checkout or args.snapshots:
-            parser.error("check-protocol audits the entire current catalog and accepts no filters")
-        sys.exit(check_protocol(ROOT))
+        parser.error("check-protocol audits the entire current catalog and accepts no filters")
 
     def emit(row):
         line = json.dumps(row, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
