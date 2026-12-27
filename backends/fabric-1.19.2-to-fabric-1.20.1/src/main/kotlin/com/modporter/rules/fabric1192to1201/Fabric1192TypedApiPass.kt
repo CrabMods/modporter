@@ -83,6 +83,7 @@ internal class Fabric1192TypedApiPass(
         "fabric1192.entity-world",
         "fabric1192.living-entity-api",
         "fabric1192.item-group",
+        "fabric1192.armor-type",
         "fabric1192.item-renderer",
         "fabric1192.biome-api",
         "fabric1192.block-api",
@@ -468,6 +469,10 @@ internal class Fabric1192TypedApiPass(
         }
         val allTypes = Fabric1192AstResolver.collectProjectTypes(parsed)
         val projectModifiedFiles = linkedSetOf<Path>()
+
+        Fabric1192ArmorRewriter.rewriteProject(
+            parsed, allTypes, sourceSolver, sdk, changes, refusals, accepted, projectModifiedFiles,
+        )
 
         // Project-wide FabricItemGroupBuilder + Item.Settings.group(...) migration
         Fabric1192ItemGroupRewriter.rewriteProject(

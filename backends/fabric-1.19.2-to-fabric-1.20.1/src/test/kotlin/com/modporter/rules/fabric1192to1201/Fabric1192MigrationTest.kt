@@ -14,6 +14,255 @@ class Fabric1192MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
+    private fun pairedSdk(): Fabric1192SdkContext {
+        fun fixture(target: Boolean): Path {
+            val dir = Files.createDirectories(tempDir.resolve(if (target) "target-sdk" else "source-sdk"))
+            val param = if (target) "ArmorItem.Type" else "net.minecraft.entity.EquipmentSlot"
+            val protection = if (target) "getProtection" else "getProtectionAmount"
+            val nested = if (target) """
+                public enum Type {
+                    HELMET, CHESTPLATE, LEGGINGS, BOOTS;
+                    public net.minecraft.entity.EquipmentSlot getEquipmentSlot() { throw new AssertionError(); }
+                }
+            """ else ""
+            val sources = mapOf(
+                "EquipmentSlot" to """
+                    package net.minecraft.entity;
+                    public enum EquipmentSlot {
+                        MAINHAND, OFFHAND, FEET, LEGS, CHEST, HEAD;
+                        public int getEntitySlotId() { throw new AssertionError(); }
+                    }
+                """,
+                "ArmorMaterial" to """
+                    package net.minecraft.item;
+                    public interface ArmorMaterial {
+                        int getDurability($param slot);
+                        int $protection($param slot);
+                    }
+                """,
+                "Item" to "package net.minecraft.item; public class Item { public static class Settings {} }",
+                "ArmorItem" to """
+                    package net.minecraft.item;
+                    public class ArmorItem extends Item {
+                        $nested
+                        public ArmorItem(ArmorMaterial material, $param slot, Settings settings) {}
+                    }
+                """,
+            )
+            val files = sources.map { (name, text) -> dir.resolve("$name.java").also { it.writeText(text) }.toString() }
+            val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+            assertEquals(0, compiler.run(null, null, null, "-d", dir.toString(), *files.toTypedArray()))
+            val jar = dir.resolveSibling("${dir.fileName}.jar")
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                Files.walk(dir).use { paths ->
+                    paths.filter { it.toString().endsWith(".class") }.forEach { path ->
+                        out.putNextEntry(java.util.jar.JarEntry(dir.relativize(path).toString().replace('\\', '/')))
+                        Files.copy(path, out)
+                        out.closeEntry()
+                    }
+                }
+            }
+            return jar
+        }
+        fun artifact(path: Path): String {
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+            return """{"path":"${path.fileName}","sha256":"${java.util.HexFormat.of().formatHex(hash)}"}"""
+        }
+        fun yarn(version: String): String {
+            val jar = tempDir.resolve("yarn-$version-v2.jar")
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                out.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
+                out.write(version.toByteArray())
+                out.closeEntry()
+            }
+            return artifact(jar)
+        }
+        fun mod(id: String, version: String): String {
+            val jar = tempDir.resolve("$id.jar")
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                out.putNextEntry(java.util.jar.JarEntry("fabric.mod.json"))
+                out.write("""{"id":"$id","version":"$version"}""".toByteArray())
+                out.closeEntry()
+            }
+            return artifact(jar)
+        }
+        val lock = tempDir.resolve("sdk-lock.json")
+        lock.writeText(
+            """
+            {
+              "schema":"modporter.sdk-pair.v1", "route":"fabric-1.19.2-to-fabric-1.20.1",
+              "source":${artifact(fixture(false))}, "target":${artifact(fixture(true))},
+              "sourceClasspath":[${yarn("1.19.2+build.28")}],
+              "targetClasspath":[${yarn("1.20.1+build.10")}, ${mod("fabricloader", "0.16.10")}, ${mod("fabric-api", "0.92.6+1.20.1")}]
+            }
+            """.trimIndent()
+        )
+        val route = com.modporter.routes.MigrationRoute(
+            id = "fabric-1.19.2-to-fabric-1.20.1", from = "fabric@1.19.2", to = "fabric@1.20.1",
+            rulePacks = listOf("fabric1192-fabric1201"), validationProfile = "fabric-1.20.1",
+            status = com.modporter.routes.RouteStatus.EXPERIMENTAL,
+        )
+        val context = com.modporter.routes.MigrationContext(
+            route = route,
+            source = com.modporter.platforms.PlatformProfile("fabric@1.19.2", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.19.2", ">=0.14.21", 10, 9),
+            target = com.modporter.platforms.PlatformProfile("fabric@1.20.1", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.20.1", ">=0.14.21", 15, 15),
+        )
+        return Fabric1192SdkContext(com.modporter.registry.SdkPair.resolve(lock, context))
+    }
+
+    @Test
+    fun `split Yarn mapping uses the locked build number and refuses ambiguity atomically`() {
+        val sdk = pairedSdk()
+        val mappings = "mappings \"net.fabricmc:yarn:\${project.minecraft_version}+build.\${project.yarn_build}:v2\""
+        fun project(name: String, line: String = mappings, extra: String = ""): Path {
+            val root = tempDir.resolve(name)
+            writeProject(root, emptyMap(), mappingsLine = line)
+            val props = root.resolve("gradle.properties")
+            props.writeText(props.readText().replace("yarn_mappings=1.19.2+build.28", "yarn_build=28"))
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + "// $mappings\n" + extra)
+            return root
+        }
+        val positive = project("split")
+        val result = Fabric1192GradleBuildPass(sdk).apply(positive)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(1, result.changes.count { it.ruleId == "fabric1192.yarn-build" })
+        assertTrue("yarn_build=10" in positive.resolve("gradle.properties").readText())
+        assertTrue("// $mappings" in positive.resolve("build.gradle").readText())
+
+        val unrelated = project("unrelated", "mappings \"net.fabricmc:yarn:1.19.2+build.28:v2\"")
+        assertTrue(Fabric1192GradleBuildPass(sdk).apply(unrelated).refusals.isEmpty())
+        assertTrue("yarn_build=28" in unrelated.resolve("gradle.properties").readText())
+        for (root in listOf(
+            project("computed", mappings.replace("yarn_build}", "yarn_build + 1}")),
+            project("shared", extra = "version = project.yarn_build\n"),
+            project("duplicate").also { Files.writeString(it.resolve("gradle.properties"), "yarn_build=28\n", java.nio.file.StandardOpenOption.APPEND) },
+            project("missing-sdk"),
+        )) {
+            val before = Files.walk(root).use { paths ->
+                paths.filter { Files.isRegularFile(it) }.toList().associateWith { it.readText() }
+            }
+            val pair = if (root.fileName.toString() == "missing-sdk") Fabric1192SdkContext() else sdk
+            val failed = Fabric1192GradleBuildPass(pair).apply(root)
+            assertTrue(failed.refusals.any { it.ruleId == "fabric1192.yarn-build" }, root.fileName.toString())
+            before.forEach { (path, text) -> assertEquals(text, path.readText()) }
+        }
+    }
+
+    private fun armorSources(slot: String) = mapOf(
+        "demo/Material.java" to """
+            package demo;
+            import net.minecraft.item.ArmorMaterial;
+            import net.minecraft.entity.EquipmentSlot;
+            public class Material implements ArmorMaterial {
+                private static final int[] VALUES = {13, 15, 16, 11};
+                @Override public int getDurability(EquipmentSlot slot) { return VALUES[slot.getEntitySlotId()] * 15; }
+                @Override public int getProtectionAmount(EquipmentSlot slot) { return VALUES[slot.getEntitySlotId()]; }
+            }
+        """.trimIndent(),
+        "demo/Helmet.java" to """
+            package demo;
+            import net.minecraft.entity.EquipmentSlot;
+            import net.minecraft.item.*;
+            public class Helmet extends ArmorItem {
+                public Helmet(ArmorMaterial m, EquipmentSlot slot, Settings settings) { super(m, slot, settings); }
+            }
+        """.trimIndent(),
+        "demo/Factory.java" to """
+            package demo;
+            import net.minecraft.entity.EquipmentSlot;
+            import net.minecraft.item.*;
+            class Factory {
+                ArmorItem make(EquipmentSlot input) { return new Helmet(new Material(), $slot, new Item.Settings()); }
+                ArmorItem other() { return new ArmorItem(new Material(), EquipmentSlot.FEET, new Item.Settings()); }
+                EquipmentSlot untouched() { return EquipmentSlot.HEAD; }
+            }
+        """.trimIndent(),
+    )
+
+    @Test
+    fun `armor constructors and material overrides preserve equipment slot indexing`() {
+        val project = tempDir.resolve("armor")
+        writeProject(project, armorSources("EquipmentSlot.HEAD"))
+        val pass = Fabric1192TypedApiPass(pairedSdk())
+        val result = pass.apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(5, result.changes.count { it.ruleId == "fabric1192.armor-type" })
+        val dir = project.resolve("src/main/java/demo")
+        val mat = dir.resolve("Material.java").readText()
+        assertTrue("getProtection(net.minecraft.item.ArmorItem.Type slot)" in mat, mat)
+        assertTrue("VALUES[slot.getEquipmentSlot().getEntitySlotId()] * 15" in mat, mat)
+        assertTrue("net.minecraft.item.ArmorItem.Type slot" in dir.resolve("Helmet.java").readText())
+        val factory = dir.resolve("Factory.java").readText()
+        assertTrue("ArmorItem.Type.HELMET" in factory && "ArmorItem.Type.BOOTS" in factory, factory)
+        assertTrue("return EquipmentSlot.HEAD;" in factory)
+        val again = pass.apply(project)
+        assertTrue(again.refusals.isEmpty() && again.changes.none { it.ruleId == "fabric1192.armor-type" })
+    }
+
+    @Test
+    fun `armor switches retain the authors original slot cases and default`() {
+        val root = tempDir.resolve("switches")
+        val sources = armorSources("EquipmentSlot.LEGS").mapValues { (_, s) ->
+            s.replace("return VALUES[slot.getEntitySlotId()];",
+                "return switch (slot) { case HEAD -> 2; case CHEST -> 5; case LEGS -> 6; default -> 1; };")
+        }
+        writeProject(root, sources)
+        val result = Fabric1192TypedApiPass(pairedSdk()).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val mat = root.resolve("src/main/java/demo/Material.java").readText()
+        val parser = com.github.javaparser.JavaParser(
+            com.github.javaparser.ParserConfiguration().setLanguageLevel(com.github.javaparser.ParserConfiguration.LanguageLevel.JAVA_17)
+        )
+        fun switch(source: String) = parser.parse(source).result.orElseThrow()
+            .findAll(com.github.javaparser.ast.expr.SwitchExpr::class.java).single()
+        val migrated = switch(mat)
+        assertEquals("slot.getEquipmentSlot()", migrated.selector.toString())
+        assertEquals(switch(sources.getValue("demo/Material.java")).entries, migrated.entries)
+        assertTrue("ArmorItem.Type.LEGGINGS" in root.resolve("src/main/java/demo/Factory.java").readText())
+    }
+
+    @Test
+    fun `armor rejects unproven slots signatures and references before publishing any edits`() {
+        val sdk = pairedSdk()
+        val valid = armorSources("EquipmentSlot.HEAD")
+        val cases = listOf(
+            armorSources("EquipmentSlot.MAINHAND"),
+            armorSources("input"),
+            armorSources("EquipmentSlot./*keep*/HEAD"),
+            valid.mapValues { (_, s) -> s.replace("super(m, slot,", "super(m, EquipmentSlot.HEAD,") },
+            valid.mapValues { (_, s) -> s.replace("slot.getEntitySlotId()", "slot.ordinal()") },
+            valid.mapValues { (_, s) -> s.replace("class Factory {", "class Factory { int stale(ArmorMaterial m) { return m.getDurability(EquipmentSlot.HEAD); }") },
+            valid.mapValues { (_, s) -> s.replace("class Factory {", "class Factory { Object ctor = Helmet::new;") },
+            valid.mapValues { (_, s) -> s.replace("class Factory {", "class Factory { static class EquipmentSlot { static EquipmentSlot HEAD; }") },
+            valid,
+        )
+        for ((index, sources) in cases.withIndex()) {
+            val root = tempDir.resolve("negative-$index")
+            writeProject(root, sources)
+            fun snapshot() = Files.walk(root).use { paths ->
+                paths.filter { Files.isRegularFile(it) }.toList().associateWith { it.readText() }
+            }
+            val before = snapshot()
+            val ctx = if (index == cases.lastIndex) Fabric1192SdkContext() else sdk
+            val result = Fabric1192TypedApiPass(ctx).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "fabric1192.armor-type" }, "case $index")
+            assertTrue(result.changes.none { it.ruleId == "fabric1192.armor-type" })
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test
+    fun `unrelated armor names are left untouched`() {
+        val root = tempDir.resolve("unrelated")
+        val body = "package demo; class ArmorItem { ArmorItem(Object m, Object s, Object o) {} } " +
+            "class Other { Object x = new ArmorItem(null, null, null); }"
+        writeProject(root, mapOf("demo/Other.java" to body))
+        val result = Fabric1192TypedApiPass(Fabric1192SdkContext()).apply(root)
+        assertTrue(result.refusals.isEmpty() && result.changes.isEmpty())
+        assertEquals(body, root.resolve("src/main/java/demo/Other.java").readText())
+    }
+
     private fun writeProject(
         root: Path,
         javaFiles: Map<String, String>,

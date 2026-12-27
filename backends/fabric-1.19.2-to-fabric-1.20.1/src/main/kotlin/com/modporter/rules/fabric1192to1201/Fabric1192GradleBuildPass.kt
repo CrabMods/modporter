@@ -43,6 +43,7 @@ internal class Fabric1192GradleBuildPass(
         "fabric1192.gradle-wrapper",
         "fabric1192.loom-plugin",
         "fabric1192.gradle-properties",
+        "fabric1192.yarn-build",
         "fabric1192.dependency-coord",
         "fabric1192.gradle-8-compat",
     )
@@ -224,6 +225,7 @@ internal class Fabric1192GradleBuildPass(
 
         // 2. gradle.properties
         val propsFile = root.resolve("gradle.properties")
+        val yarnBuild = splitYarnBuild(parsedBuild, parsedSettings, buildFile, propsFile, refusals)
         if (propsFile.isRegularFile()) {
             val orig = propsFile.readText()
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
@@ -241,6 +243,7 @@ internal class Fabric1192GradleBuildPass(
                 val newVal: String? = when (key) {
                     "minecraft_version", "mc_version" -> "1.20.1"
                     "yarn_mappings", "yarn_version" -> sdk.targetYarnVersion
+                    "yarn_build" -> yarnBuild
                     "loom_version" -> if (isPropertyReferenced("loom_version", parsedScripts)) TARGET_LOOM_VERSION else null
                     else -> {
                         if (key in minecraftVersionProps && "1.19" in oldVal && "1.20" !in oldVal) {
@@ -285,6 +288,7 @@ internal class Fabric1192GradleBuildPass(
                     }
                 }
                 if (newVal != null && newVal != oldVal) {
+                    val rule = if (key == "yarn_build") "fabric1192.yarn-build" else "fabric1192.gradle-properties"
                     updatedLines[i] = "$indent$key$sep$newVal"
                     changes.add(
                         Change(
@@ -294,10 +298,10 @@ internal class Fabric1192GradleBuildPass(
                             "$key=$oldVal",
                             "$key=$newVal",
                             Confidence.HIGH,
-                            "fabric1192.gradle-properties",
+                            rule,
                         )
                     )
-                    accepted.add("fabric1192.gradle-properties")
+                    accepted.add(rule)
                     changed = true
                 }
             }
@@ -442,6 +446,72 @@ internal class Fabric1192GradleBuildPass(
         }
 
         return false
+    }
+
+    /** A split Yarn coordinate is safe only when the numeric property has a single, proven consumer. */
+    private fun splitYarnBuild(
+        build: GradleDslDocument?,
+        settings: GradleDslDocument?,
+        file: Path,
+        properties: Path,
+        refusals: MutableList<RuleRefusal>,
+    ): String? {
+        if (build == null) return null
+        val mappings = build.blocks("dependencies").flatMap { it.statements }.filter { it.callTarget == "mappings" }
+        val candidate = mappings.firstOrNull { stmt ->
+            stmt.tokens.any { it.kind == GradleDslTokenKind.STRING && it.hasInterpolation &&
+                "net.fabricmc:yarn:" in it.text && "yarn_build" in it.text }
+        } ?: return null
+
+        fun reject(reason: String): String? {
+            refusals.add(RuleRefusal("fabric1192.yarn-build", file, lineOf(build.source, candidate.startOffset), reason))
+            return null
+        }
+
+        val tokens = candidate.tokens
+        val coordinate = when {
+            tokens.size == 2 -> tokens[1]
+            tokens.size == 4 && tokens[1].kind == GradleDslTokenKind.LPAREN &&
+                tokens[3].kind == GradleDslTokenKind.RPAREN -> tokens[2]
+            else -> null
+        }
+        val expected = "net.fabricmc:yarn:\${project.minecraft_version}+build.\${project.yarn_build}:v2"
+        if (mappings.size != 1 || candidate.trailingBlock != null || coordinate == null ||
+            coordinate.quoteStyle != GradleStringQuoteStyle.DOUBLE || stripStringDelimiters(coordinate) != expected ||
+            build.dialect != GradleDslDialect.GROOVY
+        ) return reject("[AMBIGUOUS_TARGET] Expected one direct Groovy Yarn v2 mappings coordinate.")
+
+        val key = Regex("""\byarn_build\b""")
+        if (listOfNotNull(build, settings).any { doc ->
+                doc.tokens.any { token ->
+                    !(doc === build && token.span == coordinate.span) &&
+                        (token.kind == GradleDslTokenKind.IDENTIFIER && token.text == "yarn_build" ||
+                        token.kind == GradleDslTokenKind.STRING && key.containsMatchIn(token.text) &&
+                            (token.hasInterpolation || token.unquotedLiteralOrNull(doc.dialect) == "yarn_build"))
+                }
+            }) return reject("[AMBIGUOUS_TARGET] yarn_build has another consumer or writer.")
+
+        val lines = if (properties.isRegularFile()) properties.readText().lines() else emptyList()
+        fun literal(name: String): String? {
+            val definitions = lines.filter { Regex("""^\s*$name(?:[\s=:]|$)""").containsMatchIn(it) }
+            val line = definitions.singleOrNull() ?: return null
+            return Regex("""^\s*$name\s*=\s*(\S+)\s*$""").matchEntire(line)?.groupValues?.get(1)
+        }
+        val mc = literal("minecraft_version")
+        val number = literal("yarn_build")
+        val pair = sdk.sdkPair ?: return reject("[MISSING_TARGET_SDK] Split Yarn coordinates need a paired SDK lock.")
+        fun lockedBuild(jars: List<Path>, version: String): String? {
+            val pattern = Regex("""yarn-${Regex.escape(version)}\+build\.(\d+)-v2\.jar""")
+            return jars.mapNotNull { pattern.matchEntire(it.fileName.toString())?.groupValues?.get(1) }.singleOrNull()
+        }
+        val source = lockedBuild(pair.sourceClasspath, "1.19.2")
+        val target = lockedBuild(pair.targetClasspath, "1.20.1")
+        if (source == null || target == null) return reject("[MISSING_TARGET_SDK] Expected one Yarn v2 mapping per SDK.")
+        if (mc == "1.20.1" && number == target) return null
+        if (mc != "1.19.2" || number != source) {
+            return reject("[AMBIGUOUS_TARGET] Split Yarn properties do not uniquely match the source SDK.")
+        }
+        return target
     }
 
     private fun isPropertyReferenced(key: String, scripts: List<GradleDslDocument>): Boolean {
