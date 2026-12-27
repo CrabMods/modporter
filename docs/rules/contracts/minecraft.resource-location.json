@@ -18,10 +18,10 @@
   ],
   "reverse": {
     "route": "neoforge-26.1.2-to-neoforge-1.21.1",
-    "source": "BackportIdentifierPass.kt",
+    "source": "Neo2612To1211ApiPass.kt",
     "evidence": [
-      "private val old = \"$pkg.Identifier\"",
-      "private val replacement = \"$pkg.ResourceLocation\"",
+      "private val oldIdentifier = \"$pkgResources.Identifier\"",
+      "private val newResourceLocation = \"$pkgResources.ResourceLocation\"",
       "\"backport-identifier\""
     ]
   }

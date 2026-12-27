@@ -38,7 +38,7 @@ class RuleCatalogTest(unittest.TestCase):
         counts = next(x["entries"] for x in main if x["id"] == self.neo)
         self.assertEqual([counts[k] for k in ("candidate", "generated-helper", "collision", "constraints")],
                          [187, 138, 4, 6])
-        self.assertNotIn(self.nbt["reverse"]["route"], self.registry.routes)
+        self.assertIn(self.nbt["reverse"]["route"], self.registry.routes)
 
     def test_missing_descriptor_or_duplicate_snapshot_fails(self):
         partial = dict(self.live)
@@ -76,10 +76,17 @@ class RuleCatalogTest(unittest.TestCase):
             ("neoforge@1.21.1", "neoforge@26.1.2"),
             ("fabric@1.20.1", "fabric@1.21.1"),
             ("fabric@1.21.1", "fabric@26.1.2"),
+            ("fabric@1.21.1", "neoforge@1.21.1"),
         ]:
             for left, right in [(source, target), (target, source)]:
                 with self.subTest(source=left, target=right):
                     rules.check_adjacent_versions({"id": "example", "from": left, "to": right})
+
+    def test_same_version_same_loader_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "same-version cross-loader"):
+            rules.check_adjacent_versions({"id": "noop", "from": "fabric@1.21.1", "to": "fabric@1.21.1"})
+        with self.assertRaisesRegex(ValueError, "same-version cross-loader"):
+            rules.check_adjacent_versions({"id": "diff-minor-same-step", "from": "forge@1.18.1", "to": "fabric@1.18.2"})
 
     def test_bidirectional_contracts_are_inspectable_not_executable(self):
         rows = []
@@ -138,8 +145,8 @@ class RuleCatalogTest(unittest.TestCase):
         key = self.nbt["reverse"]["route"]
         rules.review(ROOT, route=key, emit=rows.append, action="contracts")
         self.assertTrue(rows)
-        self.assertEqual({x["from"] for x in rows}, {self.dev[key]["from"]})
-        self.assertEqual({x["to"] for x in rows}, {self.dev[key]["to"]})
+        self.assertEqual({x["from"] for x in rows}, {self.edges[key]["from"]})
+        self.assertEqual({x["to"] for x in rows}, {self.edges[key]["to"]})
         self.assertTrue(all(x["reverseReference"]["route"] == key for x in rows))
 
     def test_unknown_guards_and_weakening_are_blocked(self):
@@ -205,13 +212,17 @@ class RuleCatalogTest(unittest.TestCase):
         summary = result[0]
         self.assertEqual(summary["existingFallback"], [])
         self.assertEqual(summary["ambiguousDestinations"], 0)
-        self.assertEqual(
-            sorted(summary["contracts"]),
-            ["forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"],
+        self.assertTrue(
+            {"forge.transformation-extension", "minecraft.gui-renderable", "minecraft.map-color"}
+            <= set(summary["contracts"])
         )
         rows = []
         rules.review(ROOT, route=route_id, emit=rows.append, action="contracts")
-        self.assertEqual(len(rows), 6)
+        backport_reverse_count = sum(
+            1 for c in self.specs.values()
+            if c["route"] == backport_id and c.get("reverse", {}).get("route") == route_id
+        )
+        self.assertEqual(len(rows), 2 * len(summary["contracts"]) + backport_reverse_count)
         self.assertTrue(all(r["reviewOnly"] for r in rows))
         for cid in summary["contracts"]:
             fwd, rev = contracts.project(self.specs[cid], self.edges)
@@ -223,7 +234,12 @@ class RuleCatalogTest(unittest.TestCase):
                 self.assertEqual(contracts.classify(fwd, True, {**known, guard: False}), "REJECT")
             self.assertEqual(rev["from"], fwd["to"])
             self.assertEqual(rev["to"], fwd["from"])
-            self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+            if "reverse" in self.specs[cid]:
+                self.assertEqual(self.specs[cid]["reverse"]["route"], backport_id)
+        backport_result = rules.review(ROOT, route=backport_id)
+        self.assertEqual(len(backport_result), 1)
+        self.assertIn("minecraft.item-display-context", backport_result[0]["contracts"])
+        self.assertEqual(self.specs["minecraft.item-display-context"]["reverse"]["route"], route_id)
 
     def test_forge1182_contracts_project_guarded_and_one_way_inverses(self):
         route = "forge-1.18.2-to-forge-1.19.2"
@@ -232,24 +248,23 @@ class RuleCatalogTest(unittest.TestCase):
         by_id = {}
         for row in rows:
             by_id.setdefault(row["contract"], []).append(row)
-        self.assertEqual(set(by_id), {
+        self.assertTrue({
             "minecraft.mutable-component",
             "forge.entity-join-level-event",
             "minecraft.structure",
             "forge.client-item-extensions",
-        })
-        for guarded_id in ("minecraft.mutable-component", "forge.entity-join-level-event"):
-            fwd, rev = by_id[guarded_id]
-            self.assertEqual(fwd["operation"], "rename-type")
-            self.assertEqual(rev["operation"], "rename-type")
-            self.assertEqual(fwd["match"], rev["result"])
+        } <= set(by_id))
+        for cid, pair in by_id.items():
+            fwd, rev = pair
             self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
-        for one_way_id in ("minecraft.structure", "forge.client-item-extensions"):
-            fwd, rev = by_id[one_way_id]
-            self.assertEqual(fwd["operation"], "merge-types")
-            self.assertEqual(rev["operation"], "reject-ambiguous")
-            self.assertNotIn("result", rev)
-            self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+            if self.specs[cid]["operation"] == "rename-type":
+                self.assertEqual(fwd["operation"], "rename-type")
+                self.assertEqual(rev["operation"], "rename-type")
+                self.assertEqual(fwd["match"], rev["result"])
+            else:
+                self.assertEqual(fwd["operation"], "merge-types")
+                self.assertEqual(rev["operation"], "reject-ambiguous")
+                self.assertNotIn("result", rev)
 
     def test_catalog_edits_do_not_invalidate_native_results(self):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
@@ -280,6 +295,210 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertEqual([r["operation"] for r in one_way], ["merge-types", "reject-ambiguous"])
         self.assertNotIn("result", one_way[1])
         self.assertEqual(contracts.classify(one_way[1], True, dict.fromkeys(one_way[1]["requires"], True)), "REJECT")
+
+    def test_all_seven_legacy_forge_routes_have_verified_contracts_and_policies(self):
+        legacy_forge_routes = (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+        )
+        self.assertGreaterEqual(len(self.specs), 120)
+        summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
+        for route_id in legacy_forge_routes:
+            with self.subTest(route=route_id):
+                cids = summary_by_route[route_id]["contracts"]
+                self.assertTrue(cids, f"Expected reviewed contracts on {route_id}")
+                for cid in cids:
+                    spec = self.specs[cid]
+                    fwd, rev = contracts.project(spec, self.edges)
+                    self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+                    fwd_known = dict.fromkeys(fwd["requires"], True)
+                    self.assertEqual(contracts.classify(fwd, True, fwd_known), "MATCH")
+                    self.assertEqual(contracts.classify(fwd, False, fwd_known), "UNRELATED")
+                    self.assertEqual(contracts.classify(fwd, None, fwd_known), "REJECT")
+                    for guard in fwd_known:
+                        self.assertEqual(contracts.classify(fwd, True, {**fwd_known, guard: False}), "REJECT")
+                    if spec["operation"] == "merge-types":
+                        self.assertEqual(rev["operation"], "reject-ambiguous")
+                        self.assertNotIn("result", rev)
+                        self.assertEqual(contracts.classify(rev, True, dict.fromkeys(rev["requires"], True)), "REJECT")
+                    else:
+                        self.assertEqual(fwd["match"], rev["result"])
+                        self.assertEqual(fwd["result"], rev["match"])
+                        rev_known = dict.fromkeys(rev["requires"], True)
+                        self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
+                        self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
+                        self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
+        paired_1192_1201 = [
+            c for c in self.specs.values()
+            if {c["route"], c.get("reverse", {}).get("route")} == {
+                "forge-1.19.2-to-forge-1.20.1", "forge-1.20.1-to-forge-1.19.2"
+            }
+        ]
+        self.assertEqual(len(paired_1192_1201), 12)
+
+    def test_verified_in_both_sdks_provenance_fails_closed_when_unverified(self):
+        verified_row = {"from": "net.neoforged.Foo", "to": "net.minecraftforge.Foo", "verifiedInBothSdks": "true"}
+        unverified_row = {"from": "net.neoforged.Bar", "to": "net.minecraftforge.Bar", "verifiedInBothSdks": "false"}
+        extra_key_row = {"from": "net.neoforged.Baz", "to": "net.minecraftforge.Baz", "verifiedInBothSdks": "true", "keepNested": ["Inner"]}
+        payload = {"types": [verified_row, unverified_row, extra_key_row], "methods": [], "fields": []}
+        rows = list(inventory.json_records("api-types.json", payload))
+        self.assertEqual([r[1] for r in rows], ["candidate", "constraints", "constraints"])
+
+    def test_all_table_backed_routes_have_1000_plus_verified_contracts(self):
+        self.assertGreaterEqual(len(self.specs), 1000)
+        table_backed_routes = (
+            "forge-1.7.10-to-forge-1.8.9",
+            "forge-1.8.9-to-forge-1.12.2",
+            "forge-1.12.2-to-forge-1.16.5",
+            "forge-1.16.5-to-forge-1.18.2",
+            "forge-1.18.2-to-forge-1.19.2",
+            "forge-1.19.2-to-forge-1.20.1",
+            "forge-1.20.1-to-forge-1.19.2",
+            "forge-1.20.1-to-neoforge-1.21.1",
+            "neoforge-1.21.1-to-forge-1.20.1",
+            "neoforge-1.21.1-to-neoforge-26.1.2",
+        )
+        summary_by_route = {row["id"]: row for row in rules.review(ROOT) if "contracts" in row}
+        self.assertGreaterEqual(len(summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"]), 130)
+        self.assertGreaterEqual(len(summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"]), 130)
+        self.assertGreaterEqual(len(summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"]), 115)
+        self.assertGreaterEqual(len(summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"]), 190)
+        self.assertEqual(len(summary_by_route["forge-1.20.1-to-neoforge-1.21.1"]["contracts"]), 53)
+        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"]), 180)
+        self.assertGreaterEqual(len(summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"]), 180)
+        self.assertIn("minecraft.forge1182.stronghold-small-door-type", summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"])
+        self.assertIn("forge.forge1182.screen-event-render-pre", summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"])
+        self.assertIn("forge.forge1182.gather-data-generator-config", summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.drowned", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.trade-trigger", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.item-handler-helper", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.living-attack-event", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.i-forge-level", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.deferred-register", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("forge.forge189.game-data", summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"])
+        self.assertIn("minecraft.forge189.biome-provider", summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"])
+        self.assertIn("minecraft.forge189.player-list", summary_by_route["forge-1.8.9-to-forge-1.12.2"]["contracts"])
+        self.assertIn("forge.forge1122.fluid-tank", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1122.pickaxe-item", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1122.goal-selector", summary_by_route["forge-1.12.2-to-forge-1.16.5"]["contracts"])
+        self.assertIn("minecraft.forge1165.food-properties", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.friendly-byte-buf", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1165.multi-buffer-source", summary_by_route["forge-1.16.5-to-forge-1.18.2"]["contracts"])
+        self.assertIn("minecraft.forge1182.stronghold-pieces", summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"])
+        self.assertIn("forge.forge1182.viewport-compute-camera-angles", summary_by_route["forge-1.18.2-to-forge-1.19.2"]["contracts"])
+        self.assertIn("minecraft.neo1211backport.block-path-types", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.forge-config-spec", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("neoforge.neo1211backport.shield-block-event", summary_by_route["neoforge-1.21.1-to-forge-1.20.1"]["contracts"])
+        self.assertIn("minecraft.neo2612.tag-appender", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.bee", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        self.assertIn("minecraft.neo2612.player-trigger", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
+        for fabric_route in ("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"):
+            self.assertEqual(self.live[fabric_route]["tables"], {})
+            self.assertEqual(summary_by_route[fabric_route]["contracts"], [])
+        for route_id in table_backed_routes:
+            for cid in summary_by_route[route_id]["contracts"]:
+                spec = self.specs[cid]
+                fwd, rev = contracts.project(spec, self.edges)
+                self.assertTrue(fwd["reviewOnly"] and rev["reviewOnly"])
+                fwd_known = dict.fromkeys(fwd["requires"], True)
+                self.assertEqual(contracts.classify(fwd, True, fwd_known), "MATCH")
+                self.assertEqual(contracts.classify(fwd, False, fwd_known), "UNRELATED")
+                self.assertEqual(contracts.classify(fwd, None, fwd_known), "REJECT")
+                if spec["operation"] == "merge-types":
+                    self.assertEqual(rev["operation"], "reject-ambiguous")
+                    self.assertEqual(contracts.classify(rev, True, dict.fromkeys(rev["requires"], True)), "REJECT")
+                elif spec["operation"] == "rename-type":
+                    self.assertEqual(fwd["match"], rev["result"])
+                    self.assertEqual(fwd["result"], rev["match"])
+                    rev_known = dict.fromkeys(rev["requires"], True)
+                    self.assertEqual(contracts.classify(rev, True, rev_known), "MATCH")
+                    self.assertEqual(contracts.classify(rev, False, rev_known), "UNRELATED")
+                    self.assertEqual(contracts.classify(rev, None, rev_known), "REJECT")
+
+    def test_relations_table_index_preserves_fail_closed_bind_semantics(self):
+        rel = contracts.Relations()
+        # Table A has a clean 1:1 mapping; Table B maps two sources to the same target.
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                     "sha256": "a" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/0",
+                     "sha256": "b" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        rel.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/1",
+                     "sha256": "b" * 64, "value": {"from": "pkg.OldB", "to": "pkg.NewX"}})
+        # Clean table-a binds 1:1 despite table-b sharing the target.
+        bound_a = rel.bind({"id": "c.a", "operation": "rename-type", "table": "table-a.json",
+                            "from": "pkg.OldA", "to": "pkg.NewX"})
+        self.assertEqual(bound_a, [{"path": "rules/table-a.json", "location": "/types/0", "sha256": "a" * 64}])
+        # Ambiguous table-b still fails closed for single-source rename-type.
+        with self.assertRaisesRegex(ValueError, "ambiguous type"):
+            rel.bind({"id": "c.b", "operation": "rename-type", "table": "table-b.json",
+                      "from": "pkg.OldA", "to": "pkg.NewX"})
+        # Wrong table (empty scoped match) falls back to unscoped matches and fails closed with wrong table.
+        rel_only_a = contracts.Relations()
+        rel_only_a.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                            "sha256": "a" * 64, "value": {"from": "pkg.OldA", "to": "pkg.NewX"}})
+        with self.assertRaisesRegex(ValueError, "wrong table"):
+            rel_only_a.bind({"id": "c.wrong", "operation": "rename-type", "table": "missing.json",
+                             "from": "pkg.OldA", "to": "pkg.NewX"})
+        # Unified-v2 multi-source merge-types indexes additionalSources per table and rejects partial-table merges.
+        rel_u2 = contracts.Relations()
+        rel_u2.observe({
+            "role": "unified-v2",
+            "kind": "unified-v2",
+            "path": "rules/u2.json",
+            "location": "/rules/0",
+            "sha256": "c" * 64,
+            "value": {
+                "id": "u2.merge",
+                "kind": "TYPE_RENAME",
+                "source": {"owner": "pkg.Tier"},
+                "additionalSources": [{"owner": "pkg.Tiers"}],
+                "target": {"owner": "pkg.ToolMaterial"},
+            },
+        })
+        bound_u2 = rel_u2.bind({"id": "c.merge", "operation": "merge-types", "table": "u2.json",
+                                "from": ["pkg.Tier", "pkg.Tiers"], "to": "pkg.ToolMaterial"})
+        self.assertEqual(len(bound_u2), 2)
+        with self.assertRaisesRegex(ValueError, "missing, changed or ambiguous"):
+            rel_u2.bind({"id": "c.merge.single", "operation": "rename-type", "table": "u2.json",
+                         "from": "pkg.Tier", "to": "pkg.ToolMaterial"})
+        # Partial-table merge-types (one source in table-a, second only in table-b) fails closed.
+        rel_partial = contracts.Relations()
+        rel_partial.observe({"role": "api", "kind": "candidate", "path": "rules/table-a.json", "location": "/types/0",
+                             "sha256": "a" * 64, "value": {"from": "pkg.Tier", "to": "pkg.ToolMaterial"}})
+        rel_partial.observe({"role": "api", "kind": "candidate", "path": "rules/table-b.json", "location": "/types/0",
+                             "sha256": "b" * 64, "value": {"from": "pkg.Tiers", "to": "pkg.ToolMaterial"}})
+        with self.assertRaisesRegex(ValueError, "missing, changed or ambiguous"):
+            rel_partial.bind({"id": "c.merge.partial", "operation": "merge-types", "table": "table-a.json",
+                              "from": ["pkg.Tier", "pkg.Tiers"], "to": "pkg.ToolMaterial"})
+        # Pathless synthetic rows fall back to unscoped indexes and still fail closed on ambiguity.
+        rel_pathless = contracts.Relations()
+        rel_pathless.observe({"role": "api", "kind": "candidate", "value": {"from": "pkg.A", "to": "pkg.X"}})
+        rel_pathless.observe({"role": "api", "kind": "candidate", "value": {"from": "pkg.B", "to": "pkg.X"}})
+        with self.assertRaisesRegex(ValueError, "ambiguous type"):
+            rel_pathless.bind({"id": "c.pathless", "operation": "rename-type", "table": "table-a.json",
+                               "from": "pkg.A", "to": "pkg.X"})
+        # Append-literal scopes by table and rejects wrong table.
+        rel_call = contracts.Relations()
+        rel_call.observe({
+            "role": "api",
+            "kind": "method",
+            "path": "rules/calls-a.json",
+            "location": "/methods/0",
+            "sha256": "d" * 64,
+            "value": {"owner": "pkg.Tag", "name": "get", "parameters": ["java.lang.String"],
+                      "targetName": "getOr", "appendArguments": ["\"\""]},
+        })
+        call_spec = {"id": "c.call", "operation": "append-literal", "table": "calls-a.json",
+                     "owner": "pkg.Tag", "from": "get", "to": "getOr",
+                     "parameters": ["java.lang.String"], "literal": {"type": "java.lang.String", "value": ""}}
+        self.assertEqual(len(rel_call.bind(call_spec)), 1)
+        with self.assertRaisesRegex(ValueError, "wrong table"):
+            rel_call.bind({**call_spec, "table": "other-calls.json"})
 
 
 if __name__ == "__main__":

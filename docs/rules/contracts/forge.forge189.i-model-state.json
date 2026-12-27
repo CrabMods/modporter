@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge189.i-model-state",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.client.model.IModelState",
+  "to": "net.minecraftforge.common.model.IModelState",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -4,8 +4,10 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -30,7 +32,9 @@ import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.nodeTypes.NodeWithTypeParameters
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.*
 import com.modporter.routes.MigrationContext
@@ -388,8 +392,10 @@ class Neo262To2612ApiPass internal constructor(
         val hasLevelImport = LEVEL_SIMPLE_TO_PKG.any { (simple, pkg) -> hasTypeInScope(simple, pkg) }
         val hasMixinImport = hasTypeInScope("Mixin", "org.spongepowered.asm.mixin")
         val hasShadowImport = hasTypeInScope("Shadow", "org.spongepowered.asm.mixin")
-        val hasInvokerImport = hasTypeInScope("Invoker", "org.spongepowered.asm.mixin.gen")
-        val hasAccessorImport = hasTypeInScope("Accessor", "org.spongepowered.asm.mixin.gen")
+        // The SDK diff stores source descriptors. ImportDeclaration nodes are renamed below.
+        val sourceImports = imports.mapValues { it.value.nameAsString }
+        val hasAccessorImport = sourceImports["Accessor"]?.let { it == ACCESSOR_FQN }
+            ?: (ACCESSOR_FQN.substringBeforeLast('.') in scopePackages)
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -618,7 +624,7 @@ class Neo262To2612ApiPass internal constructor(
         // 2d. Paired-SDK reverse bytecode Mixin target verifier
         verifyMixins(
             file, cu, imports, packageName, scopePackages,
-            hasMixinImport, hasShadowImport, hasInvokerImport, hasAccessorImport,
+            hasMixinImport, hasShadowImport, sourceImports, hasAccessorImport,
             locallyDeclared, refusals,
         )
 
@@ -3008,12 +3014,14 @@ class Neo262To2612ApiPass internal constructor(
         scopePackages: Set<String>,
         hasMixinImport: Boolean,
         hasShadowImport: Boolean,
-        hasInvokerImport: Boolean,
+        sourceImports: Map<String, String>,
         hasAccessorImport: Boolean,
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
         val mixinIndex = cachedMixinIndex ?: return
+        val hasInvokerImport = sourceImports["Invoker"]?.let { it == INVOKER_FQN }
+            ?: (INVOKER_FQN.substringBeforeLast('.') in scopePackages)
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val mixinAnn = cls.annotations.firstOrNull { ann ->
                 val n = ann.nameAsString
@@ -3065,44 +3073,9 @@ class Neo262To2612ApiPass internal constructor(
                         )
                     }
                 }
-                val invokerAnn = method.annotations.firstOrNull {
-                    it.nameAsString == INVOKER_FQN || (it.nameAsString == "Invoker" && hasInvokerImport)
-                }
-                if (invokerAnn != null) {
-                    val explicitSpec = extractSingleStringAnnotationValue(invokerAnn)
-                    val (rawName, fullDesc) = if (explicitSpec != null) {
-                        parseSingleMixinMethodSpec(explicitSpec)
-                    } else {
-                        inferInvokerTargetName(method.nameAsString) to null
-                    }
-                    if (rawName != null) {
-                        for ((targetFqn, entry) in targetEntries) {
-                            val movedTo = entry.removedMethods[rawName]
-                            if (movedTo != null) {
-                                val detail = if (movedTo.isNotEmpty()) {
-                                    "declared on superclass $movedTo in 26.1.2"
-                                } else {
-                                    "does not exist in 26.1.2"
-                                }
-                                refusals += RuleRefusal(
-                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
-                                    file,
-                                    invokerAnn.begin.map { it.line }.orElse(1),
-                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Invoker target method '$rawName' is not declared directly on $targetFqn in 26.1.2 ($detail).",
-                                )
-                            } else if (fullDesc != null && fullDesc in entry.removedMethodDescs) {
-                                refusals += RuleRefusal(
-                                    RULE_REFUSE_MIXIN_MISSING_TARGET,
-                                    file,
-                                    invokerAnn.begin.map { it.line }.orElse(1),
-                                    "[MISSING_TARGET_SDK] @Mixin($targetFqn) @Invoker target descriptor '$fullDesc' does not match any 26.1.2 method on $targetFqn.",
-                                )
-                            }
-                        }
-                    }
-                }
                 val accessorAnn = method.annotations.firstOrNull {
-                    it.nameAsString == ACCESSOR_FQN || (it.nameAsString == "Accessor" && hasAccessorImport)
+                    it.nameAsString == ACCESSOR_FQN ||
+                        (it.nameAsString == "Accessor" && hasAccessorImport && !hasLexicalType(method, "Accessor"))
                 }
                 if (accessorAnn != null) {
                     val explicitField = extractSingleStringAnnotationValue(accessorAnn)
@@ -3130,8 +3103,34 @@ class Neo262To2612ApiPass internal constructor(
                 }
                 for (ann in method.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
-                    if (annSimple !in MIXIN_METHOD_INJECTORS) continue
-                    val targetedSpecs = extractMixinMethodSpecs(ann)
+                    val isInvoker = ann.nameAsString == INVOKER_FQN ||
+                        (ann.nameAsString == "Invoker" && hasInvokerImport && !hasLexicalType(method, "Invoker"))
+                    if (!isInvoker && annSimple !in MIXIN_METHOD_INJECTORS) continue
+                    val targetedSpecs = if (isInvoker) {
+                        val value = when (ann) {
+                            is SingleMemberAnnotationExpr -> ann.memberValue
+                            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "value" }?.value
+                            else -> null
+                        }
+                        // Only an omitted or empty value selects the call/invoke naming convention.
+                        if (value != null && value !is StringLiteralExpr) {
+                            refusals += RuleRefusal(
+                                RULE_REFUSE_MIXIN_MISSING_TARGET,
+                                file,
+                                ann.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] Cannot verify non-literal @Invoker target on $targetFqns against 26.1.2.",
+                            )
+                            continue
+                        }
+                        val spec = (value as? StringLiteralExpr)?.asString()?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: inferInvokerTargetName(method.nameAsString) ?: continue
+                        // Mixin takes the target name from @Invoker and the descriptor from the method.
+                        parseMixinMethodSpecs(listOf(spec)).map { (name, _) ->
+                            name to invokerSignature(method, name, sourceImports)
+                        }
+                    } else {
+                        extractMixinMethodSpecs(ann)
+                    }
                     for ((rawName, fullDesc) in targetedSpecs) {
                         for ((targetFqn, entry) in targetEntries) {
                             val movedTo = entry.removedMethods[rawName]
@@ -3274,6 +3273,56 @@ class Neo262To2612ApiPass internal constructor(
         return out
     }
 
+    private fun hasLexicalType(method: MethodDeclaration, name: String): Boolean {
+        var scope: Node? = method
+        while (scope != null) {
+            if (scope is NodeWithTypeParameters<*> && scope.typeParameters.any { it.nameAsString == name }) return true
+            if (scope is TypeDeclaration<*> && (scope.nameAsString == name ||
+                    scope.members.any { it is TypeDeclaration<*> && it.nameAsString == name })) return true
+            if (scope is CompilationUnit && scope.types.any { it.nameAsString == name }) return true
+            scope = scope.parentNode.orElse(null)
+        }
+        return false
+    }
+
+    private fun invokerSignature(
+        method: MethodDeclaration,
+        name: String,
+        sourceImports: Map<String, String>,
+    ): String? {
+        fun descriptor(type: Type): String? {
+            if (type.isPrimitiveType || type.isVoidType) return type.toDescriptor()
+            if (type.isArrayType) return descriptor(type.asArrayType().componentType)?.let { "[$it" }
+            if (type !is ClassOrInterfaceType) return null
+            val raw = type.nameWithScope
+            val head = raw.substringBefore('.')
+            if (hasLexicalType(method, head)) return null
+            // No guessing from wildcard imports, unresolved simple names or an imported outer type.
+            val fqn = when {
+                '.' !in raw -> sourceImports[raw] ?: return null
+                head in sourceImports -> return null
+                else -> raw
+            }
+            return "L${fqn.replace('.', '/')};"
+        }
+
+        val signature = StringBuilder(name).append('(')
+        for (param in method.parameters) {
+            if (param.isVarArgs) signature.append('[')
+            signature.append(descriptor(param.type) ?: return null)
+        }
+        return signature.append(')').append(descriptor(method.type) ?: return null).toString()
+    }
+
+    private fun inferInvokerTargetName(methodName: String): String? {
+        for (prefix in listOf("call", "invoke")) {
+            if (methodName.length > prefix.length && methodName.startsWith(prefix) && methodName[prefix.length].isUpperCase()) {
+                return methodName.substring(prefix.length).replaceFirstChar { it.lowercaseChar() }
+            }
+        }
+        return null
+    }
+
     private fun extractMixinMethodSpecs(ann: AnnotationExpr): List<Pair<String, String?>> {
         val raw = mutableListOf<String>()
         fun collect(expr: Expression) {
@@ -3285,24 +3334,19 @@ class Neo262To2612ApiPass internal constructor(
         if (ann is NormalAnnotationExpr) {
             ann.pairs.filter { it.nameAsString == "method" }.forEach { collect(it.value) }
         }
-        return raw.mapNotNull { spec ->
-            val (name, fullDesc) = parseSingleMixinMethodSpec(spec)
-            if (name == null) null else (name to fullDesc)
-        }
+        return parseMixinMethodSpecs(raw)
     }
 
-    private fun parseSingleMixinMethodSpec(spec: String): Pair<String?, String?> {
-        var s = spec.trim()
-        if (s.startsWith("L") && s.contains(';')) {
-            s = s.substringAfter(';')
-        }
-        val paren = s.indexOf('(')
-        val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
-        val fullDesc = if (paren >= 0) s else null
-        return if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) {
-            null to null
-        } else {
-            name to fullDesc
+    private fun parseMixinMethodSpecs(raw: List<String>): List<Pair<String, String?>> {
+        return raw.mapNotNull { spec ->
+            var s = spec.trim()
+            if (s.startsWith("L") && s.contains(';')) {
+                s = s.substringAfter(';')
+            }
+            val paren = s.indexOf('(')
+            val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
+            val fullDesc = if (paren >= 0) s else null
+            if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) null else (name to fullDesc)
         }
     }
 
@@ -3313,15 +3357,6 @@ class Neo262To2612ApiPass internal constructor(
             ?.value
             ?.let { (it as? StringLiteralExpr)?.asString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
         else -> null
-    }
-
-    private fun inferInvokerTargetName(methodName: String): String? {
-        for (prefix in listOf("call", "invoke")) {
-            if (methodName.length > prefix.length && methodName.startsWith(prefix) && methodName[prefix.length].isUpperCase()) {
-                return methodName.substring(prefix.length).replaceFirstChar { it.lowercaseChar() }
-            }
-        }
-        return null
     }
 
     private fun inferAccessorTargetNames(methodName: String): List<String> {

@@ -1,0 +1,1638 @@
+package com.modporter.rules.neoforge2612to1211
+
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoute
+import com.modporter.routes.RouteStatus
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class Neo2612To1211RulesTest {
+    @TempDir
+    lateinit var temp: Path
+
+    private val route = MigrationRoute(
+        id = "neoforge-26.1.2-to-neoforge-1.21.1",
+        from = "neoforge@26.1.2",
+        to = "neoforge@1.21.1",
+        rulePacks = listOf("neoforge2612-neoforge1211"),
+        validationProfile = "neoforge-1.21.1-backport-strict",
+        status = RouteStatus.EXPERIMENTAL
+    )
+
+    private fun context() = MigrationContext(
+        route,
+        PlatformProfiles.get(PlatformCoordinate("neoforge", "26.1.2")),
+        PlatformProfiles.get(PlatformCoordinate("neoforge", "1.21.1")),
+        allowExperimental = true
+    )
+
+    private fun runPipeline(files: Map<String, String>): Pair<Path, com.modporter.core.pipeline.PipelineResult> {
+        val project = temp.resolve("mod-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in files) {
+            val f = project.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
+        val result = Pipeline(passes, dryRun = false, migrationContext = context()).run(project)
+        return project to result
+    }
+
+    @Test
+    fun `provider rejects wrong endpoints`() {
+        val wrong = route.copy(
+            id = "neoforge-1.21.1-to-neoforge-26.1.2",
+            from = "neoforge@1.21.1",
+            to = "neoforge@26.1.2"
+        )
+        val ctx = MigrationContext(
+            wrong,
+            PlatformProfiles.get(PlatformCoordinate("neoforge", "1.21.1")),
+            PlatformProfiles.get(PlatformCoordinate("neoforge", "26.1.2")),
+            allowExperimental = true
+        )
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612To1211RulePackProvider().create(ctx, PipelineOptions(offline = true))
+        }
+    }
+
+    @Test
+    fun `identifier contract rewrites native type and leaves unrelated Identifier untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/NativeId.java" to """
+                    package com.example;
+                    import net.minecraft.resources.Identifier;
+                    public class NativeId {
+                        public Identifier make(String ns, String p) {
+                            return Identifier.fromNamespaceAndPath(ns, p);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/UnrelatedId.java" to """
+                    package com.example;
+                    import org.example.custom.Identifier;
+                    public class UnrelatedId {
+                        public Identifier make() { return new Identifier(); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        val native = project.resolve("src/main/java/com/example/NativeId.java").readText()
+        assertTrue("import net.minecraft.resources.ResourceLocation;" in native)
+        assertTrue("ResourceLocation.fromNamespaceAndPath(ns, p)" in native)
+        assertFalse("Identifier" in native)
+
+        val unrelated = project.resolve("src/main/java/com/example/UnrelatedId.java").readText()
+        assertTrue("import org.example.custom.Identifier;" in unrelated)
+        assertFalse("ResourceLocation" in unrelated)
+    }
+
+    @Test
+    fun `identifier contract rejects wildcard import ambiguity`() {
+        val (_, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Wild.java" to """
+                    package com.example;
+                    import net.minecraft.resources.*;
+                    public class Wild {
+                        public Identifier id;
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(result.totalErrors > 0, "Wildcard Identifier import must be rejected without resolved classpath")
+    }
+
+    @Test
+    fun `compound tag getStringOr contract rewrites empty literal and rejects nonempty or computed defaults`() {
+        val (_, okResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/NbtOk.java" to """
+                    package com.example;
+                    import net.minecraft.nbt.CompoundTag;
+                    public class NbtOk {
+                        public String read(CompoundTag tag, String key) {
+                            return tag.getStringOr(key, "");
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString())
+        val edited = okResult.passResults.flatMap { it.changes }.single().after
+        assertTrue("tag.getString(key)" in edited, edited)
+
+        val (_, nonemptyResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/NbtNonEmpty.java" to """
+                    package com.example;
+                    import net.minecraft.nbt.CompoundTag;
+                    public class NbtNonEmpty {
+                        public String read(CompoundTag tag, String key) {
+                            return tag.getStringOr(key, "Alex");
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(nonemptyResult.totalErrors > 0, "Non-empty default must be rejected")
+
+        val (_, computedResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/NbtComputed.java" to """
+                    package com.example;
+                    import net.minecraft.nbt.CompoundTag;
+                    public class NbtComputed {
+                        public String read(CompoundTag tag, String key) {
+                            return tag.getStringOr(key, fallback());
+                        }
+                        private String fallback() { return ""; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(computedResult.totalErrors > 0, "Computed default must be rejected")
+
+        val (_, unrelatedResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/CustomTag.java" to """
+                    package com.example;
+                    public class CustomTag {
+                        public String getStringOr(String k, String d) { return d; }
+                        public String read(CustomTag t) { return t.getStringOr("a", "b"); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, unrelatedResult.totalErrors, "Unrelated getStringOr must be untouched")
+        assertTrue(unrelatedResult.passResults.flatMap { it.changes }.isEmpty())
+    }
+
+    @Test
+    fun `tool material rejects ambiguous reverse type inference while allowing proven stock durability scalar`() {
+        val (_, ambiguousResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/AmbiguousTool.java" to """
+                    package com.example;
+                    import net.minecraft.world.item.ToolMaterial;
+                    public class AmbiguousTool {
+                        public ToolMaterial material() { return ToolMaterial.IRON; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(ambiguousResult.totalErrors > 0, "Ambiguous ToolMaterial type must be rejected")
+        assertTrue(
+            ambiguousResult.passResults.flatMap { it.errors }.any { "minecraft.tool-material" in it || "ToolMaterial" in it },
+            ambiguousResult.passResults.flatMap { it.errors }.joinToString()
+        )
+
+        val (project, scalarResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/StockDurability.java" to """
+                    package com.example;
+                    import net.minecraft.world.item.ToolMaterial;
+                    public class StockDurability {
+                        public int uses() { return ToolMaterial.IRON.durability(); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, scalarResult.totalErrors, scalarResult.passResults.flatMap { it.errors }.joinToString())
+        val text = project.resolve("src/main/java/com/example/StockDurability.java").readText()
+        assertTrue("net.minecraft.world.item.Tiers.IRON.getUses()" in text, text)
+    }
+
+    @Test
+    fun `tag appender ambiguity is rejected loudly`() {
+        val (_, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Tags.java" to """
+                    package com.example;
+                    import net.minecraft.data.tags.TagAppender;
+                    public class Tags {
+                        public TagAppender<?, ?> appender;
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(result.totalErrors > 0, "Ambiguous TagAppender must be rejected")
+    }
+
+    @Test
+    fun `native 26_1_2 project migrates build metadata pack and unnamed lambda without forward traces`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nminecraft_version_range=[26.1.2]\nneo_version_range=[26.1.2.126,)\n",
+                "gradle/wrapper/gradle-wrapper.properties" to
+                    "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\n" +
+                    "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.2.1-bin.zip\n" +
+                    "zipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n" +
+                    "distributionSha256Sum=72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.148'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                    neoForge {
+                        runs {
+                            data {
+                                clientData()
+                            }
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "javafml"
+                    loaderVersion = "[1,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "examplemod"
+                    version = "1.0.0"
+                    displayName = "Example"
+                    [[dependencies.examplemod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2.126,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.examplemod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent(),
+                "src/main/resources/pack.mcmeta" to """
+                    {
+                      "pack": {
+                        "description": "example",
+                        "min_format": [84, 0],
+                        "max_format": [84, 0]
+                      }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/ModEntry.java" to """
+                    package com.example;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.world.entity.EntitySpawnReason;
+                    import java.util.function.BiConsumer;
+                    public class ModEntry {
+                        public static final Identifier ID = Identifier.fromNamespaceAndPath("examplemod", "test");
+                        public EntitySpawnReason reason = EntitySpawnReason.NATURAL;
+                        public BiConsumer<String, Integer> fn = (_, v) -> {};
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("minecraft_version=1.21.1" in project.resolve("gradle.properties").readText())
+        assertTrue("neo_version=21.1.230" in project.resolve("gradle.properties").readText())
+        assertTrue("gradle-8.14.4-bin.zip" in project.resolve("gradle/wrapper/gradle-wrapper.properties").readText())
+        assertTrue("2.0.140" in project.resolve("build.gradle").readText())
+        assertTrue("JavaLanguageVersion.of(21)" in project.resolve("build.gradle").readText())
+        assertTrue("data()" in project.resolve("build.gradle").readText())
+        assertTrue("[21.1,)" in project.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+        assertTrue("[1.21.1,1.22)" in project.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+        assertTrue("34" in project.resolve("src/main/resources/pack.mcmeta").readText())
+        val java = project.resolve("src/main/java/com/example/ModEntry.java").readText()
+        assertTrue("ResourceLocation" in java && "Identifier" !in java, java)
+        assertTrue("MobSpawnType" in java && "EntitySpawnReason" !in java, java)
+        assertFalse("(_, v)" in java, java)
+    }
+
+    @Test
+    fun `reverse type rewrites scopes in field access method calls and method references and respects shadowing`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Scopes.java" to """
+                    package com.example;
+                    import net.minecraft.world.entity.EntitySpawnReason;
+                    import java.util.function.Supplier;
+                    public class Scopes {
+                        public EntitySpawnReason f = EntitySpawnReason.NATURAL;
+                        public EntitySpawnReason[] all() { return EntitySpawnReason.values(); }
+                        public Supplier<EntitySpawnReason[]> ref() { return EntitySpawnReason::values; }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/Shadowed.java" to """
+                    package com.example;
+                    import net.minecraft.world.entity.EntitySpawnReason;
+                    public class Shadowed {
+                        public static class Helper {
+                            public int get() { return 1; }
+                        }
+                        public int read(Helper EntitySpawnReason) {
+                            return EntitySpawnReason.get();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val scopes = project.resolve("src/main/java/com/example/Scopes.java").readText()
+        assertTrue("import net.minecraft.world.entity.MobSpawnType;" in scopes, scopes)
+        assertTrue("MobSpawnType.NATURAL" in scopes, scopes)
+        assertTrue("MobSpawnType.values()" in scopes, scopes)
+        assertTrue("MobSpawnType::values" in scopes, scopes)
+        assertFalse("EntitySpawnReason" in scopes, scopes)
+
+        val shadowed = project.resolve("src/main/java/com/example/Shadowed.java").readText()
+        assertTrue("return EntitySpawnReason.get();" in shadowed, shadowed)
+    }
+
+    @Test
+    fun `loaded dist backports FMLLoader getCurrent getDist inside mod constructor`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/SampleMod.java" to """
+                    package com.example;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("samplemod")
+                    public class SampleMod {
+                        public SampleMod(IEventBus modBus) {
+                            if (net.neoforged.fml.loading.FMLLoader.getCurrent().getDist() == net.neoforged.api.distmarker.Dist.CLIENT) {
+                                modBus.addListener(SampleMod::onClient);
+                            }
+                        }
+                        private static void onClient(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent e) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val text = project.resolve("src/main/java/com/example/SampleMod.java").readText()
+        assertTrue("FMLLoader.getDist()" in text && "getCurrent()" !in text, text)
+
+        val (_, unboundResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/UnboundMod.java" to """
+                    package com.example;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.bus.api.IEventBus;
+                    import net.neoforged.fml.common.Mod;
+                    @Mod("samplemod")
+                    public class UnboundMod {
+                        public UnboundMod(IEventBus modBus) {
+                            if (net.neoforged.fml.loading.FMLLoader.getCurrent().getDist() == Dist.CLIENT) {
+                                modBus.addListener(UnboundMod::onClient);
+                            }
+                        }
+                        private static void onClient(net.neoforged.fml.event.lifecycle.FMLClientSetupEvent e) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(unboundResult.totalErrors > 0, "Unqualified Dist.CLIENT must be rejected as unbound")
+    }
+
+    @Test
+    fun `jspecify annotations stage jarjar dependency and Apache license while unrelated Nullable is untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.148'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                    dependencies {
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/NullMarkedApi.java" to """
+                    package com.example;
+                    import org.jspecify.annotations.Nullable;
+                    public class NullMarkedApi {
+                        public @Nullable String value() { return null; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val buildText = project.resolve("build.gradle").readText()
+        assertTrue("org.jspecify:jspecify:1.0.0" in buildText, buildText)
+        assertTrue(project.resolve("src/main/resources/META-INF/modporter/jspecify-1.0.0/Apache-2.0.txt").toFile().isFile)
+
+        val (unrelated, unrelatedRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.148'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                """.trimIndent(),
+                "src/main/java/com/example/JetBrainsNull.java" to """
+                    package com.example;
+                    import org.jetbrains.annotations.Nullable;
+                    public class JetBrainsNull {
+                        public @Nullable String value() { return null; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, unrelatedRes.totalErrors, unrelatedRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse("jspecify" in unrelated.resolve("build.gradle").readText())
+    }
+
+    @Test
+    fun `list tag getStringOr and getCompoundOrEmpty rewrite proven native calls and reject non-empty defaults`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/ListOk.java" to """
+                    package com.example;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    public class ListOk {
+                        public String readStr(ListTag list, int i) {
+                            return list.getStringOr(i, "");
+                        }
+                        public CompoundTag readObj(ListTag list, int i) {
+                            return list.getCompoundOrEmpty(i);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/ForeignList.java" to """
+                    package com.example;
+                    public class ForeignList {
+                        public String getStringOr(int i, String d) { return d; }
+                        public String read(ForeignList list, int i) { return list.getStringOr(i, "x"); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val ok = project.resolve("src/main/java/com/example/ListOk.java").readText()
+        assertTrue("return list.getString(i);" in ok, ok)
+        assertTrue("return list.getCompound(i);" in ok, ok)
+        assertFalse("getStringOr" in ok, ok)
+        assertFalse("getCompoundOrEmpty" in ok, ok)
+
+        val foreign = project.resolve("src/main/java/com/example/ForeignList.java").readText()
+        assertTrue("list.getStringOr(i, \"x\")" in foreign, foreign)
+
+        val (_, badResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/ListBad.java" to """
+                    package com.example;
+                    import net.minecraft.nbt.ListTag;
+                    public class ListBad {
+                        public String read(ListTag list, int i) {
+                            return list.getStringOr(i, "fallback");
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badResult.totalErrors > 0, "Non-empty ListTag.getStringOr default must be rejected")
+    }
+
+    @Test
+    fun `metadata pass handles templates directory interpolated dependencies and patch version range and rejects mismatch`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.98\nmod_id=itemmod\n",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "itemmod"
+                    version = "1.0.0"
+                    displayName = "Item Mod"
+                    [[dependencies.${'$'}{mod_id}]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2.90,)"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                    [[dependencies.${'$'}{mod_id}]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val toml = project.resolve("src/main/templates/META-INF/neoforge.mods.toml").readText()
+        assertTrue("versionRange = \"[21.1,)\"" in toml, toml)
+        assertTrue("versionRange = \"[1.21.1,1.22)\"" in toml, toml)
+
+        val (_, badProp) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.98\nmod_id=other\n",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "itemmod"
+                    version = "1.0.0"
+                    displayName = "Item Mod"
+                    [[dependencies.${'$'}{mod_id}]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2.90,)"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                    [[dependencies.${'$'}{mod_id}]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badProp.totalErrors > 0, "Mismatched template dependency owner must be rejected")
+    }
+
+    @Test
+    fun `break block event listener rewrites to BlockEvent BreakEvent and leaves foreign BreakBlockEvent untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Listener.java" to """
+                    package com.example;
+                    import net.neoforged.neoforge.event.level.block.BreakBlockEvent;
+                    public class Listener {
+                        public static void onBreak(BreakBlockEvent event) {
+                            event.getPlayer();
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/ForeignEvent.java" to """
+                    package com.example;
+                    public class ForeignEvent {
+                        public static class BreakBlockEvent {}
+                        public void handle(BreakBlockEvent e) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val listener = project.resolve("src/main/java/com/example/Listener.java").readText()
+        assertTrue("import net.neoforged.neoforge.event.level.BlockEvent.BreakEvent;" in listener, listener)
+        assertTrue("public static void onBreak(BreakEvent event)" in listener, listener)
+        val foreign = project.resolve("src/main/java/com/example/ForeignEvent.java").readText()
+        assertTrue("public static class BreakBlockEvent {}" in foreign, foreign)
+        assertTrue("BlockEvent.BreakEvent" !in foreign && "import " !in foreign, foreign)
+    }
+
+    @Test
+    fun `jspecify adds dependency inside commented NeoForge MDK dependencies block`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.98\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.146'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                    dependencies {
+                        // Example comment
+                    }
+                """.trimIndent(),
+                "src/main/java/com/example/Api.java" to """
+                    package com.example;
+                    import org.jspecify.annotations.NonNull;
+                    public class Api {
+                        public @NonNull String ok() { return "x"; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val buildText = project.resolve("build.gradle").readText()
+        assertTrue("implementation(jarJar(\"org.jspecify:jspecify:1.0.0\")" in buildText, buildText)
+    }
+
+    @Test
+    fun `item apis backport boat tooltipDisplay and Tool true while rejecting Tool false and tooltipDisplay read`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/MyItem.java" to """
+                    package com.example;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.entity.vehicle.boat.Boat;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.TooltipFlag;
+                    import net.minecraft.world.item.component.Tool;
+                    import net.minecraft.world.item.component.TooltipDisplay;
+                    import java.util.List;
+                    import java.util.function.Consumer;
+                    public class MyItem extends Item {
+                        public MyItem(Properties props) {
+                            super(props.component(null, new Tool(List.of(), 1.0F, 1, true)));
+                        }
+                        @Override
+                        public void appendHoverText(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                            super.appendHoverText(stack, ctx, display, out, flag);
+                            out.accept(Component.literal("hi"));
+                        }
+                        public boolean isBoat(Object o) { return o instanceof Boat; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/example/MyItem.java").readText()
+        assertTrue("import net.minecraft.world.entity.vehicle.Boat;" in code, code)
+        assertTrue("new Tool(List.of(), 1.0F, 1)" in code, code)
+        assertTrue("java.util.List<net.minecraft.network.chat.Component> out" in code, code)
+        assertTrue("super.appendHoverText(stack, ctx, out, flag);" in code, code)
+        assertTrue("out.add(Component.literal(\"hi\"));" in code, code)
+        assertFalse("TooltipDisplay" in code, code)
+
+        val (_, badTool) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BadTool.java" to """
+                    package com.example;
+                    import net.minecraft.world.item.component.Tool;
+                    import java.util.List;
+                    public class BadTool {
+                        public Tool make() { return new Tool(List.of(), 1.0F, 1, false); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badTool.totalErrors > 0, "Tool(..., false) must be rejected")
+
+        val (_, badTooltip) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BadTooltip.java" to """
+                    package com.example;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.TooltipFlag;
+                    import net.minecraft.world.item.component.TooltipDisplay;
+                    import java.util.function.Consumer;
+                    public class BadTooltip extends Item {
+                        public BadTooltip(Properties p) { super(p); }
+                        @Override
+                        public void appendHoverText(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                            if (display.hideTooltip()) return;
+                            out.accept(Component.literal("x"));
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badTooltip.totalErrors > 0, "Reading TooltipDisplay must be rejected")
+    }
+
+    @Test
+    fun `relocated same-simple-name import rewrites Minecart without self-collision`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/VehicleCheck.java" to """
+                    package com.example;
+                    import net.minecraft.world.entity.vehicle.minecart.Minecart;
+                    public class VehicleCheck {
+                        public boolean check(Object o) { return o instanceof Minecart; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/example/VehicleCheck.java").readText()
+        assertTrue("import net.minecraft.world.entity.vehicle.Minecart;" in code, code)
+        assertFalse("vehicle.minecart.Minecart" in code, code)
+    }
+
+    @Test
+    fun `unrelated name and id methods remain untouched without GameProfile receiver`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Person.java" to """
+                    package com.example;
+                    public record Person(String name, String id) {
+                        public String label(Person p) { return p.name() + ":" + p.id(); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/example/Person.java").readText()
+        assertTrue("p.name() + \":\" + p.id()" in code, code)
+    }
+
+    @Test
+    fun `recipe ingredients admit proven mod-owned items compound alternatives and safe counts while rejecting foreign and tags`() {
+        val (project, okResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/mymod/MyMod.java" to """
+                    package com.example.mymod;
+                    import net.minecraft.core.registries.BuiltInRegistries;
+                    import net.minecraft.world.item.Item;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.registries.DeferredRegister;
+                    @Mod(MyMod.MODID)
+                    public class MyMod {
+                        public static final String MODID = "mymod";
+                        public static final DeferredRegister<Item> ITEMS = DeferredRegister.create(BuiltInRegistries.ITEM, MODID);
+                        static {
+                            ITEMS.register("spell", () -> new Item(new Item.Properties()));
+                            ITEMS.register("book", () -> new Item(new Item.Properties().stacksTo(1)));
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/resources/data/mymod/recipe/spell.json" to """
+                    {"type":"minecraft:crafting_shapeless","category":"misc","ingredients":["minecraft:paper","minecraft:ink_sac"],"result":{"id":"mymod:spell","count":3}}
+                """.trimIndent(),
+                "src/main/resources/data/mymod/recipe/book.json" to """
+                    {"type":"minecraft:crafting_shapeless","category":"misc","ingredients":["mymod:spell",{"neoforge:ingredient_type":"neoforge:compound","children":["minecraft:pumpkin","minecraft:carved_pumpkin"]}],"result":{"id":"mymod:book"}}
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString("\n"))
+        val spellJson = project.resolve("src/main/resources/data/mymod/recipe/spell.json").readText()
+        assertTrue("\"item\": \"minecraft:paper\"" in spellJson, spellJson)
+        assertTrue("\"count\": 3" in spellJson, spellJson)
+        val bookJson = project.resolve("src/main/resources/data/mymod/recipe/book.json").readText()
+        assertTrue("\"item\": \"mymod:spell\"" in bookJson, bookJson)
+        assertTrue("\"item\": \"minecraft:pumpkin\"" in bookJson && "\"item\": \"minecraft:carved_pumpkin\"" in bookJson, bookJson)
+
+        val (_, badForeign) = runPipeline(
+            mapOf(
+                "src/main/resources/data/mymod/recipe/bad.json" to """
+                    {"type":"minecraft:crafting_shapeless","category":"misc","ingredients":["othermod:unknown"],"result":{"id":"minecraft:torch"}}
+                """.trimIndent()
+            )
+        )
+        assertTrue(badForeign.totalErrors > 0, "Foreign unproven item must be rejected")
+
+        val (_, badTag) = runPipeline(
+            mapOf(
+                "src/main/resources/data/mymod/recipe/badtag.json" to """
+                    {"type":"minecraft:crafting_shapeless","category":"misc","ingredients":["#minecraft:planks"],"result":{"id":"minecraft:torch"}}
+                """.trimIndent()
+            )
+        )
+        assertTrue(badTag.totalErrors > 0, "Tag ingredient without membership proof must be rejected")
+    }
+
+    @Test
+    fun `metadata pass resolves mixins from sibling resources when toml lives in templates and rejects missing`() {
+        val (_, okResult) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/resources/mixmod.mixins.json" to """{"required":true,"package":"com.example.mixin","mixins":[]}""",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "mixmod.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2.90,)"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                    [[dependencies.mixmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString("\n"))
+
+        val (_, badMissing) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "absent.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2.90,)"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                    [[dependencies.mixmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "AFTER"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badMissing.totalErrors > 0, "Missing mixin JSON must still be rejected")
+    }
+
+    @Test
+    fun `appendHoverText rewrites same-file static bridge helper pass-through and rejects helper reading TooltipDisplay`() {
+        val (project, okResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BridgeItem.java" to """
+                    package com.example;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.TooltipFlag;
+                    import net.minecraft.world.item.component.TooltipDisplay;
+                    import java.util.function.Consumer;
+                    public class BridgeItem extends Item {
+                        public BridgeItem(Properties p) { super(p); }
+                        @Override
+                        public void appendHoverText(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                            ClientBridge.appendHover(stack, ctx, display, out, flag);
+                        }
+                        private static final class ClientBridge {
+                            private static void appendHover(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                                out.accept(Component.literal("bridge"));
+                            }
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/example/BridgeItem.java").readText()
+        assertFalse("TooltipDisplay" in code, code)
+        assertTrue("ClientBridge.appendHover(stack, ctx, out, flag);" in code, code)
+        assertTrue("out.add(Component.literal(\"bridge\"));" in code, code)
+
+        val (_, badHelper) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BadBridgeItem.java" to """
+                    package com.example;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.TooltipFlag;
+                    import net.minecraft.world.item.component.TooltipDisplay;
+                    import java.util.function.Consumer;
+                    public class BadBridgeItem extends Item {
+                        public BadBridgeItem(Properties p) { super(p); }
+                        @Override
+                        public void appendHoverText(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                            ClientBridge.appendHover(stack, ctx, display, out, flag);
+                        }
+                        private static final class ClientBridge {
+                            private static void appendHover(ItemStack stack, Item.TooltipContext ctx, TooltipDisplay display, Consumer<Component> out, TooltipFlag flag) {
+                                if (display.hideTooltip()) return;
+                                out.accept(Component.literal("bridge"));
+                            }
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badHelper.totalErrors > 0, "Bridge helper reading TooltipDisplay must be rejected")
+    }
+
+    @Test
+    fun `post-rewrite target owner check passes valid 1_21_1 imports and refuses 26_1_2-only imports`() {
+        val (_, okResult) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/Valid1211.java" to """
+                    package com.example;
+                    import net.minecraft.resources.ResourceLocation;
+                    import net.minecraft.world.entity.SpawnGroupData;
+                    import net.minecraft.world.item.Item;
+                    public class Valid1211 extends Item {
+                        public Valid1211(Properties p) { super(p); }
+                        public ResourceLocation id() { return ResourceLocation.fromNamespaceAndPath("ex", "ok"); }
+                        public SpawnGroupData data(SpawnGroupData d) { return d; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString("\n"))
+
+        val (_, badRender) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BadRender2612.java" to """
+                    package com.example;
+                    import net.minecraft.client.renderer.SubmitNodeCollector;
+                    public class BadRender2612 {
+                        public Object ref(SubmitNodeCollector c) { return c; }
+                    }
+                """.trimIndent()
+            )
+        )
+        val renderErrs = badRender.passResults.flatMap { it.errors }
+        assertTrue(renderErrs.any { "SubmitNodeCollector" in it && "Unsupported 26.1.2 API" in it }, renderErrs.joinToString("\n"))
+
+        val (_, badStorage) = runPipeline(
+            mapOf(
+                "src/main/java/com/example/BadStorage2612.java" to """
+                    package com.example;
+                    import net.minecraft.world.level.storage.ValueInput;
+                    public class BadStorage2612 {
+                        public Object ref(ValueInput v) { return v; }
+                    }
+                """.trimIndent()
+            )
+        )
+        val storageErrs = badStorage.passResults.flatMap { it.errors }
+        assertTrue(storageErrs.any { "ValueInput" in it && "Unsupported 26.1.2 API" in it }, storageErrs.joinToString("\n"))
+    }
+
+    @Test
+    fun `verified forward-generated shims restore under independent artifact contract without promoting native 26_1_2 APIs`() {
+        val spdx = "// SPDX-License-Identifier: Apache-2.0\n"
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/inventory/LegacyInventoryLists.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.inventory;
+                    import net.minecraft.core.NonNullList;
+                    import net.minecraft.world.entity.player.Inventory;
+                    import net.minecraft.world.item.ItemStack;
+                    public final class LegacyInventoryLists {
+                        public static NonNullList<ItemStack> armor(Inventory inventory) { return view(inventory, Inventory.INVENTORY_SIZE, 4); }
+                        public static NonNullList<ItemStack> offhand(Inventory inventory) { return view(inventory, Inventory.SLOT_OFFHAND, 1); }
+                        private static NonNullList<ItemStack> view(Inventory inventory, int f, int s) { return null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/recipes/LegacyRecipeSerializers.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.recipes;
+                    public final class LegacyRecipeSerializers {
+                        public static <T extends net.minecraft.world.item.crafting.CraftingRecipe> net.minecraft.world.item.crafting.RecipeSerializer<T> simple(java.util.function.Function<net.minecraft.world.item.crafting.CraftingBookCategory, T> factory) {
+                            return CraftingBookCategory.CODEC.fieldOf("category") != null ? CraftingBookCategory.STREAM_CODEC : null;
+                        }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/transfer/LegacyItemHandler.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.transfer;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.neoforged.neoforge.transfer.ResourceHandler;
+                    import net.neoforged.neoforge.transfer.access.ItemAccess;
+                    import net.neoforged.neoforge.transfer.item.ItemResource;
+                    public interface LegacyItemHandler extends net.neoforged.neoforge.items.IItemHandler, ResourceHandler<ItemResource> {
+                        static LegacyItemHandler of(ItemStack stack) {
+                            if (stack.isEmpty()) return null;
+                            var h = ItemAccess.forStack(stack).getCapability(Capabilities.Item.ITEM);
+                            return null;
+                        }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/block/LegacyBlockPropertyCopies.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public final class LegacyBlockPropertyCopies {
+                        public static BlockBehaviour.Properties ofFullCopy(BlockBehaviour block) { return BlockBehaviour.Properties.ofFullCopy(block); }
+                        public static BlockBehaviour.Properties ofLegacyCopy(BlockBehaviour block) { return BlockBehaviour.Properties.ofLegacyCopy(block); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/entity/LegacyWaterQueries.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.entity;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.level.block.Blocks;
+                    public final class LegacyWaterQueries {
+                        public static boolean isInWaterOrBubble(Entity entity) { return entity.isInWater() || entity.getInBlockState().is(Blocks.BUBBLE_COLUMN); }
+                        public static boolean isInWaterRainOrBubble(Entity entity) { return entity.isInWater(); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyNbt.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    public final class LegacyNbt {
+                        public static final int ANY_NUMERIC_TAG = 99;
+                        public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {}
+                        public static boolean contains(CompoundTag tag, String key, int requestedType) { return false; }
+                        public static ListTag getList(CompoundTag tag, String key, int elementType) { return new ListTag(); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/UseShims.java" to """
+                    package com.ex;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.player.Inventory;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.block.Block;
+                    public class UseShims {
+                        public void demo(Inventory inv, ItemStack st, Block b, Entity e, CompoundTag tag) {
+                            var a = com.modporter.generated.ex.v2612.inventory.LegacyInventoryLists.offhand(inv);
+                            var s = com.modporter.generated.ex.v2612.recipes.LegacyRecipeSerializers.simple(cat -> null);
+                            var h = com.modporter.generated.ex.v2612.transfer.LegacyItemHandler.of(st);
+                            var p = com.modporter.generated.ex.v2612.block.LegacyBlockPropertyCopies.ofFullCopy(b);
+                            boolean w = com.modporter.generated.ex.v2612.entity.LegacyWaterQueries.isInWaterRainOrBubble(e);
+                            boolean c = com.modporter.generated.ex.v2612.nbt.LegacyNbt.contains(tag, "k", 1);
+                            var l = com.modporter.generated.ex.v2612.nbt.LegacyNbt.getList(tag, "k", 10);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val out = okProj.resolve("src/main/java/com/ex/UseShims.java").readText()
+        assertTrue("(inv).offhand" in out, out)
+        assertTrue("SimpleCraftingRecipeSerializer<>(cat -> null)" in out, out)
+        assertTrue("Capabilities.ItemHandler.ITEM" in out, out)
+        assertTrue("BlockBehaviour.Properties.ofFullCopy(b)" in out, out)
+        assertTrue("(e).isInWaterRainOrBubble()" in out, out)
+        assertTrue("(tag).contains(\"k\", 1)" in out && "(tag).getList(\"k\", 10)" in out, out)
+        assertTrue(!java.nio.file.Files.exists(okProj.resolve("src/main/java/com/modporter/generated/ex/v2612/transfer/LegacyItemHandler.java")))
+
+        // Negative 1: tampered shim is refused untouched
+        val (_, badTampered) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/inventory/LegacyInventoryLists.java" to """
+                    package com.modporter.generated.ex.v2612.inventory;
+                    public final class LegacyInventoryLists { public static Object offhand(Object i) { return null; } }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badTampered.passResults.flatMap { it.errors }.any { "Tampered or unrecognized" in it })
+
+        // Negative 2: unproven method on valid LegacyNbt keeps shim & refuses
+        val (_, badPartialNbt) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyNbt.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    import net.minecraft.world.level.storage.ValueInput;
+                    public final class LegacyNbt {
+                        public static final int ANY_NUMERIC_TAG = 99;
+                        public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {}
+                        public static boolean contains(CompoundTag tag, String key, int requestedType) { return false; }
+                        public static ListTag getList(CompoundTag tag, String key, int elementType) { return new ListTag(); }
+                        public static Object parseOptionalItem(ValueInput in) { return in; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/UsePartial.java" to """
+                    package com.ex;
+                    public class UsePartial {
+                        public Object x() { return com.modporter.generated.ex.v2612.nbt.LegacyNbt.parseOptionalItem(null); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badPartialNbt.passResults.flatMap { it.errors }.any { "ValueInput" in it && "Unsupported 26.1.2 API" in it })
+
+        // Negative 3: direct native 26.1.2 transfer API import is NOT promoted and remains refused
+        val (_, badNative) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/DirectTransfer.java" to """
+                    package com.ex;
+                    import net.neoforged.neoforge.transfer.ResourceHandler;
+                    public class DirectTransfer { public Object ref(ResourceHandler<?> h) { return h; } }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badNative.passResults.flatMap { it.errors }.any { "ResourceHandler" in it && "Unsupported 26.1.2 API" in it })
+
+        // Negative 4: 2-arg LegacyBlockPropertyCopies.ofFullCopy(sideEffect(), b) must not drop qualifier
+        val (twoArgProj, badTwoArg) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/block/LegacyBlockPropertyCopies.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.block;
+                    import net.minecraft.world.level.block.state.BlockBehaviour;
+                    public final class LegacyBlockPropertyCopies {
+                        public static BlockBehaviour.Properties ofFullCopy(BlockBehaviour block) { return BlockBehaviour.Properties.ofFullCopy(block); }
+                        public static BlockBehaviour.Properties ofLegacyCopy(BlockBehaviour block) { return BlockBehaviour.Properties.ofLegacyCopy(block); }
+                        public static BlockBehaviour.Properties ofFullCopy(Object evaluatedQualifier, BlockBehaviour block) { return ofFullCopy(block); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/UseTwoArg.java" to """
+                    package com.ex;
+                    import net.minecraft.world.level.block.Block;
+                    public class UseTwoArg {
+                        private Object sideEffect() { return null; }
+                        public Object copy(Block b) { return com.modporter.generated.ex.v2612.block.LegacyBlockPropertyCopies.ofFullCopy(sideEffect(), b); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(
+            "LegacyBlockPropertyCopies.ofFullCopy(sideEffect(), b)" in twoArgProj.resolve("src/main/java/com/ex/UseTwoArg.java").readText()
+        )
+        assertTrue(badTwoArg.passResults.flatMap { it.errors }.any { "still has unprovable/unrestored references" in it })
+
+        // Negative 5: certified LegacyNbt with only 1.21.1-valid imports and an unprovable call still fails loudly
+        val (_, badBodyOnlyNbt) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyNbt.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    public final class LegacyNbt {
+                        public static final int ANY_NUMERIC_TAG = 99;
+                        public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {}
+                        public static boolean contains(CompoundTag tag, String key, int requestedType) { return false; }
+                        public static ListTag getList(CompoundTag tag, String key, int elementType) { return new ListTag(); }
+                        public static Object parseOptionalItem(CompoundTag tag) { return tag; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/UseBodyOnlyNbt.java" to """
+                    package com.ex;
+                    import net.minecraft.nbt.CompoundTag;
+                    public class UseBodyOnlyNbt {
+                        public Object x(CompoundTag tag) { return com.modporter.generated.ex.v2612.nbt.LegacyNbt.parseOptionalItem(tag); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badBodyOnlyNbt.passResults.flatMap { it.errors }.any { "still has unprovable/unrestored references" in it })
+    }
+
+    @Test
+    fun `expanded shim clusters A through F restore cleanly under contract while refusing tampered and native 26_1_2 APIs`() {
+        val spdx = "// SPDX-License-Identifier: Apache-2.0\n"
+        val (proj, res) = runPipeline(
+            mapOf(
+                // Cluster A: LegacyNbt nested calls
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyNbt.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.nbt.ListTag;
+                    import net.minecraft.world.level.storage.ValueInput;
+                    public final class LegacyNbt {
+                        public static final int ANY_NUMERIC_TAG = 99;
+                        public static void putIntArray(CompoundTag tag, String key, java.util.List<Integer> values) {}
+                        public static boolean contains(CompoundTag tag, String key, int requestedType) { return false; }
+                        public static ListTag getList(CompoundTag tag, String key, int elementType) { return new ListTag(); }
+                        public static Object blockEntityTag(Object stack) { return ValueInput.class; }
+                    }
+                """.trimIndent()),
+                // Cluster B: Attachments + INBTSerializable
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/INBTSerializable.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.attachment;
+                    import net.minecraft.core.HolderLookup;
+                    import net.minecraft.nbt.Tag;
+                    public interface INBTSerializable<T extends Tag> {
+                        T serializeNBT(HolderLookup.Provider provider);
+                        void deserializeNBT(HolderLookup.Provider provider, T nbt);
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.attachment;
+                    import net.minecraft.world.level.storage.ValueInput;
+                    import net.neoforged.neoforge.attachment.AttachmentType;
+                    import net.neoforged.neoforge.attachment.IAttachmentSerializer;
+                    import java.util.function.Supplier;
+                    public final class LegacyAttachments {
+                        public static <T extends INBTSerializable<net.minecraft.nbt.CompoundTag>> AttachmentType.Builder<T> serializable(Supplier<T> s) { return null; }
+                        private static <T> IAttachmentSerializer<T> ser() { return null; }
+                        private static final Class<?> Y = ValueInput.class;
+                    }
+                """.trimIndent()),
+                // Cluster C: LegacyItemVisuals + LegacyPredicateItemModel + LegacyRegisteredItemModel + items/*.json
+                "src/main/java/com/modporter/generated/ex/v2612/client/LegacyItemVisuals.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.client;
+                    import net.minecraft.client.color.item.ItemTintSource;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.level.ItemLike;
+                    import net.minecraft.resources.Identifier;
+                    public final class LegacyItemVisuals {
+                        public interface PropertyFunction {}
+                        public interface ColorFunction {}
+                        public static void registerProperty(Item item, Identifier property, PropertyFunction function) {}
+                        public static void registerColor(ColorFunction function, ItemLike... items) {}
+                        private static final String P = "modporter_legacy_property";
+                        private static final String T = "modporter_legacy_tint";
+                        private static final Class<?> X = ItemTintSource.class;
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/models/LegacyPredicateItemModel.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.models;
+                    import net.minecraft.client.renderer.item.ItemModel;
+                    public record LegacyPredicateItemModel(Object a) {
+                        private static final String K = "modporter_legacy_overrides";
+                        private static final Class<?> X = ItemModel.class;
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/models/LegacyRegisteredItemModel.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.models;
+                    import net.minecraft.client.renderer.item.ItemModel;
+                    public record LegacyRegisteredItemModel(Object a) {
+                        private static final String K = "modporter_legacy_registered_item";
+                        private static final Class<?> X = ItemModel.class;
+                    }
+                """.trimIndent()),
+                "src/generated/resources/assets/ex/models/item/wand.json" to """{"parent":"minecraft:item/handheld","textures":{"layer0":"ex:item/wand"}}""",
+                "src/generated/resources/assets/ex/items/wand.json" to """{"model":{"type":"ex:modporter_legacy_registered_item","item":"ex:wand","model":{"type":"ex:modporter_legacy_overrides","fallback":{"type":"minecraft:model","model":"ex:item/wand","tints":[{"type":"ex:modporter_legacy_tint","layer":0}]},"overrides":[{"predicates":[{"property":"ex:modporter_legacy_property","id":"ex:on","threshold":1.0}],"model":{"type":"minecraft:model","model":"ex:item/wand_on"}}]}}}""",
+                // Cluster D: LegacyBlockOutline
+                "src/main/java/com/modporter/generated/ex/v2612/render/LegacyBlockOutline.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.render;
+                    import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+                    public final class LegacyBlockOutline {
+                        public LegacyBlockOutline(ExtractBlockOutlineRenderStateEvent event) {}
+                        public void lineBox(Object b, float r, float g, float bl, float a) {}
+                        public void submit() {}
+                    }
+                """.trimIndent()),
+                // Cluster E: static helpers + Cluster F: dead shims (SnbtGrammar, WorldGeometry, ArrowRenderer)
+                "src/main/java/com/modporter/generated/ex/v2612/PackedRgb.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612;
+                    import net.minecraft.world.phys.Vec3;
+                    public final class PackedRgb { public static Vec3 fromRGB24(int packed) { return null; } }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/client/entity/LegacyModelParts.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.client.entity;
+                    import java.util.stream.Stream;
+                    import net.minecraft.client.model.geom.ModelPart;
+                    public final class LegacyModelParts {
+                        public static void copyFrom(ModelPart target, ModelPart source) {}
+                        public static Stream<ModelPart> allParts(ModelPart root) { return null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacySnbtGrammar.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    public final class LegacySnbtGrammar<T, C extends T> {
+                        public interface Tags<T, C extends T> {}
+                        public static <T, C extends T> C parseCompound(String text, Tags<T, C> tags) { return null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyRecipeSnbt.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    public final class LegacyRecipeSnbt {
+                        private static final LegacySnbtGrammar.Tags<Tag, CompoundTag> T = null;
+                        public static CompoundTag parseTag(String s) { return null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/nbt/LegacyPersistence.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.nbt;
+                    import java.util.Optional;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.world.entity.Entity;
+                    import net.minecraft.world.entity.EntitySpawnReason;
+                    import net.minecraft.world.level.Level;
+                    public final class LegacyPersistence {
+                        public static Optional<Entity> createEntity(CompoundTag tag, Level level) { return Optional.ofNullable(EntitySpawnReason.LOAD).map(x -> null); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/entityai/LegacyNearbyEntities.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.entityai;
+                    import java.util.List;
+                    import net.minecraft.world.entity.LivingEntity;
+                    import net.minecraft.world.level.EntityGetter;
+                    public final class LegacyNearbyEntities {
+                        public static <T extends LivingEntity> List<T> find(EntityGetter world, Class<T> type, Object c, Object o, Object b) { return server.getNearbyEntities(type, conditions, origin, bounds); }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/server/LegacyServerApis.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.server;
+                    import net.minecraft.server.permissions.PermissionLevel;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.level.Level;
+                    public final class LegacyServerApis {
+                        public static long getDayTime(Level level) { return 0; }
+                        public static boolean hasPermissions(Player player, int required) { return PermissionLevel.ALL != null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/server/LegacyServerCompat.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.server;
+                    import net.minecraft.core.BlockPos;
+                    import net.minecraft.world.DifficultyInstance;
+                    import net.minecraft.world.level.LevelReader;
+                    public final class LegacyServerCompat {
+                        public static java.nio.file.Path findModResource(Object f, String... p) { return null; }
+                        public static DifficultyInstance getCurrentDifficultyAt(LevelReader level, BlockPos pos) { return null; }
+                        public static <T> net.minecraft.core.HolderSet<T> getOrCreateTag(Object r, Object t) { return null; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/world/LegacyItemDescriptions.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.world;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    public final class LegacyItemDescriptions {
+                        public static String getDescriptionId(ItemStack stack) { return ""; }
+                        public static String describe(Item item, ItemStack stack) { return ""; }
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/client/LegacyWorldGeometry.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.client;
+                    import net.neoforged.neoforge.client.event.RegisterRenderPipelinesEvent;
+                    public final class LegacyWorldGeometry {
+                        private static final String P = "modporter_legacy_after_particles_quads";
+                        private static final Class<?> E = RegisterRenderPipelinesEvent.class;
+                    }
+                """.trimIndent()),
+                "src/main/java/com/modporter/generated/ex/v2612/client/entity/LegacyArrowRenderer.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.client.entity;
+                    import net.minecraft.client.renderer.entity.state.ArrowRenderState;
+                    public abstract class LegacyArrowRenderer<T extends AbstractArrow> extends LegacyEntityRenderer<T> {
+                        private static final Class<?> S = ArrowRenderState.class;
+                    }
+                """.trimIndent()),
+                // Mod callers exercising every cluster
+                "src/main/java/com/ex/ClusterUsers.java" to """
+                    package com.ex;
+                    import com.modporter.generated.ex.v2612.attachment.INBTSerializable;
+                    import net.minecraft.client.renderer.rendertype.RenderType;
+                    import net.minecraft.core.NonNullList;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.resources.Identifier;
+                    import net.minecraft.world.entity.LivingEntity;
+                    import net.minecraft.world.entity.player.Player;
+                    import net.minecraft.world.item.Item;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.level.Level;
+                    import net.minecraft.world.phys.AABB;
+                    import net.neoforged.fml.event.lifecycle.FMLClientSetupEvent;
+                    public class ClusterUsers implements INBTSerializable<CompoundTag> {
+                        public CompoundTag serializeNBT(net.minecraft.core.HolderLookup.Provider p) { return null; }
+                        public void deserializeNBT(net.minecraft.core.HolderLookup.Provider p, CompoundTag t) {}
+                        public void nbtAndAttach(ItemStack stack, NonNullList<ItemStack> items, net.minecraft.core.HolderLookup.Provider reg) {
+                            com.modporter.generated.ex.v2612.nbt.LegacyNbt.saveAllItems(
+                                com.modporter.generated.ex.v2612.nbt.LegacyNbt.blockEntityTag(stack), items, reg);
+                            com.modporter.generated.ex.v2612.nbt.LegacyNbt.loadAllItems(
+                                com.modporter.generated.ex.v2612.nbt.LegacyNbt.blockEntityTag(stack), items, reg,
+                                com.modporter.generated.ex.v2612.nbt.LegacyNbt.blockEntityDataVersion(stack));
+                            var att = com.modporter.generated.ex.v2612.attachment.LegacyAttachments.serializable(() -> null);
+                            var rgb = com.modporter.generated.ex.v2612.PackedRgb.fromRGB24(0x112233);
+                            var tag = com.modporter.generated.ex.v2612.nbt.LegacyRecipeSnbt.parseTag("{}");
+                            var ent = com.modporter.generated.ex.v2612.nbt.LegacyPersistence.createEntity(new CompoundTag(), null);
+                            var near = com.modporter.generated.ex.v2612.entityai.LegacyNearbyEntities.find(null, LivingEntity.class, null, null, null);
+                            var dt = com.modporter.generated.ex.v2612.server.LegacyServerApis.getDayTime(null);
+                            var hp = com.modporter.generated.ex.v2612.server.LegacyServerApis.hasPermissions(null, 2);
+                            var rp = com.modporter.generated.ex.v2612.server.LegacyServerCompat.findModResource(null, "a");
+                            var df = com.modporter.generated.ex.v2612.server.LegacyServerCompat.getCurrentDifficultyAt(null, null);
+                            var tg = com.modporter.generated.ex.v2612.server.LegacyServerCompat.getOrCreateTag(null, null);
+                            var ds = com.modporter.generated.ex.v2612.world.LegacyItemDescriptions.describe(null, stack);
+                            com.modporter.generated.ex.v2612.client.entity.LegacyModelParts.copyFrom(null, null);
+                            com.modporter.generated.ex.v2612.client.LegacyItemVisuals.registerProperty(null, Identifier.parse("ex:p"), null);
+                        }
+                        public static void registerItemColors(FMLClientSetupEvent event) {
+                            if (false) throw new NoSuchMethodError("Client-only method: net.neoforged.neoforge.client.event.RegisterColorHandlersEvent.Item");
+                            ModporterClientOnly.reg(event);
+                        }
+                        private static final class ModporterClientOnly {
+                            static void reg(FMLClientSetupEvent event) {
+                                com.modporter.generated.ex.v2612.client.LegacyItemVisuals.registerColor((s, l) -> -1, (Item) null);
+                            }
+                        }
+                        public void onOutline(net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent event) {
+                            com.modporter.generated.ex.v2612.render.LegacyBlockOutline out = new com.modporter.generated.ex.v2612.render.LegacyBlockOutline(event);
+                            if (event.getHitResult() == null) { out.submit(); return; }
+                            var e = event.getCamera().entity();
+                            out.lineBox(new AABB(0,0,0,1,1,1), 0, 0, 0, 1);
+                            out.cancel(true);
+                            out.submit();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = proj.resolve("src/main/java/com/ex/ClusterUsers.java").readText()
+        assertTrue("net.neoforged.neoforge.common.util.INBTSerializable" in code, code)
+        val compactCode = code.replace(Regex("\\s+"), "")
+        assertTrue("net.minecraft.world.ContainerHelper.saveAllItems((stack).getOrDefault(" in compactCode, code)
+        assertTrue("net.minecraft.world.ContainerHelper.loadAllItems((stack).getOrDefault(" in compactCode, code)
+        assertTrue("net.neoforged.neoforge.attachment.AttachmentType.serializable(" in code, code)
+        assertTrue("net.minecraft.client.renderer.item.ItemProperties.register(" in code, code)
+        assertTrue("RegisterColorHandlersEvent.Item" in code && "(event).register(" in code, code)
+        assertTrue("RenderHighlightEvent.Block" in code && "event.getTarget()" in code && "event.getCamera().getEntity()" in code && "LevelRenderer.renderLineBox(" in code && "event.setCanceled(true)" in code, code)
+        assertTrue("net.minecraft.world.phys.Vec3.fromRGB24(" in code, code)
+        assertTrue("net.minecraft.nbt.TagParser.parseTag(" in code, code)
+        assertTrue("net.minecraft.world.entity.EntityType.create(" in code, code)
+        assertTrue("(null).getNearbyEntities(" in code && "(null).getDayTime()" in code && "(null).hasPermissions(2)" in code, code)
+        assertTrue("(null).findResource(\"a\")" in code && "(null).getCurrentDifficultyAt(null)" in code && "(null).getOrCreateTag(null)" in code, code)
+        assertTrue("(null).getDescriptionId(stack)" in code && "(null).copyFrom(null)" in code, code)
+        assertFalse("com.modporter.generated." in code, code)
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/generated/resources/assets/ex/items/wand.json")))
+        val restoredModel = proj.resolve("src/generated/resources/assets/ex/models/item/wand.json").readText()
+        assertTrue("\"overrides\"" in restoredModel && "\"ex:on\": 1.0" in restoredModel && "\"ex:item/wand_on\"" in restoredModel, restoredModel)
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/main/java/com/modporter/generated/ex/v2612/nbt/LegacySnbtGrammar.java")))
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/main/java/com/modporter/generated/ex/v2612/client/LegacyWorldGeometry.java")))
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/main/java/com/modporter/generated/ex/v2612/client/entity/LegacyArrowRenderer.java")))
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/INBTSerializable.java")))
+        assertFalse(java.nio.file.Files.exists(proj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java")))
+
+        // Negative: non-restorable native 26.1.2 items/*.json keeps LegacyRegisteredItemModel and fails loudly
+        val (_, badNativeItem) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/models/LegacyRegisteredItemModel.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.models;
+                    import net.minecraft.client.renderer.item.ItemModel;
+                    public record LegacyRegisteredItemModel(Object a) {
+                        private static final String K = "modporter_legacy_registered_item";
+                        private static final Class<?> X = ItemModel.class;
+                    }
+                """.trimIndent()),
+                "src/main/resources/assets/ex/items/custom.json" to """{"model":{"type":"minecraft:select","property":"minecraft:trim_material","cases":[]}}"""
+            )
+        )
+        assertTrue(badNativeItem.passResults.flatMap { it.errors }.any { "Unsupported 26.1.2 item model definition" in it })
+
+        // Negative: LegacyBlockOutline.transformedShape must NOT be restored and must fail loudly
+        val (_, badOutline) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/render/LegacyBlockOutline.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.render;
+                    import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+                    public final class LegacyBlockOutline {
+                        public LegacyBlockOutline(ExtractBlockOutlineRenderStateEvent event) {}
+                        public void lineBox(Object b, float r, float g, float bl, float a) {}
+                        public void transformedShape(Object p, Object s, int c) {}
+                        public void submit() {}
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/BadOutline.java" to """
+                    package com.ex;
+                    public class BadOutline {
+                        public void on(net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent event) {
+                            com.modporter.generated.ex.v2612.render.LegacyBlockOutline out = new com.modporter.generated.ex.v2612.render.LegacyBlockOutline(event);
+                            out.transformedShape(null, null, 0);
+                            out.submit();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badOutline.passResults.flatMap { it.errors }.any { "ExtractBlockOutlineRenderStateEvent" in it })
+
+        // Negative: LegacyBlockOutline.shape must NOT be restored (LevelRenderer.renderShape is private in 1.21.1)
+        val (_, badShapeOutline) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/render/LegacyBlockOutline.java" to (spdx + """
+                    package com.modporter.generated.ex.v2612.render;
+                    import net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent;
+                    public final class LegacyBlockOutline {
+                        public LegacyBlockOutline(ExtractBlockOutlineRenderStateEvent event) {}
+                        public void lineBox(Object b, float r, float g, float bl, float a) {}
+                        public void shape(Object s, double x, double y, double z, float r, float g, float bl, float a) {}
+                        public void submit() {}
+                    }
+                """.trimIndent()),
+                "src/main/java/com/ex/BadShapeOutline.java" to """
+                    package com.ex;
+                    public class BadShapeOutline {
+                        public void on(net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent event) {
+                            com.modporter.generated.ex.v2612.render.LegacyBlockOutline out = new com.modporter.generated.ex.v2612.render.LegacyBlockOutline(event);
+                            out.shape(null, 0, 0, 0, 0, 0, 0, 1);
+                            out.submit();
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badShapeOutline.passResults.flatMap { it.errors }.any { "ExtractBlockOutlineRenderStateEvent" in it })
+
+        // Negative: direct native 26.1.2 imports remain refused
+        for (fqn in listOf(
+            "net.minecraft.world.level.storage.ValueInput",
+            "net.minecraft.client.color.item.ItemTintSource",
+            "net.neoforged.neoforge.client.event.ExtractBlockOutlineRenderStateEvent",
+            "net.minecraft.client.renderer.RenderPipelines",
+            "net.neoforged.neoforge.transfer.ResourceHandler",
+            "net.minecraft.server.permissions.PermissionLevel"
+        )) {
+            val simple = fqn.substringAfterLast('.')
+            val (_, bad) = runPipeline(
+                mapOf("src/main/java/com/ex/Direct_$simple.java" to "package com.ex; import $fqn; public class Direct_$simple { public Class<?> c() { return $simple.class; } }")
+            )
+            assertTrue(bad.passResults.flatMap { it.errors }.any { fqn in it && "Unsupported 26.1.2 API" in it }, "Expected refusal for $fqn")
+        }
+    }
+
+    @Test
+    fun `native 26_1_2 plain model and display_context select backport strictly and refuse invalid shapes`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "src/main/resources/assets/ex/items/plain.json" to """{"model":{"type":"minecraft:model","model":"ex:item/plain"}}""",
+                "src/main/resources/assets/ex/models/item/plain.json" to """{"parent":"minecraft:item/generated","textures":{"layer0":"ex:item/plain"}}""",
+                "src/main/resources/assets/ex/items/alias.json" to """{"model":{"type":"minecraft:model","model":"ex:item/plain"}}""",
+                "src/main/resources/assets/ex/items/held.json" to """
+                    {
+                      "model": {
+                        "type": "minecraft:select",
+                        "property": "minecraft:display_context",
+                        "cases": [
+                          {
+                            "when": ["thirdperson_righthand", "thirdperson_lefthand", "firstperson_righthand", "firstperson_lefthand"],
+                            "model": {"type": "minecraft:model", "model": "ex:item/held_in_hand"}
+                          }
+                        ],
+                        "fallback": {"type": "minecraft:model", "model": "ex:item/held"}
+                      }
+                    }
+                """.trimIndent(),
+                "src/main/resources/assets/ex/models/item/held.json" to """{"parent":"minecraft:item/generated","textures":{"layer0":"ex:item/held"}}""",
+                "src/main/resources/assets/ex/models/item/held_in_hand.json" to """{"parent":"item/generated","textures":{"layer0":"ex:item/held_big"}}"""
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertFalse(java.nio.file.Files.exists(okProj.resolve("src/main/resources/assets/ex/items/plain.json")))
+        assertFalse(java.nio.file.Files.exists(okProj.resolve("src/main/resources/assets/ex/items/alias.json")))
+        assertFalse(java.nio.file.Files.exists(okProj.resolve("src/main/resources/assets/ex/items/held.json")))
+        val aliasModel = okProj.resolve("src/main/resources/assets/ex/models/item/alias.json").readText()
+        assertTrue("\"parent\": \"ex:item/plain\"" in aliasModel, aliasModel)
+        val heldModel = okProj.resolve("src/main/resources/assets/ex/models/item/held.json").readText()
+        assertTrue("\"loader\": \"neoforge:separate_transforms\"" in heldModel, heldModel)
+        assertTrue("\"gui_light\": \"front\"" in heldModel, heldModel)
+        assertTrue("\"base\":" in heldModel && "\"layer0\": \"ex:item/held\"" in heldModel, heldModel)
+        assertTrue("\"thirdperson_righthand\":" in heldModel && "\"firstperson_lefthand\":" in heldModel, heldModel)
+        assertTrue("\"parent\": \"ex:item/held_in_hand\"" in heldModel, heldModel)
+
+        // Negatives: component property, tints, duplicate when, unknown context, missing fallback, missing referenced model
+        val badCases = listOf(
+            "component_prop" to """{"model":{"type":"minecraft:select","property":"minecraft:component","cases":[],"fallback":{"type":"minecraft:model","model":"ex:item/x"}}}""",
+            "with_tints" to """{"model":{"type":"minecraft:select","property":"minecraft:display_context","cases":[{"when":"gui","model":{"type":"minecraft:model","model":"ex:item/other","tints":[]}}],"fallback":{"type":"minecraft:model","model":"ex:item/x"}}}""",
+            "dup_context" to """{"model":{"type":"minecraft:select","property":"minecraft:display_context","cases":[{"when":["gui","gui"],"model":{"type":"minecraft:model","model":"ex:item/other"}}],"fallback":{"type":"minecraft:model","model":"ex:item/x"}}}""",
+            "bad_context" to """{"model":{"type":"minecraft:select","property":"minecraft:display_context","cases":[{"when":"unknown_ctx","model":{"type":"minecraft:model","model":"ex:item/other"}}],"fallback":{"type":"minecraft:model","model":"ex:item/x"}}}""",
+            "missing_fallback" to """{"model":{"type":"minecraft:select","property":"minecraft:display_context","cases":[{"when":"gui","model":{"type":"minecraft:model","model":"ex:item/other"}}]}}""",
+            "missing_target" to """{"model":{"type":"minecraft:select","property":"minecraft:display_context","cases":[{"when":"gui","model":{"type":"minecraft:model","model":"ex:item/nope"}}],"fallback":{"type":"minecraft:model","model":"ex:item/x"}}}"""
+        )
+        for ((label, json) in badCases) {
+            val (_, badRes) = runPipeline(
+                mapOf(
+                    "src/main/resources/assets/ex/items/x.json" to json,
+                    "src/main/resources/assets/ex/models/item/x.json" to """{"parent":"item/generated"}""",
+                    "src/main/resources/assets/ex/models/item/other.json" to """{"parent":"item/generated"}"""
+                )
+            )
+            assertTrue(
+                badRes.passResults.flatMap { it.errors }.any { "Unsupported 26.1.2 item model definition" in it },
+                "Expected refusal for $label"
+            )
+        }
+    }
+
+    @Test
+    fun `javadoc mentions between certified shims do not create phantom reference cycles while live code refs still refuse`() {
+        val spdx = "// SPDX-License-Identifier: Apache-2.0\n"
+        val inbt = spdx + """
+            package com.modporter.generated.ex.v2612.attachment;
+            import net.minecraft.core.HolderLookup;
+            import net.minecraft.nbt.Tag;
+            /**
+             * Reached through {@code LegacyAttachments} with 1.21.1 compound and registries.
+             */
+            public interface INBTSerializable<T extends Tag> {
+                T serializeNBT(HolderLookup.Provider provider);
+                void deserializeNBT(HolderLookup.Provider provider, T nbt);
+            }
+        """.trimIndent()
+        val legacyAttachments = spdx + """
+            package com.modporter.generated.ex.v2612.attachment;
+            import net.minecraft.world.level.storage.ValueInput;
+            import net.neoforged.neoforge.attachment.AttachmentType;
+            import net.neoforged.neoforge.attachment.IAttachmentSerializer;
+            import java.util.function.Supplier;
+            public final class LegacyAttachments {
+                public static <T extends INBTSerializable<net.minecraft.nbt.CompoundTag>> AttachmentType.Builder<T> serializable(Supplier<T> s) { return null; }
+                private static <T> IAttachmentSerializer<T> ser() { return null; }
+                private static final Class<?> Y = ValueInput.class;
+            }
+        """.trimIndent()
+
+        // Positive: Javadoc mention inside INBTSerializable does not pin LegacyAttachments after IBehaviorData is restored.
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/INBTSerializable.java" to inbt,
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java" to legacyAttachments,
+                "src/main/java/com/ex/IBehaviorData.java" to """
+                    package com.ex;
+                    import net.minecraft.nbt.CompoundTag;
+                    import com.modporter.generated.ex.v2612.attachment.INBTSerializable;
+                    public interface IBehaviorData extends INBTSerializable<CompoundTag> {}
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val restored = okProj.resolve("src/main/java/com/ex/IBehaviorData.java").readText()
+        assertTrue("net.neoforged.neoforge.common.util.INBTSerializable" in restored, restored)
+        assertFalse(java.nio.file.Files.exists(okProj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/INBTSerializable.java")))
+        assertFalse(java.nio.file.Files.exists(okProj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java")))
+
+        // Negative: real live reference in code still keeps the shim and refuses cleanly.
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/INBTSerializable.java" to inbt,
+                "src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java" to legacyAttachments,
+                "src/main/java/com/ex/LiveUser.java" to """
+                    package com.ex;
+                    import com.modporter.generated.ex.v2612.attachment.LegacyAttachments;
+                    public final class LiveUser {
+                        public static final Object REF = LegacyAttachments.class;
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.totalErrors > 0, "Expected refusal when live code references LegacyAttachments")
+        assertTrue(java.nio.file.Files.exists(badProj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java")))
+    }
+}
