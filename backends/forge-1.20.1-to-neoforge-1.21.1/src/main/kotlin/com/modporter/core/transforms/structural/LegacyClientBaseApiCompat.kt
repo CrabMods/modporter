@@ -632,8 +632,19 @@ private fun StructuralRefactorPass.migrateMinecraftDebugOverlayAccess(
         val options = renderDebug.scope as? FieldAccessExpr
             ?: return@mapNotNull null
         if (options.nameAsString != "options") return@mapNotNull null
-        val getInstance = options.scope as? MethodCallExpr
-            ?: return@mapNotNull null
+        // A field write cannot be replaced by a getter, including a parenthesized lvalue.
+        var target: Node = renderDebug
+        while (target.parentNode.orElse(null) is com.github.javaparser.ast.expr.EnclosedExpr) {
+            target = target.parentNode.get()
+        }
+        val assignment = target.parentNode.orElse(null) as? com.github.javaparser.ast.expr.AssignExpr
+        if (assignment?.target === target) return@mapNotNull null
+        val receiver = options.scope
+        val getInstance = when (receiver) {
+            is MethodCallExpr -> receiver
+            is NameExpr -> typing.localVarCall(receiver.nameAsString, parsed.offset(receiver))
+            else -> null
+        } ?: return@mapNotNull null
         if (getInstance.nameAsString != "getInstance" ||
             getInstance.arguments.isNotEmpty()
         ) {
@@ -641,11 +652,14 @@ private fun StructuralRefactorPass.migrateMinecraftDebugOverlayAccess(
         }
         val owner = getInstance.scope.orElse(null)
             ?: return@mapNotNull null
-        if (!typing.isTypeName(owner.toString(), CLIENT_MINECRAFT)) {
+        if (!typing.isTypeName(owner.toString(), CLIENT_MINECRAFT) ||
+            parsed.unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java)
+                .any { it.nameAsString == owner.toString().substringBefore('.') }
+        ) {
             return@mapNotNull null
         }
         parsed.range(renderDebug)?.let {
-            it to "${getInstance}.getDebugOverlay().showDebugScreen()"
+            it to "$receiver.getDebugOverlay().showDebugScreen()"
         }
     }
     return applyStringEdits(source, edits.distinctBy { it.first })

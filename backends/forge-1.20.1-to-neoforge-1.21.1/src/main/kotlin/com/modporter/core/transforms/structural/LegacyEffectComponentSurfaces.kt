@@ -731,11 +731,24 @@ internal object LegacyEffectComponentSurfaces {
 
     // ---- ItemStack.isEdible ------------------------------------------------------------------
 
+    private fun interactionStack(parsed: Parsed, receiver: Expression): Boolean {
+        if (receiver !is NameExpr) return false
+        val call = parsed.typing.localVarCall(receiver.nameAsString, parsed.offset(receiver)) ?: return false
+        if (call.nameAsString != "getItemStack") return false
+        val event = call.scope.orElse(null) as? NameExpr ?: return false
+        val owner = parsed.typeOf(event, call) ?: return false
+        if (parsed.unit.findAll(TypeParameter::class.java).any {
+                it.nameAsString == "PlayerInteractEvent" || it.nameAsString == "RightClickItem"
+            }) return false
+        val interaction = "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent"
+        return owner == interaction || owner == "$interaction.RightClickItem"
+    }
+
     private fun foodEdits(parsed: Parsed, refs: TypeRefs): List<Edit> = buildList {
         for (call in parsed.unit.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString != "isEdible" || call.arguments.isNotEmpty()) continue
             val receiver = call.scope.orElse(null) ?: continue
-            if (parsed.typeOf(receiver, call) != ITEM_STACK) continue
+            if (parsed.typeOf(receiver, call) != ITEM_STACK && !interactionStack(parsed, receiver)) continue
             add(
                 Edit(
                     parsed.offset(call),

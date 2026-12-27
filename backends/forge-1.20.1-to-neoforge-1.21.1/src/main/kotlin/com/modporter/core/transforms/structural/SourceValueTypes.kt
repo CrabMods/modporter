@@ -225,8 +225,8 @@ internal class SourceValueTypes(private val pass: StructuralRefactorPass, privat
             functional.arguments.getOrNull(parameter)?.functionalInput()
         else -> null
     }
-    private fun declared(name: String, at: Int): Type? {
-        val binding = bindingsByName[name].orEmpty()
+    private fun bindingAt(name: String, at: Int): Binding? =
+        bindingsByName[name].orEmpty()
             .asSequence()
             .filter {
                 at in start(it.scope)..end(it.scope) &&
@@ -235,6 +235,20 @@ internal class SourceValueTypes(private val pass: StructuralRefactorPass, privat
             }
             .sortedWith(compareBy<Binding> { end(it.scope) - start(it.scope) }.thenByDescending { start(it.node) })
             .firstOrNull()
+
+    // Only expose the initializer to rules that verify a specific factory signature. Inferring
+    // arbitrary var types here would also change the applicability of unrelated migrations.
+    fun localVarCall(name: String, at: Int): MethodCallExpr? {
+        val binding = bindingAt(name, at) ?: return null
+        if (!binding.type.isVarType || binding.scope !is BlockStmt) return null
+        val variable = binding.node as? VariableDeclarator ?: return null
+        if (end(variable) >= at || owner(at) != owner(start(variable))) return null
+        val call = variable.initializer.orElse(null) as? MethodCallExpr ?: return null
+        return call.takeIf { it.arguments.isEmpty() && !it.typeArguments.isPresent }
+    }
+
+    private fun declared(name: String, at: Int): Type? {
+        val binding = bindingAt(name, at)
             ?: return owner(at)?.let { fact(pass.projectValueFacts.fields, it, name) }
         if (binding.type.isUnknownType || binding.type.isVarType) return null
         return type(binding.type.toString())

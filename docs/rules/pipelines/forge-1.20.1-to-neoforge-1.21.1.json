@@ -14,6 +14,10 @@
   "directionSpecific": [
     "LegacyMigrationInventoryPrepass.kt",
     "LegacySourceContractsPass.kt",
+    "SourceValueTypes.kt",
+    "LegacyClientBaseApiCompat.kt",
+    "LegacyEffectComponentSurfaces.kt",
+    "PlayerInteractCancellation.kt",
     "BuildSystemPass.kt",
     "StructuralRefactorPass.kt",
     "TextReplacementPass.kt"
