@@ -549,6 +549,109 @@ class FabricToForge1201Test {
         assertEquals(plain, root.read(recipe))
     }
 
+    @Test fun vanillaInventoryChangedAdvancementConditionsArePreservedByteIdentically() {
+        val advancement = "src/main/resources/data/route_fixture/advancements/sub/gain_item.json"
+        val valid = """
+            {
+              "display": {
+                "icon": { "item": "minecraft:nether_star" },
+                "title": { "text": "Gain Item" },
+                "description": { "text": "Obtain an item" }
+              },
+              "criteria": {
+                "get_star": {
+                  "trigger": "minecraft:inventory_changed",
+                  "conditions": {
+                    "items": [
+                      { "items": ["minecraft:nether_star", "route_fixture:token"] }
+                    ]
+                  }
+                },
+                "reversed_order": {
+                  "conditions": {
+                    "items": [
+                      { "items": ["minecraft:diamond"] }
+                    ]
+                  },
+                  "trigger": "minecraft:inventory_changed"
+                }
+              },
+              "rewards": { "recipes": ["route_fixture:token"] }
+            }
+        """.trimIndent()
+        val root = project()
+        root.put(advancement, valid)
+        val before = tree(root)
+        val preview = pass().analyze(root)
+        assertEquals(before, tree(root))
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertEquals(preview, pass().apply(root))
+        assertEquals(valid, root.read(advancement))
+    }
+
+    @Test fun advancementConditionsRejectUnknownTriggersWrongRootsDuplicatesAndMalformedItems() {
+        val advancement = "src/main/resources/data/route_fixture/advancements/test.json"
+        val validCriterion = """{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}]}}"""
+        val validDoc = """{"criteria":{"get_star":$validCriterion}}"""
+
+        // Wrong roots / non-advancement paths must still refuse "conditions".
+        for (wrongPath in listOf(
+            "src/main/resources/data/route_fixture/recipes/test.json",
+            "src/main/resources/data/route_fixture/loot_tables/blocks/test.json",
+            "src/main/resources/data/route_fixture/advancement/test.json",
+            "src/main/resources/data/Route_Fixture/advancements/test.json",
+            "src/main/resources/data/route_fixture/Advancements/test.json",
+        )) {
+            val root = project()
+            root.put(wrongPath, validDoc)
+            refuse(root, "layout")
+        }
+
+        // Unknown triggers, loader predicates, wrong placement, duplicate/ambiguous keys, and malformed items.
+        for (bad in listOf(
+            """{"criteria":{"c":{"trigger":"minecraft:tick","conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"example:custom","conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"fabric:load_conditions":[],"criteria":{"c":$validCriterion}}""",
+            """{"forge:conditions":[],"criteria":{"c":$validCriterion}}""",
+            """{"conditions":[],"criteria":{"c":$validCriterion}}""",
+            """{"display":{"conditions":[]},"criteria":{"c":$validCriterion}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","fabric:load_conditions":[],"conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","forge:conditions":[],"conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","extra":1,"conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"conditions":$validCriterion}}""",
+            """{"criteria":{}}""",
+            """{"criteria":{"":$validCriterion}}""",
+            """{"criteria":{"c":$validCriterion},"criteria":{"d":$validCriterion}}""",
+            """{"criteria":{"c":$validCriterion,"c":$validCriterion}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}]},"conditions":{"items":[{"items":["minecraft:diamond"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":null}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[],"player":{}}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}],"slots":{}}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"]}],"items":[{"items":["minecraft:diamond"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":["minecraft:nether_star"]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":[]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":"minecraft:nether_star"}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":[123]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:Nether_Star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["#minecraft:planks"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:../nether_star"]}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"],"tag":"minecraft:planks"}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"],"type":"forge:nbt"}]}}}}""",
+            """{"criteria":{"c":{"trigger":"minecraft:inventory_changed","conditions":{"items":[{"items":["minecraft:nether_star"],"items":["minecraft:diamond"]}]}}}}""",
+        )) {
+            val root = project()
+            root.put(advancement, bad)
+            refuse(root, "layout")
+        }
+    }
+
     @Test fun disjointRootsNeverReachRuleJsonOrMarkdown() {
         val reports = Files.createDirectory(temp.resolve("report-root"))
         for (mode in listOf("apply", "invalid", "missing", "commit")) {

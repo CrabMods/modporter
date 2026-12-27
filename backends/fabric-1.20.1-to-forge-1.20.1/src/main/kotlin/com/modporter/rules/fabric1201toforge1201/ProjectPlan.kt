@@ -24,6 +24,23 @@ private data class ReportPath(private val relative: Path) : Path by relative {
 }
 
 internal class ProjectPlan(private val root: Path) {
+    companion object {
+        private val PREDICATE_KEYS = setOf("fabric:load_conditions", "conditions", "forge:conditions")
+        private val ADVANCEMENT_PATH = Regex("""data/[a-z0-9_.-]+/advancements/[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*\.json""")
+        private val RESOURCE_LOCATION = Regex("""[a-z0-9_.-]+:[a-z0-9_.-]+(?:/[a-z0-9_.-]+)*""")
+
+        private fun isVanillaAdvancementPath(resourcePath: String): Boolean {
+            if (!ADVANCEMENT_PATH.matches(resourcePath)) return false
+            return resourcePath.removeSuffix(".json").split('/').none { it == "." || it == ".." }
+        }
+
+        private fun isResourceLocation(value: String): Boolean {
+            if (!RESOURCE_LOCATION.matches(value)) return false
+            val (namespace, path) = value.split(':')
+            return namespace != "." && namespace != ".." && path.split('/').none { it == "." || it == ".." }
+        }
+    }
+
     var file: Path = root
         private set
     var rule = "layout"
@@ -109,8 +126,13 @@ internal class ProjectPlan(private val root: Path) {
                         "Unsupported resource or occupied output $rel"
                     }
                     if (asset.startsWith("data/") && asset.endsWith(".json")) {
+                        val resourcePath = rel.removePrefix(resources)
                         JsonReader(StringReader(read(rel, "layout"))).use { reader ->
-                            inspectResource(reader, 0)
+                            if (isVanillaAdvancementPath(resourcePath)) {
+                                inspectAdvancement(reader)
+                            } else {
+                                inspectResource(reader, 0)
+                            }
                             require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing resource JSON" }
                         }
                     }
@@ -134,7 +156,7 @@ internal class ProjectPlan(private val root: Path) {
                 while (reader.hasNext()) {
                     val key = reader.nextName()
                     require(keys.add(key)) { "Duplicate resource JSON key" }
-                    require(key !in setOf("fabric:load_conditions", "conditions", "forge:conditions")) {
+                    require(key !in PREDICATE_KEYS) {
                         "Unverified resource predicate $key"
                     }
                     inspectResource(reader, depth + 1)
@@ -144,6 +166,126 @@ internal class ProjectPlan(private val root: Path) {
             JsonToken.STRING, JsonToken.NUMBER, JsonToken.BOOLEAN, JsonToken.NULL -> reader.skipValue()
             else -> throw IllegalArgumentException("Invalid resource JSON")
         }
+    }
+
+    private fun inspectAdvancement(reader: JsonReader) {
+        require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Invalid resource JSON" }
+        reader.beginObject()
+        val keys = mutableSetOf<String>()
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(keys.add(key)) { "Duplicate resource JSON key" }
+            require(key !in PREDICATE_KEYS) { "Unverified resource predicate $key" }
+            if (key == "criteria") {
+                inspectAdvancementCriteria(reader, 1)
+            } else {
+                inspectResource(reader, 1)
+            }
+        }
+        reader.endObject()
+    }
+
+    private fun inspectAdvancementCriteria(reader: JsonReader, depth: Int) {
+        require(depth < 128) { "Resource JSON too deeply nested" }
+        require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Invalid advancement criteria" }
+        reader.beginObject()
+        val criteria = mutableSetOf<String>()
+        while (reader.hasNext()) {
+            val name = reader.nextName()
+            require(name.isNotEmpty()) { "Empty advancement criterion name" }
+            require(criteria.add(name)) { "Duplicate resource JSON key" }
+            require(name !in PREDICATE_KEYS) { "Unverified resource predicate $name" }
+            inspectAdvancementCriterion(reader, depth + 1)
+        }
+        require(criteria.isNotEmpty()) { "Empty advancement criteria" }
+        reader.endObject()
+    }
+
+    private fun inspectAdvancementCriterion(reader: JsonReader, depth: Int) {
+        require(depth < 128) { "Resource JSON too deeply nested" }
+        require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Invalid advancement criterion" }
+        reader.beginObject()
+        val keys = mutableSetOf<String>()
+        var trigger: String? = null
+        var hasConditions = false
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(keys.add(key)) { "Duplicate resource JSON key" }
+            require(key != "fabric:load_conditions" && key != "forge:conditions") {
+                "Unverified resource predicate $key"
+            }
+            when (key) {
+                "trigger" -> {
+                    require(reader.peek() == JsonToken.STRING) { "Invalid advancement trigger" }
+                    val id = reader.nextString()
+                    require(isResourceLocation(id)) { "Invalid advancement trigger" }
+                    trigger = id
+                }
+                "conditions" -> {
+                    hasConditions = true
+                    inspectInventoryChangedConditions(reader, depth + 1)
+                }
+                else -> throw IllegalArgumentException("Unverified advancement criterion key $key")
+            }
+        }
+        reader.endObject()
+        require(trigger != null) { "Missing advancement trigger" }
+        if (hasConditions) {
+            require(trigger == "minecraft:inventory_changed") { "Unverified resource predicate conditions" }
+        }
+    }
+
+    private fun inspectInventoryChangedConditions(reader: JsonReader, depth: Int) {
+        require(depth < 128) { "Resource JSON too deeply nested" }
+        require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Unverified resource predicate conditions" }
+        reader.beginObject()
+        val keys = mutableSetOf<String>()
+        var hasItems = false
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(keys.add(key)) { "Duplicate resource JSON key" }
+            require(key !in PREDICATE_KEYS) { "Unverified resource predicate $key" }
+            require(key == "items") { "Unverified resource predicate conditions" }
+            hasItems = true
+            require(reader.peek() == JsonToken.BEGIN_ARRAY) { "Invalid advancement item predicates" }
+            reader.beginArray()
+            var predicateCount = 0
+            while (reader.hasNext()) {
+                inspectItemPredicate(reader, depth + 1)
+                predicateCount++
+            }
+            reader.endArray()
+            require(predicateCount > 0) { "Empty advancement item predicates" }
+        }
+        reader.endObject()
+        require(hasItems) { "Unverified resource predicate conditions" }
+    }
+
+    private fun inspectItemPredicate(reader: JsonReader, depth: Int) {
+        require(depth < 128) { "Resource JSON too deeply nested" }
+        require(reader.peek() == JsonToken.BEGIN_OBJECT) { "Invalid advancement item predicate" }
+        reader.beginObject()
+        val keys = mutableSetOf<String>()
+        var hasItems = false
+        while (reader.hasNext()) {
+            val key = reader.nextName()
+            require(keys.add(key)) { "Duplicate resource JSON key" }
+            require(key !in PREDICATE_KEYS) { "Unverified resource predicate $key" }
+            require(key == "items") { "Unverified advancement item predicate key $key" }
+            hasItems = true
+            require(reader.peek() == JsonToken.BEGIN_ARRAY) { "Invalid advancement item list" }
+            reader.beginArray()
+            var itemCount = 0
+            while (reader.hasNext()) {
+                require(reader.peek() == JsonToken.STRING) { "Invalid advancement item id" }
+                require(isResourceLocation(reader.nextString())) { "Invalid advancement item id" }
+                itemCount++
+            }
+            reader.endArray()
+            require(itemCount > 0) { "Empty advancement item list" }
+        }
+        reader.endObject()
+        require(hasItems) { "Missing advancement item list" }
     }
 
     fun read(path: String, rule: String): String {
