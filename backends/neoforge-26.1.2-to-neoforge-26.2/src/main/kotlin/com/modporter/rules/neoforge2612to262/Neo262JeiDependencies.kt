@@ -1,6 +1,6 @@
 package com.modporter.rules.neoforge2612to262
 
-import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.core.pipeline.*
 import java.nio.file.Path
 
 /** A reviewed Maven coordinate pair. Only the dedicated Groovy property binding is in scope. */
@@ -17,26 +17,32 @@ internal object Neo262JeiDependencies {
     private const val EXTENDS = "runtimeClasspath.extendsFrom localRuntime"
     private val property = Regex("""(?m)^([ \t]*(jei_minecraft|jei_version)[ \t]*=[ \t]*)([0-9.]+)([ \t]*)$""")
     private val key = Regex("""[ \t]*(jei_minecraft|jei_version)(?=[ \t:=]|$).*""")
-    private val otherDependency = Regex(
-        """(?:compileOnly|runtimeOnly|implementation|localRuntime) "[\w.-]+:[\w.${'$'}{}-]+:[\w.${'$'}{}:+-]+""""
+    private val readers = setOf(
+        "property", "findProperty", "getProperty", "hasProperty", "gradleProperty", "getAt", "getProperties",
     )
-    private val stringOrComment = Regex("""'[^'\\]*'|"[^"\\]*"|//.*""")
-    private val controlFlow = Regex("""(?:if|else|for|while|switch)\b.*""")
+    private val opaque = setOf(
+        "properties", "extraProperties", "extra", "ext", "setProperty", "putAt", "setProperties",
+        "invokeMethod", "metaClass", "getMetaClass", "evaluate", "propertyMissing", "apply",
+        "gradlePropertiesPrefixedBy", "getExtraProperties", "getExtensions", "getDynamicObject", "getAsDynamicObject",
+    )
+    private val otherScopes = setOf("compileOnly", "runtimeOnly", "implementation", "localRuntime")
 
     fun migrate(
         dir: Path,
-        scripts: Map<Path, String>,
+        scripts: Map<Path, GradleDslDocument>,
         properties: String,
         refusals: MutableList<RuleRefusal>,
     ): String {
-        val build = dir.resolve("build.gradle")
+        val build = dir.resolve(Neo262Scripts.GROOVY_BUILD)
         val script = scripts[build] ?: return properties
-        val lines = script.lines().map(String::trim).map { if (it.startsWith("//")) "" else it }
-        val first = lines.indexOfFirst { GROUP in it && MC in it }
-        if (first < 0) return properties
-
+        val first = script.tokens.firstOrNull {
+            it.kind != GradleDslTokenKind.LINE_COMMENT && GROUP in it.text && MC in it.text
+        }
+            ?: return properties
+        val line = script.source.take(first.startOffset).count { it == '\n' } + 1
+        val declarations = script.statementsIn("dependencies").map { it.rawText }
         fun refuse(reason: String): String {
-            refusals += RuleRefusal(REFUSAL, build, first + 1, reason)
+            refusals += RuleRefusal(REFUSAL, build, line, reason)
             return properties
         }
 
@@ -52,11 +58,11 @@ internal object Neo262JeiDependencies {
             "26.1.2" to "29.5.0.24", "26.1.2" to "29.5.0.26", "26.1.2" to "29.5.0.28",
             "26.1.2" to "29.6.2.31", "26.2" to "30.7.0.41" -> setOf(COMMON, API, RUNTIME) to "30.7.0.41"
             "26.1.2" to "29.43.0.106", "26.1.2" to "29.47.0.110", "26.2" to "30.48.0.244" ->
-                (if (COMMON in lines) setOf(COMMON, API, RUNTIME) else setOf(API, RUNTIME)) to "30.48.0.244"
-            else -> return refuse("Unverified JEI Minecraft and library version pair: $pair.")
+                (if (COMMON in declarations) setOf(COMMON, API, RUNTIME) else setOf(API, RUNTIME)) to "30.48.0.244"
+            else -> return refuse("Unverified JEI Minecraft and library version pair.")
         }
-        if (scripts.any { (path, text) -> path != build && (GROUP in text || MC in text || VERSION in text) } ||
-            !provesBindings(lines, expected)
+        if (!provesBindings(script, expected) ||
+            scripts.any { (path, other) -> path != build && !exclusive(other, emptySet()) }
         ) return refuse("Expected the reviewed JEI compileOnly and localRuntime declarations with exclusive property ownership.")
 
         return property.replace(properties) { m ->
@@ -65,39 +71,81 @@ internal object Neo262JeiDependencies {
         }
     }
 
-    // Deliberately accept a small line-oriented Groovy subset. Reject nested or commented-out
-    // bindings, shadowing, secondary uses and configuration changes before editing either property.
-    private fun provesBindings(lines: List<String>, expected: Set<String>): Boolean {
+    private fun provesBindings(script: GradleDslDocument, expected: Set<String>): Boolean {
+        val dependencies = script.blocks("dependencies").singleOrNull() ?: return false
+        if (dependencies.qualifiedHeader != "dependencies" || dependencies.closureParameters.isNotEmpty()) return false
+        val wiring = script.statementsIn("configurations").singleOrNull { it.rawText == EXTENDS } ?: return false
+        val allowed = wiring.tokens.mapTo(mutableSetOf()) { it.startOffset }
         val remaining = expected.toMutableSet()
-        var depth = 0
-        var block = ""
-        var wired = false
-        var dependencyBlocks = 0
-        for (line in lines) {
-            if (line.isEmpty()) continue
-            val code = stringOrComment.replace(line, "").trimEnd()
-            if ("'''" in line || "\"\"\"" in line || code.any { it in "/\\'\"" } ||
-                code.startsWith("apply ") || code.startsWith("apply(") ||
-                controlFlow.matches(code) && !code.endsWith('{')
-            ) return false
-            if (depth == 0) {
-                block = line
-                if (block == "dependencies {") dependencyBlocks++
+        for (declaration in dependencies.statements) {
+            if (declaration.trailingBlock != null || declaration.tokens.size != 2) return false
+            val (scope, argument) = declaration.tokens
+            if (remaining.remove(declaration.rawText)) {
+                allowed += argument.startOffset
+            } else {
+                if (scope.text !in otherScopes || argument.quoteStyle != GradleStringQuoteStyle.DOUBLE ||
+                    argument.text.count { it == ':' } != 2
+                ) return false
             }
-            when {
-                line == EXTENDS -> {
-                    if (depth != 1 || block != "configurations {" || wired) return false
-                    wired = true
-                }
-                GROUP in line || MC in line || VERSION in line -> {
-                    if (depth != 1 || block != "dependencies {" || !remaining.remove(line)) return false
-                }
-                depth == 1 && block == "dependencies {" && otherDependency.matches(line) -> continue
-                "localRuntime" in line || depth == 1 && block == "dependencies {" && line != "}" -> return false
-            }
-            depth += code.count { it == '{' } - code.count { it == '}' }
-            if (depth < 0) return false
+            allowed += scope.startOffset
         }
-        return depth == 0 && dependencyBlocks == 1 && wired && remaining.isEmpty()
+        return remaining.isEmpty() && exclusive(script, allowed)
+    }
+
+    // Accept only a proven literal (possibly concatenated) key for independent reads.
+    // Escapes, variables, nested calls and map/extra-property access are not ownership proof.
+    private fun independentRead(tokens: List<GradleDslToken>, index: Int, dialect: GradleDslDialect): Boolean {
+        var i = index + 1
+        if (tokens.getOrNull(i++)?.text != "(") return false
+        val key = StringBuilder()
+        while (i < tokens.size) {
+            val part = tokens[i++]
+            if ('\\' in part.text) return false
+            key.append(part.unquotedLiteralOrNull(dialect) ?: return false)
+            when (tokens.getOrNull(i++)?.text) {
+                ")" -> return key.toString() !in setOf(MC, VERSION)
+                "+" -> continue
+                else -> return false
+            }
+        }
+        return false
+    }
+
+    private fun independentInterpolation(expression: String, dialect: GradleDslDialect): Boolean {
+        val (tokens, diagnostics) = GradleDslParser.lex(expression, dialect)
+        if (diagnostics.isNotEmpty() || tokens.isEmpty()) return false
+        // A fixed environment variable does not read the project's property map.
+        if (tokens.size == 7 && tokens.take(6).map { it.text } == listOf("System", ".", "getenv", "(", ")", ".")) {
+            return tokens.last().kind == GradleDslTokenKind.IDENTIFIER
+        }
+        return tokens.size % 2 == 1 && tokens.withIndex().all { (index, token) ->
+            if (index % 2 == 1) token.kind == GradleDslTokenKind.DOT
+            else token.kind == GradleDslTokenKind.IDENTIFIER && token.text !in readers && token.text !in opaque
+        }
+    }
+
+    private fun exclusive(script: GradleDslDocument, allowed: Set<Int>): Boolean {
+        if (!script.isBalanced) return false
+        val tokens = script.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+        for ((index, token) in tokens.withIndex()) {
+            if (token.startOffset in allowed) continue
+            val text = token.text
+            if (GROUP in text || MC in text || VERSION in text || "localRuntime" in text) return false
+            if (text in readers && !independentRead(tokens, index, script.dialect)) return false
+            if (text in opaque || text == "/" || text == "\\" || token.kind == GradleDslTokenKind.UNKNOWN) return false
+            if (text in setOf("project", "rootProject", "delegate", "this") &&
+                tokens.getOrNull(index + 1)?.text in setOf("[", ".&", ".@", "?.[")
+            ) return false
+            if (text in setOf(".", "?.") && tokens.getOrNull(index + 1)?.kind == GradleDslTokenKind.STRING) return false
+            if (text == "[" && tokens.getOrNull(index - 1)?.kind == GradleDslTokenKind.IDENTIFIER) return false
+            for (span in token.interpolations) {
+                val expression = span.slice(script.source).removePrefix("$").removeSurrounding("{", "}")
+                if (!independentInterpolation(expression, script.dialect)) return false
+            }
+        }
+        // A newline after an unbraced condition can make an apparently top-level block conditional.
+        return script.allStatements.none {
+            it.tokens.firstOrNull()?.text in setOf("if", "else", "for", "while", "switch") && it.trailingBlock == null
+        }
     }
 }

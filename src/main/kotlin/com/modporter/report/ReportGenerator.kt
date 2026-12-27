@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.RuleOutcome
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Path
+import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.writeText
 
 /**
@@ -21,8 +22,8 @@ class ReportGenerator {
             dryRun = result.dryRun,
             passes = result.passResults.map { pass ->
                 RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.invariantSeparatorsPathString, it.line, it.reason) },
+                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.invariantSeparatorsPathString, it.line, it.reason) })
             } + result.unrunPasses.map { pass ->
                 RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
@@ -96,7 +97,7 @@ class ReportGenerator {
                 appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
                 appendLine()
                 for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                    appendLine("- **${fallback.file.invariantSeparatorsPathString}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
                 }
                 appendLine()
             }
@@ -119,7 +120,7 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${change.file.invariantSeparatorsPathString}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -134,7 +135,7 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${change.file.invariantSeparatorsPathString}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -171,7 +172,7 @@ class ReportGenerator {
                             appendLine("- $error")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${refusal.file.invariantSeparatorsPathString}:${refusal.line} [${refusal.ruleId}] ${refusal.reason}")
                         }
                         appendLine()
                     }

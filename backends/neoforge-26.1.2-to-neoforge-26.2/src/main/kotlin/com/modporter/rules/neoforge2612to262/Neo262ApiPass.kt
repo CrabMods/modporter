@@ -216,31 +216,30 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     }
 
     override fun finishProject(projectDir: Path) = Unit
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = Neo262Project(projectDir).single(false, ::plan)
+    override fun apply(projectDir: Path) = Neo262Project(projectDir).single(true, ::plan)
 
     private fun newParser(): JavaParser = JavaParser(
         ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
     )
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    internal fun plan(project: Path, view: Neo262Project): PassResult {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
         val javaRoots = discoverJavaRoots(project)
         val parser = newParser()
-        val hasCoreLib = hasPairedCoreLib(project)
+        val hasCoreLib = Neo262Coordinates(context).hasPairedCoreLib(project, view)
 
         for (javaRoot in javaRoots) {
             val files = Files.walk(javaRoot).use { stream ->
                 stream.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
             }
             for (file in files) {
-                val before = file.readText()
+                val before = view.read(file)
                 val parsed = parser.parse(before)
                 if (!parsed.isSuccessful || !parsed.result.isPresent) {
-                    val msg = parsed.problems.joinToString("; ") { it.message }
-                    refusals += RuleRefusal(RULE_PARSE_ERROR, file, 1, "Failed to parse Java 25 source: $msg")
+                    refusals += RuleRefusal(RULE_PARSE_ERROR, file, 1, "Failed to parse Java 25 source.")
                     continue
                 }
                 val cu = parsed.result.get()
@@ -264,33 +263,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
         }
 
-        if (write && refusals.isEmpty()) {
-            for ((file, content) in edits) {
-                file.writeText(content)
-            }
-        }
+        view.stage(edits)
         return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
-    }
-
-    // The same CoreLib release has different getFontColor descriptors in the two Minecraft builds.
-    private fun hasPairedCoreLib(project: Path): Boolean {
-        val props = project.resolve("gradle.properties")
-        val build = project.resolve("build.gradle")
-        if (!props.isRegularFile() || !build.isRegularFile()) return false
-        val properties = props.readLines()
-        fun version(key: String): String? {
-            val assignment = Regex("""\s*$key(?=[\s=:]|$).*""")
-            val line = properties.singleOrNull { assignment.matches(it) } ?: return null
-            return if (line.substringBefore('=').trim() == key) line.substringAfter('=', "").trim() else null
-        }
-        // Analysis sees the source version, application may follow the Gradle build pass.
-        if (version("corelib_version") != "2.1.12" ||
-            version("minecraft_version") !in setOf(context.source.coordinate.minecraft, context.target.coordinate.minecraft)
-        ) return false
-        val dep = "de.maxhenkel.corelib:corelib:\${corelib_version}+\${minecraft_version}"
-        val declarations = build.readLines().map(String::trim).filter { "de.maxhenkel.corelib:corelib:" in it }
-        val bindings = declarations.filterNot { it == "compileOnly \"$dep:javadoc\"" }
-        return bindings.size == 2 && "shadow \"$dep:api\"" in bindings && "runtimeOnly \"$dep\"" in bindings
     }
 
     private fun transformUnit(

@@ -38,10 +38,10 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
     }
 
     override fun finishProject(projectDir: Path) = Unit
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = Neo262Project(projectDir).single(false, ::plan)
+    override fun apply(projectDir: Path) = Neo262Project(projectDir).single(true, ::plan)
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    internal fun plan(project: Path, view: Neo262Project): PassResult {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
@@ -56,20 +56,24 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         ).distinct().filter { it.isDirectory() }
 
         for (resRoot in roots) {
-            migrateAccessTransformers(resRoot, edits, changes)
-            migrateGlobalLootModifiers(resRoot, roots, deletions, changes, refusals)
-            auditEntityPredicateJson(resRoot, refusals)
+            migrateAccessTransformers(resRoot, view, edits, changes)
+            migrateGlobalLootModifiers(resRoot, view, roots, deletions, changes, refusals)
+            auditEntityPredicateJson(resRoot, view, refusals)
             val packMcmeta = resRoot.resolve("pack.mcmeta")
             if (!packMcmeta.isRegularFile()) continue
-            val before = packMcmeta.readText()
+            val before = view.read(packMcmeta)
             val cleaned = before.removePrefix("\uFEFF")
             val parsed = try {
                 Json.parseToJsonElement(cleaned).jsonObject
             } catch (e: Exception) {
-                refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, 1, "Unparseable pack.mcmeta: ${e.message}")
+                refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, jsonLine(cleaned, e), "Unparseable pack.mcmeta.")
                 continue
             }
-            val packObj = parsed["pack"]?.jsonObject ?: continue
+            val packObj = parsed["pack"] ?: continue
+            if (packObj !is JsonObject) {
+                refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, 1, "Expected a pack object.")
+                continue
+            }
             val updatedPack = migratePackSection(packObj, packMcmeta, refusals) ?: continue
             if (updatedPack != packObj) {
                 val updatedDoc = JsonObject(parsed + ("pack" to updatedPack))
@@ -79,28 +83,21 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     packMcmeta,
                     1,
                     "Update pack.mcmeta format bounds for Minecraft 26.2",
-                    before,
-                    after,
+                    "Source pack format bounds",
+                    "26.2 pack format bounds",
                     Confidence.HIGH,
                     RULE_PACK_MCMETA,
                 )
             }
         }
 
-        if (write && refusals.isEmpty()) {
-            for ((file, content) in edits) {
-                file.parent?.let { Files.createDirectories(it) }
-                file.writeText(content)
-            }
-            for (file in deletions) {
-                Files.deleteIfExists(file)
-            }
-        }
+        view.stage(edits, deletions)
         return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
     }
 
     private fun migrateGlobalLootModifiers(
         resRoot: Path,
+        view: Neo262Project,
         allRoots: List<Path>,
         deletions: MutableSet<Path>,
         changes: MutableList<Change>,
@@ -108,15 +105,15 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
     ) {
         val glmFile = resRoot.resolve("data/neoforge/loot_modifiers/global_loot_modifiers.json")
         if (!glmFile.isRegularFile()) return
-        val before = glmFile.readText()
+        val before = view.read(glmFile)
         val parsed = try {
             Json.parseToJsonElement(before.removePrefix("\uFEFF")).jsonObject
         } catch (e: Exception) {
             refusals += RuleRefusal(
                 RULE_REFUSE_LEGACY_GLM_MANIFEST,
                 glmFile,
-                1,
-                "[NON_LOSSLESS_FEATURE] Unparseable legacy global_loot_modifiers.json: ${e.message}",
+                jsonLine(before, e),
+                "[NON_LOSSLESS_FEATURE] Unparseable legacy global_loot_modifiers.json.",
             )
             return
         }
@@ -126,7 +123,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                 RULE_REFUSE_LEGACY_GLM_MANIFEST,
                 glmFile,
                 1,
-                "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json contains unexpected keys $extraKeys; refusing automatic removal.",
+                "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json contains unexpected keys.",
             )
             return
         }
@@ -138,7 +135,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     RULE_REFUSE_LEGACY_GLM_MANIFEST,
                     glmFile,
                     1,
-                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json sets replace=$replaceEl; NeoForge 26.2 auto-loads data/*/loot_modifiers/*.json without a replace manifest.",
+                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json requires replace to be false.",
                 )
                 return
             }
@@ -160,7 +157,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     RULE_REFUSE_LEGACY_GLM_MANIFEST,
                     glmFile,
                     1,
-                    "[NON_LOSSLESS_FEATURE] Invalid GLM entry '$el' in global_loot_modifiers.json.",
+                    "[NON_LOSSLESS_FEATURE] Invalid GLM entry in global_loot_modifiers.json.",
                 )
                 return
             }
@@ -172,7 +169,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     RULE_REFUSE_LEGACY_GLM_MANIFEST,
                     glmFile,
                     1,
-                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json references '$id' ($relTarget) which is absent from this project's resources; refusing removal.",
+                    "[NON_LOSSLESS_FEATURE] Legacy global_loot_modifiers.json references a missing project resource.",
                 )
                 return
             }
@@ -182,15 +179,23 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
             glmFile,
             1,
             "Remove obsolete NeoForge 26.1.2 global_loot_modifiers.json manifest (NeoForge 26.2 LootModifierManager auto-loads data/*/loot_modifiers/*.json directly)",
-            before,
+            "Legacy manifest",
             "",
             Confidence.HIGH,
             RULE_REMOVE_LEGACY_GLM_MANIFEST,
         )
     }
 
+    // kotlinx.serialization includes raw input in its exception. Extract only the numeric position.
+    private fun jsonLine(text: String, error: Exception): Int {
+        val offset = error.message?.substringBefore('\n')?.let { JSON_OFFSET.find(it) }
+            ?.groupValues?.get(1)?.toIntOrNull() ?: text.length
+        return text.take(offset.coerceIn(0, text.length)).count { it == '\n' } + 1
+    }
+
     private fun auditEntityPredicateJson(
         resRoot: Path,
+        view: Neo262Project,
         refusals: MutableList<RuleRefusal>,
     ) {
         val dataDir = resRoot.resolve("data")
@@ -204,18 +209,22 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     s.filter { it.isRegularFile() && it.extension == "json" }.sorted().toList()
                 }
                 for (jf in files) {
-                    val text = jf.readText()
+                    val text = view.read(jf).removePrefix("\uFEFF")
                     if (!text.contains("\"type_specific\"")) continue
                     val parsed = try {
-                        Json.parseToJsonElement(text.removePrefix("\uFEFF"))
-                    } catch (_: Exception) {
+                        Json.parseToJsonElement(text)
+                    } catch (e: kotlinx.serialization.SerializationException) {
+                        refusals += RuleRefusal(
+                            RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON, jf, jsonLine(text, e),
+                            "Malformed predicate JSON containing 'type_specific'.",
+                        )
                         continue
                     }
                     if (containsJsonKey(parsed, "type_specific")) {
                         refusals += RuleRefusal(
                             RULE_REFUSE_ENTITY_PREDICATE_TYPE_SPECIFIC_JSON,
                             jf,
-                            1,
+                            text.substringBefore("\"type_specific\"").count { it == '\n' } + 1,
                             "[NON_LOSSLESS_FEATURE] EntityPredicate JSON uses legacy 'type_specific' object removed in 26.2 (26.2 flattens entity sub-predicates directly into the EntityPredicate map).",
                         )
                     }
@@ -246,7 +255,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                             RULE_PACK_MCMETA_REFUSED,
                             file,
                             1,
-                            "Unsupported pack.$key value for 26.1.2 -> 26.2 migration: $value",
+                            "Unsupported pack.$key value for 26.1.2 -> 26.2 migration.",
                         )
                         return null
                     }
@@ -294,6 +303,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
 
     private fun migrateAccessTransformers(
         resRoot: Path,
+        view: Neo262Project,
         edits: MutableMap<Path, String>,
         changes: MutableList<Change>,
     ) {
@@ -310,7 +320,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
         }.distinct()
 
         for (atFile in candidates) {
-            val before = atFile.readText()
+            val before = view.read(atFile)
             val after = migrateAccessTransformerText(before)
             if (after != before) {
                 edits[atFile] = after
@@ -318,8 +328,8 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
                     atFile,
                     1,
                     "Update moved class names and JVM descriptors in access transformer config",
-                    before,
-                    after,
+                    "26.1.2 access transformer types",
+                    "26.2 access transformer types",
                     Confidence.HIGH,
                     RULE_ACCESS_TRANSFORMER,
                 )
@@ -353,6 +363,7 @@ class Neo262ResourcesPass(private val context: MigrationContext) : ProjectScoped
     }
 
     companion object {
+        private val JSON_OFFSET = Regex("""\boffset (\d+)""")
         const val RULE_PACK_MCMETA = "neo262-pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neo262-pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.1.2-to-neoforge-26.2.resources.access-transformer-type-rename"
