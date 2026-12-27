@@ -3379,6 +3379,223 @@ class Fabric1201MigrationTest {
         assertTrue(rBad.refusals.any { it.ruleId == "fabric.h1.textured-render-layers-atlas" }, "Expected refusal on uncovered sprite: ${rBad.refusals}")
     }
 
+    private fun snapshot(root: Path) = Files.walk(root).use { paths ->
+        paths.toList().associate { path ->
+            root.relativize(path).toString() to if (Files.isDirectory(path)) null else Files.readAllBytes(path).toList()
+        }
+    }
+
+    private val auditRecipe = """{"type":"minecraft:crafting_shaped","pattern":["A"],"key":{"A":{"item":"minecraft:stick"}},"result":{"item":"minecraft:torch"}}"""
+    private val auditJava = """package com.synth.demo; import net.minecraft.util.Identifier;
+        class Sample { static final Identifier ID = new Identifier("demo", "good"); }"""
+
+    @Test
+    fun blockedRecipeAncestorPreservesProject() {
+        val root = tempDir.resolve("blocked-recipe")
+        writeSyntheticProject(root, mapOf("com/synth/demo/Sample.java" to auditJava), extraResources = mapOf(
+            "data/demo/recipes/r1.json" to auditRecipe, "data/demo/recipe" to "owned by user",
+        ))
+        val before = snapshot(root)
+        val ctx = Fabric1201SdkContext(deferWritesToFinalPass = true)
+        assertEquals(0, Fabric1201GradleBuildPass(ctx).apply(root).errorCount)
+        assertEquals(0, Fabric1201TypedApiPass(ctx).apply(root).errorCount)
+        val result = Fabric1201ResourceAndValidationPass(ctx).apply(root)
+        assertTrue(result.refusals.any { it.ruleId == "fabric.h1.datapack-singular-dirs" })
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test
+    fun failedPublicationRestoresReplacedFilesAndRecipes() {
+        val src = tempDir.resolve("recipes/r1.json")
+        Files.createDirectories(src.parent)
+        src.writeText(auditRecipe)
+        val dst = tempDir.resolve("recipe/r1.json")
+        val existing = tempDir.resolve("build.gradle")
+        existing.writeText("before")
+        val before = snapshot(tempDir)
+        val stage = Fabric1201SdkContext.StagedFs { tmp, path ->
+            assertTrue(src.isRegularFile())
+            if (path == existing) {
+                assertEquals("converted", dst.readText())
+                throw java.io.IOException("injected publish failure")
+            }
+            Files.move(tmp, path)
+        }
+        stage.stageMove(src, dst)
+        stage.stageWrite(dst, "converted")
+        stage.stageWrite(existing, "after")
+        stage.stageCleanupEmptyDir(src.parent)
+        kotlin.test.assertFailsWith<java.io.IOException> { stage.flush() }
+        assertEquals(before, snapshot(tempDir))
+    }
+
+    @Test
+    fun correctedRetryPublishesWithSamePassesAndRoot() {
+        for (early in listOf(10, 20)) {
+            val root = tempDir.resolve("retry-$early")
+            writeSyntheticProject(root, mapOf("com/synth/demo/Sample.java" to auditJava),
+                extraResources = mapOf("data/demo/recipes/r1.json" to auditRecipe))
+            val ctx = Fabric1201SdkContext(deferWritesToFinalPass = true)
+            val passes = listOf(Fabric1201GradleBuildPass(ctx), Fabric1201TypedApiPass(ctx), Fabric1201ResourceAndValidationPass(ctx))
+            val java = root.resolve("java/com/synth/demo/Sample.java")
+            val file = if (early == 10) root.resolve("build.gradle") else java
+            val original = file.readText()
+            file.writeText(original + if (early == 10) "\nmappings loom.officialMojangMappings()\n" else "\nclass Broken {")
+            val before = snapshot(root)
+            val first = passes.associate { it.order to it.apply(root) }
+            assertTrue(first.getValue(early).errorCount > 0)
+            assertEquals(before, snapshot(root))
+            assertFalse(ctx.hasPriorRefusals(root))
+            file.writeText(original)
+            for (pass in passes) {
+                val result = pass.apply(root)
+                assertEquals(0, result.errorCount, result.refusals.toString())
+            }
+            assertTrue(root.resolve("gradle.properties").readText().contains("minecraft_version=1.21.1"))
+            assertTrue(java.readText().contains("""Identifier.of("demo", "good")"""))
+            assertTrue(root.resolve("resources/data/demo/recipe/r1.json").readText().contains("\"id\": \"minecraft:torch\""))
+            assertFalse(Files.exists(root.resolve("resources/data/demo/recipes/r1.json")))
+            assertTrue(ctx.generatedJava(root).isEmpty() && ctx.generatedResources(root).isEmpty())
+        }
+    }
+
+    private fun assertTypedRefusal(label: String, rule: String, source: String, resources: Map<String, String> = emptyMap()) {
+        val root = tempDir.resolve(label)
+        writeSyntheticProject(root, mapOf("com/synth/demo/Sample.java" to source), extraResources = resources)
+        val before = snapshot(root)
+        val result = Fabric1201TypedApiPass(Fabric1201SdkContext()).apply(root)
+        assertTrue(result.refusals.any { it.ruleId == "fabric.h1.$rule" }, "$label: ${result.refusals}")
+        assertEquals(before, snapshot(root), label)
+    }
+
+    @Test
+    fun atlasRetirementRejectsSideEffectsAndMultipleSelectors() {
+        val loop = "for (String k : Layers.MAP.keySet()) { adder.accept(Layers.MAP.get(k)); }"
+        val selector = "\"addDefaultTextures\""
+        fun fixture(body: String, target: String) = """
+            package com.synth.demo;
+            import java.util.function.Consumer;
+            import java.util.Map;
+            import java.util.LinkedHashMap;
+            import net.minecraft.client.render.TexturedRenderLayers;
+            import net.minecraft.client.util.SpriteIdentifier;
+            import net.minecraft.util.Identifier;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            class Layers {
+                static final Map<String, SpriteIdentifier> MAP = new LinkedHashMap<>();
+                static { MAP.put("box", new SpriteIdentifier(TexturedRenderLayers.CHEST_ATLAS_TEXTURE, new Identifier("demo", "box"))); }
+            }
+            class Metrics { static int count; static int recordLoad() { return ++count; } }
+            @Mixin(TexturedRenderLayers.class)
+            class Sample {
+                @Inject(method = $target, at = @At("HEAD"))
+                private static void load(Consumer<SpriteIdentifier> adder, CallbackInfo info) { $body }
+            }
+        """.trimIndent()
+        val atlas = mapOf("assets/minecraft/atlases/chests.json" to """{"sources":[{"type":"single","resource":"demo:box"}]}""")
+        val good = tempDir.resolve("atlas-control")
+        writeSyntheticProject(good, mapOf("com/synth/demo/Sample.java" to fixture(loop, selector)), extraResources = atlas)
+        val result = Fabric1201TypedApiPass(Fabric1201SdkContext()).apply(good)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertFalse(good.resolve("java/com/synth/demo/Sample.java").readText().contains("addDefaultTextures"))
+        for ((i, body) in listOf(
+            "int n = Metrics.recordLoad(); $loop",
+            "if (Metrics.recordLoad() > 0) { $loop }",
+            "for (int i = Metrics.recordLoad(); i < 2; i++) { $loop }",
+            loop.replace("Layers.MAP.keySet()", "Metrics.recordLoad() > 0 ? Layers.MAP.keySet() : Layers.MAP.keySet()"),
+            loop.replace("get(k)", "get(Metrics.recordLoad())"),
+        ).withIndex()) {
+            assertTypedRefusal("atlas-effects-$i", "textured-render-layers-atlas", fixture(body, selector), atlas)
+        }
+        assertTypedRefusal("atlas-selectors", "textured-render-layers-atlas", fixture(loop, "{$selector, \"other\"}"), atlas)
+    }
+
+    @Test
+    fun removedSuperArgumentsRequireExactForwarding() {
+        for ((index, args) in listOf("w,d,r,data,record(nbt)", "w,d,r,use(nbt),nbt", "w,d,r,data,null").withIndex()) {
+            assertTypedRefusal("mob-$index", "mob-initialize-mixin", """
+                package com.synth.demo;
+                import net.minecraft.entity.mob.MobEntity;
+                import net.minecraft.entity.EntityData;
+                import net.minecraft.entity.SpawnReason;
+                import net.minecraft.nbt.NbtCompound;
+                import net.minecraft.world.LocalDifficulty;
+                import net.minecraft.world.ServerWorldAccess;
+                abstract class Sample extends MobEntity {
+                    int calls;
+                    NbtCompound record(NbtCompound tag) { calls++; return tag; }
+                    EntityData use(NbtCompound tag) { calls++; return null; }
+                    @Override public EntityData initialize(ServerWorldAccess w, LocalDifficulty d, SpawnReason r, EntityData data, NbtCompound nbt) {
+                        return super.initialize($args);
+                    }
+                }
+            """.trimIndent())
+        }
+        for ((index, args) in listOf("state,world,probePos(),type", "read(pos),world,pos,type", "state,world,null,type").withIndex()) {
+            assertTypedRefusal("path-$index", "block-pathfinding-api", """
+                package com.synth.demo;
+                import net.minecraft.block.Block;
+                import net.minecraft.block.BlockState;
+                import net.minecraft.world.BlockView;
+                import net.minecraft.util.math.BlockPos;
+                import net.minecraft.entity.ai.pathing.NavigationType;
+                class Sample extends Block {
+                    int calls;
+                    BlockPos probePos() { calls++; return null; }
+                    BlockState read(BlockPos p) { calls++; return null; }
+                    @Override public boolean canPathfindThrough(BlockState state, BlockView world, BlockPos pos, NavigationType type) {
+                        return super.canPathfindThrough($args);
+                    }
+                }
+            """.trimIndent())
+        }
+    }
+
+    @Test
+    fun linkSwapRejectsFieldAndMutatingFactory() {
+        for (url in listOf("this.url", "url")) {
+            assertTypedRefusal("link-$url", "confirm-link-screen", """
+                package com.synth.demo;
+                import net.minecraft.client.gui.screen.Screen;
+                import net.minecraft.client.gui.screen.ConfirmLinkScreen;
+                class Sample {
+                    String url = "old";
+                    Screen chooseScreen() { this.url = "changed"; return null; }
+                    Object open() { return ConfirmLinkScreen.opening($url, chooseScreen(), true); }
+                }
+            """.trimIndent())
+        }
+    }
+
+    @Test
+    fun miningLevelRejectsReassignmentAndAmbiguousOverloads() {
+        fun fixture(entry: String, constructors: String) = """
+            package com.synth.demo;
+            import net.minecraft.item.ToolMaterial;
+            enum Sample implements ToolMaterial {
+                TEST($entry);
+                private final int miningLevel;
+                $constructors
+                @Override public int getMiningLevel() { return this.miningLevel; }
+            }
+        """.trimIndent()
+        for ((index, mutation) in listOf("raw += 10;", "raw++;", "raw = 5;").withIndex()) {
+            assertTypedRefusal("level-$index", "tool-material-api",
+                fixture("4", "Sample(int raw) { $mutation this.miningLevel = raw; }"))
+        }
+        assertTypedRefusal("ambiguous", "tool-material-api", fixture("1, 2", """
+            Sample(int raw, long other) { this.miningLevel = raw; }
+            Sample(long other, int raw) { this.miningLevel = raw; }
+        """))
+        assertTypedRefusal("selected", "tool-material-api", fixture("1, 20", """
+            Sample(int raw, long other) { this.miningLevel = raw; }
+            Sample(int other, int raw) { this.miningLevel = raw; }
+        """))
+    }
+
     @Test
     fun `enforces intra-pass and cross-pass atomic staged writes across Passes 10 20 30 on refusal and flushes cleanly on success`() {
         // 1. Cross-pass refusal in Pass 30 (pack.mcmeta overlays) must leave ALL Pass 10 + Pass 20 + Pass 30 files untouched on disk!

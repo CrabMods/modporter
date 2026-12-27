@@ -32,6 +32,7 @@ import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.UnaryExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -44,7 +45,6 @@ import com.github.javaparser.printer.lexicalpreservation.LexicalPreservingPrinte
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
@@ -67,8 +67,8 @@ import kotlin.io.path.writeText
  * contracts via Javassist bytecode indices. Zero mod-ID/filename/hash branching.
  */
 internal class Fabric1201TypedApiPass(
-    private val sdk: Fabric1201SdkContext,
-) : Pass {
+    sdk: Fabric1201SdkContext,
+) : Fabric1201ProjectPass(sdk) {
     override val name = "Fabric 1.20.1 -> 1.21.1 Typed Java API"
     override val order = 20
 
@@ -211,11 +211,7 @@ internal class Fabric1201TypedApiPass(
             context.target.platform == "fabric@1.21.1" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201ProjectLayout.inspect(root)
         val staging = sdk.staging(root)
@@ -4320,22 +4316,38 @@ internal class Fabric1201TypedApiPass(
                 var enumLevelsProven = false
                 if (td is EnumDeclaration && fieldName != null && td.entries.isNotEmpty()) {
                     val fieldDecl = td.fields.firstOrNull { fd ->
-                        fd.isFinal && fd.elementType.asString() == "int" &&
-                            fd.variables.any { it.nameAsString == fieldName }
+                        fd.isFinal && !fd.isStatic && fd.variables.any {
+                            it.nameAsString == fieldName && it.type.asString() == "int" && it.initializer.isEmpty
+                        }
                     }
                     if (fieldDecl != null) {
                         val allEntriesValid = td.entries.all { entry ->
-                            val ctor = td.constructors.firstOrNull { it.parameters.size == entry.arguments.size }
-                                ?: return@all false
+                            if (entry.classBody.isNotEmpty()) return@all false
+                            val ctor = selectMiningConstructor(td, entry.arguments) ?: return@all false
                             val assigns = ctor.body.findAll(AssignExpr::class.java).filter { ae ->
                                 val tgt = unwrapExpr(ae.target)
                                 (tgt is NameExpr && tgt.nameAsString == fieldName) ||
                                     (tgt is FieldAccessExpr && tgt.scope is ThisExpr && tgt.nameAsString == fieldName)
                             }
-                            if (assigns.size != 1) return@all false
-                            val rhs = unwrapExpr(assigns[0].value) as? NameExpr ?: return@all false
+                            val assignment = assigns.singleOrNull() ?: return@all false
+                            if (assignment.operator != AssignExpr.Operator.ASSIGN ||
+                                ctor.body.statements.none { it is ExpressionStmt && it.expression === assignment }
+                            ) return@all false
+                            val target = unwrapExpr(assignment.target)
+                            if (target is FieldAccessExpr && (target.scope as ThisExpr).typeName.isPresent) return@all false
+                            if (target is NameExpr && (ctor.parameters.any { it.nameAsString == fieldName } ||
+                                    ctor.body.findAll(com.github.javaparser.ast.body.VariableDeclarator::class.java)
+                                        .any { it.nameAsString == fieldName })) return@all false
+                            val rhs = unwrapExpr(assignment.value) as? NameExpr ?: return@all false
                             val pIdx = ctor.parameters.indexOfFirst { it.nameAsString == rhs.nameAsString }
-                            if (pIdx < 0) return@all false
+                            if (pIdx < 0 || ctor.parameters[pIdx].type.asString() != "int") return@all false
+                            fun writesParameter(e: Expression) = (unwrapExpr(e) as? NameExpr)?.nameAsString == rhs.nameAsString
+                            if (ctor.body.findAll(AssignExpr::class.java).any { writesParameter(it.target) } ||
+                                ctor.body.findAll(UnaryExpr::class.java).any {
+                                    it.operator in setOf(UnaryExpr.Operator.PREFIX_INCREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                                        UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_DECREMENT) &&
+                                        writesParameter(it.expression)
+                                }) return@all false
                             val argExpr = unwrapExpr(entry.arguments[pIdx]) as? IntegerLiteralExpr ?: return@all false
                             inverseTagForLevel(argExpr.asNumber().toInt()) != null
                         }
@@ -5916,6 +5928,74 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
         }
     }
 
+    // Enum constants have no MethodCallExpr to resolve. Accept only a unique fixed-arity
+    // constructor or an exact literal signature. Never choose by declaration order.
+    private fun FilePassCtx.selectMiningConstructor(td: EnumDeclaration, args: List<Expression>): ConstructorDeclaration? {
+        if (td.constructors.any { c -> c.parameters.any { it.isVarArgs } || c.typeParameters.isNotEmpty() }) return null
+        val candidates = td.constructors.filter { it.parameters.size == args.size }
+        if (candidates.size == 1) return candidates.single()
+        val types = args.map {
+            when (unwrapExpr(it)) {
+                is IntegerLiteralExpr -> "int"
+                is StringLiteralExpr -> "java.lang.String"
+                is com.github.javaparser.ast.expr.BooleanLiteralExpr -> "boolean"
+                is com.github.javaparser.ast.expr.LongLiteralExpr -> "long"
+                else -> return null
+            }
+        }
+        return candidates.singleOrNull { ctor ->
+            ctor.parameters.map { resolver.resolveTypeFqn(it.type) } == types
+        }
+    }
+
+    /** Only the exact argument nodes consumed by the removed slots can disappear. */
+    private fun FilePassCtx.forwardingSuperCalls(
+        method: MethodDeclaration, owner: String, removed: Set<Int>,
+    ): List<MethodCallExpr>? {
+        val body = method.body.orElse(null) ?: return null
+        val calls = body.findAll(MethodCallExpr::class.java).filter {
+            it.nameAsString == method.nameAsString && it.arguments.size == method.parameters.size &&
+                it.scope.orElse(null) is SuperExpr
+        }
+        val allowed = mutableListOf<NameExpr>()
+        for (call in calls) {
+            val scope = call.scope.get() as SuperExpr
+            val parent = resolver.resolveExprType(scope) ?: return null
+            if (scope.typeName.isPresent || call.typeArguments.isPresent ||
+                call.findAncestor(MethodDeclaration::class.java).orElse(null) !== method ||
+                !resolver.isSubtypeOrEqual(parent, setOf(owner))) return null
+            for (i in removed) {
+                val arg = unwrapExpr(call.getArgument(i)) as? NameExpr ?: return null
+                if (arg.nameAsString != method.parameters[i].nameAsString) return null
+                allowed.add(arg)
+            }
+            if (hasSymbolSolver) {
+                val matches = runCatching {
+                    val selected = call.resolve()
+                    val declaring = selected.declaringType().qualifiedName
+                    !selected.isStatic && declaring !in allTypes && sdk.sourceIndex?.hasClass(declaring) == true &&
+                        resolver.isSubtypeOrEqual(declaring, setOf(owner)) &&
+                        selected.numberOfParams == method.parameters.size && method.parameters.indices.all { i ->
+                            selected.getParam(i).type.describe() == resolver.resolveTypeFqn(method.parameters[i].type)
+                        } && selected.returnType.describe() == resolver.resolveTypeFqn(method.type)
+                }.getOrNull()
+                if (matches != true) return null
+            } else {
+                // Source-only analysis can bind the known vanilla signature only on
+                // a direct vanilla superclass, with every formal forwarded unchanged.
+                if (parent in allTypes || !parent.startsWith("net.minecraft.") ||
+                    method.parameters.indices.any { i ->
+                        (unwrapExpr(call.getArgument(i)) as? NameExpr)?.nameAsString != method.parameters[i].nameAsString
+                    }) return null
+            }
+        }
+        val names = removed.map { method.parameters[it].nameAsString }
+        if (body.findAll(NameExpr::class.java).any { ref ->
+                ref.nameAsString in names && allowed.none { it === ref }
+            }) return null
+        return calls
+    }
+
     private fun FilePassCtx.applyClientAndPayloadRules() {
             // Rule: fabric.h1.textured-render-layers-atlas
             // Paired-SDK verified: Minecraft 1.21.1 deleted TexturedRenderLayers.addDefaultTextures(Consumer<SpriteIdentifier>)
@@ -5929,29 +6009,17 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                     var retiredAnyMethod = false
                     for (m in td.methods.toList()) {
                         val mixinAnns = m.annotations.filterIsInstance<NormalAnnotationExpr>()
-                        var targetsAddDefault = false
-                        var isInjectAnn = false
-                        for (ann in mixinAnns) {
-                            val annName = ann.nameAsString
-                            val isMixinHook = annName in setOf(
-                                "Inject", "org.spongepowered.asm.mixin.injection.Inject",
-                                "Redirect", "org.spongepowered.asm.mixin.injection.Redirect",
-                                "ModifyArg", "org.spongepowered.asm.mixin.injection.ModifyArg",
-                                "ModifyVariable", "org.spongepowered.asm.mixin.injection.ModifyVariable",
-                            )
-                            if (!isMixinHook) continue
-                            val methodPair = ann.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
-                            val hits = methodPair.value.findAll(StringLiteralExpr::class.java).any { lit ->
-                                val v = lit.value
-                                v == "addDefaultTextures" ||
-                                    v == "addDefaultTextures(Ljava/util/function/Consumer;)V" ||
-                                    v.endsWith(";addDefaultTextures(Ljava/util/function/Consumer;)V")
-                            }
-                            if (hits) {
-                                targetsAddDefault = true
-                                if (annName == "Inject" || annName == "org.spongepowered.asm.mixin.injection.Inject") {
-                                    isInjectAnn = true
-                                }
+                        val selectors = setOf(
+                            "addDefaultTextures",
+                            "addDefaultTextures(Ljava/util/function/Consumer;)V",
+                            "Lnet/minecraft/client/render/TexturedRenderLayers;addDefaultTextures(Ljava/util/function/Consumer;)V",
+                        )
+                        val methodValues = mixinAnns.flatMap { ann ->
+                            ann.pairs.filter { it.nameAsString == "method" }.map { it.value }
+                        }
+                        val targetsAddDefault = methodValues.any { expr ->
+                            expr.findAll(StringLiteralExpr::class.java).any {
+                                it.value in selectors || it.value.endsWith(";addDefaultTextures(Ljava/util/function/Consumer;)V")
                             }
                         }
                         val isOverwrite = m.nameAsString == "addDefaultTextures" && m.annotations.any {
@@ -5959,8 +6027,15 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                         }
                         if (!targetsAddDefault && !isOverwrite) continue
                         val line = m.begin.map { it.line }.orElse(1)
-                        val proofError = if (!isInjectAnn || isOverwrite) {
-                            "non-@Inject hook targeting removed TexturedRenderLayers.addDefaultTextures"
+                        val hook = m.annotations.singleOrNull() as? NormalAnnotationExpr
+                        val raw = methodValues.singleOrNull()
+                        val selector = if (raw is com.github.javaparser.ast.expr.ArrayInitializerExpr) raw.values.singleOrNull() else raw
+                        val proofError = if (isOverwrite ||
+                            hook?.nameAsString !in setOf("Inject", "org.spongepowered.asm.mixin.injection.Inject") ||
+                            (selector as? StringLiteralExpr)?.value !in selectors ||
+                            resolver.resolveExactMixinTargets(td) != setOf("net.minecraft.client.render.TexturedRenderLayers")
+                        ) {
+                            "expected one @Inject selector for TexturedRenderLayers.addDefaultTextures"
                         } else {
                             proveAddDefaultTexturesAtlasCoverage(m, file, resolver, parsed, allTypes, constIdCtx, info.resourceRoots)
                         }
@@ -6091,20 +6166,14 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                                 )
                             ) continue
                             val nbtName = m.parameters[4].nameAsString
-                            val body = m.body.orElse(null)
-                            val superCalls = body?.findAll(MethodCallExpr::class.java)?.filter {
-                                it.nameAsString == "initialize" && it.arguments.size == 5 && it.scope.map { s -> s is SuperExpr }.orElse(false)
-                            }.orEmpty()
-                            val nbtUsedOutsideSuper = body?.findAll(NameExpr::class.java)?.any { ne ->
-                                ne.nameAsString == nbtName && superCalls.none { sc -> ne.isDescendantOf(sc) }
-                            } == true
-                            if (nbtUsedOutsideSuper) {
+                            val superCalls = forwardingSuperCalls(m, "net.minecraft.entity.mob.MobEntity", setOf(4))
+                            if (superCalls == null) {
                                 refusals.add(
                                     RuleRefusal(
                                         "fabric.h1.mob-initialize-mixin",
                                         file,
                                         m.begin.map { it.line }.orElse(1),
-                                        "[NON_LOSSLESS_FEATURE] MobEntity.initialize override reads removed 1.20.1 NbtCompound parameter '$nbtName'."
+                                        "[NON_LOSSLESS_FEATURE] Cannot prove unused or direct super forwarding of MobEntity.initialize NbtCompound parameter '$nbtName'."
                                     )
                                 )
                                 continue
@@ -6662,23 +6731,15 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                     ) continue
                     val worldParam = m.parameters[1].nameAsString
                     val posParam = m.parameters[2].nameAsString
-                    val body = m.body.orElse(null)
-                    val superCalls = body?.findAll(MethodCallExpr::class.java)
-                        ?.filter { it.nameAsString == "canPathfindThrough" && it.arguments.size == 4 && it.scope.map { s -> s is SuperExpr }.orElse(false) }
-                        ?: emptyList()
-                    val allowedNameNodes = superCalls.flatMap { listOf(it.getArgument(1), it.getArgument(2)) }
-                    val usesRemoved = body?.findAll(NameExpr::class.java)?.any { ne ->
-                        (ne.nameAsString == worldParam || ne.nameAsString == posParam) &&
-                            allowedNameNodes.none { it === ne }
-                    } == true
+                    val superCalls = forwardingSuperCalls(m, "net.minecraft.block.AbstractBlock", setOf(1, 2))
                     val line = m.begin.map { it.line }.orElse(1)
-                    if (usesRemoved) {
+                    if (superCalls == null) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric.h1.block-pathfinding-api",
                                 file,
                                 line,
-                                "[NON_LOSSLESS_FEATURE] AbstractBlock.canPathfindThrough reads removed 1.20.1 BlockView/BlockPos parameters ('$worldParam'/'$posParam') which no longer exist in 1.21.1."
+                                "[NON_LOSSLESS_FEATURE] Cannot prove unused or direct super forwarding of BlockView/BlockPos parameters ('$worldParam'/'$posParam')."
                             )
                         )
                         continue
@@ -6706,11 +6767,9 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
             if (sdk.targetIndex?.hasMethod("net.minecraft.client.gui.screen.ConfirmLinkScreen", "opening", "(Lnet/minecraft/client/gui/screen/Screen;Ljava/lang/String;Z)Lnet/minecraft/client/gui/widget/ButtonWidget\$PressAction;") != false &&
                 sdk.targetIndex?.hasMethod("net.minecraft.client.gui.screen.ConfirmLinkScreen", "opening", "(Ljava/lang/String;Lnet/minecraft/client/gui/screen/Screen;Z)Lnet/minecraft/client/gui/widget/ButtonWidget\$PressAction;") != true
             ) {
-                fun isPureArg(e: Expression): Boolean = when (val u = unwrapExpr(e)) {
-                    is com.github.javaparser.ast.expr.LiteralExpr, is ThisExpr, is NameExpr -> true
-                    is FieldAccessExpr -> isPureArg(u.scope)
-                    else -> false
-                }
+                // A field read (including an unqualified one) may change across the
+                // other argument. Only a literal or this commutes with arbitrary code.
+                fun invariant(e: Expression) = unwrapExpr(e) is LiteralExpr || unwrapExpr(e) is ThisExpr
                 for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (mc.nameAsString != "opening" || mc.arguments.size != 3) continue
                     val sc = mc.scope.orElse(null) ?: continue
@@ -6722,7 +6781,7 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                     if (a0Fqn != "java.lang.String") continue
                     if (a1Fqn == null || !resolver.isSubtypeOrEqual(a1Fqn, setOf("net.minecraft.client.gui.screen.Screen"))) continue
                     val line = mc.begin.map { it.line }.orElse(1)
-                    if (!isPureArg(a0) && !isPureArg(a1)) {
+                    if (!invariant(a0) && !invariant(a1)) {
                         refusals.add(
                             RuleRefusal(
                                 "fabric.h1.confirm-link-screen",
@@ -7008,62 +7067,93 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
         }
         val body = method.body.orElse(null) ?: return "missing method body"
         val adderName = method.parameters[0].nameAsString
-        val ciName = method.parameters[1].nameAsString
-
         val emittedExprs = mutableListOf<Expression>()
-        val handlerLocals = mutableMapOf<String, Expression>()
-        fun validateStmt(stmt: com.github.javaparser.ast.stmt.Statement): String? {
+        val resolvers = parsed.mapValues { (_, cu) -> Fabric1201AstResolver(cu, allTypes) }
+
+        // Recognize only operations on a concrete JDK map. An arbitrary Iterable,
+        // get(), or callback can run unrelated code even if it yields a covered sprite.
+        fun spriteMap(expr: Expression): FieldAccessExpr? {
+            val field = unwrapExpr(expr) as? FieldAccessExpr ?: return null
+            val owner = mixinResolver.resolveStaticTypeExpr(field.scope) ?: return null
+            val td = allTypes[owner] ?: return null
+            val variable = td.fields.filter { it.isStatic && it.isFinal }.flatMap { it.variables }
+                .singleOrNull { it.nameAsString == field.nameAsString } ?: return null
+            val init = variable.initializer.orElse(null) as? ObjectCreationExpr ?: return null
+            // Resolve imports in the declaring unit.
+            val declaring = parsed.entries.singleOrNull { it.value === td.findCompilationUnit().orElse(null) } ?: return null
+            val ownerResolver = resolvers.getValue(declaring.key)
+            if (init.anonymousClassBody.isPresent || init.arguments.isNotEmpty() ||
+                ownerResolver.resolveTypeFqn(init.type) !in setOf("java.util.LinkedHashMap", "java.util.HashMap")) return null
+            val types = (variable.type as? ClassOrInterfaceType)?.typeArguments?.orElse(null) ?: return null
+            if (types.size != 2 || ownerResolver.resolveTypeFqn(types[0]) != "java.lang.String" ||
+                ownerResolver.resolveTypeFqn(types[1]) != "net.minecraft.client.util.SpriteIdentifier") return null
+            return field
+        }
+
+        fun mapView(expr: Expression, name: String): FieldAccessExpr? {
+            val call = unwrapExpr(expr) as? MethodCallExpr ?: return null
+            if (call.nameAsString != name || call.arguments.isNotEmpty()) return null
+            return call.scope.orElse(null)?.let(::spriteMap)
+        }
+
+        fun directSprite(expr: Expression): Boolean {
+            val sprite = unwrapExpr(expr) as? ObjectCreationExpr ?: return false
+            if (sprite.anonymousClassBody.isPresent || sprite.scope.isPresent || sprite.arguments.size != 2 ||
+                mixinResolver.resolveTypeFqn(sprite.type) != "net.minecraft.client.util.SpriteIdentifier") return false
+            val atlas = unwrapExpr(sprite.getArgument(0)) as? FieldAccessExpr ?: return false
+            if (mixinResolver.resolveStaticTypeExpr(atlas.scope) != "net.minecraft.client.render.TexturedRenderLayers") return false
+            val args = when (val tex = unwrapExpr(sprite.getArgument(1))) {
+                is ObjectCreationExpr -> if (tex.anonymousClassBody.isEmpty && tex.scope.isEmpty &&
+                    mixinResolver.resolveTypeFqn(tex.type) == "net.minecraft.util.Identifier") tex.arguments else return false
+                is MethodCallExpr -> if (tex.nameAsString == "of" &&
+                    tex.scope.orElse(null)?.let(mixinResolver::resolveStaticTypeExpr) == "net.minecraft.util.Identifier"
+                ) tex.arguments else return false
+                else -> return false
+            }
+            return args.size in 1..2 && args.all { unwrapExpr(it) is StringLiteralExpr }
+        }
+
+        // A closed grammar makes all evaluated subexpressions explicit. In particular,
+        // arbitrary declarations, conditions, loop initializers/updates and returns fail.
+        fun validateStmt(stmt: com.github.javaparser.ast.stmt.Statement, map: FieldAccessExpr? = null, key: String? = null): Boolean {
             return when (stmt) {
-                is BlockStmt -> {
-                    for (st in stmt.statements) {
-                        val err = validateStmt(st)
-                        if (err != null) return err
-                    }
-                    null
-                }
-                is com.github.javaparser.ast.stmt.ForEachStmt -> validateStmt(stmt.body)
-                is com.github.javaparser.ast.stmt.ForStmt -> validateStmt(stmt.body)
-                is IfStmt -> {
-                    validateStmt(stmt.thenStmt) ?: stmt.elseStmt.map(::validateStmt).orElse(null)
+                is BlockStmt -> stmt.statements.isNotEmpty() && stmt.statements.all { validateStmt(it, map, key) }
+                is com.github.javaparser.ast.stmt.ForEachStmt -> {
+                    val field = mapView(stmt.iterable, "keySet") ?: return false
+                    val variable = stmt.variable.variables.singleOrNull() ?: return false
+                    map == null && variable.initializer.isEmpty && mixinResolver.resolveTypeFqn(variable.type) == "java.lang.String" &&
+                        validateStmt(stmt.body, field, variable.nameAsString)
                 }
                 is ExpressionStmt -> {
-                    val e = unwrapExpr(stmt.expression)
+                    val call = unwrapExpr(stmt.expression) as? MethodCallExpr ?: return false
+                    val receiver = call.scope.orElse(null) ?: return false
+                    val arg = call.arguments.singleOrNull()?.let(::unwrapExpr) ?: return false
                     when {
-                        e is com.github.javaparser.ast.expr.VariableDeclarationExpr -> {
-                            for (v in e.variables) v.initializer.ifPresent { handlerLocals[v.nameAsString] = it }
-                            null
-                        }
-                        e is MethodCallExpr && e.nameAsString == "accept" && e.arguments.size == 1 &&
-                            e.scope.map { it.toString() == adderName }.orElse(false) -> {
-                            emittedExprs.add(e.getArgument(0))
-                            null
-                        }
-                        e is MethodCallExpr && e.nameAsString == "forEach" && e.arguments.size == 1 && e.scope.isPresent -> {
-                            val arg = unwrapExpr(e.getArgument(0))
-                            val isAdderRef = (arg is NameExpr && arg.nameAsString == adderName) ||
-                                (arg is MethodReferenceExpr && arg.identifier == "accept" && arg.scope.toString() == adderName)
-                            if (isAdderRef) {
-                                emittedExprs.add(e.scope.get())
-                                null
+                        call.nameAsString == "accept" && (receiver as? NameExpr)?.nameAsString == adderName -> {
+                            if (map == null) {
+                                if (!directSprite(arg)) return false
+                                emittedExprs.add(arg)
                             } else {
-                                "unexpected forEach callback '$arg'"
+                                val get = arg as? MethodCallExpr ?: return false
+                                if (get.nameAsString != "get" || get.scope.orElse(null) != map ||
+                                    (get.arguments.singleOrNull() as? NameExpr)?.nameAsString != key) return false
+                                emittedExprs.add(map)
                             }
                         }
-                        else -> "unsupported side-effect statement '$stmt'"
+                        map == null && call.nameAsString == "forEach" -> {
+                            val field = mapView(receiver, "values") ?: return false
+                            if (!((arg is NameExpr && arg.nameAsString == adderName) ||
+                                    (arg is MethodReferenceExpr && arg.identifier == "accept" && arg.scope.toString() == adderName))) return false
+                            emittedExprs.add(field)
+                        }
+                        else -> return false
                     }
+                    true
                 }
-                is ReturnStmt -> if (stmt.expression.isEmpty) null else "unexpected return value '$stmt'"
-                else -> "unsupported statement kind '${stmt.javaClass.simpleName}'"
+                else -> false
             }
         }
-        val bodyErr = validateStmt(body)
-        if (bodyErr != null) return bodyErr
-        if (emittedExprs.isEmpty()) return "no sprite emissions found in addDefaultTextures handler"
-        if (body.findAll(MethodCallExpr::class.java).any { it.nameAsString == "cancel" && it.scope.map { s -> s.toString() == ciName }.orElse(false) }) {
-            return "handler cancels CallbackInfo"
-        }
-
-        val resolvers = parsed.mapValues { (_, cu) -> Fabric1201AstResolver(cu, allTypes) }
+        if (!validateStmt(body) || emittedExprs.isEmpty()) return "unproven expression in sprite handler"
 
         data class SpriteCtorSite(
             val file: Path,
@@ -7135,30 +7225,6 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
                         }
                     }
                 }
-            }
-        }
-
-        fun extractStaticFieldRef(expr: Expression, r: Fabric1201AstResolver): Pair<String, String>? {
-            var cur: Expression = unwrapExpr(expr)
-            while (cur is MethodCallExpr && cur.scope.isPresent) {
-                if (cur.nameAsString in setOf("get", "values", "stream", "iterator", "getOrDefault")) {
-                    cur = unwrapExpr(cur.scope.get())
-                } else break
-            }
-            return when (cur) {
-                is FieldAccessExpr -> {
-                    val owner = r.resolveStaticTypeExpr(cur.scope)?.replace('$', '.') ?: return null
-                    owner to cur.nameAsString
-                }
-                is NameExpr -> {
-                    if (cur.nameAsString in handlerLocals) {
-                        extractStaticFieldRef(handlerLocals[cur.nameAsString]!!, r)
-                    } else {
-                        val enclosing = cur.findAncestor(TypeDeclaration::class.java).orElse(null) ?: return null
-                        r.typeDeclFqn(enclosing).replace('$', '.') to cur.nameAsString
-                    }
-                }
-                else -> null
             }
         }
 
@@ -7285,11 +7351,11 @@ public net.minecraft.registry.tag.TagKey<net.minecraft.block.Block> getInverseTa
 
         for (emitted in emittedExprs) {
             val sites = mutableListOf<SpriteCtorSite>()
-            collectSpriteCtorsFromExpr(emitted, mixinFile, mixinResolver, handlerLocals, 0, sites)
-            if (sites.isEmpty()) {
-                val fieldRef = extractStaticFieldRef(emitted, mixinResolver)
-                    ?: return "cannot trace emitted sprite expression '$emitted' to SpriteIdentifier definitions"
-                sites.addAll(resolveFieldSpriteSites(fieldRef.first, fieldRef.second))
+            if (emitted is FieldAccessExpr) {
+                val owner = mixinResolver.resolveStaticTypeExpr(emitted.scope) ?: return "unresolved sprite map"
+                sites.addAll(resolveFieldSpriteSites(owner, emitted.nameAsString))
+            } else {
+                collectSpriteCtorsFromExpr(emitted, mixinFile, mixinResolver, emptyMap(), 0, sites)
             }
             if (sites.isEmpty()) {
                 return "no SpriteIdentifier construction found for emitted expression '$emitted'"

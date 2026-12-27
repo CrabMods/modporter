@@ -7,7 +7,6 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
@@ -34,8 +33,8 @@ import kotlin.io.path.writeText
  * that no deleted 1.20.1 symbols or client/server boundary leaks remain.
  */
 internal class Fabric1201ResourceAndValidationPass(
-    private val sdk: Fabric1201SdkContext,
-) : Pass {
+    sdk: Fabric1201SdkContext,
+) : Fabric1201ProjectPass(sdk, endsRun = true) {
     override val name = "Fabric 1.20.1 -> 1.21.1 Resources & Validation"
     override val order = 30
 
@@ -111,11 +110,7 @@ internal class Fabric1201ResourceAndValidationPass(
             context.target.platform == "fabric@1.21.1" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201ProjectLayout.inspect(root)
         val staging = sdk.staging(root)
@@ -758,6 +753,15 @@ public final class ${cand.pluginSimple} implements IMixinConfigPlugin {
                     for (srcFile in filesToMove) {
                         val rel = oldDir.relativize(srcFile)
                         val dstFile = newDir.resolve(rel)
+                        val blocker = staging.blockedAncestor(dstFile)
+                        if (blocker != null) {
+                            refusals.add(RuleRefusal(
+                                "fabric.h1.datapack-singular-dirs", srcFile, 1,
+                                "[AMBIGUOUS_TARGET] Cannot create '${info.relativeUnix(dstFile)}' under '${info.relativeUnix(blocker)}'."
+                            ))
+                            blocked = true
+                            continue
+                        }
                         if (staging.exists(dstFile)) {
                             val same = staging.isRegularFile(dstFile) && staging.readBytes(srcFile).contentEquals(staging.readBytes(dstFile))
                             if (!same) {

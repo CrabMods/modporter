@@ -2,7 +2,6 @@ package com.modporter.rules.fabric1201to1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
@@ -25,8 +24,8 @@ import kotlin.io.path.writeText
  * excludes, LICENSE packaging, and optional compileOnly integrations.
  */
 internal class Fabric1201GradleBuildPass(
-    private val sdk: Fabric1201SdkContext,
-) : Pass {
+    sdk: Fabric1201SdkContext,
+) : Fabric1201ProjectPass(sdk, startsRun = true) {
     override val name = "Fabric 1.20.1 -> 1.21.1 Gradle Build"
     override val order = 10
     override val migratesBuildRoot = true
@@ -88,11 +87,7 @@ internal class Fabric1201GradleBuildPass(
             context.target.platform == "fabric@1.21.1" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
-
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
-
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    override fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1201ProjectLayout.inspect(root)
         val staging = sdk.staging(root)

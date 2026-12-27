@@ -14,7 +14,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import java.util.zip.ZipInputStream
@@ -395,23 +398,33 @@ internal class Fabric1201SdkContext(
         return solver
     }
 
-    // Per-project shared state accumulated across passes
-    private val generatedJava = ConcurrentHashMap<Path, MutableMap<String, GeneratedJava>>()
-    private val generatedResources = ConcurrentHashMap<Path, MutableMap<String, GeneratedResource>>()
-    private val addedMainEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val addedClientEntrypoints = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val addedClientMixins = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val migratedShapedRecipeTypes = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val retiredMixinClasses = ConcurrentHashMap<Path, MutableSet<String>>()
-    private val stagedFiles = ConcurrentHashMap<Path, StagedFs>()
-    private val priorRefusalCounts = ConcurrentHashMap<Path, Int>()
+    private class ProjectRun {
+        val generatedJava = linkedMapOf<String, GeneratedJava>()
+        val generatedResources = linkedMapOf<String, GeneratedResource>()
+        val addedMainEntrypoints = linkedSetOf<String>()
+        val addedClientEntrypoints = linkedSetOf<String>()
+        val addedClientMixins = linkedSetOf<String>()
+        val migratedShapedRecipeTypes = linkedSetOf<String>()
+        val retiredMixinClasses = linkedSetOf<String>()
+        val staging = StagedFs()
+        var refused = false
+    }
+
+    private val runs = ConcurrentHashMap<Path, ProjectRun>()
+    private fun state(project: Path) = runs.computeIfAbsent(project.toAbsolutePath().normalize()) { ProjectRun() }
+
+    fun finishProject(project: Path) {
+        runs.remove(project.toAbsolutePath().normalize())?.staging?.clear()
+    }
 
     /**
      * In-memory staged filesystem supporting intra-pass and cross-pass atomic writes, moves,
      * deletes, and empty-directory cleanups. Flushed ONCE strictly when write=true and
      * total refusals across all passes == 0.
      */
-    class StagedFs {
+    class StagedFs(
+        private val install: (Path, Path) -> Unit = { prepared, dst -> Files.move(prepared, dst) },
+    ) {
         private val writes = linkedMapOf<Path, String>()
         private val moves = linkedMapOf<Path, Path>() // dst -> original src on disk
         private val movedSources = linkedSetOf<Path>()
@@ -524,22 +537,83 @@ internal class Fabric1201SdkContext(
             return result.sorted()
         }
 
-        fun flush() {
-            for ((dst, src) in moves) {
-                if (dst in writes) {
-                    Files.deleteIfExists(src)
-                } else if (Files.exists(src)) {
-                    Files.createDirectories(dst.parent)
-                    Files.move(src, dst, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        fun blockedAncestor(path: Path): Path? =
+            generateSequence(norm(path).parent) { it.parent }.firstOrNull {
+                it in moves || it in writes ||
+                    (!Files.notExists(it, NOFOLLOW_LINKS) && !Files.isDirectory(it, NOFOLLOW_LINKS))
+            }
+
+        fun flush() = try {
+            publish()
+        } finally {
+            clear()
+        }
+
+        private fun publish() {
+            val destinations = moves.keys + writes.keys
+            val removals = (moves.values + deletes).toSet() - destinations
+            val createdDirs = mutableListOf<Path>()
+            val prepared = linkedMapOf<Path, Path>()
+            val backups = linkedMapOf<Path, Path>()
+            val published = mutableListOf<Path>()
+
+            fun backup(path: Path) {
+                val tmp = Files.createTempFile(path.parent, ".modporter-", ".bak")
+                try {
+                    Files.move(path, tmp, REPLACE_EXISTING)
+                } catch (failure: Throwable) {
+                    Files.deleteIfExists(tmp)
+                    throw failure
                 }
+                backups[path] = tmp
             }
-            for ((path, content) in writes) {
-                Files.createDirectories(path.parent)
-                Files.writeString(path, content, UTF_8)
+
+            try {
+                for (dst in destinations) {
+                    check(blockedAncestor(dst) == null) { "Blocked destination ancestor for $dst" }
+                    check(Files.notExists(dst, NOFOLLOW_LINKS) ||
+                        (dst !in moves && Files.isRegularFile(dst, NOFOLLOW_LINKS))) { "Occupied destination: $dst" }
+                }
+                for (src in moves.values + deletes) {
+                    check(Files.isRegularFile(src, NOFOLLOW_LINKS) && blockedAncestor(src) == null) {
+                        "Missing or unsafe source: $src"
+                    }
+                }
+                // Prepare the entire batch on each destination's filesystem before touching originals.
+                for (dst in destinations) {
+                    val missing = generateSequence(dst.parent) { it.parent }
+                        .takeWhile { Files.notExists(it, NOFOLLOW_LINKS) }.toList()
+                    for (dir in missing.asReversed()) {
+                        Files.createDirectory(dir)
+                        createdDirs.add(dir)
+                    }
+                    val tmp = Files.createTempFile(dst.parent, ".modporter-", ".new")
+                    prepared[dst] = tmp
+                    val original = moves[dst] ?: dst
+                    if (Files.isRegularFile(original, NOFOLLOW_LINKS)) {
+                        Files.copy(original, tmp, REPLACE_EXISTING, COPY_ATTRIBUTES)
+                    }
+                    writes[dst]?.let { Files.writeString(tmp, it, UTF_8) }
+                }
+                for ((dst, tmp) in prepared) {
+                    if (dst !in moves && Files.exists(dst, NOFOLLOW_LINKS)) backup(dst)
+                    install(tmp, dst)
+                    published.add(dst)
+                }
+                // Retire sources only after every replacement is in place. Keep originals
+                // recoverable until the last retirement succeeds.
+                for (src in removals) backup(src)
+            } catch (failure: Throwable) {
+                fun undo(action: () -> Unit) {
+                    try { action() } catch (error: Throwable) { failure.addSuppressed(error) }
+                }
+                for (dst in published.asReversed()) undo { Files.deleteIfExists(dst) }
+                for ((path, tmp) in backups.entries.reversed()) undo { Files.move(tmp, path) }
+                for (tmp in prepared.values) undo { Files.deleteIfExists(tmp) }
+                for (dir in createdDirs.asReversed()) undo { Files.deleteIfExists(dir) }
+                throw failure
             }
-            for (path in deletes) {
-                Files.deleteIfExists(path)
-            }
+            for (tmp in backups.values) Files.delete(tmp)
             for (dir in cleanupEmptyDirs) {
                 if (Files.isDirectory(dir)) {
                     Files.walk(dir).use { s ->
@@ -551,7 +625,6 @@ internal class Fabric1201SdkContext(
                     }
                 }
             }
-            clear()
         }
 
         fun clear() {
@@ -563,65 +636,61 @@ internal class Fabric1201SdkContext(
         }
     }
 
-    fun staging(project: Path): StagedFs =
-        stagedFiles.computeIfAbsent(project.toAbsolutePath().normalize()) { StagedFs() }
+    fun staging(project: Path): StagedFs = state(project).staging
 
     fun recordPassRefusals(project: Path, count: Int) {
-        if (count > 0) {
-            val key = project.toAbsolutePath().normalize()
-            priorRefusalCounts.merge(key, count, Int::plus)
-        }
+        if (count > 0) state(project).refused = true
     }
 
     fun hasPriorRefusals(project: Path): Boolean =
-        (priorRefusalCounts[project.toAbsolutePath().normalize()] ?: 0) > 0
+        runs[project.toAbsolutePath().normalize()]?.refused == true
 
     fun recordGeneratedJava(project: Path, item: GeneratedJava) {
-        generatedJava.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        state(project).generatedJava[item.relPath] = item
     }
 
     fun generatedJava(project: Path): List<GeneratedJava> =
-        generatedJava[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.generatedJava?.values?.toList().orEmpty()
 
     fun recordGeneratedResource(project: Path, item: GeneratedResource) {
-        generatedResources.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedMapOf() }[item.relPath] = item
+        state(project).generatedResources[item.relPath] = item
     }
 
     fun generatedResources(project: Path): List<GeneratedResource> =
-        generatedResources[project.toAbsolutePath().normalize()]?.values?.toList().orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.generatedResources?.values?.toList().orEmpty()
 
     fun addMainEntrypoint(project: Path, fqn: String) {
-        addedMainEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+        state(project).addedMainEntrypoints.add(fqn)
     }
 
     fun mainEntrypoints(project: Path): Set<String> =
-        addedMainEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedMainEntrypoints.orEmpty()
 
     fun addClientEntrypoint(project: Path, fqn: String) {
-        addedClientEntrypoints.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(fqn)
+        state(project).addedClientEntrypoints.add(fqn)
     }
 
     fun clientEntrypoints(project: Path): Set<String> =
-        addedClientEntrypoints[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedClientEntrypoints.orEmpty()
 
     fun addClientMixin(project: Path, simpleName: String) {
-        addedClientMixins.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(simpleName)
+        state(project).addedClientMixins.add(simpleName)
     }
 
     fun clientMixins(project: Path): Set<String> =
-        addedClientMixins[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.addedClientMixins.orEmpty()
 
     fun recordMigratedShapedRecipeType(project: Path, recipeTypeId: String) {
-        migratedShapedRecipeTypes.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(recipeTypeId)
+        state(project).migratedShapedRecipeTypes.add(recipeTypeId)
     }
 
     fun migratedShapedRecipeTypeIds(project: Path): Set<String> =
-        migratedShapedRecipeTypes[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.migratedShapedRecipeTypes.orEmpty()
 
     fun recordRetiredMixinClass(project: Path, mixinFqn: String) {
-        retiredMixinClasses.computeIfAbsent(project.toAbsolutePath().normalize()) { linkedSetOf() }.add(mixinFqn)
+        state(project).retiredMixinClasses.add(mixinFqn)
     }
 
     fun retiredMixinClasses(project: Path): Set<String> =
-        retiredMixinClasses[project.toAbsolutePath().normalize()].orEmpty()
+        runs[project.toAbsolutePath().normalize()]?.retiredMixinClasses.orEmpty()
 }
