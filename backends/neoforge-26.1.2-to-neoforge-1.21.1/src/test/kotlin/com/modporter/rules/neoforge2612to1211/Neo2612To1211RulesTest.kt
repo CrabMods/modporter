@@ -76,6 +76,240 @@ class Neo2612To1211RulesTest {
         }
     }
 
+    private val lootingPath = "src/main/resources/data/minecraft/enchantment/looting.json"
+    private val looting = """
+        {
+          "description":{"translate":"enchantment.minecraft.looting"},
+          "supported_items":"#minecraft:enchantable/melee_weapon",
+          "effects":{"minecraft:equipment_drops":[{
+            "effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":0.125,"per_level_above_first":0.25}},
+            "enchanted":"attacker",
+            "requirements":{"condition":"minecraft:entity_properties","entity":"attacker","predicate":{"type":"minecraft:player"}}
+          }]},
+          "max_cost":{"base":65,"per_level_above_first":9}, "max_level":3,
+          "min_cost":{"base":15,"per_level_above_first":9}, "slots":["mainhand"],
+          "anvil_cost":4, "weight":2
+        }
+    """.trimIndent()
+
+    @Test
+    fun `only stock Looting eligibility moves and the exact drop rate tokens survive`() {
+        val other = lootingPath.replace("minecraft/", "example/")
+        val foreign = looting.replace("#minecraft:", "#example:")
+        val (project, result) = runPipeline(mapOf(lootingPath to looting, other to foreign))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(looting.replace("melee_weapon", "sword"), project.resolve(lootingPath).readText())
+        assertEquals(foreign, project.resolve(other).readText())
+    }
+
+    @Test
+    fun `custom eligibility duplicate keys and competing resources refuse before any write`() {
+        val pins = "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.55-beta\n"
+        for (case in listOf(
+            mapOf(lootingPath.replace("minecraft/", "example/") to looting),
+            mapOf(lootingPath to looting.replace("mainhand", "offhand")),
+            mapOf(lootingPath to looting.replace("\"#minecraft:enchantable/melee_weapon\"", "[\"#minecraft:enchantable/melee_weapon\"]")),
+            mapOf(lootingPath to looting.replace("0.125", "\"0.125\"")),
+            mapOf(lootingPath to looting.replace("\"weight\":2", "\"weight\":7,\"weight\":2")),
+            mapOf(lootingPath to looting, lootingPath.replace("/main/", "/generated/") to looting),
+            mapOf(lootingPath to looting,
+                "src/generated/resources/data/minecraft/tags/item/spears.json" to """{"values":["example:pike"]}""")
+        )) {
+            val files = case + pins
+            val (project, result) = runPipeline(files)
+            assertTrue(result.passResults.flatMap { it.errors }.any { "enchantments:" in it })
+            for ((path, text) in files) assertEquals(text, project.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `resolved reader bounds retain the inclusive upper limit and reject unsafe contexts`() {
+        val dir = temp.resolve("net/minecraft/world/level").createDirectories()
+        dir.resolve("LevelHeightAccessor.java").writeText("""
+            package net.minecraft.world.level;
+            public interface LevelHeightAccessor { int getMinY(); int getMaxY(); }
+        """)
+        dir.resolve("LevelReader.java").writeText("""
+            package net.minecraft.world.level;
+            public interface LevelReader extends LevelHeightAccessor { int getMinY(); }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            return NeoBackportWorldCalls.edits(text, unit, starts, true).sortedByDescending { it.offset() }
+                .fold(text) { s, e -> s.replaceRange(e.offset(), e.offset() + e.before().length, e.after()) }
+        }
+        val source = """
+            import net.minecraft.world.level.LevelReader;
+            class Bounds {
+                int getMaxY() { return 7; }
+                int size(LevelReader level, Bounds other) {
+                    other.getMaxY();
+                    return 2 * level.getMaxY() - level.getMinY();
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("level.getMaxY()", "(level.getMaxBuildHeight() - 1)")
+            .replace("level.getMinY()", "level.getMinBuildHeight()"), rewrite(source))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("other.getMaxY();", "level.getMaxY();")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("level.getMaxY()", "level.getMaxY(/* keep */)")) }
+        val file = "src/main/java/Bounds.java"
+        val (project, result) = runPipeline(mapOf(file to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required" in it })
+        assertEquals(source, project.resolve(file).readText())
+    }
+
+    @Test
+    fun `only a resolved Creeper ModifyArgs invocation can change receiver and discarded result`() {
+        fun sdk(type: String, declaration: String) {
+            val path = temp.resolve(type.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${type.substringBeforeLast('.')}; public $declaration")
+        }
+        val mixin = "org.spongepowered.asm.mixin"
+        sdk("$mixin.Mixin", "@interface Mixin { Class<?> value(); }")
+        sdk("$mixin.injection.At", "@interface At { String value(); String target(); }")
+        sdk("$mixin.injection.ModifyArgs", "@interface ModifyArgs { String method(); At at(); }")
+        sdk("$mixin.injection.Redirect", "@interface Redirect { String method(); At at(); }")
+        sdk("$mixin.injection.invoke.arg.Args", "class Args {}")
+        sdk("net.minecraft.world.entity.monster.Creeper", "class Creeper {}")
+        val args = "(Lnet/minecraft/world/entity/Entity;DDDFLnet/minecraft/world/level/Level\$ExplosionInteraction;)"
+        val input = "Lnet/minecraft/server/level/ServerLevel;explode${args}V"
+        val output = "Lnet/minecraft/world/level/Level;explode${args}Lnet/minecraft/world/level/Explosion;"
+        val source = """
+            import $mixin.Mixin;
+            import $mixin.injection.At;
+            import $mixin.injection.ModifyArgs;
+            import $mixin.injection.invoke.arg.Args;
+            @Mixin(net.minecraft.world.entity.monster.Creeper.class)
+            class Demo {
+                String untouched = "$input";
+                @ModifyArgs(method = "explodeCreeper", at = @At(value = "INVOKE", target = "$input"))
+                private void change(Args args) {}
+            }
+        """.trimIndent()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val edit = NeoBackportExplosionInjection.edits(text, unit, starts, true).single()
+            return text.replaceRange(edit.offset(), edit.offset() + edit.before().length, edit.after())
+        }
+        assertEquals(source.replace("target = \"$input\"", "target = \"$output\""), rewrite(source))
+        for (bad in listOf(
+            source.replace("ModifyArgs", "Redirect"), source.replace("explodeCreeper", "tick"),
+            source.replace("INVOKE", "INVOKE_ASSIGN"), source.replace("Args args", "Object args"),
+            source.replace("net.minecraft.world.entity.monster.Creeper.class", "String.class")
+        )) assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        val path = "src/main/java/Demo.java"
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required for explosion injection" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `only the resolved gamemaster command permission lowers to level two`() {
+        fun sdk(type: String, declaration: String) {
+            val path = temp.resolve(type.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${type.substringBeforeLast('.')}; public $declaration")
+        }
+        val perms = "net.minecraft.server.permissions"
+        sdk("$perms.Permission", "interface Permission {}")
+        sdk("$perms.Permissions", "class Permissions { public static final Permission COMMANDS_GAMEMASTER = null; }")
+        sdk("$perms.PermissionSet", "interface PermissionSet { boolean hasPermission(Permission rule); }")
+        sdk("net.minecraft.commands.CommandSourceStack", """
+            class CommandSourceStack { public $perms.PermissionSet permissions() { return null; } }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            return NeoBackportItemApis.edits(text, unit, starts, true) { _, _ -> false }
+                .sortedByDescending { it.offset() }.fold(text) { s, e ->
+                    s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+                }
+        }
+        val source = """
+            import net.minecraft.commands.CommandSourceStack;
+            import $perms.Permissions;
+            class Access {
+                boolean allowed(CommandSourceStack src) {
+                    return src.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("import $perms.Permissions;", "")
+            .replace("permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)", "hasPermission(2)"), rewrite(source))
+        val other = source.replace("COMMANDS_GAMEMASTER", "COMMANDS_ENTITY_SELECTORS")
+        assertEquals(other, rewrite(other))
+        val mixed = source.replace("return src", "Object p = Permissions.COMMANDS_GAMEMASTER; return src")
+        assertEquals(mixed, rewrite(mixed))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace(".permissions()", ".permissions(/* keep */)")) }
+        val path = "src/main/java/Access.java"
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.totalErrors > 0)
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `bounded NeoForge interval admits only the verified target and refuses ambiguity`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.22-beta\r\n"
+        val line = "neo_version_range = [26.1,26.2)  \r\n"
+        val (project, result) = runPipeline(mapOf(path to pins + line))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("neo_version_range = [21.1.230]  \r\n"))
+        for (bad in listOf(line + line, line + "neoforge_version_range: [26,)\n",
+            line.replace("26.2)", "26.1.2)"), line.replace("26.2)", "26.2]"))) {
+            val (failed, report) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(report.totalErrors > 0, bad)
+            assertEquals(pins + bad, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `indirect Groovy toolchain migrates one bound property and rejects duplicate or shadowed pins`() {
+        val path = "gradle.properties"
+        val build = "build.gradle"
+        val source = "minecraft_version=26.1.2\nneo_version=26.1.2.130\nmod_java_version=25\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.148'
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(mod_java_version as int)
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source, build to script))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("mod_java_version=21\n"))
+        assertTrue("JavaLanguageVersion.of(mod_java_version as int)" in project.resolve(build).readText())
+        for ((props, gradle) in listOf(
+            source + "mod_java_version: 25\n" to script,
+            source + "javaVersion=25\n" to script,
+            source.replace("=25", "=24") to script,
+            source to "def mod_java_version = 25\n$script"
+        )) {
+            val (failed, report) = runPipeline(mapOf(path to props, build to gradle))
+            assertTrue(report.totalErrors > 0)
+            assertEquals(props, failed.resolve(path).readText())
+            assertEquals(gradle, failed.resolve(build).readText())
+        }
+        val commented = script.replace("java.toolchain", "// java.toolchain")
+        val (unchanged, ignored) = runPipeline(mapOf(path to source, build to commented))
+        assertEquals(0, ignored.totalErrors)
+        assertTrue(unchanged.resolve(path).readText().endsWith("mod_java_version=25\n"))
+    }
+
     @Test
     fun `native leash flags and nullable loot calls preserve their resolved operation`() {
         fun sdk(name: String, body: String) {

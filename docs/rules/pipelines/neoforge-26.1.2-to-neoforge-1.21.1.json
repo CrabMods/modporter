@@ -11,9 +11,12 @@
     "Neo2612SourceClasspath.kt",
     "Neo2612To1211BuildPass.kt",
     "NeoBackportItemTagQueries.kt",
+    "NeoBackportItemApis.kt",
     "NeoBackportWorldCalls.kt",
     "Neo2612To1211MetadataPass.kt",
     "Neo2612To1211ResourcesPass.kt",
+    "NeoBackportEnchantment.kt",
+    "NeoBackportExplosionInjection.kt",
     "NeoBackportStagingBuffer.kt"
   ]
 }

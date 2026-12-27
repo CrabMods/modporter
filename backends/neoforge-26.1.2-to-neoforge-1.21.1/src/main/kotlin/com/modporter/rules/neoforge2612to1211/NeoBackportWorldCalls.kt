@@ -1,6 +1,7 @@
 package com.modporter.rules.neoforge2612to1211
 
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.modporter.rules.neoforge2612to1211.NeoBackportItemPredicateOwner.Edit
@@ -14,19 +15,24 @@ internal object NeoBackportWorldCalls {
     private const val PARAMS = "net.minecraft.world.level.storage.loot.parameters.LootContextParams"
     private const val KEY = "net.minecraft.util.context.ContextKey"
     private val leashNames = setOf("dropLeash", "removeLeash")
+    private const val READER = "net.minecraft.world.level.LevelReader"
+    private const val HEIGHT = "net.minecraft.world.level.LevelHeightAccessor"
+    private val heightNames = setOf("getMinY", "getMaxY")
 
-    fun candidate(source: String) = "dropLeash" in source || "removeLeash" in source || "getOptionalParameter" in source
+    fun candidate(source: String) = "dropLeash" in source || "removeLeash" in source ||
+        "getOptionalParameter" in source || heightNames.any { it in source }
 
     fun edits(source: String, unit: CompilationUnit, starts: List<Int>, resolved: Boolean): List<Edit> {
         val edits = mutableListOf<Edit>()
         fun relevant(name: String): Boolean = when (name) {
             in leashNames -> MOB in source || LEASHABLE in source
             "getOptionalParameter" -> LOOT in source
+            in heightNames -> READER in source || HEIGHT in source || "net.minecraft.world.level.*" in source
             else -> false
         }
         for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
             if (!relevant(ref.identifier)) continue
-            require(resolved && ref.resolve().declaringType().qualifiedName !in setOf(LEASHABLE, LOOT, MOB)) {
+            require(resolved && ref.resolve().declaringType().qualifiedName !in setOf(LEASHABLE, LOOT, MOB, READER, HEIGHT)) {
                 "Native world method reference needs a function adapter"
             }
         }
@@ -36,6 +42,30 @@ internal object NeoBackportWorldCalls {
             val receiver = call.scope.orElse(null) ?: continue
             require(resolved) { "Source classpath required for $name" }
             val type = receiver.calculateResolvedType().describe()
+            if (name in heightNames) {
+                val method = call.resolve()
+                val owner = method.declaringType().qualifiedName
+                if (owner !in setOf(READER, HEIGHT) && type !in setOf(READER, HEIGHT)) continue
+                require(type in setOf(READER, HEIGHT) && (owner == HEIGHT || owner == READER && name == "getMinY") &&
+                    !method.isStatic && method.returnType.describe() == "int" && method.numberOfParams == 0 &&
+                    !call.typeArguments.isPresent && call.arguments.isEmpty() && receiver.isNameExpr) {
+                    "Unproved world height call: $name"
+                }
+                val pos = call.begin.orElseThrow()
+                val end = call.end.orElseThrow()
+                val offset = starts[pos.line - 1] + pos.column - 1
+                val token = source.substring(offset, starts[end.line - 1] + end.column)
+                val id = receiver.asNameExpr().nameAsString
+                require(token == "$id.$name()") { "Noncanonical height call would lose source tokens" }
+                // getMaxY is inclusive. Restrict the arithmetic expression to a value
+                // context so it cannot replace a statement expression or void lambda.
+                val target = if (name == "getMinY") "$id.getMinBuildHeight()" else {
+                    require(call.parentNode.orElse(null) is BinaryExpr) { "Unproved maximum height value context" }
+                    "($id.getMaxBuildHeight() - 1)"
+                }
+                edits += Edit(offset, token, target)
+                continue
+            }
             if (name in leashNames && type !in setOf(MOB, LEASHABLE) ||
                 name == "getOptionalParameter" && type != LOOT) continue
             val method = call.resolve()

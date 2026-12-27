@@ -86,6 +86,28 @@ internal class Neo2612To1211BuildPass(
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
+                    // A bounded source loader interval cannot become an open-ended
+                    // minimum. Bind only the release tested by this target profile.
+                    val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
+                    fun uniqueProperty(text: String, aliases: List<String>): String? {
+                        val props = object : java.util.Properties() {
+                            override fun put(key: Any, value: Any): Any? {
+                                require(key !in aliases || aliases.none { containsKey(it) }) {
+                                    "Duplicate property: $key"
+                                }
+                                return super.put(key, value)
+                            }
+                        }
+                        props.load(text.reader())
+                        return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
+                    }
+                    val bounded = uniqueProperty(next, loaderKeys)
+                    if (bounded != null && bounded.startsWith("[26") && ',' in bounded && !bounded.endsWith(",)")) {
+                        require(bounded == "[26.1,26.2)") { "Unverified bounded NeoForge range" }
+                        val tested = "[${requireNotNull(context.target.loaderVersion)}]"
+                        next = replaceExactPin(next, loaderKeys, bounded, tested)
+                        require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
+                    }
                     // A closed patch interval covering the source permits only the tested target patch.
                     val closedPatch = Regex("""(?m)^[ \t]*minecraft_version_range[ \t]*=[ \t]*\[26\.1,26\.1\.""")
                     if (closedPatch.containsMatchIn(next)) {
@@ -126,6 +148,21 @@ internal class Neo2612To1211BuildPass(
                     val javaProp = Regex("""(?m)^([ \t]*(?:java_version|javaVersion)[ \t]*=[ \t]*)25([ \t]*)(?=\r?$)""")
                     if (javaProp.containsMatchIn(next)) {
                         next = javaProp.replace(next) { "${it.groupValues[1]}21${it.groupValues[2]}" }
+                    }
+                    val groovy = project.resolve("build.gradle")
+                    if (groovy.isRegularFile() && !groovy.isSymbolicLink()) {
+                        val syntax = SourceMask.mask(groovy.readText())
+                        val property = "mod_java_version"
+                        val toolchain = Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*mod_java_version[ \t]+as[ \t]+int[ \t]*\)[ \t]*\r?$""")
+                        if (toolchain.containsMatchIn(syntax)) {
+                            val keys = listOf(property, "java_version", "javaVersion")
+                            require(Regex("""\bmod_java_version\b""").findAll(syntax).count() == 1 &&
+                                Regex("""\blanguageVersion\b""").findAll(syntax).count() == 1 &&
+                                !Files.exists(project.resolve("build.gradle.kts")) &&
+                                uniqueProperty(before, keys) == "25") { "Ambiguous Java toolchain property" }
+                            next = replaceExactPin(next, listOf(property), "25", "21")
+                            require(uniqueProperty(next, keys) == "21") { "Unbound Java toolchain property" }
+                        }
                     }
                     next
                 }

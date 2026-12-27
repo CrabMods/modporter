@@ -90,6 +90,19 @@ internal class Neo2612To1211ResourcesPass(
             }
         }
 
+        try {
+            NeoBackportEnchantment.plan(project)?.let { edit ->
+                plannedWrites += PlannedTextWrite(edit.file(), edit.before(), edit.after())
+                changes += Change(
+                    edit.file(), 1,
+                    "Keep vanilla Looting eligibility on 1.21.1 and preserve the equipment drop rates",
+                    edit.before(), edit.after(), Confidence.HIGH, "backport-looting-eligibility"
+                )
+            }
+        } catch (e: Exception) {
+            errors += "enchantments: ${e.message ?: e::class.java.simpleName}"
+        }
+
         val itemModelPlan = NeoBackportItemModelResources.plan(project)
         for (edit in itemModelPlan.modelEdits) {
             plannedWrites += PlannedTextWrite(edit.file, edit.before, edit.after, isNewFile = edit.before.isEmpty())

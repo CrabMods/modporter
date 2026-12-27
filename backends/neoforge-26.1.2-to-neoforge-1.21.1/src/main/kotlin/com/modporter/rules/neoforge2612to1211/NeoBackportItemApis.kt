@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.rules.neoforge2612to1211.NeoBackportItemPredicateOwner.Edit
@@ -36,6 +37,7 @@ internal object NeoBackportItemApis {
     private const val FML_ENVIRONMENT = "net.neoforged.fml.loading.FMLEnvironment"
     private const val COMMANDS = "net.minecraft.commands.Commands"
     private const val COMMAND_SOURCE_STACK = "net.minecraft.commands.CommandSourceStack"
+    private const val PERMISSIONS = "net.minecraft.server.permissions.Permissions"
     private const val MINECRAFT_SERVER = "net.minecraft.server.MinecraftServer"
     private const val PLAYER = "net.minecraft.world.entity.player.Player"
     private const val CLICK_EVENT = "net.minecraft.network.chat.ClickEvent"
@@ -84,6 +86,7 @@ internal object NeoBackportItemApis {
             ".schedule(" in source ||
             ("FMLEnvironment" in source && "getDist" in source) ||
             ("LEVEL_" in source && (".check(" in source || "hasPermission" in source)) ||
+            PERMISSIONS in source ||
             ("isSingleplayerOwner" in source && "nameAndId" in source) ||
             "ClickEvent" in source || "HoverEvent" in source ||
             "RunCommand" in source || "SuggestCommand" in source || "CopyToClipboard" in source ||
@@ -557,6 +560,41 @@ internal object NeoBackportItemApis {
             val (_, ce) = bounds(call)
             if (source.substring(ns, ce).startsWith("getDist")) {
                 addEdit(ns, ce, "dist")
+            }
+        }
+
+        // The built-in COMMANDS_GAMEMASTER is HasCommandLevel(GAMEMASTERS).
+        // Both SDKs assign level 2. Keep the check on the original command source.
+        val permissions = unit.imports.singleOrNull { !it.isStatic && !it.isAsterisk && it.nameAsString == PERMISSIONS }
+        if (permissions != null && resolved) {
+            val uses = unit.findAll(SimpleName::class.java).filter { it.identifier == "Permissions" }
+            val name = uses.singleOrNull()?.parentNode?.orElse(null) as? NameExpr
+            val field = name?.parentNode?.orElse(null) as? com.github.javaparser.ast.expr.FieldAccessExpr
+            val check = field?.parentNode?.orElse(null) as? MethodCallExpr
+            val accessor = check?.scope?.orElse(null) as? MethodCallExpr
+            val stack = accessor?.scope?.orElse(null) as? NameExpr
+            if (field != null && check != null && accessor != null && stack != null &&
+                field.nameAsString == "COMMANDS_GAMEMASTER" && check.arguments.singleOrNull() === field &&
+                check.nameAsString == "hasPermission" && accessor.nameAsString == "permissions") {
+                val constant = field.resolve().asField()
+                val getter = accessor.resolve()
+                val method = check.resolve()
+                require(constant.isStatic && constant.declaringType().qualifiedName == PERMISSIONS &&
+                    constant.type.describe() == "net.minecraft.server.permissions.Permission" &&
+                    stack.calculateResolvedType().describe() == COMMAND_SOURCE_STACK &&
+                    getter.declaringType().qualifiedName == COMMAND_SOURCE_STACK && !getter.isStatic &&
+                    getter.numberOfParams == 0 && getter.returnType.describe() == "net.minecraft.server.permissions.PermissionSet" &&
+                    method.declaringType().qualifiedName == getter.returnType.describe() && !method.isStatic &&
+                    method.numberOfParams == 1 && method.getParam(0).type.describe() == constant.type.describe() &&
+                    method.returnType.describe() == "boolean") { "Unproved command permission check" }
+                val (cs, ce) = bounds(check)
+                val (is_, ie) = bounds(permissions)
+                require(source.substring(cs, ce) == "${stack.nameAsString}.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)" &&
+                    source.substring(is_, ie) == "import $PERMISSIONS;" && !overlaps(cs, ce) && !overlaps(is_, ie)) {
+                    "Ambiguous command permission tokens"
+                }
+                addEdit(cs, ce, "${stack.nameAsString}.hasPermission(2)")
+                addEdit(is_, ie, "")
             }
         }
 

@@ -291,7 +291,7 @@ final class NeoBackportRecipeIngredients {
             pair.get(1).toString().equals(Integer.toString(minor));
     }
 
-    private static JsonObject readObject(String text, String name) throws IOException {
+    static JsonObject readObject(String text, String name) throws IOException {
         return readObject(text, name, false);
     }
 

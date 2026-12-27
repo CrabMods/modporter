@@ -356,6 +356,7 @@ internal class Neo2612To1211ApiPass(
                 val worldCalls = if (NeoBackportWorldCalls.candidate(before)) {
                     NeoBackportWorldCalls.edits(before, unit, lineStarts, symbols.resolved)
                 } else emptyList()
+                val injections = NeoBackportExplosionInjection.edits(before, unit, lineStarts, symbols.resolved)
                 val itemTags = if (symbols.resolved && "SPEARS" in before) {
                     NeoBackportItemTagQueries.edits(before, unit, lineStarts) { screenUnits.values }
                 } else emptyList()
@@ -384,6 +385,7 @@ internal class Neo2612To1211ApiPass(
                 claimed += argb
                 claimed += itemIds
                 claimed += worldCalls
+                claimed += injections
                 claimed += itemTags
                 claimed += stockLookup.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
                 claimed += direction.map { NeoBackportItemPredicateOwner.Edit(it.offset(), it.before(), it.after()) }
@@ -499,6 +501,7 @@ internal class Neo2612To1211ApiPass(
                     val ruleId = when {
                         itemIds.isNotEmpty() && itemIds.size == allEdits.size && !named -> "backport-inline-item-id"
                         worldCalls.isNotEmpty() && worldCalls.size == allEdits.size && !named -> NeoBackportWorldCalls.SECTION
+                        injections.isNotEmpty() && injections.size == allEdits.size && !named -> NeoBackportExplosionInjection.SECTION
                         itemTags.isNotEmpty() && itemTags.size == allEdits.size && !named -> NeoBackportItemTagQueries.SECTION
                         else -> "backport-identifier"
                     }
