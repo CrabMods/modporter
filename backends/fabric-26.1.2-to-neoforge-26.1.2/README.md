@@ -32,3 +32,16 @@ such as `widgets-fabric-${minecraft_version}` needs a verified target
 dependency before migration. The rule leaves the original coordinate in
 place and refuses the project. A loader name in the group or version alone
 does not establish the artifact variant.
+
+## Groovy resource expansion
+
+When a build stores `project.loader_version.toString()` in a local variable,
+removing the Fabric property alone leaves a broken build. The ModDevGradle
+rule removes the declaration and its trailing `"loader_version"` entry
+together. It requires a nonblank source property, one declaration and one
+use in the `processResources` expansion for `fabric.mod.json`. The supported
+map begins with `"version"` and may also include `"minecraft_version"`.
+Both retained entries keep their original expressions.
+
+An extra use, including string interpolation, or an unrecognized expansion
+blocks publication. This rule covers plain Groovy `def` declarations only.

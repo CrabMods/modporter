@@ -240,6 +240,44 @@ class FabricToNeo2612MigrationTest {
     }
 
     @Test
+    fun `retire a loader string alias only inside the Fabric metadata expansion`() {
+        for ((i, extra) in listOf("", "println loaderText", "println \"${'$'}loaderText\"", "// missing property").withIndex()) {
+            val root = tempDir.resolve("alias-$i")
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            if (extra == "// missing property") {
+                val properties = root.resolve("gradle.properties")
+                properties.writeText(properties.readText().replace("loader_version=0.19.5", ""))
+            }
+            val file = root.resolve("build.gradle")
+            file.writeText(file.readText() + """
+
+                def loaderText = project.loader_version.toString()
+                processResources {
+                    inputs.property "loader_version", project.loader_version
+                    filesMatching("fabric.mod.json") {
+                        expand "version": modVersion,
+                            "minecraft_version": gameVersion,
+                            "loader_version": loaderText
+                    }
+                }
+                $extra
+            """.trimIndent())
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            if (extra.isEmpty()) {
+                assertEquals(0, result.totalErrors)
+                val build = file.readText()
+                assertFalse("loaderText" in build || "loader_version" in build)
+                assertTrue("filesMatching(\"META-INF/neoforge.mods.toml\")" in build)
+                assertTrue("\"minecraft_version\": gameVersion\n" in build)
+            } else {
+                assertTrue(result.passResults.flatMap { it.refusals }.any { "loaderText" in it.reason })
+                assertEquals(before, tree(root))
+            }
+        }
+    }
+
+    @Test
     fun `required Fabric artifact variants block publication without matching unrelated coordinates`() {
         for ((index, dep) in listOf(
             "implementation \"demo:widgets-fabric-${'$'}{minecraft_version}:2\"",

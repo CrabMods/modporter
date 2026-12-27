@@ -266,6 +266,7 @@ internal class FabricToNeo2612BuildAndMetadataPass(
                 file = buildFile,
                 orig = orig,
                 isKts = info.isKotlinDsl,
+                loaderVersion = info.properties["loader_version"],
                 modId = modId,
                 hasSplitClient = info.hasSplitClientSourceSet,
                 hasGeneratedResources = info.hasGeneratedResources,
@@ -529,6 +530,7 @@ $result"""
         file: Path,
         orig: String,
         isKts: Boolean,
+        loaderVersion: String?,
         modId: String,
         hasSplitClient: Boolean,
         hasGeneratedResources: Boolean,
@@ -536,7 +538,7 @@ $result"""
         changes: MutableList<Change>,
         exec: RuleExecution,
     ): String {
-        var updated = orig
+        var updated = if (isKts) orig else retireLoaderExpansion(file, orig, loaderVersion, exec, changes)
 
         // 1. Replace Fabric Loom plugin (with or without explicit version, e.g. when supplied by settings.gradle resolutionStrategy)
         //    with ModDevGradle 2.0.148 (horizontal whitespace only so trailing newline is preserved!)
@@ -710,6 +712,42 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         return updated
     }
 
+    /** A local loader-version alias survives the direct property cleanup. Remove it
+     * only together with its sole use in the retired Fabric metadata template. */
+    private fun retireLoaderExpansion(
+        file: Path,
+        text: String,
+        loaderVersion: String?,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): String {
+        val declarations = LOADER_ALIAS.findAll(text).toList()
+        val declaration = declarations.firstOrNull() ?: return text
+        val alias = declaration.groupValues[1]
+        val line = text.take(declaration.range.first).count { it == '\n' } + 1
+        val rule = FabricToNeo2612RuleIds.BUILD_GRADLE_SCRIPT
+        val slot = LOADER_EXPANSION.findAll(text).singleOrNull()
+        if (declarations.size != 1 || slot == null || slot.groupValues[2] != alias ||
+            loaderVersion.isNullOrBlank() ||
+            declaration.range.last >= slot.range.first ||
+            Regex("""\b${Regex.escape(alias)}\b""").findAll(text).count() != 2 ||
+            !RESOURCE_BLOCK.containsMatchIn(text.substring(declaration.range.last + 1, slot.range.first)) ||
+            text.contains("/*") || text.contains("'''") || text.contains("\"\"\"") || text.contains("$/")
+        ) {
+            exec.match(rule, file, line).refuse(
+                RefusalCategory.AMBIGUOUS_TARGET,
+                "Cannot prove that '$alias' is used only by the Fabric loader_version metadata expansion.",
+            )
+            return text
+        }
+        exec.match(rule, file, line).accept()
+        changes.add(
+            Change(file, line, "Retire loader version alias used only by fabric.mod.json",
+                declaration.value.trim(), "(removed)", Confidence.HIGH, rule)
+        )
+        return text.replaceRange(slot.range, slot.groupValues[1]).removeRange(declaration.range)
+    }
+
     private fun migrateFabricModJson(
         fmj: Path,
         meta: FabricToNeo2612ProjectLayout.FabricModMetadata,
@@ -849,6 +887,14 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         )
 
         private val REMOVED_PROP_ALT = REMOVED_FABRIC_PROPS.joinToString("|") { Regex.escape(it) }
+        private val LOADER_ALIAS = Regex(
+            """(?m)^def[ \t]+([A-Za-z_]\w*)[ \t]*=[ \t]*project\.loader_version\.toString\(\)[ \t]*\r?\n"""
+        )
+        private val RESOURCE_BLOCK = Regex("""(?m)^processResources\s*\{[^{}]*\z""")
+        private val LOADER_EXPANSION = Regex(
+            """(?m)^([ \t]*filesMatching\("fabric\.mod\.json"\)\s*\{\s*expand\s+"version"\s*:\s*\w+""" +
+                """(?:,\s*"minecraft_version"\s*:\s*\w+)?),\s*"loader_version"\s*:\s*(\w+)[ \t]*(?=\r?\n\s*})"""
+        )
         private val FABRIC_INPUT_PROP_LINE_RX = Regex(
             """^\s*inputs\.property\s*\(?.*\b(?:$REMOVED_PROP_ALT)\b.*$"""
         )
