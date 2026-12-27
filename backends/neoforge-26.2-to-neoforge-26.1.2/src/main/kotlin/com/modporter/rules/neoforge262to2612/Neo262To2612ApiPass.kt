@@ -171,9 +171,10 @@ private data class CleanupTarget(
  */
 class Neo262To2612ApiPass internal constructor(
     private val context: MigrationContext,
-    private val staging: Neo262To2612StagingCoordinator? = null,
-) : ProjectScopedPass {
-    constructor(context: MigrationContext) : this(context, null)
+    private val colorBindings: Neo262ColorBindings,
+) : Pass {
+    constructor(context: MigrationContext) : this(context, Neo262ColorBindings())
+
     override val name = "NeoForge 26.2 -> 26.1.2 API"
     override val order = 1
 
@@ -279,23 +280,23 @@ class Neo262To2612ApiPass internal constructor(
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) {
-        staging?.flushIfReady()
-    }
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = plan(projectDir).result
+    override fun apply(projectDir: Path) = plan(projectDir).apply(projectDir)
 
     private fun newParser(): JavaParser = JavaParser(
         ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
     )
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    internal fun plan(project: Path): Neo262Plan {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
         val javaRoots = discoverJavaRoots(project)
         val parser = newParser()
-        val coreLibApi = lazy { Neo262To2612BuildPass(context).hasPairedCoreLibApi(project) }
+        val coreLibApi = lazy {
+            if (Neo262To2612BuildPass(context).hasPairedCoreLibApi(project)) colorBindings.prove(project) else emptySet()
+        }
+        val playerScope = lazy { Neo262PlayerScope(project, parser) }
         val declaresTextColor = lazy {
             javaRoots.any { root ->
                 Files.walk(root).use { files ->
@@ -312,12 +313,11 @@ class Neo262To2612ApiPass internal constructor(
                 val before = file.readText()
                 val parsed = parser.parse(before)
                 if (!parsed.isSuccessful || !parsed.result.isPresent) {
-                    val msg = parsed.problems.joinToString("; ") { it.message }
-                    refusals += RuleRefusal(RULE_PARSE_ERROR, file, 1, "Failed to parse Java 25 source: $msg")
+                    refusals += RuleRefusal(RULE_PARSE_ERROR, file, 1, "Failed to parse Java 25 source")
                     continue
                 }
                 val cu = parsed.result.get()
-                val localChanged = transformUnit(file, cu, parser, changes, refusals, coreLibApi, declaresTextColor)
+                val localChanged = transformUnit(file, cu, parser, changes, refusals, coreLibApi, declaresTextColor, playerScope)
                 if (localChanged) {
                     val after = cu.toString()
                     if (after != before) {
@@ -337,15 +337,7 @@ class Neo262To2612ApiPass internal constructor(
             }
         }
 
-        val hasBlocking = refusals.isNotEmpty()
-        if (staging != null) {
-            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
-        } else if (write && !hasBlocking) {
-            for ((file, content) in edits) {
-                file.writeText(content)
-            }
-        }
-        return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        return Neo262Plan(PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds), edits)
     }
 
     private fun transformUnit(
@@ -354,8 +346,9 @@ class Neo262To2612ApiPass internal constructor(
         parser: JavaParser,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
-        coreLibApi: Lazy<Boolean>,
+        coreLibApi: Lazy<Set<ColorSite>>,
         declaresTextColor: Lazy<Boolean>,
+        playerScope: Lazy<Neo262PlayerScope>,
     ): Boolean {
         val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
         val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
@@ -900,14 +893,15 @@ class Neo262To2612ApiPass internal constructor(
                         ?: (wildcardPackages == setOf("net.minecraft.network.chat") && !declaresTextColor.value)
                     else -> false
                 }
-                if (!explicitOwner || !coreLibApi.value || field == null || field.nameAsString !in LEGACY_TEXT_COLOR_FIELDS ||
+                if (!explicitOwner || field == null || field.nameAsString !in LEGACY_TEXT_COLOR_FIELDS ||
                     !boundColor ||
                     shadowsQualifier(cu, "TextColor", locallyDeclared) || shadowsQualifier(cu, "net", locallyDeclared) ||
-                    cu.imports.any { it.isStatic && it.isAsterisk } || field.allContainedComments.isNotEmpty()
+                    cu.imports.any { it.isStatic && it.isAsterisk } || field.allContainedComments.isNotEmpty() ||
+                    !coreLibApi.value.proves(file, call, field.nameAsString)
                 ) {
                     refusals += RuleRefusal(
                         RULE_REFUSE_CORELIB_FONT_COLOR, file, call.begin.map { it.line }.orElse(1),
-                        "[AMBIGUOUS_TARGET] CoreLib getFontColor requires the paired 2.1.12 API and a bound legacy TextColor constant.",
+                        "[AMBIGUOUS_TARGET] CoreLib getFontColor requires the paired 2.1.12 API and compiler-proven source method and TextColor field owners.",
                     )
                     continue
                 }
@@ -1783,7 +1777,7 @@ class Neo262To2612ApiPass internal constructor(
                     resolveScopedVarType("Attributes", fa, fieldTypes) == null) ||
                     scopeStr == ATTRIBUTES_FQN)
             ) {
-                if (isRemotePlayerNameTagZero(fa, cu, locallyDeclared)) {
+                if (isRemotePlayerNameTagZero(fa, cu, locallyDeclared) && playerScope.value.isRenderOnly(file, fa)) {
                     fa.setScope(parser.parseExpression<Expression>(NEOFORGE_MOD_FQN).result.get())
                     fa.setName("NAMETAG_DISTANCE")
                     changed = true

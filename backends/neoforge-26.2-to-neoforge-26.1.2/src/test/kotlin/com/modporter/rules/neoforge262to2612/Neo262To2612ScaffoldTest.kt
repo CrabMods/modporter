@@ -230,13 +230,64 @@ class Neo262To2612ScaffoldTest {
         }
     """.trimIndent()
 
+    private fun colorPass(root: Path): Neo262To2612ApiPass {
+        val sdk = root.resolve("fixture-sdk").createDirectories()
+        val color = sdk.resolve("TextColor.java").apply {
+            writeText("package net.minecraft.network.chat; public class TextColor { public static final TextColor BLACK = new TextColor(), GOLD = new TextColor(); }")
+        }
+        val core = sdk.resolve("FontColorUtils.java").apply {
+            writeText("package de.maxhenkel.corelib; public class FontColorUtils { public static int getFontColor(net.minecraft.network.chat.TextColor c) { return 1; } }")
+        }
+        val javac = javax.tools.ToolProvider.getSystemJavaCompiler()
+        assertEquals(0, javac.run(null, null, null, "-d", sdk.toString(), color.toString(), core.toString()))
+        val bindings = Neo262ColorBindings { copy, _, inputs ->
+            val sources = copy.resolve("src/main/java").toFile().walkTopDown().filter { it.extension == "java" }
+            inputs.writeLines(listOf(sdk.toString()) + sources.map { it.absolutePath }.toList())
+        }
+        return Neo262To2612ApiPass(context(), bindings)
+    }
+
+    @Test
+    fun inheritedColorQualifiersRequireCompilerBoundOwners(@TempDir dir: Path) {
+        dir.resolve("gradle.properties").writeText(coreLibProperties)
+        dir.resolve("build.gradle").writeText(coreLibScript)
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val base = pkg.resolve("Base.java")
+        val file = pkg.resolve("Palette.java")
+        val pass = colorPass(dir)
+        val source = coreLibColors.replace("class Palette {", "class Palette extends Base {")
+        for (member in listOf(
+            "protected static Redirect FontColorUtils = new Redirect();",
+            "protected static Redirect TextColor = new Redirect();",
+        )) {
+            base.writeText("""
+                package example;
+                import net.minecraft.network.chat.TextColor;
+                class Base { $member }
+                class Redirect {
+                    TextColor BLACK, GOLD;
+                    int getFontColor(Object value) { return value instanceof TextColor ? 1 : 2; }
+                }
+            """.trimIndent())
+            file.writeText(source)
+            val result = pass.apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR })
+            assertEquals(0, result.changeCount)
+            assertEquals(source, file.readText())
+        }
+        base.writeText("package example; class Base {}")
+        assertTrue(Neo262To2612ApiPass(context()).apply(dir).refusals.isNotEmpty())
+        assertTrue(pass.apply(dir).refusals.isEmpty())
+        assertTrue("net.minecraft.ChatFormatting.BLACK" in file.readText())
+    }
+
     @Test
     fun bindsCoreLibColorsBeforeGeneralTextColorExpansion(@TempDir dir: Path) {
         dir.resolve("gradle.properties").writeText(coreLibProperties)
         dir.resolve("build.gradle").writeText(coreLibScript)
         val file = dir.resolve("src/main/java/example").createDirectories().resolve("Palette.java")
         file.writeText(coreLibColors)
-        val pass = Neo262To2612ApiPass(context())
+        val pass = colorPass(dir)
         val result = pass.apply(dir)
         assertTrue(result.refusals.isEmpty(), result.refusals.toString())
         assertEquals(1, result.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_CORELIB_FONT_COLOR })
@@ -258,7 +309,7 @@ class Neo262To2612ScaffoldTest {
         val pkg = dir.resolve("src/main/java/example").createDirectories()
         val file = pkg.resolve("Palette.java")
         val source = coreLibColors.replace("chat.TextColor;", "chat.*;")
-        val pass = Neo262To2612ApiPass(context())
+        val pass = colorPass(dir)
         file.writeText(source)
         assertTrue(pass.apply(dir).refusals.isEmpty())
         assertTrue(file.readText().contains("FontColorUtils.getFontColor(net.minecraft.ChatFormatting.BLACK)"))
@@ -333,6 +384,58 @@ class Neo262To2612ScaffoldTest {
         val second = pass.apply(dir)
         assertTrue(second.refusals.isEmpty() && second.changes.isEmpty())
         assertEquals(after, file.readText())
+    }
+
+    @Test
+    fun observedPlayerMapVetoesHolderEvenWithOnlyTwoLocalUses(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val file = pkg.resolve("Preview.java")
+        val pass = Neo262To2612ApiPass(context())
+        for (observer in listOf(
+            "Object expose() { return getAttributes(); }",
+            "void persist() { write(super.getAttributes()); }",
+            "void escape() { capture(this); }",
+        )) {
+            val source = remotePlayerSource().dropLast(1) + observer + "}"
+            file.writeText(source)
+            val result = pass.apply(dir)
+            assertEquals(Neo262To2612ApiPass.RULE_REFUSE_VANILLA_NAMETAG_DISTANCE, result.refusals.single().ruleId)
+            assertEquals(source, file.readText())
+        }
+        file.writeText(remotePlayerSource())
+        pkg.resolve("Observe.java").writeText("package example; class Observe { Object read(Preview p) { return p.getAttributes(); } }")
+        assertEquals(Neo262To2612ApiPass.RULE_REFUSE_VANILLA_NAMETAG_DISTANCE, pass.apply(dir).refusals.single().ruleId)
+        assertEquals(remotePlayerSource(), file.readText())
+    }
+
+    @Test
+    fun privateRenderCacheInitializationDoesNotPermitCacheEscape(@TempDir dir: Path) {
+        val pkg = dir.resolve("src/main/java/example").createDirectories()
+        val player = pkg.resolve("Preview.java")
+        val view = pkg.resolve("View.java")
+        val source = remotePlayerSource().replace("class Preview", "public class Preview")
+        val consumer = """
+            package example;
+            import de.maxhenkel.corelib.CachedMap;
+            import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+            class View {
+                private final CachedMap<String, Preview> cache;
+                View() { this.cache = new CachedMap<>(1000L); }
+                void draw() {
+                    Preview proxy = cache.get(key, () -> new Preview(level, profile));
+                    InventoryScreen.extractEntityInInventoryFollowsMouse(graphics, 1, 2, 3, 4, 5, 0F, 0F, 0F, proxy);
+                }
+            }
+        """.trimIndent()
+        val pass = Neo262To2612ApiPass(context())
+        player.writeText(source)
+        view.writeText(consumer.dropLast(1) + " Object expose() { return this.cache; } }")
+        assertEquals(Neo262To2612ApiPass.RULE_REFUSE_VANILLA_NAMETAG_DISTANCE, pass.apply(dir).refusals.single().ruleId)
+        assertEquals(source, player.readText())
+        view.writeText(consumer)
+        val result = pass.apply(dir)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(Neo262To2612ApiPass.RULE_REMOTE_PLAYER_NAME_TAG_ZERO, result.changes.single().ruleId)
     }
 
     @Test
@@ -1882,10 +1985,10 @@ class Neo262To2612ScaffoldTest {
     fun resourcesPassAllowsGradleTemplatedPackMcmetaAndRefusesMalformedJson(@TempDir root: Path) {
         val tmplDir = root.resolve("tmpl").createDirectories()
         val tmplPack = tmplDir.resolve("src/main/resources").createDirectories().resolve("pack.mcmeta")
-        val tmplSrc = "{\n  \"pack\": {\n    \"description\": \"\${mod_id}\",\n    \"pack_format\": \${pack_format_number}\n  }\n}\n"
+        val tmplSrc = "{\n  \"pack\": {\n    \"description\": \"\${mod_id}\",\n    \"pack_format\": 84\n  }\n}\n"
         tmplPack.writeText(tmplSrc)
         val okRes = Neo262To2612ResourcesPass(context()).apply(tmplDir)
-        assertEquals(0, okRes.errorCount, "Gradle-templated pack.mcmeta must not be refused: ${okRes.refusals}")
+        assertEquals(0, okRes.errorCount, "A quoted description template does not obscure numeric bounds: ${okRes.refusals}")
         assertEquals(tmplSrc, tmplPack.readText())
 
         val badDir = root.resolve("bad").createDirectories()
@@ -2033,8 +2136,12 @@ class Neo262To2612ScaffoldTest {
             }
         """.trimIndent()
         src.writeText(source)
-        val result = Neo262To2612ApiPass(context()).apply(dir)
-        assertEquals(1, result.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_RENDER_LIGHT })
+        val pass = Neo262To2612ApiPass(context())
+        val planned = pass.analyze(dir)
+        assertEquals(1, planned.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_RENDER_LIGHT })
+        val result = pass.apply(dir)
+        assertEquals(0, result.changeCount)
+        assertEquals(planned.refusals, result.refusals)
         assertEquals(2, result.refusals.count { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_RENDER_LIGHT })
         assertEquals(source, src.readText())
     }

@@ -10,11 +10,7 @@ import kotlin.io.path.*
  * Backports NeoForge 26.2 Gradle build files, properties, version catalogs, and literal
  * mod metadata dependency ranges to NeoForge 26.1.2 (26.1.2.126, ModDevGradle 2.0.148, Java 25, Gradle 9.2.1).
  */
-class Neo262To2612BuildPass internal constructor(
-    private val context: MigrationContext,
-    private val staging: Neo262To2612StagingCoordinator? = null,
-) : ProjectScopedPass {
-    constructor(context: MigrationContext) : this(context, null)
+class Neo262To2612BuildPass(private val context: MigrationContext) : Pass {
     override val name = "NeoForge 26.2 -> 26.1.2 build"
     override val order = 0
     override val migratesBuildRoot = true
@@ -30,13 +26,10 @@ class Neo262To2612BuildPass internal constructor(
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) {
-        staging?.flushIfReady()
-    }
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = plan(projectDir).result
+    override fun apply(projectDir: Path) = plan(projectDir).apply(projectDir)
 
-    private fun process(root: Path, write: Boolean): PassResult {
+    internal fun plan(root: Path): Neo262Plan {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
@@ -50,13 +43,12 @@ class Neo262To2612BuildPass internal constructor(
 
         val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
         if (modules.none { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() } }) {
-            staging?.recordPass(name, write, emptyMap(), hasBlockingFindings = true)
-            return PassResult(
+            return Neo262Plan(PassResult(
                 name,
                 emptyList(),
-                errors = listOf("No supported Gradle build script found under $root"),
+                errors = listOf("No supported Gradle build script found in the project"),
                 registeredRuleIds = registeredRuleIds,
-            )
+            ))
         }
 
         for (dir in modules) {
@@ -116,16 +108,7 @@ class Neo262To2612BuildPass internal constructor(
             }
         }
 
-        val hasBlocking = errors.isNotEmpty() || refusals.isNotEmpty()
-        if (staging != null) {
-            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
-        } else if (write && !hasBlocking) {
-            for ((file, content) in edits) {
-                file.parent?.let { Files.createDirectories(it) }
-                file.writeText(content)
-            }
-        }
-        return PassResult(name, changes, errors = errors, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        return Neo262Plan(PassResult(name, changes, errors = errors, refusals = refusals, registeredRuleIds = registeredRuleIds), edits)
     }
 
     internal fun migrateProperties(text: String): String {
