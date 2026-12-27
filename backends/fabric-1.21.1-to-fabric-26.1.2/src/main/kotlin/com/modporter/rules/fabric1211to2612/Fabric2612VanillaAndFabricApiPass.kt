@@ -91,6 +91,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.panorama-screenshot",
         "fabric.h2.player-ctor-mixin",
         "fabric.h2.entity-interact-shadow",
+        "fabric.h2.item-stack-is-redirect",
         "fabric.h2.removed-mc-mixin-targets",
     ) + Fabric2612WorldAndItemRules.RULE_IDS + Fabric2612ClientUiAndModelRules.RULE_IDS
 
@@ -3615,6 +3616,100 @@ public final class GuiTintState {
                     }
                 }
             }
+            if (isMixin && "net.minecraft.world.entity.player.Inventory" in mixinTargets) {
+                removedMixinTargets.add(Triple(
+                    "swapPaint", "Inventory.swapPaint(double)",
+                    "Inventory.swapPaint(double) was removed in MC 26.1.2. The slot setter does not receive the scroll delta.",
+                ))
+            }
+            if (isMixin && mixinTargets.any { it == "net.minecraft.world.level.GameRules" ||
+                    it == "net.minecraft.world.level.gamerules.GameRules" }) {
+                // The old BooleanValue factory no longer exists. A successful compilation
+                // cannot check the constant-pool reference inside a Mixin selector.
+                val factories = setOf("world/level", "world/level/gamerules").map {
+                    "Lnet/minecraft/$it/GameRules\$BooleanValue;create("
+                }
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                        if (annotationOwner(ann) != "org.spongepowered.asm.mixin.injection.ModifyArg") continue
+                        val obsolete = ann.pairs.filter { it.nameAsString == "at" }
+                            .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                            .any { at -> annotationOwner(at) == "org.spongepowered.asm.mixin.injection.At" &&
+                                at.pairs.any { pair -> pair.nameAsString == "target" &&
+                                    (pair.value as? StringLiteralExpr)?.value?.let { target -> factories.any(target::startsWith) } == true } }
+                        if (obsolete) {
+                            refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, md.begin.map { it.line }.orElse(1),
+                                "[MISSING_TARGET_SDK] GameRules.BooleanValue.create was removed in MC 26.1.2. " +
+                                    "Cannot preserve the @ModifyArg invocation in '${md.nameAsString}'."))
+                        }
+                    }
+                }
+            }
+            if (isMixin && mixinTargets.any { it in setOf(
+                    "net.minecraft.world.entity.npc.Villager", "net.minecraft.world.entity.npc.AbstractVillager",
+                    "net.minecraft.world.entity.npc.villager.Villager", "net.minecraft.world.entity.npc.villager.AbstractVillager",
+                ) }) {
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    if (md.parameters.isNotEmpty()) continue
+                    val invoker = md.annotations.firstOrNull {
+                        annotationOwner(it) == "org.spongepowered.asm.mixin.gen.Invoker"
+                    } ?: continue
+                    val value = when (invoker) {
+                        is SingleMemberAnnotationExpr -> invoker.memberValue
+                        is NormalAnnotationExpr -> invoker.pairs.firstOrNull { it.nameAsString == "value" }?.value
+                        else -> null
+                    }
+                    val implicit = value == null || (value as? StringLiteralExpr)?.value == ""
+                    if ((value as? StringLiteralExpr)?.value == "updateTrades" ||
+                        (implicit && md.nameAsString in setOf("invokeUpdateTrades", "callUpdateTrades"))
+                    ) {
+                        refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, md.begin.map { it.line }.orElse(1),
+                            "[MISSING_TARGET_SDK] Villager.updateTrades() now requires ServerLevel in MC 26.1.2. " +
+                                "A zero-argument invoker cannot supply the server level."))
+                    }
+                }
+            }
+            // ItemStack.is(Item) is now inherited with an erased Object parameter.
+            // mobInteract still has exactly one such invocation, with Items.BRUSH.
+            // Other callers can also test non-Item values through the erased descriptor.
+            val armadillo = "net.minecraft.world.entity.animal.armadillo.Armadillo"
+            if (isMixin && armadillo in mixinTargets) {
+                val oldTest = "Lnet/minecraft/world/item/ItemStack;is(Lnet/minecraft/world/item/Item;)Z"
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (redirect in md.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                        if (annotationOwner(redirect) != "org.spongepowered.asm.mixin.injection.Redirect") continue
+                        val sites = redirect.pairs.filter { it.nameAsString == "at" }
+                            .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                            .filter { annotationOwner(it) == "org.spongepowered.asm.mixin.injection.At" }
+                        if (sites.none { at -> at.pairs.any { it.nameAsString == "target" &&
+                                (it.value as? StringLiteralExpr)?.value == oldTest } }) continue
+                        val at = redirect.pairs.singleOrNull { it.nameAsString == "at" }?.value as? NormalAnnotationExpr
+                        val selector = redirect.pairs.singleOrNull { it.nameAsString == "method" }?.value as? StringLiteralExpr
+                        val params = md.parameters
+                        val rule = "fabric.h2.item-stack-is-redirect"
+                        if (r.resolveExactMixinTargets(td) == setOf(armadillo) &&
+                            selector?.value == "mobInteract" && redirect.pairs.size == 2 &&
+                            at != null && sites.singleOrNull() === at && at.pairs.size == 2 &&
+                            at.pairs.any { it.nameAsString == "value" && (it.value as? StringLiteralExpr)?.value == "INVOKE" } &&
+                            md.annotations.size == 1 && md.isPrivate && !md.isStatic && md.body.isPresent &&
+                            md.typeAsString == "boolean" && params.size == 2 &&
+                            params.all { it.annotations.isEmpty() && !it.isVarArgs && it.type.annotations.isEmpty() } &&
+                            r.resolveTypeFqn(params[0].type) == "net.minecraft.world.item.ItemStack" &&
+                            r.resolveTypeFqn(params[1].type) == "net.minecraft.world.item.Item" &&
+                            md.findAll(NameExpr::class.java).none { it.nameAsString == params[1].nameAsString }
+                        ) {
+                            val target = at.pairs.single { it.nameAsString == "target" }.value.asStringLiteralExpr()
+                            target.setString("Lnet/minecraft/world/item/ItemStack;is(Ljava/lang/Object;)Z")
+                            params[1].setType(parseType("java.lang.Object"))
+                            hitRules.add(rule)
+                        } else {
+                            refusals.add(RuleRefusal(rule, file, md.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] Cannot prove a single Armadillo.mobInteract redirect " +
+                                    "with an unused Item argument for the erased ItemStack.is(Object) descriptor."))
+                        }
+                    }
+                }
+            }
             // The relative teleport overload now takes PositionMoveRotation and Set<Relative>.
             // Mixin permits a callback-only handler when no original arguments are used.
             if (isMixin && "net.minecraft.server.network.ServerGamePacketListenerImpl" in mixinTargets) {
@@ -3740,7 +3835,7 @@ public final class GuiTintState {
                             .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
                             .map { it.value }
                         for ((targetName, _, msg) in removedMixinTargets) {
-                            if (targetName in setOf("renderItemActivationAnimation", "levelEvent", "renderSelection") &&
+                            if (targetName in setOf("renderItemActivationAnimation", "levelEvent", "renderSelection", "swapPaint") &&
                                 annotationOwner(ann)?.substringBeforeLast('.') !in setOf(
                                     "org.spongepowered.asm.mixin.injection", "com.llamalad7.mixinextras.injector",
                                     "com.llamalad7.mixinextras.injector.v2", "com.llamalad7.mixinextras.injector.wrapoperation",

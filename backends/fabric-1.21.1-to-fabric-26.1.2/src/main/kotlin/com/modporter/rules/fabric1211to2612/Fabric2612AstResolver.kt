@@ -1196,7 +1196,21 @@ internal class Fabric2612AstResolver(
                         while (argument.parentNode.orElse(null) is EnclosedExpr) {
                             argument = argument.parentNode.get() as EnclosedExpr
                         }
-                        val add = argument.parentNode.orElse(null) as? MethodCallExpr
+                        // Resolve the element before an erased Iterable can make it Object.
+                        // An intervening map may change the type, so require a direct forEach.
+                        val consumer = argument.parentNode.orElse(null) as? MethodCallExpr
+                        if (consumer?.nameAsString == "forEach" && consumer.arguments.singleOrNull() === argument &&
+                            cur.parameters.size == 1
+                        ) {
+                            val factory = consumer.scope.orElse(null)?.let { unwrapParen(it) } as? MethodCallExpr
+                            if (factory != null && factory.arguments.size == 4) {
+                                val owner = factory.scope.map { resolveStaticTypeExpr(it) }.orElse(null)
+                                if ((owner == "net.minecraft.util.math.BlockPos" && factory.nameAsString == "iterateOutwards") ||
+                                    (owner == "net.minecraft.core.BlockPos" && factory.nameAsString == "withinManhattan")
+                                ) return owner
+                            }
+                        }
+                        val add = consumer
                         if (add != null && add.nameAsString == "add" && add.arguments.size == 3 &&
                             add.getArgument(2) === argument && cur.parameters.size in 1..2 &&
                             paramIdx == cur.parameters.lastIndex

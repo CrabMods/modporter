@@ -15,6 +15,191 @@ class Fabric2612MigrationTest {
     lateinit var tempDir: Path
 
     @Test
+    fun `villager trade invokers require server level without touching unrelated invokers`() {
+        val cases = listOf(
+            """@Invoker("updateTrades") void refresh();""",
+            """@Invoker(value = "updateTrades") void refresh();""",
+            """@Invoker void invokeUpdateTrades();""",
+            """@Invoker void callUpdateTrades();""",
+            """@Invoker("updateTrades") void refresh(ServerLevel level);""",
+            """@Invoker("restock") void invokeUpdateTrades();""",
+        )
+        for ((i, method) in cases.withIndex()) {
+            val root = tempDir.resolve("trade-invoker-$i")
+            val rel = "demo/Trades.java"
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to """
+                package demo;
+                import net.minecraft.world.entity.npc.Villager;
+                import net.minecraft.server.level.ServerLevel;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.gen.Invoker;
+                @Mixin(Villager.class)
+                interface Trades { $method }
+                @Mixin(Other.class)
+                interface Foreign { @Invoker("updateTrades") void refresh(); }
+                class Other {}
+            """.trimIndent()))
+            val file = root.resolve("src/main/java/$rel")
+            val before = file.readText()
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            if (i < 4) {
+                assertTrue("updateTrades" in result.refusals.single().reason)
+                assertEquals(before, file.readText())
+            } else {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            }
+        }
+    }
+
+    @Test
+    fun `villager constructor consumes holders while foreign constructors and nested values stay unwrapped`() {
+        val root = tempDir.resolve("villager-copy")
+        val rel = "demo/Copy.java"
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to """
+            package demo;
+            import net.minecraft.world.entity.npc.VillagerData;
+            class Copy {
+                Object copy(VillagerData left, VillagerData right, Custom other) {
+                    new Custom(left.getType(), right.getProfession(), 1);
+                    other.getType();
+                    other.getProfession();
+                    return new VillagerData((left.getType()), right.getProfession(), right.getLevel());
+                }
+            }
+            class Custom {}
+        """.trimIndent()))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = root.resolve("src/main/java/$rel").readText()
+        assertTrue("VillagerData((left.type()), right.profession(), right.level())" in out, out)
+        assertTrue("Custom(left.type().value(), right.profession().value(), 1)" in out, out)
+        assertTrue("other.getType()" in out && "other.getProfession()" in out, out)
+    }
+
+    @Test
+    fun `removed inventory scroll and game rule factory selectors reject atomically only on their owners`() {
+        val factory = "Lnet/minecraft/world/level/GameRules\$BooleanValue;create(Z)Lnet/minecraft/world/level/GameRules\$Type;"
+        val sources = listOf(
+            Triple("Inventory", "swapPaint", """@Inject(method = "swapPaint(D)V", at = @At("HEAD"))"""),
+            Triple("GameRules", "BooleanValue.create",
+                """@ModifyArg(method = "<clinit>", at = @At(value = "INVOKE", target = "$factory"))"""),
+        )
+        for ((target, reason, injector) in sources) {
+            for (owner in listOf(target, "Local")) {
+                val root = tempDir.resolve("selector-$target-$owner")
+                val rel = "demo/Hook.java"
+                writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to """
+                    package demo;
+                    import net.minecraft.world.entity.player.Inventory;
+                    import net.minecraft.world.level.GameRules;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    import org.spongepowered.asm.mixin.injection.ModifyArg;
+                    @Mixin($owner.class)
+                    class Hook {
+                        $injector
+                        private void hook() {}
+                    }
+                    class Local {}
+                """.trimIndent()))
+                val file = root.resolve("src/main/java/$rel")
+                val before = file.readText()
+                val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+                if (owner == target) {
+                    assertTrue(result.refusals.any { it.ruleId == "fabric.h2.removed-mc-mixin-targets" && reason in it.reason },
+                        result.refusals.toString())
+                    assertEquals(before, file.readText())
+                } else {
+                    assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `item test redirect widens only an unused argument at a verified invocation`() {
+        val old = "Lnet/minecraft/world/item/ItemStack;is(Lnet/minecraft/world/item/Item;)Z"
+        val new = "Lnet/minecraft/world/item/ItemStack;is(Ljava/lang/Object;)Z"
+        val original = """
+            package demo;
+            import net.minecraft.world.entity.animal.armadillo.Armadillo;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.world.item.Item;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Redirect;
+            @Mixin(Armadillo.class)
+            class Interaction {
+                @Redirect(method = "mobInteract", at = @At(value = "INVOKE", target = "$old"))
+                private boolean test(ItemStack stack, Item expected) { return stack.isEmpty(); }
+            }
+        """.trimIndent()
+        val cases = listOf(
+            original,
+            original.replace("Armadillo.class", "Item.class"),
+            original.replace("stack.isEmpty()", "stack.is(expected)"),
+            original.replace("Armadillo.class", "{Armadillo.class, Item.class}"),
+            original.replace("mobInteract", "otherMethod"),
+            original.replace("target =", "ordinal = 1, target ="),
+            original.replace("Item expected", "String expected"),
+        )
+        for ((i, text) in cases.withIndex()) {
+            val root = tempDir.resolve("redirect-$i")
+            val rel = "demo/Interaction.java"
+            writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to text))
+            val path = root.resolve("src/main/java/$rel")
+            val before = path.readText()
+            val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+            val out = path.readText()
+            when (i) {
+                0 -> {
+                    assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                    assertTrue(new in out && "java.lang.Object expected" in out && old !in out, out)
+                }
+                1 -> {
+                    assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                    assertTrue(old in out && "Item expected" in out && new !in out, out)
+                }
+                else -> {
+                    assertTrue(result.refusals.any { it.ruleId == "fabric.h2.item-stack-is-redirect" }, out)
+                    assertEquals(before, out)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `direct position iteration retains the element type without leaking across a map or shadow`() {
+        for ((owner, factory) in listOf(
+            "net.minecraft.util.math.BlockPos" to "iterateOutwards",
+            "net.minecraft.core.BlockPos" to "withinManhattan",
+        )) {
+            val cu = com.github.javaparser.JavaParser().parse("""
+                import $owner;
+                class Walk {
+                    void run(BlockPos center) {
+                        BlockPos.$factory(center, 2, 3, 4).forEach((pos -> use(pos)));
+                        BlockPos.$factory(center, 2, 3, 4).map(fn).forEach(mapped -> use(mapped));
+                        BlockPos.$factory(center, 2).forEach(shortCall -> use(shortCall));
+                        Other.$factory(center, 2, 3, 4).forEach(other -> use(other));
+                    }
+                    void shadow(Other BlockPos) {
+                        BlockPos.$factory(center, 2, 3, 4).forEach(shadowed -> use(shadowed));
+                    }
+                }
+                class Other {}
+            """.trimIndent()).result.get()
+            val resolver = Fabric2612AstResolver(
+                cu, mapOf("Other" to cu.getType(1)), emptyMap(), emptyMap(), emptyMap(), false, setOf(owner),
+            )
+            val types = cu.findAll(com.github.javaparser.ast.expr.MethodCallExpr::class.java)
+                .filter { it.nameAsString == "use" }.map { resolver.resolveExprType(it.getArgument(0)) }
+            assertEquals(listOf(owner, null, null, null, null), types)
+        }
+    }
+
+    @Test
     fun `biome modifications bind the last callback argument only on the Fabric factory`() {
         val root = tempDir.resolve("spawn-settings")
         val rel = "demo/Spawn.java"
@@ -108,7 +293,11 @@ class Fabric2612MigrationTest {
 
     @Test
     fun `pins literal Minecraft minor ranges containing the source patch and preserves unrelated ranges`() {
-        for ((i, range) in listOf(">=1.21 <1.22", ">=1.21.1 <1.22.0", ">=1.21.2 <1.22", ">=1.21 <1.23").withIndex()) {
+        for ((i, range) in listOf(
+            ">=1.21 <1.22", ">=1.21.1 <1.22.0", ">=1.21 <1.21.2", ">=1.21.1 <1.21.2",
+            ">=1.21 <=1.21.1", ">=1.21.0 <1.21.10", ">=1.21.1 <=1.21.11",
+            ">=1.21 <=1.21.0", ">=1.21.2 <1.22", ">=1.21 <1.23", ">=1.21 <1.21.1", ">=1.21.2 <1.21.2",
+        ).withIndex()) {
             val root = tempDir.resolve("minor-$i")
             writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
             val meta = root.resolve("src/main/resources/fabric.mod.json")
@@ -116,7 +305,7 @@ class Fabric2612MigrationTest {
             val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
             assertTrue(result.refusals.isEmpty(), result.refusals.toString())
             val out = meta.readText().replace(": ", ":")
-            val expected = if (i < 2) "26.1.2" else range
+            val expected = if (i < 7) "26.1.2" else range
             assertTrue(out.contains(""""minecraft":"$expected""""), out)
             assertTrue(out.contains(""""custom":"$range""""), out)
         }

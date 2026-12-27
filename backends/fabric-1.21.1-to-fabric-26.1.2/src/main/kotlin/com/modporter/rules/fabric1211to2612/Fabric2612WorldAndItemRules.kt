@@ -913,14 +913,18 @@ internal object Fabric2612WorldAndItemRules {
                     mc.setName("handleContainerInput")
                     hitRules.add("fabric.h2.server-and-player-api")
                 }
-                "getProfession" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
-                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
-                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "profession"), "value"))
-                    hitRules.add("fabric.h2.villager-data-api")
-                }
-                "getType" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
-                    val recv = scope?.clone() ?: com.github.javaparser.ast.expr.ThisExpr()
-                    mc.replace(MethodCallExpr(MethodCallExpr(recv, "type"), "value"))
+                "getProfession", "getType" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {
+                    // The constructor now consumes the holders themselves. A value read
+                    // anywhere else (including another constructor) still needs value().
+                    val isType = mc.nameAsString == "getType"
+                    var arg: Expression = mc
+                    while (arg.parentNode.orElse(null) is EnclosedExpr) arg = arg.parentNode.get() as EnclosedExpr
+                    val ctor = arg.parentNode.orElse(null) as? ObjectCreationExpr
+                    val wantsHolder = ctor != null && ctor.arguments.size == 3 &&
+                        ctor.getArgument(if (isType) 0 else 1) === arg &&
+                        r.resolveTypeFqn(ctor.type)?.replace('$', '.') in VILLAGER_DATA_TYPES
+                    mc.setName(if (isType) "type" else "profession")
+                    if (!wantsHolder) mc.replace(MethodCallExpr(mc.clone(), "value"))
                     hitRules.add("fabric.h2.villager-data-api")
                 }
                 "getLevel" -> if (mc.arguments.isEmpty() && r.isSubtypeOrEqual(scopeFqn, VILLAGER_DATA_TYPES)) {

@@ -789,8 +789,11 @@ internal class Fabric2612GradleAndResourcePass(
                             val prefix = mcMatch.groupValues[1].ifEmpty { if (oldMc.endsWith(".x")) "~" else "" }
                             "${prefix}26.1.2"
                         }
+                        // A patch ceiling must include 1.21.1. In particular, <1.21.1
+                        // and <=1.21.0 do not authorize a port from this source.
                         Regex("""^>=1\.21(?:\.[01])?\s+<1\.22(?:\.0)?$""").matches(oldMc) -> "26.1.2"
-                        Regex("""^>=1\.21(?:\.0)?\s*<=?\s*1\.21(?:\.\d+)?$""").matches(oldMc) -> ">=26.1.2"
+                        Regex("""^>=1\.21(?:\.[01])?\s+<1\.21\.(?:[2-9]|[1-9]\d+)$""").matches(oldMc) -> "26.1.2"
+                        Regex("""^>=1\.21(?:\.[01])?\s+<=1\.21\.[1-9]\d*$""").matches(oldMc) -> "26.1.2"
                         oldMc.startsWith("\${") && propsFile.isRegularFile() ->
                             migrateMinecraftRangeTemplate(oldMc, readStaged(propsFile), activeBuildText, fmj, refusals)
                         else -> oldMc
