@@ -59,14 +59,18 @@ final class SourceEdits {
     }
 
     void entrypoint(Node clazz, Node iface, String rule, String annotation, String bridge) {
-        int start = begin(clazz);
-        spans.add(new Span(start, start, annotation + "\n"));
         JavaToken keyword = null;
         for (var token : clazz.getTokenRange().orElseThrow()) {
             if (token.getText().equals("implements")) keyword = token;
         }
         require(keyword != null, clazz, rule, "Missing initializer declaration");
         spans.add(new Span(offsets.get(keyword), end(iface), ""));
+        if (bridge.isEmpty()) {
+            report.add(new Entrypoints.Edit(rule, line(clazz), raw(iface), "Retained ordinary initializer method"));
+            return;
+        }
+        int start = begin(clazz);
+        spans.add(new Span(start, start, annotation + "\n"));
         int close = end(clazz) - 1;
         require(source.charAt(close) == '}', clazz, rule, "Unverified class boundary");
         spans.add(new Span(close, close, "\n    " + bridge + "\n"));

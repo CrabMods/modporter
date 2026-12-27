@@ -7,6 +7,7 @@
   "directionSpecific": [
     "FabricToForge1182RulePackProvider.kt",
     "ProjectPlan.kt",
+    "Publication.kt",
     "LoomBuild.kt",
     "FabricMetadata.kt",
     "Entrypoints.java",

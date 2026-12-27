@@ -14,35 +14,68 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
         // Parsing directly from the token stream prevents a duplicate field from
         // hiding an unsupported declaration, including inside depends or entrypoints.
         private fun JsonReader.fields(visit: (String) -> Unit) {
-            require(peek() == JsonToken.BEGIN_OBJECT) { "Expected object at $path" }
+            require(peek() == JsonToken.BEGIN_OBJECT) { "Expected JSON object" }
             beginObject()
             val keys = mutableSetOf<String>()
             while (hasNext()) {
                 val key = nextName()
-                require(keys.add(key)) { "Duplicate key at $path" }
+                require(keys.add(key)) { "Duplicate JSON key" }
                 visit(key)
             }
             endObject()
         }
 
         private fun JsonReader.string(allowVersion: Boolean = false): String {
-            require(peek() == JsonToken.STRING) { "Expected string at $path" }
+            require(peek() == JsonToken.STRING) { "Expected metadata string" }
             val text = nextString()
             require(text.isNotBlank() && text.none { it == '\u007f' || it in '\uD800'..'\uDFFF' } &&
                 ('$' !in text || (allowVersion && text == "\${version}"))) {
-                "Blank, templated or unsupported text at $path"
+                "Blank, templated or unsupported metadata text"
             }
             return text
         }
 
         private fun JsonReader.strings(): List<String> {
-            require(peek() == JsonToken.BEGIN_ARRAY) { "Expected array at $path" }
+            require(peek() == JsonToken.BEGIN_ARRAY) { "Expected metadata array" }
             beginArray()
             val values = mutableListOf<String>()
             while (hasNext()) values += string()
             endArray()
-            require(values.isNotEmpty()) { "Empty array at $path" }
+            require(values.isNotEmpty()) { "Empty metadata array" }
             return values
+        }
+
+        // No condition mapping has been verified for Forge 40. Check decoded
+        // keys at every depth, including nested recipes and escaped names.
+        fun inspectData(text: String) {
+            JsonReader(StringReader(text)).use { reader ->
+                fun value(depth: Int, key: String? = null) {
+                    require(depth <= 128) { "Data JSON is too deeply nested to verify" }
+                    when (reader.peek()) {
+                        JsonToken.BEGIN_OBJECT -> reader.fields { field ->
+                            require(field.substringAfterLast(':') !in setOf("load_conditions", "conditions")) {
+                                "Unverified resource conditions in data JSON"
+                            }
+                            value(depth + 1, field)
+                        }
+                        JsonToken.BEGIN_ARRAY -> {
+                            reader.beginArray()
+                            while (reader.hasNext()) value(depth + 1)
+                            reader.endArray()
+                        }
+                        JsonToken.STRING -> {
+                            val literal = reader.nextString()
+                            require(key != "type" || literal != "forge:conditional") {
+                                "Unsupported conditional recipe"
+                            }
+                        }
+                        JsonToken.NUMBER, JsonToken.BOOLEAN, JsonToken.NULL -> reader.skipValue()
+                        else -> throw IllegalArgumentException("Invalid data JSON")
+                    }
+                }
+                value(0)
+                require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing data JSON" }
+            }
         }
 
         fun plan(plan: ProjectPlan, build: LoomBuild, target: PlatformProfile): FabricMetadata {
@@ -59,7 +92,7 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
                             schema = true
                         }
                         "entrypoints" -> reader.fields { side ->
-                            require(side in setOf("main", "client")) { "Unsupported entrypoint $side" }
+                            require(side in setOf("main", "client")) { "Unsupported entrypoint kind" }
                             val entry = reader.strings().singleOrNull()
                             require(entry != null && className.matches(entry)) { "Expected one class for $side" }
                             entries[side] = entry
@@ -69,7 +102,7 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
                         "environment" -> require(reader.string() == "*") { "Expected a common mod" }
                         "id", "name", "description", "license", "version" ->
                             fields[key] = reader.string(allowVersion = key == "version")
-                        else -> throw IllegalArgumentException("Unsupported Fabric metadata key $key")
+                        else -> throw IllegalArgumentException("Unsupported Fabric metadata key")
                     }
                 }
                 require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing metadata" }
@@ -79,6 +112,9 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
             require(main != entries["client"]) { "Shared client and common class" }
             val id = requireNotNull(fields["id"]) { "Missing id" }
             val props = build.properties
+            require(id !in setOf("minecraft", "forge", "fabric", "fabricloader", "java")) {
+                "Reserved platform id cannot identify a Forge mod"
+            }
             require(id.matches(Regex("[a-z][a-z0-9_]{1,63}")) && ("mod_id" !in props || props["mod_id"] == id)) {
                 "Invalid Forge id or inconsistent identity"
             }

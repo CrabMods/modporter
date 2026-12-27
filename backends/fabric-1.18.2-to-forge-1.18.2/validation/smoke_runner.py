@@ -12,6 +12,50 @@ import zipfile
 
 ROUTE = "fabric-1.18.2-to-forge-1.18.2"
 BACKEND = Path(__file__).resolve().parents[1]
+# Exact edits in the official-mappings Loom fixture. The two guard rules are
+# registered without edits. The common entry now owns two different source files.
+FIXTURE_COUNTS = {
+    "f2f.1182." + rule: count for rule, count in {
+        "layout": 0, "scope": 0, "gradle": 2, "properties": 1, "wrapper": 1,
+        "metadata": 2, "pack": 1, "entrypoint": 2, "client": 1, "lifecycle": 1,
+        "tick": 2, "registry": 1, "item-group": 1, "networking": 3, "keybind": 1, "tooltip": 1,
+    }.items()
+}
+
+
+def unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate key in structured rule report")
+    return result
+
+
+def check_rules(path):
+    report = json.loads(path.read_bytes(), object_pairs_hook=unique_object)
+    if (not isinstance(report, dict) or type(report.get("schemaVersion")) is not int
+            or report["schemaVersion"] != 1 or report.get("route") != ROUTE or report.get("dryRun") is not False):
+        raise ValueError("Expected an applied 1.18.2 route report")
+    passes = report.get("passes")
+    if not isinstance(passes, list) or len(passes) != 1 or not isinstance(passes[0], dict):
+        raise ValueError("Expected exactly one project pass")
+    step = passes[0]
+    if (step.get("pass") != "Fabric 1.18.2 to Forge 1.18.2" or step.get("status") != "ran"
+            or any(step.get(key) != [] for key in ("errors", "skipped", "refusals", "fallbacks"))):
+        raise ValueError("Missing or unclean project pass")
+    rules = step.get("rules")
+    if not isinstance(rules, list):
+        raise ValueError("Missing rule outcomes")
+    remaining = FIXTURE_COUNTS.copy()
+    for rule in rules:
+        name = rule.get("ruleId") if isinstance(rule, dict) else None
+        if not isinstance(name, str) or name not in remaining or rule.get("registered") is not True:
+            raise ValueError("Unknown, duplicate or unregistered rule")
+        count = remaining.pop(name)
+        expected = dict(accepted=count, changes=count, hiddenChanges=0, refused=0, fallbacks=0)
+        if any(type(rule.get(key)) is not int or rule[key] != value for key, value in expected.items()):
+            raise ValueError(f"Unexpected fixture outcome for {name}")
+    if remaining:
+        raise ValueError("Missing fixture rules: " + ", ".join(sorted(remaining)))
 
 
 def digest(path):
@@ -40,16 +84,19 @@ def main():
     cli, target = jdk("21"), jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
-    if result.parent != work or any(path.exists() for path in (source, project, report, result)):
+    rules = work / "rules.json"
+    if result.parent != work or any(path.exists() for path in (source, project, report, rules, result)):
         raise ValueError("Expected a fresh component work directory and receipt")
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
     subprocess.run([cli, "-jar", jar, "port", "--src", source, "--out", project,
                     "--from", "fabric@1.18.2", "--to", "forge@1.18.2", "--experimental",
-                    "--report", report], check=True, cwd=work, timeout=900)
+                    "--report", report, "--rule-report", rules], check=True, cwd=work, timeout=900)
+    check_rules(rules)
     summary = report.read_text(encoding="utf-8").splitlines()
-    required = {"**Mode**: APPLIED", "**Total errors**: 0", "**Total skipped**: 0", f"- Route: `{ROUTE}`"}
+    required = {"**Mode**: APPLIED", "**Total errors**: 0", "**Total skipped**: 0", f"- Route: `{ROUTE}`",
+                f"**Total changes**: {sum(FIXTURE_COUNTS.values())}"}
     if not required.issubset(summary):
         raise ValueError("Expected this applied route with zero migration errors and skipped cases")
     env = dict(os.environ, JAVA_HOME=str(target.parents[1]), GRADLE_USER_HOME=str(home))
@@ -60,7 +107,8 @@ def main():
     if len(artifacts) != 1 or digest(jar) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
-        expected = {"org/example/Bootstrap.class", "org/example/ClientHooks.class", "META-INF/mods.toml", "pack.mcmeta"}
+        expected = {"org/example/Bootstrap.class", "org/example/BootstrapForgeEntry.class",
+                    "org/example/ClientHooks.class", "META-INF/mods.toml", "pack.mcmeta"}
         if not expected.issubset(built.namelist()) or "fabric.mod.json" in built.namelist() or built.testzip():
             raise ValueError("Incomplete or corrupt target mod")
         pack = json.loads(built.read("pack.mcmeta"))["pack"]
@@ -75,7 +123,8 @@ def main():
             if name.endswith(".class") and b"net/fabricmc/" in built.read(name):
                 raise ValueError(f"Residual Fabric reference in {name}")
     with result.open("x", encoding="utf-8") as stream:
-        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, report=report.name, project=project.name,
+        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, report=report.name, rules=rules.name,
+                       project=project.name,
                        built=[artifacts[0].relative_to(work).as_posix()]), stream, indent=2)
 
 

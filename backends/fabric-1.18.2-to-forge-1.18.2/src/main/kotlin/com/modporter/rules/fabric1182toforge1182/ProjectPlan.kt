@@ -2,27 +2,35 @@ package com.modporter.rules.fabric1182toforge1182
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import java.io.IOException
+import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+
+// The shared report API accepts Path and serializes toString() verbatim.
+private data class ReportPath(val relative: Path) : Path by relative {
+    override fun toString() = relative.joinToString("/")
+}
 
 internal class ProjectPlan(private val root: Path) {
-    var file: Path = root
-        private set
+    private var file: Path = root
+    val location: Path get() {
+        val relative = root.relativize(file)
+        if (file == root || relative.any { part -> part.toString().any { it == '\\' || it == ':' || it.isISOControl() } })
+            return Path.of(".")
+        return if (relative.fileSystem.separator == "/") relative else ReportPath(relative)
+    }
     var rule = "layout"
         private set
     val changes = mutableListOf<Change>()
     private val sourcePaths = sortedSetOf<String>()
     val sources: Set<String> get() = sourcePaths
-    private val inputs = linkedMapOf<Path, String>()
+    private val dataPaths = sortedSetOf<String>()
+    private val inputs = linkedMapOf<Path, ReviewedFile>()
     private val outputs = linkedMapOf<Path, String?>()
     private val resources = "src/main/resources/"
 
-    fun inspect() {
+    fun inspect(generated: Set<Path> = emptySet()) {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Expected physical project directory" }
         for (name in listOf("build.gradle.kts", "settings.gradle.kts", "buildSrc", "build-logic",
             "gradle.lockfile", "libs.versions.toml")) {
@@ -31,30 +39,34 @@ internal class ProjectPlan(private val root: Path) {
         }
         val seen = mutableSetOf<String>()
         for (name in listOf("gradle", "src")) {
-            Files.walk(root.resolve(name)).use { paths ->
+            file = root.resolve(name)
+            Files.walk(file).use { paths ->
                 for (path in paths.sorted().toList()) {
                     file = path
-                    val rel = root.relativize(path).joinToString("/")
+                    val rel = location.toString()
+                    require(rel != ".") { "Non-portable project path" }
                     require(!Files.isSymbolicLink(path) && path.toRealPath() == path && seen.add(rel.lowercase())) {
-                        "Link or path alias at $rel"
+                        "Link or path alias"
                     }
                     if (Files.isDirectory(path, NOFOLLOW_LINKS)) continue
-                    require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Non-regular input $rel" }
+                    require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Non-regular input" }
+                    if (path in generated) continue
                     when {
                         rel.startsWith("gradle/") -> require(rel in setOf(
                             "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"
-                        )) { "Unsupported Gradle input or version catalog $rel" }
+                        )) { "Unsupported Gradle input or version catalog" }
                         rel.startsWith("src/main/java/") && rel.endsWith(".java") -> sourcePaths.add(rel)
                         rel.startsWith(resources) -> {
                             val asset = rel.removePrefix(resources).lowercase()
+                            if (asset.startsWith("data/") && asset.endsWith(".json")) dataPaths.add(rel)
                             require(!asset.endsWith(".jar") && !asset.endsWith(".class") &&
                                 !asset.endsWith(".accesswidener") && !asset.endsWith(".aw") &&
                                 (asset.substringAfterLast('/') != "fabric.mod.json" || rel == resources + "fabric.mod.json") &&
                                 !asset.startsWith("meta-inf/") && asset != "pack.mcmeta") {
-                                "Unsupported resource or occupied output $rel"
+                                "Unsupported resource or occupied output"
                             }
                         }
-                        else -> throw IllegalArgumentException("Unsupported source layout $rel")
+                        else -> throw IllegalArgumentException("Unsupported source layout")
                     }
                 }
             }
@@ -64,14 +76,25 @@ internal class ProjectPlan(private val root: Path) {
     fun read(path: String, rule: String): String {
         this.rule = rule
         file = root.resolve(path)
-        require(Files.isRegularFile(file, NOFOLLOW_LINKS)) { "Expected a regular $path" }
-        return inputs.getOrPut(file) { Files.readString(file) }
+        require(Files.isRegularFile(file, NOFOLLOW_LINKS)) { "Expected a regular input file" }
+        return inputs.getOrPut(file) { ReviewedFile.read(file) }.text
+    }
+
+    fun inspectData() {
+        for (path in dataPaths) FabricMetadata.inspectData(read(path, "metadata"))
+    }
+
+    fun generateEntry(path: String, main: String, generate: () -> String) {
+        file = root.resolve(path)
+        rule = "entrypoint"
+        require(sources.none { it.equals(path, ignoreCase = true) }) { "Generated Forge entry path is occupied" }
+        replace(path, generate(), rule, "Fabric main entrypoint", "Dedicated Forge entry for $main")
     }
 
     fun edit(path: String, text: String?) {
         file = root.resolve(path)
         require(file !in outputs && (file in inputs || Files.notExists(file, NOFOLLOW_LINKS))) {
-            "Duplicate or occupied output $path"
+            "Duplicate or occupied output"
         }
         require(Files.notExists(file.parent, NOFOLLOW_LINKS) || Files.isDirectory(file.parent, NOFOLLOW_LINKS)) {
             "Output parent is occupied"
@@ -86,17 +109,21 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     fun record(id: String, line: Int, before: String, after: String) {
-        changes += Change(file, line, "Fabric to Forge 1.18.2 $id", before, after, Confidence.HIGH, "f2f.1182.$id")
+        changes += Change(location, line, "Fabric to Forge 1.18.2 $id", before, after, Confidence.HIGH, "f2f.1182.$id")
+    }
+
+    private fun verifyInventory(generated: Set<Path>) {
+        val live = ProjectPlan(root)
+        live.inspect(generated)
+        require(live.sources == sources && live.dataPaths == dataPaths) { "Java or data JSON inventory changed" }
     }
 
     fun verify() {
         rule = "layout"
-        val live = ProjectPlan(root)
-        live.inspect()
-        require(live.sources == sources) { "Source set changed during analysis" }
+        verifyInventory(emptySet())
         for ((path, original) in inputs) {
             file = path
-            require(Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.readString(path) == original) {
+            require(original.matches(path)) {
                 "Source changed during analysis"
             }
         }
@@ -106,51 +133,6 @@ internal class ProjectPlan(private val root: Path) {
         }
     }
 
-    // No filesystem writes before this point. Stage bytes beside each target,
-    // retain originals through publication, then retire fabric.mod.json last.
-    // I/O failures are errors, never semantic refusals.
-    fun commit() {
-        val staged = linkedMapOf<Path, Path>()
-        val backups = linkedMapOf<Path, Path>()
-        val created = mutableListOf<Path>()
-        val published = mutableListOf<Path>()
-        try {
-            for ((path, text) in outputs) {
-                if (Files.notExists(path.parent)) created.add(Files.createDirectory(path.parent))
-                if (text != null) {
-                    val tmp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-                    staged[path] = tmp
-                    Files.writeString(tmp, text)
-                }
-                if (path in inputs) {
-                    val backup = Files.createTempFile(path.parent, ".modporter-", ".bak")
-                    backups[path] = backup
-                    Files.copy(path, backup, REPLACE_EXISTING, COPY_ATTRIBUTES)
-                }
-            }
-            for (path in outputs.keys.sortedBy { outputs[it] == null }) {
-                val tmp = staged[path]
-                if (tmp == null) Files.delete(path)
-                else if (path in inputs) Files.move(tmp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-                else Files.move(tmp, path)
-                published.add(path)
-            }
-        } catch (failure: IOException) {
-            fun recover(action: () -> Unit) {
-                try {
-                    action()
-                } catch (error: IOException) {
-                    failure.addSuppressed(error)
-                }
-            }
-            for (path in published.asReversed()) recover {
-                val backup = backups.remove(path)
-                if (backup == null) Files.delete(path) else Files.move(backup, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            }
-            for (tmp in staged.values + backups.values) recover { Files.deleteIfExists(tmp) }
-            for (dir in created.asReversed()) recover { Files.delete(dir) }
-            throw failure
-        }
-        backups.values.forEach { Files.delete(it) }
-    }
+    fun commit(publication: Publication): List<ReportNote> =
+        publication.publish(root, inputs, outputs, ::verify, ::verifyInventory) { file = it }
 }

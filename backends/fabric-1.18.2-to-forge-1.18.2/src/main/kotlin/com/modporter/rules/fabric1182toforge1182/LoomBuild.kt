@@ -26,7 +26,7 @@ internal data class LoomBuild(
                 val value = line.substringAfter('=', "").trim()
                 require(key.matches(Regex("[a-zA-Z0-9_.-]+")) && value.isNotEmpty() &&
                     !value.endsWith('\\') && result.put(key, value) == null) {
-                    "Malformed, continued or duplicate Gradle property $key"
+                    "Malformed, continued or duplicate Gradle property"
                 }
             }
             return result

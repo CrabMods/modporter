@@ -46,6 +46,22 @@ final class Entrypoints {
     // Project-wide uniqueness only. Imports, variables and methods never escape their unit.
     private final Set<String> declarations = new HashSet<>();
 
+    // Forge constructs a loader-owned object. Constructing the user's class (including
+    // through a subclass or constructor reference) must never install listeners.
+    String forgeEntry(String main, String id) {
+        int dot = main.lastIndexOf('.');
+        String simple = main.substring(dot + 1);
+        String name = simple + "ForgeEntry";
+        String source = "package " + main.substring(0, dot) + ";\n\n" +
+                "@net.minecraftforge.fml.common.Mod(\"" + id + "\")\n" +
+                "public final class " + name + " {\n" +
+                "    public " + name + "() { new " + simple + "().onInitialize(); }\n" +
+                "}\n";
+        var unit = parse(source);
+        require(declarations.add(main + "ForgeEntry"), unit, "entrypoint", "Generated Forge entry type is occupied");
+        return source;
+    }
+
     Result convert(String source, String path, String entry, String clientEntry, String id,
                    boolean yarn, boolean api) {
         if (source.contains("\\u")) throw new Refusal("scope", 1, "Unicode escapes can change token boundaries");
@@ -121,12 +137,12 @@ final class Entrypoints {
         String mod = "net.minecraftforge.fml.common.Mod";
         String marker = client
                 ? "@" + mod + ".EventBusSubscriber(modid = \"" + id + "\", value = net.minecraftforge.api.distmarker.Dist.CLIENT, bus = " + mod + ".EventBusSubscriber.Bus.MOD)"
-                : "@" + mod + "(\"" + id + "\")";
+                : "";
         String bridge = client
                 ? "@net.minecraftforge.eventbus.api.SubscribeEvent public static void mpClientSetup(" +
                   "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent mpEvent) {" +
                   " mpEvent.enqueueWork(() -> new " + simple + "().onInitializeClient()); }"
-                : "public " + simple + "() { onInitialize(); }";
+                : "";
         edits.entrypoint(clazz, clazz.getImplementedTypes().get(0), rule, marker, bridge);
         var retired = new HashSet<String>();
         for (var imp : cu.getImports()) {
@@ -163,7 +179,7 @@ final class Entrypoints {
 
     private CompilationUnit parse(String source) {
         var parsed = parser.parse(source);
-        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 source: " + parsed.getProblems());
+        if (!parsed.isSuccessful()) throw new Refusal("scope", 1, "Invalid Java 17 source");
         return parsed.getResult().orElseThrow();
     }
 
