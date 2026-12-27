@@ -1,0 +1,72 @@
+{
+  "module": "backend-fabric-to-forge-1165",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 25,
+  "routes": [
+    {
+      "id": "fabric-1.16.5-to-forge-1.16.5",
+      "from": "fabric@1.16.5",
+      "to": "forge@1.16.5",
+      "rulePacks": [
+        "fabric1165-forge1165"
+      ],
+      "validationProfile": "forge-1.16.5-fabric-port",
+      "status": "EXPERIMENTAL",
+      "note": "Use --experimental for single-project Java 8 Loom/Yarn sources. Linux JVM and native matrix verification pending."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1165-forge1165",
+      "revision": 1,
+      "from": "fabric@1.16.5",
+      "to": "forge@1.16.5",
+      "previewOnProjectCopy": true,
+      "validationPatterns": [
+        "net.fabricmc.api.",
+        "net.fabricmc.fabric.api.",
+        "net.fabricmc.loader.",
+        "fabric.mod.json",
+        "fabric-loom"
+      ]
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.16.5",
+      "loaderRange": ">=0.16.10",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    },
+    {
+      "platform": "forge@1.16.5",
+      "javaRelease": 8,
+      "mappingMode": "mcp-srg",
+      "loaderVersion": "36.2.42",
+      "gradleVersion": "6.8.3",
+      "buildPlugin": "net.minecraftforge.gradle",
+      "buildPluginVersion": "4.1.+",
+      "minecraftRange": "[1.16.5]",
+      "dataPackFormat": 6,
+      "resourcePackFormat": 6
+    }
+  ],
+  "providers": {
+    "fabric1165-forge1165": "com.modporter.rules.fabric1165toforge1165.FabricToForge1165RulePackProvider"
+  },
+  "smoke": {
+    "fabric-1.16.5-to-forge-1.16.5": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}
