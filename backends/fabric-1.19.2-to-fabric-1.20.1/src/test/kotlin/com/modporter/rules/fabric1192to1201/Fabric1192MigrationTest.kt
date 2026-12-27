@@ -1,5 +1,9 @@
 package com.modporter.rules.fabric1192to1201
 
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
+import com.modporter.rules.fabric1192to1201.Fabric1192Install.Step
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
@@ -7,6 +11,7 @@ import org.junit.jupiter.api.io.TempDir
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -14,7 +19,17 @@ class Fabric1192MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
-    private fun pairedSdk(recipes: Boolean = false): Fabric1192SdkContext {
+    private fun tiny(version: String) = (
+        "tiny\t2\t0\tintermediary\tnamed\n" +
+            "c\tnet/minecraft/class_${if (version.startsWith("1.19")) "1" else "2"}\tnet/minecraft/item/ArmorMaterial\n" +
+            "\tm\t()I\tmethod_1\tgetEnchantability\n"
+        ).toByteArray()
+
+    private fun digest(path: Path): String = java.util.HexFormat.of().formatHex(
+        java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
+    )
+
+    private fun pairedSdk(recipes: Boolean = false, mappingFault: String = ""): Fabric1192SdkContext {
         fun fixture(target: Boolean): Path {
             val dir = Files.createDirectories(tempDir.resolve(if (target) "target-sdk" else "source-sdk"))
             val param = if (target) "ArmorItem.Type" else "net.minecraft.entity.EquipmentSlot"
@@ -100,12 +115,28 @@ class Fabric1192MigrationTest {
             val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path))
             return """{"path":"${path.fileName}","sha256":"${java.util.HexFormat.of().formatHex(hash)}"}"""
         }
+        val yarnDigests = mutableListOf<String>()
         fun yarn(version: String): String {
-            val jar = tempDir.resolve("yarn-$version-v2.jar")
+            val target = version.startsWith("1.20")
+            val filename = if (target && mappingFault == "renamed") "yarn-1.20.1+build.11-v2.jar" else "yarn-$version-v2.jar"
+            val jar = tempDir.resolve(filename)
             java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
                 out.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
-                out.write(version.toByteArray())
+                out.write(when {
+                    target && mappingFault == "malformed" -> version.toByteArray()
+                    target && mappingFault == "header-only" -> "tiny\t2\t0\tintermediary\tnamed\n".toByteArray()
+                    target && mappingFault == "wrong-namespace" -> "tiny\t2\t0\tofficial\tnamed\nc\ta\tb\n".toByteArray()
+                    else -> tiny(version)
+                })
                 out.closeEntry()
+            }
+            yarnDigests.add(digest(jar))
+            if (target && mappingFault == "substituted") {
+                Files.copy(tempDir.resolve("yarn-1.19.2+build.28-v2.jar"), jar, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+            if (target && mappingFault == "duplicate") {
+                val extra = Files.copy(jar, tempDir.resolve("second.jar"))
+                return "${artifact(jar)}, ${artifact(extra)}"
             }
             return artifact(jar)
         }
@@ -139,7 +170,95 @@ class Fabric1192MigrationTest {
             source = com.modporter.platforms.PlatformProfile("fabric@1.19.2", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.19.2", ">=0.14.21", 10, 9),
             target = com.modporter.platforms.PlatformProfile("fabric@1.20.1", 17, "yarn", "0.16.10", "8.10.2", "fabric-loom", "1.8.13", "1.20.1", ">=0.14.21", 15, 15),
         )
-        return Fabric1192SdkContext(com.modporter.registry.SdkPair.resolve(lock, context))
+        return Fabric1192SdkContext(com.modporter.registry.SdkPair.resolve(lock, context),
+            yarnPins = Fabric1192YarnPins(yarnDigests.first(), yarnDigests.last()))
+    }
+
+    private fun splitProject(name: String): Path {
+        val root = tempDir.resolve(name)
+        writeProject(root, emptyMap(), mappingsLine =
+            "mappings \"net.fabricmc:yarn:\${project.minecraft_version}+build.\${project.yarn_build}:v2\"")
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText().replace("yarn_mappings=1.19.2+build.28", "yarn_build=28"))
+        return root
+    }
+
+    @Test
+    fun `split coordinates reject renamed duplicate substituted and malformed mappings`() {
+        for (fault in listOf("renamed", "duplicate", "substituted", "malformed", "header-only", "wrong-namespace")) {
+            val root = splitProject(fault)
+            val sdk = pairedSdk(mappingFault = fault)
+            val before = snapshotProjectFiles(root)
+            val failed = Fabric1192GradleBuildPass(sdk).apply(root)
+            assertTrue(failed.refusals.any { it.ruleId == "fabric1192.yarn-build" }, fault)
+            assertEquals(before, snapshotProjectFiles(root))
+        }
+    }
+
+    @Test
+    fun `independent SDK pins reject valid looking untrusted Tiny rows`() {
+        val sdk = Fabric1192SdkContext(pairedSdk().sdkPair)
+        val root = splitProject("untrusted")
+        val before = snapshotProjectFiles(root)
+        val failed = Fabric1192GradleBuildPass(sdk).apply(root)
+        assertTrue(failed.refusals.any { it.ruleId == "fabric1192.yarn-build" })
+        assertEquals(before, snapshotProjectFiles(root))
+    }
+
+    @Test
+    fun `computed property readers and escaped duplicate effective keys refuse without writing`() {
+        val sdk = pairedSdk()
+        val cases = listOf(
+            "build.gradle" to """version = project.property("yarn_" + "build")""",
+            "settings.gradle" to """def x = providers.gradleProperty(key)""",
+            "build.gradle" to """version = project["yarn_" + "build"]""",
+            "build.gradle" to """version = "${'$'}{findProperty('yarn_' + 'build')}" """,
+            "build.gradle" to "project.minecraft_version = '1.19.2'",
+            "gradle.properties" to "yarn\\u005fbuild=29",
+            "gradle.properties" to "yarn_\\\n  build:29",
+            "gradle.properties" to "minecraft_version 1.19.2",
+        )
+        for ((i, case) in cases.withIndex()) {
+            val root = splitProject("effective-$i")
+            val file = root.resolve(case.first)
+            file.writeText((if (Files.exists(file)) file.readText() else "") + case.second + "\n")
+            val before = snapshotProjectFiles(root)
+            val failed = Fabric1192GradleBuildPass(sdk).apply(root)
+            assertTrue(failed.refusals.any { it.ruleId == "fabric1192.yarn-build" }, case.toString())
+            assertEquals(before, snapshotProjectFiles(root))
+        }
+        val root = splitProject("independent")
+        root.resolve("settings.gradle").writeText("def x = project.property('other') // project.property(key)\n")
+        val pass = Fabric1192GradleBuildPass(sdk)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertTrue(pass.apply(root).changes.isEmpty())
+    }
+
+    @Test
+    fun `mapping detection and source roots ignore documentation and unrelated scopes`() {
+        val root = tempDir.resolve("scoped")
+        writeProject(root, emptyMap())
+        val build = root.resolve("build.gradle")
+        val extra = Files.createDirectories(root.resolve("extra"))
+        val another = Files.createDirectories(root.resolve("another"))
+        Files.createDirectories(root.resolve("decoy"))
+        build.writeText(build.readText() + """
+            // mappings loom.officialMojangMappings()
+            def doc = "mappings loom.officialMojangMappings()"
+            unrelated { java.srcDir("decoy") }
+            sourceSets {
+                named("test") { java.srcDir("decoy") }
+                getByName("main") { java.srcDir("another") }
+            }
+            sourceSets.main.java.srcDirs += ["extra"]
+        """.trimIndent() + "\n")
+        val info = Fabric1192ProjectLayout.inspect(root)
+        assertEquals(Fabric1192ProjectLayout.MappingMode.YARN, info.mappingMode)
+        assertEquals(listOf(root.resolve("src/main/java"), extra, another), info.javaRoots)
+        build.writeText(build.readText() + "repositories {\n")
+        val before = snapshotProjectFiles(root)
+        assertTrue(Fabric1192GradleBuildPass(pairedSdk()).apply(root).refusals.isNotEmpty())
+        assertEquals(before, snapshotProjectFiles(root))
     }
 
     @Test
@@ -448,6 +567,177 @@ class Fabric1192MigrationTest {
         val result = Fabric1192TypedApiPass(Fabric1192SdkContext()).apply(root)
         assertTrue(result.refusals.isEmpty() && result.changes.isEmpty())
         assertEquals(body, root.resolve("src/main/java/demo/Other.java").readText())
+    }
+
+    @Test
+    fun `enum anonymous and inherited materials block every constructor edit across passes`() {
+        val pair = pairedSdk()
+        val original = armorSources("EquipmentSlot.HEAD")
+        val source = original.getValue("demo/Material.java")
+        val header = "public class Material implements ArmorMaterial {"
+        val cases = listOf(
+            source.replace(header, "public enum Material implements ArmorMaterial { INSTANCE;") to "Material.INSTANCE",
+            source.replace(header, "public class Material { static ArmorMaterial INSTANCE = new ArmorMaterial() {") + "; }" to "Material.INSTANCE",
+            source.replace(header, "interface Base extends ArmorMaterial {} public class Material implements Base {") to "new Material()",
+            source.replace(header, "class Base implements ArmorMaterial {") + "\npublic class Material extends Base {}" to "new Material()",
+            source.replace(header, "class Base {") + "\npublic class Material extends Base implements ArmorMaterial {}" to "new Material()",
+        )
+        for ((i, case) in cases.withIndex()) {
+            val root = tempDir.resolve("material-$i")
+            val factory = original.getValue("demo/Factory.java").replace("new Material()", case.second)
+            writeProject(root, original + mapOf("demo/Material.java" to case.first, "demo/Factory.java" to factory))
+            val before = snapshotProjectFiles(root)
+            val sdk = Fabric1192SdkContext(pair.sdkPair, stageAcrossPasses = true, yarnPins = pair.yarnPins)
+            val build = Fabric1192GradleBuildPass(sdk).apply(root)
+            assertTrue(build.refusals.isEmpty() && build.changes.isEmpty())
+            assertTrue(sdk.plannedChanges(root).isNotEmpty())
+            val typed = Fabric1192TypedApiPass(sdk).apply(root)
+            assertTrue(typed.refusals.any { it.ruleId == "fabric1192.armor-type" }, "case $i")
+            assertTrue(typed.changes.none { it.ruleId == "fabric1192.armor-type" })
+            assertTrue(Fabric1192ResourcePass(sdk).apply(root).changes.isEmpty())
+            assertEquals(before, snapshotProjectFiles(root))
+        }
+    }
+
+    @Test
+    fun `failed second installation and failed final verification reverse all published entries`() {
+        for (boundary in listOf(Step.INSTALL, Step.INSTALLED)) {
+            val root = Files.createDirectory(tempDir.resolve(boundary.name))
+            val original = root.resolve("existing.txt").also { it.writeText("original") }
+            val added = root.resolve("new/nested/generated.java")
+            val last = root.resolve("last.txt").also { it.writeText("last") }
+            val restored = mutableListOf<Path>()
+            val installer = Fabric1192Install { step, path ->
+                if (step == Step.RESTORE) restored.add(path)
+                if (step == boundary && path == (if (step == Step.INSTALL) added else last)) throw IOException("injected")
+            }
+            val sdk = Fabric1192SdkContext(stageAcrossPasses = true, install = installer)
+            val before = snapshotProjectFiles(root)
+            sdk.stageWrites(root, linkedMapOf(original to "changed", added to "generated", last to "changed"))
+            val failure = assertFailsWith<Fabric1192Install.Failure> { sdk.flushStagedWrites(root) }
+            assertTrue(failure.recovery.isEmpty())
+            assertEquals(if (boundary == Step.INSTALL) listOf(original) else listOf(last, added, original), restored)
+            assertEquals(before, snapshotProjectFiles(root))
+            assertFalse(Files.exists(root.resolve("new")))
+            assertEquals("original", sdk.readEffectiveText(root, original))
+        }
+    }
+
+    @Test
+    fun `corrupt staging and symlinked parent fail before installing anything`() {
+        val root = Files.createDirectory(tempDir.resolve("project"))
+        val target = root.resolve("existing").also { it.writeText("original") }
+        val installer = Fabric1192Install { step, path ->
+            if (step == Step.PREPARED) path.writeText("corrupt")
+            if (step == Step.INSTALL) error("Reached installation")
+        }
+        val failed = assertFailsWith<Fabric1192Install.Failure> { installer.publish(root, mapOf(target to "new")) }
+        assertEquals("original", target.readText())
+        assertEquals("Check failed.", failed.cause?.message)
+        val outside = Files.createDirectory(tempDir.resolve("outside"))
+        val link = Files.createSymbolicLink(root.resolve("linked"), outside)
+        assertFailsWith<Fabric1192Install.Failure> {
+            Fabric1192Install().publish(root, linkedMapOf(target to "new", link.resolve("bad") to "bad"))
+        }
+        assertEquals("original", target.readText())
+        assertFalse(Files.exists(outside.resolve("bad")))
+    }
+
+    @Test
+    fun `rollback failure retains its recovery copy and continues restoring earlier entries`() {
+        val a = tempDir.resolve("a").also { it.writeText("first") }
+        val b = tempDir.resolve("b").also { it.writeText("second") }
+        val installer = Fabric1192Install { step, path ->
+            if (path == b && step in setOf(Step.INSTALLED, Step.RESTORE)) throw IOException("injected")
+        }
+        val failure = assertFailsWith<Fabric1192Install.Failure> {
+            installer.publish(tempDir, linkedMapOf(a to "new", b to "new"))
+        }
+        assertEquals("first", a.readText())
+        assertEquals("new", b.readText())
+        assertEquals("second", requireNotNull(failure.recovery.getValue(b)).readText())
+        assertEquals(1, failure.cause?.suppressed?.size)
+        assertFalse(failure.message.orEmpty().contains(tempDir.toString()))
+    }
+
+    @Test
+    fun `post commit cleanup failure warns without undoing a verified installation`() {
+        val root = tempDir.resolve("cleanup")
+        writeProject(root, emptyMap())
+        var failed = false
+        val installer = Fabric1192Install { step, _ ->
+            if (step == Step.CLEANUP && !failed) {
+                failed = true
+                throw IOException("injected")
+            }
+        }
+        val sdk = Fabric1192SdkContext(stageAcrossPasses = true, install = installer)
+        Fabric1192GradleBuildPass(sdk).apply(root)
+        val result = Fabric1192ResourcePass(sdk).apply(root)
+        assertTrue(failed && result.refusals.isEmpty() && result.errors.isEmpty())
+        assertTrue(result.notes.any { it.section == "Cleanup warning" && "committed" in it.text })
+        assertTrue("1.8.13" in root.resolve("build.gradle").readText())
+        assertTrue("minecraft_version=1.20.1" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun `reports and refusals are identical across disjoint roots and omit private excerpts`() {
+        val documents = listOf("ROOT_CANARY_A", "ROOT_CANARY_B").map { dir ->
+            val root = tempDir.resolve(dir).resolve("project")
+            writeProject(root, emptyMap(), extraResources = mapOf("pack.mcmeta" to """{"overlays":{}}"""))
+            val sdk = Fabric1192SdkContext()
+            val build = Fabric1192GradleBuildPass(sdk).analyze(root)
+            val resources = Fabric1192ResourcePass(sdk).analyze(root)
+            val refusal = resources.refusals.single()
+            assertFalse(refusal.file.isAbsolute)
+            assertTrue(build.changes.all { !it.file.isAbsolute })
+            val canary = resources.copy(
+                errors = listOf("failed at /unusual-root/PATH_CANARY/source", "C:\\User Files\\WIN_CANARY\\test"),
+                skipped = listOf("read \\\\server\\SHARE_CANARY\\test"),
+                changes = listOf(build.changes.first().copy(confidence = com.modporter.core.pipeline.Confidence.MEDIUM,
+                    before = "token=SECRET_CANARY", after = "D:/tmp/WIN_CANARY/file")),
+                refusals = listOf(refusal.copy(file = tempDir.resolve("outside/$dir"), reason = "invalid $root/input")),
+            ).forReport(root)
+            val result = PipelineResult(listOf(build, resources, canary), dryRun = true)
+            val md = tempDir.resolve("$dir.md")
+            val json = tempDir.resolve("$dir.json")
+            ReportGenerator().apply { generate(result, md); generateRuleReport(result, json) }
+            val text = md.readText() + json.readText() + refusal + canary.refusals.single()
+            assertTrue("pack.mcmeta" in text && "fabric1192.pack-mcmeta" in text)
+            assertFalse("CANARY" in text || tempDir.toString() in text, text)
+            text
+        }
+        assertEquals(documents.first(), documents.last())
+    }
+
+    @Test
+    fun `discarded plans report zero applied changes and retain the original rule refusal`() {
+        val root = tempDir.resolve("discarded")
+        writeProject(root, emptyMap(), extraResources = mapOf("pack.mcmeta" to """{"overlays":{}}"""))
+        val sdk = Fabric1192SdkContext(stageAcrossPasses = true)
+        val passes = listOf(Fabric1192GradleBuildPass(sdk), Fabric1192TypedApiPass(sdk), Fabric1192ResourcePass(sdk))
+        fun run(dryRun: Boolean) = com.modporter.core.pipeline.Pipeline(passes, dryRun = dryRun).run(root)
+        val before = snapshotProjectFiles(root)
+        val plan = run(true)
+        assertTrue(plan.totalChanges > 0)
+        val result = run(false)
+        assertEquals(0, result.totalChanges)
+        assertEquals("fabric1192.pack-mcmeta", result.passResults.flatMap { it.refusals }.single().ruleId)
+        assertEquals(before, snapshotProjectFiles(root))
+        val md = tempDir.resolve("discarded.md")
+        val json = tempDir.resolve("discarded.json")
+        ReportGenerator().apply { generate(result, md); generateRuleReport(result, json) }
+        assertTrue("**Total changes**: 0" in md.readText())
+        assertTrue("fabric1192.pack-mcmeta" in json.readText())
+        assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all { it.changes == 0 && it.hiddenChanges == 0 })
+        root.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"pack_format":9}}""")
+        val expected = run(true).passResults.flatMap { it.changes }
+        val committed = run(false)
+        assertEquals(expected, committed.passResults.flatMap { it.changes })
+        assertTrue(expected.isNotEmpty())
+        val failed = splitProject("same-pass")
+        val build = Fabric1192GradleBuildPass(Fabric1192SdkContext()).apply(failed)
+        assertTrue(build.changes.isEmpty() && build.refusals.any { it.ruleId == "fabric1192.yarn-build" })
     }
 
     private fun writeProject(
@@ -3180,7 +3470,10 @@ class Fabric1192MigrationTest {
             makeJar(name, "fabric.mod.json", """{"schemaVersion":1,"id":"$id","version":"$version"}""".toByteArray())
         val (srcName, srcSha) = makeJar("src-mc.jar", "marker1192.txt", "1.19.2".toByteArray())
         val (tgtName, tgtSha) = makeJar("tgt-mc.jar", "marker1201.txt", "1.20.1".toByteArray())
+        val sourceYarn = makeJar("yarn-1.19.2+build.28-v2.jar", "mappings/mappings.tiny", tiny("1.19.2"))
+        val targetYarn = makeJar("yarn-1.20.1+build.10-v2.jar", "mappings/mappings.tiny", tiny("1.20.1"))
         val targetMods = listOf(
+            targetYarn,
             makeModJar("fabric-loader.jar", "fabricloader", "0.16.10"),
             makeModJar("fabric-api.jar", "fabric-api", "0.92.6+1.20.1"),
             makeModJar("sgui.jar", "sgui", "1.2.2+1.20"),
@@ -3196,13 +3489,13 @@ class Fabric1192MigrationTest {
               "route": "fabric-1.19.2-to-fabric-1.20.1",
               "source": { "path": "$srcName", "sha256": "$srcSha" },
               "target": { "path": "$tgtName", "sha256": "$tgtSha" },
-              "sourceClasspath": [],
+              "sourceClasspath": [{"path":"${sourceYarn.first}","sha256":"${sourceYarn.second}"}],
               "targetClasspath": [$cpJson]
             }
             """.trimIndent() + "\n"
         )
         val sdkPair = com.modporter.registry.SdkPair.resolve(lockFile, migCtx)
-        val sdk = Fabric1192SdkContext(sdkPair, stageAcrossPasses = false)
+        val sdk = Fabric1192SdkContext(sdkPair, yarnPins = Fabric1192YarnPins(sourceYarn.second, targetYarn.second))
         val res = Fabric1192GradleBuildPass(sdk).apply(proj)
         assertTrue(res.refusals.isEmpty(), "Unexpected refusals: ${res.refusals}")
 

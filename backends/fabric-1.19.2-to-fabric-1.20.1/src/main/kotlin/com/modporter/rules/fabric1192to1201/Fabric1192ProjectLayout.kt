@@ -1,5 +1,9 @@
 package com.modporter.rules.fabric1192to1201
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslDocument
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTokenKind
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -78,32 +82,17 @@ internal object Fabric1192ProjectLayout {
             path.toAbsolutePath().normalize().relativeTo(root.toAbsolutePath().normalize()).toString().replace('\\', '/')
     }
 
-    private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
-    )
-    private val SRC_DIR_KTS_CALL = Regex(
-        """(?m)^\s*(java|resources)\.srcDir\(\s*['"]([^'"]+)['"]\s*\)"""
-    )
-    private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
-
     fun parseProperties(projectDir: Path): Map<String, String> {
-        val propsFile = projectDir.resolve("gradle.properties")
-        if (!propsFile.isRegularFile()) return emptyMap()
-        val result = linkedMapOf<String, String>()
-        for (raw in propsFile.readText().lineSequence()) {
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
-            val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
-            if (eq <= 0) continue
-            result[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
-        }
-        return result
+        val file = projectDir.resolve("gradle.properties")
+        return if (file.isRegularFile()) Fabric1192Properties(file.readText()).effective else emptyMap()
     }
 
-    fun detectMappingMode(buildText: String?): MappingMode {
-        if (buildText == null) return MappingMode.UNKNOWN
-        val hasYarn = Regex("""\bmappings\s*(?:\(\s*)?['"]net\.fabricmc:yarn:""").containsMatchIn(buildText)
-        val hasOfficial = Regex("""\bmappings\s*(?:\(\s*)?loom\.officialMojangMappings\s*\(\s*\)""").containsMatchIn(buildText)
+    private fun detectMappingMode(doc: GradleDslDocument?): MappingMode {
+        val calls = doc?.calls(listOf("dependencies"), "mappings").orEmpty()
+        val hasYarn = calls.any { call ->
+            call.tokens.any { it.kind == GradleDslTokenKind.STRING && it.text.drop(1).startsWith("net.fabricmc:yarn:") }
+        }
+        val hasOfficial = calls.any { call -> call.qualifiedNames.any { it.name == "loom.officialMojangMappings" } }
         return when {
             hasYarn && hasOfficial -> MappingMode.AMBIGUOUS
             hasYarn -> MappingMode.YARN
@@ -129,18 +118,44 @@ internal object Fabric1192ProjectLayout {
         if (root.resolve("src/client/resources").isDirectory()) {
             resRels.add("src/client/resources")
         }
-        if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
+        val doc = buildFile?.let {
+            GradleDslParser.parse(requireNotNull(buildText), GradleDslDialect.fromFileName(it.fileName.toString()))
+        }
+        if (doc != null) {
+            fun addSource(path: String, kind: String) {
+                if (path.isBlank()) return
+                when (kind) {
+                    "java" -> javaRels.add(path)
+                    "resources" -> resRels.add(path)
                 }
             }
-            for (m in SRC_DIR_KTS_CALL.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                val rel = m.groupValues[2].trim()
-                if (rel.isNotEmpty()) target.add(rel)
+            for (stmt in doc.topLevelStatements) {
+                val tokens = stmt.tokens
+                val op = tokens.indexOfFirst { it.kind == GradleDslTokenKind.COMPOUND_ASSIGN && it.text == "+=" }
+                if (op < 0) continue
+                val target = tokens.take(op).joinToString("") { it.text }
+                if (target !in setOf("sourceSets.main.java.srcDirs", "sourceSets.main.resources.srcDirs")) continue
+                val kind = target.substringAfter("sourceSets.main.").substringBefore('.')
+                val rhs = tokens.drop(op + 1)
+                if (rhs.size != 1 && (rhs.firstOrNull()?.kind != GradleDslTokenKind.LBRACKET ||
+                        rhs.lastOrNull()?.kind != GradleDslTokenKind.RBRACKET)) continue
+                for (token in rhs) token.unquotedLiteralOrNull(doc.dialect)?.let { addSource(it, kind) }
+            }
+            val sourceSets = doc.blocks("sourceSets").flatMap { it.statements }
+            for (owner in sourceSets + doc.topLevelStatements) {
+                val block = owner.trailingBlock ?: continue
+                val header = owner.tokens
+                val name = block.name.removePrefix("sourceSets.")
+                if (owner.ownerChain.isEmpty() && !block.name.startsWith("sourceSets.")) continue
+                if (name != "main" && !(name in setOf("named", "getByName") &&
+                        header.takeLast(3).let { it.size == 3 && it[0].kind == GradleDslTokenKind.LPAREN &&
+                            it[1].unquotedLiteralOrNull(doc.dialect) == "main" && it[2].kind == GradleDslTokenKind.RPAREN })) continue
+                for (call in block.statements) {
+                    val target = call.callTarget ?: continue
+                    if (target !in setOf("java.srcDir", "resources.srcDir")) continue
+                    val arg = call.tokens.singleOrNull { it.span == call.callArgumentsSpan } ?: continue
+                    arg.unquotedLiteralOrNull(doc.dialect)?.let { addSource(it, target.substringBefore('.')) }
+                }
             }
         }
 
@@ -183,7 +198,7 @@ internal object Fabric1192ProjectLayout {
             resourceRoots = resRoots,
             fabricModJson = fabricModJson,
             modId = modId,
-            mappingMode = detectMappingMode(buildText),
+            mappingMode = detectMappingMode(doc),
             mixinDeclarations = mixins,
             properties = parseProperties(root),
             buildGradleFile = buildFile,

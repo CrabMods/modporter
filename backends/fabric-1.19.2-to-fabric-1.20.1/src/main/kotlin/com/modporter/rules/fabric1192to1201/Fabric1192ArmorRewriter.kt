@@ -3,6 +3,8 @@ package com.modporter.rules.fabric1192to1201
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -81,14 +83,55 @@ internal object Fabric1192ArmorRewriter {
             }
         }
 
+        // Resolve each edge in its declaring compilation unit. An ancestor's imports
+        // need not be visible in the consumer or in an overriding subclass.
+        val parents = mutableMapOf<String, Set<String>>()
         for ((file, cu) in parsed) {
             val resolver = resolvers.getValue(file)
-            for (decl in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-                if (decl.implementedTypes.any { resolver.resolveTypeFqn(it) == MATERIAL }) {
-                    materials.add(resolver.typeDeclFqn(decl))
+            for (decl in cu.findAll(TypeDeclaration::class.java)) {
+                val bases = when (decl) {
+                    is ClassOrInterfaceDeclaration -> decl.extendedTypes + decl.implementedTypes
+                    is EnumDeclaration -> decl.implementedTypes
+                    is RecordDeclaration -> decl.implementedTypes
+                    else -> continue
+                }
+                parents[resolver.typeDeclFqn(decl)] = bases.mapNotNull(resolver::resolveTypeFqn).toSet()
+            }
+        }
+        val external = mutableMapOf<String, Boolean>()
+        fun materialBase(name: String): Boolean = name == MATERIAL || name in materials ||
+            name !in parents && external.getOrPut(name) { sdk.sourceIndex?.isStrictSubtype(name, MATERIAL) == true }
+        do {
+            val grew = materials.addAll(parents.filterValues { it.any(::materialBase) }.keys)
+        } while (grew)
+
+        for ((file, cu) in parsed) {
+            val resolver = resolvers.getValue(file)
+            for (expr in cu.findAll(ObjectCreationExpr::class.java)) {
+                if (expr.anonymousClassBody.isPresent && resolver.resolveTypeFqn(expr.type)?.let(::materialBase) == true) {
+                    reject(file, expr, "Anonymous ArmorMaterial implementations require independent override verification.")
+                }
+            }
+            for (decl in cu.findAll(TypeDeclaration::class.java)) {
+                val owner = resolver.typeDeclFqn(decl)
+                if (owner in materials && (decl !is ClassOrInterfaceDeclaration || decl.isInterface ||
+                        decl.extendedTypes.isNotEmpty() || decl.implementedTypes.size != 1 ||
+                        resolver.resolveTypeFqn(decl.implementedTypes.single()) != MATERIAL)) {
+                    reject(file, decl, "Only direct, named ArmorMaterial classes with local overrides are supported.")
+                    continue
+                }
+                if (decl !is ClassOrInterfaceDeclaration) continue
+                if (owner in materials) {
                     for ((oldName, newName) in overrides) {
                         val methods = decl.getMethodsByName(oldName)
-                        if (methods.isEmpty()) continue
+                        if (methods.isEmpty()) {
+                            val migrated = decl.getMethodsByName(newName).singleOrNull()
+                            val parameter = migrated?.parameters?.singleOrNull()
+                            if (parameter == null || resolver.resolveTypeFqn(parameter.type) != "$ITEM.Type") {
+                                reject(file, decl, "Missing local ArmorMaterial.$oldName override.")
+                            }
+                            continue
+                        }
                         val method = methods.singleOrNull()
                         if (method == null) {
                             reject(file, decl, "Ambiguous ArmorMaterial.$oldName overloads.")

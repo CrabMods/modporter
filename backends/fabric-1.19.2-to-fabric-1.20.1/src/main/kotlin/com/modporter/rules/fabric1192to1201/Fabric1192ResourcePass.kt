@@ -27,7 +27,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates Fabric 1.19.2 -> 1.20.1 metadata & datapack/resource files
@@ -80,9 +79,9 @@ internal class Fabric1192ResourcePass(
             context.target.platform == "fabric@1.20.1" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false).forReport(projectDir)
 
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true).forReport(projectDir)
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
@@ -374,28 +373,29 @@ internal class Fabric1192ResourcePass(
             }
         }
 
+        var reported: List<Change> = if (write && refusals.isNotEmpty()) emptyList() else changes
         if (sdk.stageAcrossPasses) {
             if (passWrites.isNotEmpty()) sdk.stageWrites(root, passWrites)
             if (refusals.isNotEmpty()) sdk.recordRefusals(root, refusals.size)
             if (write && sdk.totalRefusalCount(root) == 0) {
-                sdk.flushStagedWrites(root)
+                val planned = sdk.plannedChanges(root)
+                notes.addAll(sdk.flushStagedWrites(root))
+                reported = planned + changes
             } else {
+                if (write) reported = emptyList()
                 sdk.discardStagedWrites(root)
             }
         } else if (write && refusals.isEmpty()) {
-            for ((target, content) in passWrites) {
-                target.parent?.let { Files.createDirectories(it) }
-                target.writeText(content)
-            }
+            notes.addAll(sdk.install.publish(root, passWrites))
         }
 
         return PassResult(
             passName = name,
-            changes = changes,
+            changes = reported,
             notes = notes,
             refusals = refusals,
             acceptedMatches = accepted,
-            registeredRuleIds = registeredRuleIds,
+            registeredRuleIds = registeredRuleIds + reported.map { it.ruleId },
         )
     }
 
@@ -412,16 +412,16 @@ internal class Fabric1192ResourcePass(
         val document = try {
             Json.parseToJsonElement(readEffective(metadata)).jsonObject
         } catch (ex: Exception) {
-            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Invalid pack.mcmeta JSON: ${ex.message}"))
+            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Invalid pack.mcmeta JSON (${ex.javaClass.simpleName})"))
             return
         }
         if ("overlays" in document) {
-            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Pack overlays require separately migrated format contracts: $metadata"))
+            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Pack overlays require separately migrated format contracts."))
             return
         }
         val pack = document["pack"] as? JsonObject
         if (pack == null) {
-            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Missing 'pack' object in pack.mcmeta: $metadata"))
+            refusals.add(RuleRefusal("fabric1192.pack-mcmeta", metadata, 1, "Missing 'pack' object in pack.mcmeta."))
             return
         }
         val updatedPack = pack.filterKeys { it != "pack_format" } + ("pack_format" to JsonPrimitive(15))

@@ -5,6 +5,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.Change
 import com.modporter.registry.SdkPair
 import javassist.ClassPool
 import javassist.CtClass
@@ -21,7 +22,6 @@ import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Shared paired SDK context for a single Fabric 1.19.2 -> Fabric 1.20.1 `--sdk-lock` run.
@@ -30,6 +30,8 @@ import kotlin.io.path.writeText
 internal class Fabric1192SdkContext(
     val sdkPair: SdkPair? = null,
     val stageAcrossPasses: Boolean = false,
+    val install: Fabric1192Install = Fabric1192Install(),
+    val yarnPins: Fabric1192YarnPins = Fabric1192YarnPins(),
 ) {
     data class GeneratedJava(
         val relPath: String,
@@ -410,15 +412,9 @@ internal class Fabric1192SdkContext(
         map
     }
 
-    val targetYarnVersion: String? by lazy {
-        val pair = sdkPair ?: return@lazy null
-        for (jar in pair.targetClasspath) {
-            val name = jar.fileName.toString()
-            val m = Regex("""^yarn-(1\.20\.1\+build\.\d+)-v2\.jar$""").find(name)
-            if (m != null) return@lazy m.groupValues[1]
-        }
-        null
-    }
+    val sourceYarnBuild by lazy { sdkPair?.let { yarnPins.source(it.sourceClasspath) } }
+    val targetYarnBuild by lazy { sdkPair?.let { yarnPins.target(it.targetClasspath) } }
+    val targetYarnVersion: String? get() = targetYarnBuild?.let { "1.20.1+build.$it" }
 
     private fun readFabricModInfo(jar: Path): ModInfo? {
         if (!jar.isRegularFile()) return null
@@ -484,16 +480,20 @@ internal class Fabric1192SdkContext(
     private val stagedWrites = ConcurrentHashMap<Path, MutableMap<Path, String>>()
     private val stagedRefusalCounts = ConcurrentHashMap<Path, Int>()
 
-    fun beginPipelineRun(project: Path) {
-        val norm = project.toAbsolutePath().normalize()
-        stagedWrites.remove(norm)
-        stagedRefusalCounts.remove(norm)
-        generatedJava.remove(norm)
-        addedMainEntrypoints.remove(norm)
-        addedClientEntrypoints.remove(norm)
-        addedMixinClasses.remove(norm)
-        addedAccessWidenerEntries.remove(norm)
+    private val stagedChanges = ConcurrentHashMap<Path, MutableList<Change>>()
+
+    fun beginPipelineRun(project: Path) = discardStagedWrites(project)
+
+    /** Apply reports only installed edits. Analysis can display the plan immediately. */
+    fun reportChanges(project: Path, changes: List<Change>, write: Boolean, refused: Boolean): List<Change> {
+        if (!write) return changes
+        if (refused) return emptyList()
+        if (!stageAcrossPasses) return changes
+        stagedChanges.computeIfAbsent(project) { mutableListOf() }.addAll(changes)
+        return emptyList()
     }
+
+    fun plannedChanges(project: Path): List<Change> = stagedChanges[project].orEmpty()
 
     fun stageWrite(project: Path, file: Path, content: String) {
         val normProj = project.toAbsolutePath().normalize()
@@ -534,24 +534,17 @@ internal class Fabric1192SdkContext(
     fun totalRefusalCount(project: Path): Int =
         stagedRefusalCounts[project.toAbsolutePath().normalize()] ?: 0
 
-    fun flushStagedWrites(project: Path) {
-        val normProj = project.toAbsolutePath().normalize()
-        val writes = stagedWrites.remove(normProj).orEmpty()
-        for ((target, content) in writes) {
-            target.parent?.let { Files.createDirectories(it) }
-            target.writeText(content)
-        }
-        stagedRefusalCounts.remove(normProj)
-        generatedJava.remove(normProj)
-        addedMainEntrypoints.remove(normProj)
-        addedClientEntrypoints.remove(normProj)
-        addedMixinClasses.remove(normProj)
-        addedAccessWidenerEntries.remove(normProj)
+    fun flushStagedWrites(project: Path) = try {
+        check(totalRefusalCount(project) == 0)
+        install.publish(project, stagedWrites[project.toAbsolutePath().normalize()].orEmpty())
+    } finally {
+        discardStagedWrites(project)
     }
 
     fun discardStagedWrites(project: Path) {
         val normProj = project.toAbsolutePath().normalize()
         stagedWrites.remove(normProj)
+        stagedChanges.remove(normProj)
         stagedRefusalCounts.remove(normProj)
         generatedJava.remove(normProj)
         addedMainEntrypoints.remove(normProj)

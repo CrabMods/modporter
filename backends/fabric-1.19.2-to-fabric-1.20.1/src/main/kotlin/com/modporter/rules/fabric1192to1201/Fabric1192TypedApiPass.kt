@@ -47,6 +47,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
 import kotlinx.serialization.json.Json
@@ -55,11 +56,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Type-safe JavaParser AST migration pass for Yarn Fabric 1.19.2 -> 1.20.1.
@@ -432,9 +431,9 @@ internal class Fabric1192TypedApiPass(
             context.target.platform == "fabric@1.20.1" &&
             isApplicable(projectDir)
 
-    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
+    override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false).forReport(projectDir)
 
-    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
+    override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true).forReport(projectDir)
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
@@ -3488,19 +3487,18 @@ internal class Fabric1192TypedApiPass(
             sdk.addMixinClass(root, LOGIN_ACCESSOR_SIMPLE)
         }
 
+        val notes = mutableListOf<ReportNote>()
         if (sdk.stageAcrossPasses) {
             if (passWrites.isNotEmpty()) sdk.stageWrites(root, passWrites)
             if (refusals.isNotEmpty()) sdk.recordRefusals(root, refusals.size)
         } else if (write && refusals.isEmpty()) {
-            for ((target, content) in passWrites) {
-                target.parent?.let { Files.createDirectories(it) }
-                target.writeText(content)
-            }
+            notes.addAll(sdk.install.publish(root, passWrites))
         }
 
         return PassResult(
             passName = name,
-            changes = changes,
+            notes = notes,
+            changes = sdk.reportChanges(root, changes, write, refusals.isNotEmpty()),
             refusals = refusals,
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
