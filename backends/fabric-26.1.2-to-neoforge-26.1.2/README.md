@@ -24,6 +24,29 @@ Missing files, invalid JSON and malformed declaration or list shapes block
 conversion. Validation reopens each staged configuration and compares it
 with the reviewed JSON after `fabric.mod.json` retirement.
 
+## Physical-side restrictions
+
+A Fabric `environment` of `client` or `server` restricts the entire initializer,
+including `main` and listener installation. The generated constructor checks
+the physical side before either runs. An omitted environment or `*` allows
+both sides. Other values block conversion.
+
+Mixin discovery runs separately from the constructor. A configuration
+restricted by the mod or by its declaration must already list its mixins
+on the matching side. Common entries, opposite-side entries, conflicting
+restrictions, plugins, parent configurations and target selectors require
+review. A dedicated-server boot of a client-only project checks that it
+can be installed safely. It does not exercise its client behavior.
+
+## Intrusive registry entries
+
+For a standalone `Registry.register` statement targeting an intrusive
+registry, the value must be constructed directly with `new` inside the
+call. A supplier that reads a preconstructed item would still construct it
+while the registry is frozen. References and unproven factory calls block
+publication. Static initializer and registration helper rules have their
+own checks.
+
 ## Project-defined events
 
 The rule `fabric2612-neo2612.api.array-backed-event` handles a callback
@@ -74,6 +97,12 @@ Resource cleanup only removes an input when its key and property match an
 entry in the same `processResources` block's `fabric.mod.json` expansion.
 An unrelated task or map that reads a retired property blocks publication.
 Comments, literal keys and independent values remain intact.
+
+For Groovy `expand(...)` with named arguments, each key must be a unique
+literal paired with a direct read of the same project property. Removing a
+retired entry leaves the surviving arguments in order. A nested map, a
+chained call or a computed value that still reads a retired property blocks
+conversion.
 
 When a build stores `project.loader_version.toString()` in a local variable,
 removing the Fabric property alone leaves a broken build. The ModDevGradle

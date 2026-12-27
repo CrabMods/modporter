@@ -235,7 +235,7 @@ internal object FabricToNeo2612ProjectLayout {
                 val homepage = contact?.get("homepage")?.let { (it as? JsonPrimitive)?.content }
                 val issues = contact?.get("issues")?.let { (it as? JsonPrimitive)?.content }
                 val sources = contact?.get("sources")?.let { (it as? JsonPrimitive)?.content }
-                val environment = obj["environment"]?.let { (it as? JsonPrimitive)?.content } ?: "*"
+                val environment = if ("environment" in obj) string(obj["environment"]).orEmpty() else "*"
                 val entrypoints = parseEntrypoints(obj["entrypoints"])
                 val awName = obj["accessWidener"]?.let { (it as? JsonPrimitive)?.content }
                 val depends = parseStringMap(obj["depends"])

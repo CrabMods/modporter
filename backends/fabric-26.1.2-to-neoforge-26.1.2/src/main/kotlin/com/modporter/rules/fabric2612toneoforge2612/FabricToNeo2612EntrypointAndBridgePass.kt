@@ -69,6 +69,19 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
 
+        val environmentGuard = when (meta.environment) {
+            "*" -> null
+            "client" -> "isClient"
+            "server" -> "isDedicatedServer"
+            else -> {
+                exec.match(FabricToNeo2612RuleIds.ENTRYPOINT_BOOTSTRAP, fmj, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Expected a Fabric environment of '*', 'client' or 'server'.",
+                )
+                return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            }
+        }
+
         // Validate entrypoints strictly (fail loudly on preLaunch, unknown groups, or non-default adapters)
         val supportedGroups = setOf("main", "client", "server")
         val ignoredGroups = setOf("fabric-datagen")
@@ -226,6 +239,7 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             renderModBootstrap(
                 pkg = bridgePkg,
                 modId = modId,
+                environmentGuard = environmentGuard,
                 mainEps = mainEps,
                 serverEps = serverEps,
                 hasClientBootstrap = needClientHolder,
@@ -344,6 +358,7 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
     private fun renderModBootstrap(
         pkg: String,
         modId: String,
+        environmentGuard: String?,
         mainEps: List<FabricToNeo2612ProjectLayout.EntrypointSpec>,
         serverEps: List<FabricToNeo2612ProjectLayout.EntrypointSpec>,
         hasClientBootstrap: Boolean,
@@ -360,13 +375,17 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
         sb.appendLine("import net.neoforged.bus.api.IEventBus;")
         sb.appendLine("import net.neoforged.fml.ModContainer;")
         sb.appendLine("import net.neoforged.fml.common.Mod;")
-        if (hasClientBootstrap || serverEps.isNotEmpty()) {
+        if (environmentGuard != null || hasClientBootstrap || serverEps.isNotEmpty()) {
             sb.appendLine("import net.neoforged.fml.loading.FMLEnvironment;")
         }
         sb.appendLine()
         sb.appendLine("@Mod(\"$modId\")")
         sb.appendLine("public final class ModporterNeoForgeBootstrap {")
         sb.appendLine("    public ModporterNeoForgeBootstrap(IEventBus modEventBus, ModContainer modContainer) {")
+        // Fabric filters the entire mod before invoking even its common entrypoints.
+        if (environmentGuard != null) {
+            sb.appendLine("        if (!FMLEnvironment.getDist().$environmentGuard()) return;")
+        }
         if (needsRegistry) {
             sb.appendLine("        modEventBus.addListener(ModporterNeoForgeRegistry::onRegister);")
         }

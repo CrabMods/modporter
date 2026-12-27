@@ -458,7 +458,7 @@ class FabricToNeo2612MigrationTest {
     }
 
     /** Compile the migrated callback and bridge together against observable test doubles. */
-    private fun runProbe(root: Path, doubles: Map<String, String>): Any? {
+    private fun runProbe(root: Path, doubles: Map<String, String>, includeBootstrap: Boolean = false): Any? {
         val src = root.resolve("src/main/java")
         for ((name, body) in doubles) {
             val file = src.resolve(name.replace('.', '/') + ".java")
@@ -466,7 +466,7 @@ class FabricToNeo2612MigrationTest {
             file.writeText("package ${name.substringBeforeLast('.')};\n$body")
         }
         val files = Files.walk(src).use { paths ->
-            paths.filter { it.toString().endsWith(".java") && it.fileName.toString() != "ModporterNeoForgeBootstrap.java" }
+            paths.filter { it.toString().endsWith(".java") && (includeBootstrap || it.fileName.toString() != "ModporterNeoForgeBootstrap.java") }
                 .map { it.toString() }.toList()
         }
         val classes = Files.createDirectories(root.resolve("classes"))
@@ -475,6 +475,103 @@ class FabricToNeo2612MigrationTest {
         ))
         return java.net.URLClassLoader(arrayOf(classes.toUri().toURL())).use {
             it.loadClass("demo.Probe").getMethod("run").invoke(null)
+        }
+    }
+
+    @Test
+    fun intrusiveRegistrationStatementsRequireDirectConstruction() {
+        for ((i, value) in listOf("new Item()", "TOKEN", "Demo.TOKEN", "(TOKEN)", "lookup()").withIndex()) {
+            val root = tempDir.resolve("intrusive-$i")
+            val source = """
+                package demo;
+                import net.minecraft.core.Registry;
+                import net.minecraft.core.registries.BuiltInRegistries;
+                import net.minecraft.world.item.Item;
+                class Demo {
+                    ${if (i == 0) "" else "static final Item TOKEN = new Item(); static Item lookup() { return TOKEN; }"}
+                    void init() { Registry.register(BuiltInRegistries.ITEM, "token", $value); }
+                }
+            """.trimIndent()
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = mapOf("demo/Demo.java" to source))
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            if (i == 0) {
+                assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+                assertTrue("() -> new Item()" in root.resolve("src/main/java/demo/Demo.java").readText())
+            } else {
+                assertVeto(result)
+                assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.API_REGISTRY })
+                assertEquals(before, tree(root))
+            }
+        }
+    }
+
+    @Test
+    fun physicalSideRestrictsCommonAndClientInitialization() {
+        for ((side, expected) in mapOf("client" to "mc", "server" to "m", "*" to "mmc")) {
+            val root = tempDir.resolve("side-" + side.replace("*", "both"))
+            writeFabric2612Project(root,
+                extraFabricModFields = """"environment": "$side",""",
+                entrypointsJson = """{"main":["demo.Probe"],"client":["demo.Probe"]}""",
+                javaFiles = mapOf("demo/Probe.java" to """
+                    package demo;
+                    public class Probe {
+                        static String calls = "";
+                        public void onInitialize() { calls += "m"; }
+                        public void onInitializeClient() { calls += "c"; }
+                        public static String run() {
+                            for (boolean client : new boolean[]{false, true}) {
+                                net.neoforged.fml.loading.FMLEnvironment.client = client;
+                                new demo.modporter_neoforge.ModporterNeoForgeBootstrap(null, null);
+                            }
+                            return calls;
+                        }
+                    }
+                """.trimIndent()),
+            )
+            val result = stagedPipeline().run(root)
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+            assertEquals(expected, runProbe(root, mapOf(
+                "net.neoforged.bus.api.IEventBus" to "public interface IEventBus {}",
+                "net.neoforged.fml.ModContainer" to "public class ModContainer {}",
+                "net.neoforged.fml.common.Mod" to "public @interface Mod { String value(); }",
+                "net.neoforged.fml.loading.FMLEnvironment" to """
+                    public class FMLEnvironment {
+                        public static boolean client;
+                        public static FMLEnvironment getDist() { return new FMLEnvironment(); }
+                        public boolean isClient() { return client; }
+                        public boolean isDedicatedServer() { return !client; }
+                    }
+                """.trimIndent(),
+            ), includeBootstrap = true), side)
+        }
+    }
+
+    @Test
+    fun invalidEnvironmentAndUnscopedMixinsVetoPublication() {
+        for ((i, environment) in listOf("null", "{}", "false", "\"unknown\"", "\"\"").withIndex()) {
+            val root = tempDir.resolve("invalid-side-$i")
+            writeFabric2612Project(root, extraFabricModFields = """"environment": $environment,""",
+                entrypointsJson = "{}", javaFiles = emptyMap())
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertVeto(result)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.ENTRYPOINT_BOOTSTRAP })
+            assertEquals(before, tree(root))
+        }
+        for ((i, restriction) in listOf(
+            """"mixins":["Common"]""", """"server":["WrongSide"]""",
+            """"plugin":"demo.Plugin"""", """"parent":"base.json"""", """"target":"@env(DEFAULT)"""",
+        ).withIndex()) {
+            val root = tempDir.resolve("unsafe-config-$i")
+            writeFabric2612Project(root, extraFabricModFields = """"environment":"client",""",
+                entrypointsJson = "{}", javaFiles = emptyMap(),
+                mixinConfigs = mapOf("a.json" to """{"package":"demo",$restriction}"""))
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertVeto(result)
+            assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == FabricToNeo2612RuleIds.METADATA_MIXIN_CONFIG })
+            assertEquals(before, tree(root))
         }
     }
 
@@ -800,6 +897,58 @@ class FabricToNeo2612MigrationTest {
         val migrated = build.readText().substringAfter(untouched)
         assertTrue("filesMatching(\"META-INF/neoforge.mods.toml\")" in migrated)
         assertFalse("loader_version" in migrated)
+    }
+
+    @Test
+    fun retireOnlyDirectProjectReadsInParenthesizedGroovyExpansion() {
+        val template = """
+            processResources {
+                inputs.property "version", project.version
+                inputs.property "loader_version", project.loader_version
+                inputs.property "minecraft_version", project.minecraft_version
+                filesMatching("fabric.mod.json") {
+                    expand(
+                        "version": project.version,
+                        "loader_version": project.loader_version,
+                        "minecraft_version": project.minecraft_version
+                    )
+                }
+            }
+        """.trimIndent()
+        val root = tempDir.resolve("named-expansion")
+        writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + template)
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+        val migrated = build.readText()
+        assertFalse("loader_version" in migrated)
+        assertTrue("""inputs.property "minecraft_version", project.minecraft_version""" in migrated)
+        assertTrue("""filesMatching("META-INF/neoforge.mods.toml")""" in migrated)
+        val expand = FabricToNeo2612Gradle.document(build, migrated)
+            .blocks("processResources", "filesMatching").single().statements.single()
+        assertEquals(listOf("expand", "(", "\"version\"", ":", "project", ".", "version", ",",
+            "\"minecraft_version\"", ":", "project", ".", "minecraft_version", ")"), expand.words)
+    }
+
+    @Test
+    fun nestedAndChainedResourceExpansionsRefuseWithoutWrites() {
+        for ((i, expression) in listOf(
+            """expand(other("version": project.version, "loader_version": project.loader_version))""",
+            """expand("version": project.version).other("loader_version": project.loader_version)""",
+            """expand("version": project.version, "loader_version": project.loader_version.toString())""",
+            """expand("version": project.version, "compat": project.loader_version)""",
+            """expand("loader_version": project.loader_version, "loader_version": project.loader_version)""",
+        ).withIndex()) {
+            val root = tempDir.resolve("unsafe-expansion-$i")
+            writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + """processResources { filesMatching("fabric.mod.json") { $expression } }""")
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertVeto(result)
+            assertEquals(before, tree(root))
+        }
     }
 
     @Test

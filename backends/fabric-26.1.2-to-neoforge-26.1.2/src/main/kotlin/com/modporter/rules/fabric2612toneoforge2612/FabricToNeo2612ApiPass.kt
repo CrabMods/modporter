@@ -744,7 +744,15 @@ internal class FabricToNeo2612ApiPass(
 
                                 // Intrusive-holder registries (ITEM, BLOCK, FLUID, ENTITY_TYPE, GAME_EVENT) are frozen on
                                 // NeoForge 26.1.2 during mod construction, so value construction MUST be deferred into RegisterEvent.
+                                // A supplier around an existing reference delays only the read, not construction.
                                 val parent = call.parentNode.orElse(null)
+                                if (parent is ExpressionStmt && valArg !is ObjectCreationExpr) {
+                                    exec.match(FabricToNeo2612RuleIds.API_REGISTRY, file, line).refuse(
+                                        RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                                        "Cannot prove deferred construction for an intrusive $builtInField registration statement.",
+                                    )
+                                    continue
+                                }
                                 if (parent is ExpressionStmt) {
                                     val after = "$bridgePkg.ModporterNeoForgeRegistry.registerDeferred($firstArg, $idArg, () -> $valArg, null)"
                                     call.replace(parseExpr(after))

@@ -167,7 +167,8 @@ internal object FabricToNeo2612Gradle {
                 val template = stmt.trailingBlock ?: continue
                 val expand = template.statements.singleOrNull() ?: continue
                 if (expand.headName != "expand" || expand.trailingBlock != null) continue
-                val args = if (groovy) expand.tokens.drop(1) else {
+                val namedCall = groovy && expand.tokens.getOrNull(1)?.text == "("
+                val args = if (groovy) arguments(expand.tokens.drop(1)) else {
                     if (expand.words.take(4) != listOf("expand", "(", "mapOf", "(") ||
                         expand.words.takeLast(2) != listOf(")", ")")) continue
                     expand.tokens.drop(4).dropLast(2)
@@ -180,6 +181,9 @@ internal object FabricToNeo2612Gradle {
                 if (entries.any { it.size < 3 || it[1].text != (if (groovy) ":" else "to") }) continue
                 val keys = entries.mapNotNull { it.first().unquotedLiteralOrNull() }
                 if (keys.distinct().size != entries.size) continue
+                // Only admit direct project reads in the parenthesized Groovy form.
+                // A nested map, chained call or expression may own some of these commas.
+                if (namedCall && entries.indices.any { !reads(entries[it].drop(2), keys[it]) }) continue
                 val removed = mutableSetOf<String>()
                 val retained = mutableListOf<String>()
                 for ((i, entry) in entries.withIndex()) {

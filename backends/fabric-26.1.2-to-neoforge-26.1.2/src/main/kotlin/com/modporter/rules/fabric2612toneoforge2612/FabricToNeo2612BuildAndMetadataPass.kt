@@ -319,6 +319,21 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         // 7. *.mixins.json -> compatibilityLevel JAVA_25 & strip legacy refmap
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath
+            // FML discovers configurations independently of the @Mod constructor.
+            val sides = setOf(meta.environment, decl.environment) - "*"
+            if (sides.isNotEmpty() && (
+                    sides.size != 1 || decl.commonMixins.isNotEmpty() ||
+                        ("client" in sides && decl.serverMixins.isNotEmpty()) ||
+                        ("server" in sides && decl.clientMixins.isNotEmpty()) ||
+                        "plugin" in decl.config || "parent" in decl.config || "target" in decl.config
+                    )
+            ) {
+                exec.match(FabricToNeo2612RuleIds.METADATA_MIXIN_CONFIG, cfgPath, 1).refuse(
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Cannot preserve the Fabric environment restriction for this mixin configuration.",
+                )
+                continue
+            }
             val obj = decl.config.toMutableMap()
             var changed = false
             if (obj["compatibilityLevel"]?.jsonPrimitive?.content != "JAVA_25") {
