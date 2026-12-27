@@ -9791,7 +9791,12 @@ bus.addListener(ActualListenerRegistry::register);
 
         assertTrue(result.errors.isEmpty(), result.errors.joinToString("\n"))
         assertFalse(handler.contains("event.setCancellationResult("), handler)
-        assertTrue(handler.contains("        switch (event) {\n            case PlayerInteractEvent.EntityInteractSpecific e -> e.setCancellationResult(InteractionResult.SUCCESS);\n            case PlayerInteractEvent.EntityInteract e -> e.setCancellationResult(InteractionResult.SUCCESS);\n            case PlayerInteractEvent.RightClickBlock e -> e.setCancellationResult(InteractionResult.SUCCESS);\n            case PlayerInteractEvent.RightClickItem e -> e.setCancellationResult(InteractionResult.SUCCESS);\n            default -> {\n            }\n        }"), handler)
+        assertTrue(handler.contains("final net.minecraft.world.InteractionResult modporterValue = InteractionResult.SUCCESS;"), handler)
+        assertTrue(handler.contains("switch (modporterEvent) {"), handler)
+        for (type in listOf("EntityInteractSpecific", "EntityInteract", "RightClickBlock", "RightClickItem")) {
+            assertTrue(handler.contains("case PlayerInteractEvent.$type e -> e.setCancellationResult(modporterValue);"), handler)
+        }
+        assertTrue(handler.contains("default -> {}"), handler)
     }
 
     @Test

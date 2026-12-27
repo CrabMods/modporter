@@ -3,10 +3,16 @@ package com.modporter.core.transforms.structural
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.CastExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
@@ -743,9 +749,9 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
                 for (constructor in type.constructors) {
                     val call = constructor.body.statements.firstOrNull() as? ExplicitConstructorInvocationStmt
                         ?: continue
-                    val legacyShape = call.arguments.size == 6 ||
-                        (call.arguments.size == 7 && call.arguments.last().isBooleanLiteralExpr)
-                    if (!call.isThis && legacyShape) {
+                    // The legacy showLabel argument can be any boolean expression.
+                    // Arity alone cannot prove the target's package-private callback overload.
+                    if (!call.isThis && call.arguments.size in 6..7) {
                         add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:${call.begin.get().line} " +
                             "Checkbox superclass constructor: the 1.21.1 builder cannot construct a " +
                             "subclass or preserve the explicit width and height")
@@ -758,18 +764,21 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
                 val events = method.parameters.filter {
                     val type = it.type as? ClassOrInterfaceType
                     type != null && index.resolve(source, type.nameWithScope) == MISSING_MAPPINGS
-                }.map { it.nameAsString }
+                }
                 if (events.isEmpty()) continue
+                val aliases = MappingAliases(method)
                 for (loop in method.findAll(ForEachStmt::class.java)) {
-                    val input = loop.iterable as? MethodCallExpr ?: continue
-                    if (input.nameAsString != "getAllMappings" || input.arguments.size != 1 ||
-                        (input.scope.orElse(null) as? NameExpr)?.nameAsString !in events) continue
-                    val mapping = loop.variable.variables.singleOrNull()?.nameAsString ?: continue
+                    val allNamespaces = aliases.origins(loop.iterable).filterIsInstance<MethodCallExpr>().any { input ->
+                        input.nameAsString == "getAllMappings" && input.arguments.size == 1 &&
+                            events.any { aliases.references(input, it) }
+                    }
+                    if (!allNamespaces) continue
+                    val mapping = loop.variable.variables.singleOrNull() ?: continue
                     // A direct remap over all namespaces has no proven finite set of aliases.
                     // Keep the separately supported literal-pair helper and getMappings paths intact.
                     if (loop.body.findAll(MethodCallExpr::class.java).any {
                             it.nameAsString == "remap" && it.arguments.size == 1 &&
-                                (it.scope.orElse(null) as? NameExpr)?.nameAsString == mapping
+                                aliases.references(it, mapping)
                         }) {
                         add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:${loop.begin.get().line} " +
                             "MissingMappingsEvent.getAllMappings direct remap: " +
@@ -777,6 +786,49 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
                     }
                 }
             }
+        }
+    }
+
+    /** Follow possible local aliases by declaration identity, never by spelling alone.
+     * A conditional or reassignment cannot establish a finite namespace restriction. */
+    private class MappingAliases(method: MethodDeclaration) {
+        private val declarations = ProjectSourceDeclarations.EMPTY
+        private val assignments = method.findAll(AssignExpr::class.java)
+
+        fun references(call: MethodCallExpr, declaration: Node): Boolean {
+            val receiver = call.scope.orElse(null) ?: return false
+            return origins(receiver).filterIsInstance<NameExpr>().any {
+                declarations.valueDeclaration(it)?.site === declaration
+            }
+        }
+
+        fun origins(expression: Expression): List<Expression> = buildList {
+            val seen = java.util.IdentityHashMap<Node, Boolean>()
+            fun visit(value: Expression) {
+                when (value) {
+                    is EnclosedExpr -> visit(value.inner)
+                    is CastExpr -> visit(value.expression)
+                    is ConditionalExpr -> {
+                        visit(value.thenExpr)
+                        visit(value.elseExpr)
+                    }
+                    is NameExpr -> {
+                        add(value)
+                        val binding = declarations.valueDeclaration(value) ?: return
+                        if (seen.put(binding.site, true) != null) return
+                        binding.initializer?.let(::visit)
+                        for (assignment in assignments) {
+                            var target = assignment.target
+                            while (target is EnclosedExpr) target = target.inner
+                            if (target is NameExpr && declarations.valueDeclaration(target)?.site === binding.site) {
+                                visit(assignment.value)
+                            }
+                        }
+                    }
+                    else -> add(value)
+                }
+            }
+            visit(expression)
         }
     }
 

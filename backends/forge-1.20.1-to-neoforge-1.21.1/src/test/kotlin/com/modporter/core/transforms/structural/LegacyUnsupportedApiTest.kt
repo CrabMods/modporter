@@ -3,6 +3,7 @@ package com.modporter.core.transforms.structural
 import com.modporter.core.transforms.build.BuildSystemPass
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.readText
@@ -55,6 +56,75 @@ class LegacyUnsupportedApiTest {
             assertContains(error, "MissingMappingsEvent.getAllMappings")
             assertEquals(files, files.mapValues { it.key.readText() })
         }
+    }
+
+    private fun assertAtomicRefusal(reason: String) {
+        fun snapshot() = Files.walk(project).use { files ->
+            files.toList().associate { project.relativize(it) to if (Files.isDirectory(it)) null else it.readText() }
+        }
+        val before = snapshot()
+        for (run in listOf(pass::analyze, pass::apply)) {
+            val result = run(project)
+            assertTrue(result.changes.isEmpty() && result.skipped.isEmpty())
+            assertContains(result.errors.single(), "[NON_LOSSLESS_FEATURE]")
+            assertContains(result.errors.single(), reason)
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test
+    fun refusesCheckboxBooleanParameterAndParenthesizedLiteral() {
+        for (showLabel in listOf("showLabel", "((true))")) {
+            write("Toggle.java", widget.replace("Component label", "Component label, boolean selected, boolean showLabel")
+                .replace("label, false", "label, selected, $showLabel"))
+            assertAtomicRefusal("Checkbox superclass constructor")
+        }
+    }
+
+    @Test
+    fun refusesWrappedAllNamespaceRemapAtomically() {
+        write("Other.java", "package example; class Other {}")
+        for (loop in listOf(
+            "for (var m : (changes.getAllMappings(key))) { (m).remap(resolve(m)); }",
+            "for (var m : (((changes)).getAllMappings(key))) { ((m)).remap(resolve(m)); }",
+            "var c = (changes); var all = (c.getAllMappings(key)); for (var m : (all)) { var alias = (m); alias.remap(resolve(m)); }",
+            "for (var m : changes.getAllMappings(key)) { Mapping alias; (alias) = (m); alias.remap(resolve(m)); }"
+        )) {
+            write("Handler.java", """
+                package example;
+                import net.minecraftforge.registries.MissingMappingsEvent;
+                class Handler {
+                    void handle(MissingMappingsEvent changes) {
+                        for (var entry : changes.getAllMappings(key)) { rename(entry, "old", "new"); }
+                        $loop
+                    }
+                }
+            """.trimIndent())
+            assertAtomicRefusal("MissingMappingsEvent.getAllMappings")
+        }
+    }
+
+    @Test
+    fun ignoresShadowingEventAndMappingDeclarations() {
+        val source = """
+            package example;
+            import net.minecraftforge.registries.MissingMappingsEvent;
+            class Handler {
+                void handle(MissingMappingsEvent changes) {
+                    class Local {
+                        void other(Other changes) {
+                            for (var m : (changes.getAllMappings(key))) { (m).remap(resolve(m)); }
+                        }
+                    }
+                    for (var m : ((changes).getAllMappings(key))) {
+                        class Inner { void use(Other m) { (m).remap(resolve(m)); } }
+                    }
+                }
+            }
+        """.trimIndent()
+        val file = write("Handler.java", source)
+        assertTrue(pass.apply(project).errors.isEmpty())
+        assertEquals(source, file.readText())
     }
 
     @Test

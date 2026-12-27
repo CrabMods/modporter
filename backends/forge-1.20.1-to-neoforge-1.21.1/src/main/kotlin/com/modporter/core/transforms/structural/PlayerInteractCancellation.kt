@@ -6,7 +6,6 @@ import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.stmt.ExpressionStmt
-import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.transforms.util.JavaSourceText
 
@@ -65,17 +64,33 @@ internal object PlayerInteractCancellation {
             val value = source.substring(range(argument))
             val indent = source.substring(starts[statement.begin.get().line - 1], range(statement).first)
                 .takeWhile { it == ' ' || it == '\t' }
-            val replacement = if (call.nameAsString == "setCancellationResult") {
+            // Java captures the receiver before evaluating (and possibly unboxing) the
+            // argument, but checks for null only afterwards. The argument can even
+            // reassign the original receiver. Keep both values local to this statement.
+            val receiver = fresh("modporterEvent")
+            val valueName = fresh("modporterValue")
+            val result = call.nameAsString == "setCancellationResult"
+            val valueType = if (result) "net.minecraft.world.InteractionResult" else "boolean"
+            val inner = "$indent    "
+            val dispatch = if (result) {
                 val local = fresh(if (event == "e") "sub" else "e")
                 val type = if (typing.isTypeName("PlayerInteractEvent", EVENT)) "PlayerInteractEvent" else EVENT
-                val cases = subevents.joinToString(newline) { "$indent    case $type.$it $local -> $local.setCancellationResult($value);" }
-                "switch ($event) {$newline$cases$newline$indent    default -> {$newline$indent    }$newline$indent}"
+                val cases = subevents.joinToString(newline) {
+                    "$inner    case $type.$it $local -> $local.setCancellationResult($valueName);"
+                }
+                // A switch without a null label throws on null. Other interactions
+                // do not consume a result, but have already evaluated the argument.
+                "switch ($receiver) {$newline$cases$newline$inner    default -> {}$newline$inner}"
             } else {
                 val local = fresh("modporterCancellable")
-                val guard = "if ($event instanceof $CANCELLABLE $local) $local.setCanceled($value);"
-                // Keep a surrounding else bound to its original if, even through nested loops.
-                if (statement.parentNode.orElse(null) is BlockStmt) guard else "{ $guard }"
+                "if (!(java.util.Objects.requireNonNull($receiver) instanceof $CANCELLABLE $local)) {$newline" +
+                    "$inner    throw new java.lang.UnsupportedOperationException(" +
+                    "\"Attempted to call Event#setCanceled() on a non-cancelable event of type: \" + " +
+                    "$receiver.getClass().getCanonicalName());$newline$inner}$newline" +
+                    "$inner$local.setCanceled($valueName);"
             }
+            val replacement = "{$newline$inner" + "final var $receiver = $event;$newline$inner" +
+                "final $valueType $valueName = $value;$newline$inner$dispatch$newline$indent}"
             edits += range(statement) to replacement
         }
         val ordered = edits.sortedBy { it.first.first }

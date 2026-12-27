@@ -41,10 +41,13 @@ class LegacyItemStackDataApiTest {
 
         assertTrue(
             compact(migrated).contains(
-                "if (event instanceof net.neoforged.bus.api.ICancellableEvent modporterCancellable) modporterCancellable.setCanceled(true);"
+                "final var modporterEvent = event; final boolean modporterValue = true; " +
+                    "if (!(java.util.Objects.requireNonNull(modporterEvent) instanceof net.neoforged.bus.api.ICancellableEvent modporterCancellable))"
             ),
             migrated
         )
+        assertTrue(migrated.contains("throw new java.lang.UnsupportedOperationException("), migrated)
+        assertTrue(migrated.contains("modporterCancellable.setCanceled(modporterValue);"), migrated)
         assertTrue(migrated.contains("click.setCanceled(true);"), migrated)
         assertEquals(migrated, PlayerInteractCancellation.migrate(migrated))
     }

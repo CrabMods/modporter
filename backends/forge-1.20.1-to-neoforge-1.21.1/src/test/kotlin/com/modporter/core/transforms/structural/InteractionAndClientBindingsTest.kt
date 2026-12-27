@@ -67,8 +67,77 @@ class InteractionAndClientBindingsTest {
         """.trimIndent()
         val result = PlayerInteractCancellation.migrate(source)
         assertTrue("java.util.Objects.requireNonNull(evt) instanceof net.neoforged.bus.api.ICancellableEvent" in result, result)
-        assertTrue("modporterCancellable.setCanceled(check()); } else miss();" in result, result)
+        assertTrue("final boolean modporterValue = check();" in result, result)
+        assertTrue("modporterCancellable.setCanceled(modporterValue);\n        } else miss();" in result, result)
         assertTrue("if (evt.isCancelable()) evt.setCanceled(true);" in result, result)
+        assertEquals(result, PlayerInteractCancellation.migrate(result))
+    }
+
+    @Test
+    fun unguardedCancellationEvaluatesBeforeNullAndNonCancellableFailures(@TempDir root: Path) {
+        val code = """
+            import $interaction;
+            public class Handler {
+                static PlayerInteractEvent evt;
+                static int calls;
+                static boolean record() { calls++; evt = new Supported(); return true; }
+                static class Supported extends PlayerInteractEvent implements net.neoforged.bus.api.ICancellableEvent {
+                    boolean canceled;
+                    public void setCanceled(boolean value) { canceled = value; }
+                }
+                public static void verify() {
+                    Supported original = new Supported();
+                    for (PlayerInteractEvent input : new PlayerInteractEvent[]{null, new PlayerInteractEvent(), original}) {
+                        evt = input;
+                        calls = 0;
+                        try {
+                            evt.setCanceled(record());
+                            if (input != original || !original.canceled) throw new AssertionError("lost receiver");
+                        } catch (NullPointerException ex) {
+                            if (input != null) throw ex;
+                        } catch (UnsupportedOperationException ex) {
+                            if (input == null || input == original || !ex.getMessage().endsWith(input.getClass().getCanonicalName()))
+                                throw ex;
+                        }
+                        if (calls != 1 || ((Supported) evt).canceled) throw new AssertionError("wrong evaluation");
+                    }
+                }
+            }
+        """.trimIndent()
+        val result = PlayerInteractCancellation.migrate(code)
+        assertEquals(result, PlayerInteractCancellation.migrate(result))
+        val sources = mapOf(
+            "Handler.java" to result,
+            "PlayerInteractEvent.java" to "package ${interaction.substringBeforeLast('.')}; public class PlayerInteractEvent {}",
+            "ICancellableEvent.java" to
+                "package net.neoforged.bus.api; public interface ICancellableEvent { void setCanceled(boolean value); }"
+        ).map { (file, text) -> root.resolve(file).apply { writeText(text) }.toString() }
+        val compiler = checkNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-proc:none", "-d", root.toString(), *sources.toTypedArray()), result)
+        java.net.URLClassLoader(arrayOf(root.toUri().toURL()), null).use { loader ->
+            loader.loadClass("Handler").getMethod("verify").invoke(null)
+        }
+    }
+
+    @Test
+    fun cancellationResultEvaluatesOnceBeforeNullOrUnmatchedDispatch() {
+        val source = """
+            import $interaction;
+            class Handler {
+                void on(PlayerInteractEvent evt) {
+                    int modporterEvent = 0, modporterValue = 1;
+                    evt.setCancellationResult(record());
+                }
+            }
+        """.trimIndent()
+        val result = PlayerInteractCancellation.migrate(source)
+        assertTrue("""
+            final var modporterEvent_ = evt;
+            final net.minecraft.world.InteractionResult modporterValue_ = record();
+            switch (modporterEvent_) {
+        """.trimIndent().replace("\n", "\n            ") in result, result)
+        assertEquals(1, result.split("record()").size - 1)
+        assertEquals(4, result.split(".setCancellationResult(modporterValue_);").size - 1)
         assertEquals(result, PlayerInteractCancellation.migrate(result))
     }
 
