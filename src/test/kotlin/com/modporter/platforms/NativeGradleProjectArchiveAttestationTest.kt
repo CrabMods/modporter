@@ -1,5 +1,9 @@
 package com.modporter.platforms
 
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.io.PhysicalFileIdentity.DefaultSystemProbe
+import com.modporter.core.io.PhysicalFileIdentity.SystemProbe
+import com.modporter.core.io.PhysicalFileIdentity.WindowsHandleInfo
 import com.modporter.platforms.NativeGradleProjectArchiveAttestation.Consumer
 import com.modporter.platforms.NativeGradleProjectArchiveAttestation.ConsumerTask
 import com.modporter.platforms.NativeGradleProjectArchiveAttestation.ProjectComponent
@@ -12,7 +16,12 @@ import com.modporter.platforms.ObservedGradleModuleSelection.Selection
 import com.modporter.platforms.ObservedGradleModuleSelection.SourceSet
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
+import java.time.Instant
 import java.util.HexFormat
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -105,6 +114,89 @@ class NativeGradleProjectArchiveAttestationTest {
         reject { changed.beginProducer(s) }
     }
 
+    @Test fun `null fileKey without provable Windows identity fails closed instead of matching null to null`() {
+        val f = fixture()
+        val nullArchiveProbe = object : SystemProbe {
+            override fun isWindowsFileSystem(path: Path): Boolean = false
+            override fun toRealPath(path: Path): Path = DefaultSystemProbe.toRealPath(path)
+            override fun readBasicAttributes(path: Path): BasicFileAttributes {
+                val real = DefaultSystemProbe.readBasicAttributes(path)
+                return if (real.isRegularFile) object : BasicFileAttributes by real {
+                    override fun fileKey(): Any? = null
+                } else real
+            }
+            override fun unixLinkCount(path: Path): Long? = DefaultSystemProbe.unixLinkCount(path)
+            override fun probeWindowsHandle(path: Path, expectedDirectory: Boolean): WindowsHandleInfo =
+                error("unexpected Windows probe")
+        }
+        val session = f.start(PhysicalFileIdentity(nullArchiveProbe))
+        f.beginProducer(session)
+        Files.copy(f.seed, f.output)
+        reject { session.produced(f.producer(session), edge, f.output) }
+    }
+
+    @Test fun `simulated Windows NTFS null fileKey succeeds for ordinary archive and rejects same-bytes identity swap`() {
+        val f = fixture()
+        var archiveFileId = 9001L
+        val winProbe = object : SystemProbe {
+            override fun isWindowsFileSystem(path: Path): Boolean = true
+            override fun toRealPath(path: Path): Path = DefaultSystemProbe.toRealPath(path)
+            override fun readBasicAttributes(path: Path): BasicFileAttributes {
+                val real = DefaultSystemProbe.readBasicAttributes(path)
+                return object : BasicFileAttributes by real {
+                    override fun fileKey(): Any? = null
+                }
+            }
+            override fun unixLinkCount(path: Path): Long? = null
+            override fun probeWindowsHandle(path: Path, expectedDirectory: Boolean): WindowsHandleInfo =
+                WindowsHandleInfo(
+                    isDirectory = expectedDirectory,
+                    isReparsePoint = false,
+                    linkCount = 1,
+                    volumeSerial = 0x55AA1122L,
+                    fileIdLow = if (expectedDirectory) 1L else archiveFileId,
+                    fileIdHigh = 0L,
+                )
+        }
+        val winIdentity = PhysicalFileIdentity(winProbe)
+
+        // 1. Clean ordinary archive commit under simulated Windows NTFS (fileKey() == null) succeeds.
+        val ok = f.start(winIdentity)
+        f.produce(ok)
+        ok.beforeConsumer(ok.identity(), f.consumer(ok))
+        ok.afterConsumer(f.compile(ok), "main")
+        val link = ok.completeNativeLaunch(ok.identity(), 0).single()
+        check(link.archives.single().sha256 == sha(f.seed))
+
+        // 2. Replacing the archive with identical bytes and timestamp but a new Windows FILE_ID_128 is rejected.
+        val swapFixture = fixture()
+        archiveFileId = 9002L
+        val swapSession = swapFixture.start(winIdentity)
+        swapFixture.produce(swapSession)
+        val clone = swapFixture.root.resolve("same-bytes.jar")
+        Files.copy(swapFixture.output, clone)
+        val fixedTime = FileTime.from(Instant.ofEpochSecond(1_700_000_000L))
+        Files.setLastModifiedTime(swapFixture.output, fixedTime)
+        Files.setLastModifiedTime(clone, fixedTime)
+        Files.move(clone, swapFixture.output, ATOMIC_MOVE, REPLACE_EXISTING)
+        archiveFileId = 9003L
+        reject { swapSession.beforeConsumer(swapSession.identity(), swapFixture.consumer(swapSession)) }
+    }
+
+    @Test fun `hard-linked and symlinked producer archives are refused`() {
+        val hard = fixture()
+        val hardSession = hard.start()
+        hard.beginProducer(hardSession)
+        Files.createLink(hard.output, hard.seed)
+        reject { hardSession.produced(hard.producer(hardSession), edge, hard.output) }
+
+        val sym = fixture()
+        val symSession = sym.start()
+        sym.beginProducer(symSession)
+        Files.createSymbolicLink(sym.output, sym.seed)
+        reject { symSession.produced(sym.producer(symSession), edge, sym.output) }
+    }
+
     private fun fixture(): Fixture {
         val root = Files.createTempDirectory(temp.toRealPath(), "owned-").toRealPath()
         val seed = root.resolve("sample.jar")
@@ -125,10 +217,10 @@ class NativeGradleProjectArchiveAttestationTest {
         private val primary = Module(":", "", "build.gradle",
             listOf(SourceSet("main", listOf("src/main/java"), emptyList(), setOf(":support"), listOf(edge))),
             emptyList())
-        fun start(): NativeGradleProjectArchiveAttestation {
+        fun start(fileIdentity: PhysicalFileIdentity = PhysicalFileIdentity.Default): NativeGradleProjectArchiveAttestation {
             val selected = Selection(route, ":", listOf(
                 Scope(provider, root.resolve("support"), emptySet()), Scope(primary, root, setOf(":support"))))
-            return NativeGradleProjectArchiveAttestation.open(root, route, selected, mapOf(edge to output), setOf(compileJava)) {
+            return NativeGradleProjectArchiveAttestation.open(root, route, selected, mapOf(edge to output), setOf(compileJava), fileIdentity) {
                 inputDigest
             }
         }

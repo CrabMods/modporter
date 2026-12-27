@@ -1,12 +1,14 @@
 package com.modporter.platforms
 
+import com.modporter.core.io.FileKey
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.io.PhysicalFileIdentityException
 import com.modporter.platforms.ObservedGradleModuleSelection.Archive
 import com.modporter.platforms.ObservedGradleModuleSelection.Selection
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.HexFormat
@@ -26,6 +28,7 @@ class NativeGradleProjectArchiveAttestation private constructor(
     private val placements: Map<Archive, Path>,
     private val expectedConsumers: Set<ConsumerTask>,
     val nonce: String,
+    private val fileIdentity: PhysicalFileIdentity,
 ) {
     enum class TaskOutcome { EXECUTED_SUCCESS, SKIPPED, UP_TO_DATE, FROM_CACHE, FAILED }
     data class BuildIdentity(val nonce: String, val root: Path, val platform: PlatformCoordinate)
@@ -37,7 +40,7 @@ class NativeGradleProjectArchiveAttestation private constructor(
     data class LinkedArchive(val edge: Archive, val byteCount: Long, val sha256: String)
     data class LinkReceipt(val module: String, val sourceSet: String, val taskPath: String, val archives: List<LinkedArchive>)
 
-    private data class Seal(val fileKey: Any?, val size: Long, val sha256: String)
+    private data class Seal(val key: FileKey, val size: Long, val sha256: String)
     private data class GuardedRead(val expected: Map<Archive, Seal>, val actualComponentPaths: Map<Archive, Path>)
     private val producerInFlight = linkedSetOf<Archive>()
     private val produced = linkedMapOf<Archive, Seal>()
@@ -67,8 +70,8 @@ class NativeGradleProjectArchiveAttestation private constructor(
             "No fresh successful task event for this Gradle archive"
         }
         val expected = placements[archive] ?: error("Gradle archive was not admitted by the active graph")
-        require(regularPath(reportedOutput) == expected && archive !in produced && producerInFlight.remove(archive)) { "Incorrect or duplicate Gradle producer output" }
-        val seal = scan(expected, checkArchive = true)
+        require(regularPath(reportedOutput, fileIdentity) == expected && archive !in produced && producerInFlight.remove(archive)) { "Incorrect or duplicate Gradle producer output" }
+        val seal = scan(expected, checkArchive = true, fileIdentity = fileIdentity)
         produced[archive] = seal
         return LinkedArchive(archive, seal.size, seal.sha256)
     }
@@ -94,11 +97,11 @@ class NativeGradleProjectArchiveAttestation private constructor(
         val ensured = linkedMapOf<Archive, Seal>()
         for (component in c.components) {
             guard(component.build)
-            val input = regularPath(component.file)
+            val input = regularPath(component.file, fileIdentity)
             val edge = expectedArchives.singleOrNull { it.producerModule == component.module && placements[it] == input }
                 ?: error("Consumer classpath archive does not come from the selected Gradle producer")
             val seal = produced[edge] ?: error("Current launch has no successful producer archive event")
-            require(paths.put(edge, input) == null && scan(input, checkArchive = false) == seal) {
+            require(paths.put(edge, input) == null && scan(input, checkArchive = false, fileIdentity = fileIdentity) == seal) {
                 "Consumer project archive changed after the observed producer task"
             }
             ensured[edge] = seal
@@ -117,7 +120,7 @@ class NativeGradleProjectArchiveAttestation private constructor(
             "No fresh successful Gradle consumer task"
         }
         val linked = slot.expected.map { (archive, seal) ->
-            val observed = scan(slot.actualComponentPaths.getValue(archive), checkArchive = false)
+            val observed = scan(slot.actualComponentPaths.getValue(archive), checkArchive = false, fileIdentity = fileIdentity)
             require(observed == seal) { "Gradle producer archive changed during the consumer action" }
             LinkedArchive(archive, seal.size, seal.sha256)
         }
@@ -136,7 +139,7 @@ class NativeGradleProjectArchiveAttestation private constructor(
             "Current native Gradle launch did not complete the admitted producer/consumer tasks"
         }
         produced.forEach { (edge, seal) ->
-            require(scan(placements.getValue(edge), checkArchive = false) == seal) {
+            require(scan(placements.getValue(edge), checkArchive = false, fileIdentity = fileIdentity) == seal) {
                 "Gradle producer output changed before native completion"
             }
         }
@@ -174,9 +177,29 @@ class NativeGradleProjectArchiveAttestation private constructor(
             placements: Map<Archive, Path>,
             expectedConsumers: Set<ConsumerTask>,
             verifyInputs: () -> String,
+        ): NativeGradleProjectArchiveAttestation =
+            open(root, platform, selection, placements, expectedConsumers, PhysicalFileIdentity.Default, verifyInputs)
+
+        internal fun open(
+            root: Path,
+            platform: PlatformCoordinate,
+            selection: Selection,
+            placements: Map<Archive, Path>,
+            expectedConsumers: Set<ConsumerTask>,
+            fileIdentity: PhysicalFileIdentity,
+            verifyInputs: () -> String,
         ): NativeGradleProjectArchiveAttestation {
-            val canonical = root.toRealPath()
+            val canonical = try {
+                root.toRealPath()
+            } catch (e: IOException) {
+                throw IllegalArgumentException("Native worktree must be canonical", e)
+            }
             require(canonical == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Native worktree must be canonical" }
+            try {
+                fileIdentity.requireDirectory(canonical)
+            } catch (e: PhysicalFileIdentityException) {
+                throw IllegalArgumentException(e.message ?: "Native worktree must be canonical", e)
+            }
             val fingerprint = verifyInputs()
             require(fingerprint.matches(hexSha)) { "Missing native launch input fingerprint" }
             // Every placement is an actual structured Gradle output, not copied from a guessed archive basename.
@@ -218,7 +241,7 @@ class NativeGradleProjectArchiveAttestation private constructor(
             }
             val session = ByteArray(16).also(SecureRandom()::nextBytes)
             return NativeGradleProjectArchiveAttestation(canonical, platform, selection, fingerprint, verifyInputs,
-                placements.toMap(), expectedConsumers.toSet(), hex.formatHex(session))
+                placements.toMap(), expectedConsumers.toSet(), hex.formatHex(session), fileIdentity)
         }
 
         private fun freshPath(output: Path): Boolean {
@@ -228,32 +251,33 @@ class NativeGradleProjectArchiveAttestation private constructor(
                 !Files.exists(output, NOFOLLOW_LINKS)
         }
 
-        private fun regularPath(path: Path): Path {
-            require(path.isAbsolute && path.normalize() == path && Files.isRegularFile(path, NOFOLLOW_LINKS) &&
-                    path.toRealPath() == path) { "Native project archive must be a canonical regular file" }
+        private fun regularPath(path: Path, fileIdentity: PhysicalFileIdentity): Path {
+            try {
+                fileIdentity.requireRegularFile(path)
+            } catch (e: PhysicalFileIdentityException) {
+                throw IllegalArgumentException(e.message ?: "Native project archive must be a canonical regular file", e)
+            }
             return path
         }
 
-        private fun attrs(path: Path): BasicFileAttributes =
-            Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-
-        private fun scan(path: Path, checkArchive: Boolean): Seal {
-            val file = regularPath(path)
-            val initial = attrs(file)
+        private fun scan(path: Path, checkArchive: Boolean, fileIdentity: PhysicalFileIdentity): Seal {
             val digest = MessageDigest.getInstance("SHA-256")
-            Files.newInputStream(file, NOFOLLOW_LINKS).use { stream ->
-                val data = ByteArray(65536)
-                while (true) {
-                    val count = stream.read(data)
-                    if (count < 0) break
-                    if (count > 0) digest.update(data, 0, count)
+            val verified = try {
+                fileIdentity.readVerifiedStream(
+                    path = path,
+                    postReadVerify = { if (checkArchive) verifyZipDirectory(it) },
+                ) { stream ->
+                    val data = ByteArray(65536)
+                    while (true) {
+                        val count = stream.read(data)
+                        if (count < 0) break
+                        if (count > 0) digest.update(data, 0, count)
+                    }
                 }
+            } catch (e: PhysicalFileIdentityException) {
+                throw IllegalArgumentException(e.message ?: "Native archive changed while calculating its digest", e)
             }
-            if (checkArchive) verifyZipDirectory(file)
-            val final = attrs(regularPath(file))
-            require(initial.size() == final.size() && initial.lastModifiedTime() == final.lastModifiedTime() &&
-                    initial.fileKey() == final.fileKey()) { "Native archive changed while calculating its digest" }
-            return Seal(final.fileKey(), final.size(), hex.formatHex(digest.digest()))
+            return Seal(verified.key, verified.size, hex.formatHex(digest.digest()))
         }
 
         private fun verifyZipDirectory(file: Path) {
