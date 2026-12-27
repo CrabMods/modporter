@@ -1,0 +1,221 @@
+package com.modporter.rules.fabric1211toneoforge1211
+
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.report.ReportGenerator
+import com.modporter.rules.fabric1211toneoforge1211.Fabric1211ProjectFiles.Step
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class Fabric1211PublicationTest {
+    @TempDir lateinit var temp: Path
+    private val resources = "src/main/resources"
+    private val mixin = "demo.mixins.json"
+    private val config = """{"package":"example","refmap":"old.json"}"""
+
+    private fun project(name: String, configName: String = mixin, extra: String = ""): Path {
+        val root = temp.resolve(name)
+        val res = Files.createDirectories(root.resolve(resources))
+        res.resolve(mixin).writeText(config)
+        res.resolve("fabric.mod.json").writeText(
+            """{"id":"demo","version":"1","license":"MIT","mixins":["$configName"]}"""
+        )
+        root.resolve("build.gradle").writeText("mappings loom.officialMojangMappings()\n$extra\n")
+        root.resolve("settings.gradle").writeText("rootProject.name='demo'\n")
+        root.resolve("gradle.properties").writeText("maven_group=example\n")
+        root.resolve("gradlew").writeText("#!/bin/sh\r\n")
+        return root
+    }
+
+    private fun tree(root: Path) = Files.walk(root).use { paths ->
+        paths.toList().associate { path ->
+            root.relativize(path).toString() to when {
+                Files.isSymbolicLink(path) -> "link:" + Files.readSymbolicLink(path)
+                Files.isDirectory(path) -> "directory"
+                else -> Files.isExecutable(path).toString() + ":" + path.readText()
+            }
+        }
+    }
+
+    private fun apply(root: Path, hook: (Step, Path) -> Unit = { _, _ -> }): PipelineResult {
+        val sdk = FabricToNeoForge1211SdkContext(stagedPipeline = true, boundary = hook)
+        return Pipeline(listOf(FabricToNeoForge1211MappingPass(sdk), FabricToNeoForge1211ApiPass(sdk),
+            FabricToNeoForge1211GradlePass(sdk))).run(root)
+    }
+
+    private fun refused(root: Path, hook: (Step, Path) -> Unit = { _, _ -> }): PipelineResult {
+        val before = tree(root)
+        val result = apply(root, hook)
+        assertTrue(result.passResults.any { it.refusals.isNotEmpty() }, result.toString())
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.flatMap { it.ruleOutcomes() }.all {
+            it.accepted == 0 && it.changes == 0 && it.hiddenChanges == 0
+        })
+        assertEquals(before, tree(root))
+        return result
+    }
+
+    @Test
+    fun confinesMixinAndQuotedSourceRoots() {
+        val outside = Files.createDirectories(temp.resolve("shared")).resolve(mixin)
+        outside.writeText(config)
+        for ((index, path) in listOf("../../../../shared/$mixin", outside.toString(), "a/../$mixin",
+            "C:/outside/$mixin", "a//$mixin", "..\\\\..\\\\shared\\\\$mixin").withIndex()) {
+            refused(project("mixin-$index", path))
+        }
+        for ((index, path) in listOf("../shared", outside.parent.toString(), "src/../../shared", "Z:/other").withIndex()) {
+            for (kind in listOf("java", "resources")) {
+                refused(project("$kind-$index", extra = "sourceSets.main.$kind.srcDirs += ['$path']"))
+            }
+        }
+        assertEquals(config, outside.readText())
+    }
+
+    @Test
+    fun rejectsAliasedInputsAndOutputParents() {
+        val outside = Files.createDirectories(temp.resolve("outside"))
+        val external = outside.resolve(mixin)
+        external.writeText(config)
+        for (kind in listOf("symlink", "hardlink", "parent", "java", "linkRoot", "duplicate", "metadata")) {
+            val root = project(kind)
+            val res = root.resolve(resources)
+            when (kind) {
+                "symlink", "hardlink" -> {
+                    Files.delete(res.resolve(mixin))
+                    if (kind == "symlink") Files.createSymbolicLink(res.resolve(mixin), external)
+                    else Files.createLink(res.resolve(mixin), external)
+                }
+                "parent" -> Files.createSymbolicLink(res.resolve("META-INF"), outside)
+                "java" -> Files.createSymbolicLink(Files.createDirectories(root.resolve("src/main/java")).resolve("X.java"), external)
+                "linkRoot" -> Files.createSymbolicLink(root.resolve("src/main/java"), outside)
+                else -> Files.createDirectories(root.resolve("src/client/resources"))
+                    .resolve(if (kind == "duplicate") mixin else "fabric.mod.json").writeText(config)
+            }
+            refused(root)
+        }
+        assertEquals(config, external.readText())
+        assertEquals(1L, Files.list(outside).use { it.count() })
+    }
+
+    @Test
+    fun secondWriteRollsBackContentsModesAndDirectories() {
+        var count = 0
+        refused(project("write")) { step, path ->
+            if (step == Step.WRITE && ++count == 2) throw IOException("private $path")
+        }
+        assertEquals(2, count)
+    }
+
+    @Test
+    fun finalDeleteAndPostInstallFaultsRestoreEntireTree() {
+        for (point in listOf(Step.DELETE, Step.INSTALLED)) {
+            var hit = false
+            refused(project(point.name)) { step, path ->
+                if (step == point && path.fileName.toString() == "fabric.mod.json") {
+                    hit = true
+                    throw IOException("late $path")
+                }
+            }
+            assertTrue(hit)
+        }
+    }
+
+    @Test
+    fun failedRestoreRetainsRecoveryCopy() {
+        val root = project("retained")
+        val failure = assertFailsWith<IllegalStateException> {
+            apply(root) { step, path ->
+                if (step == Step.DELETE || step == Step.RESTORE && path.fileName.toString() == "gradlew") {
+                    throw IOException("fault")
+                }
+            }
+        }
+        assertTrue(failure.cause!!.suppressed.isNotEmpty())
+        val retained = Files.list(root).use { files -> files.toList().single { it.toString().endsWith(".bak") } }
+        assertEquals("#!/bin/sh\r\n", retained.readText())
+    }
+
+    @Test
+    fun rejectsChangedBytesIdentityAndLateLinks() {
+        for (kind in listOf("bytes", "identity", "link", "new")) {
+            val root = project(kind)
+            val file = root.resolve("$resources/$mixin")
+            val outside = temp.resolve("foreign-$kind")
+            outside.writeText(config)
+            val before = tree(root)
+            val result = apply(root) { step, _ ->
+                if (step == Step.PREPARED) when (kind) {
+                    "bytes" -> file.writeText("other")
+                    "identity" -> Files.move(outside, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    "link" -> {
+                        Files.delete(file)
+                        Files.createSymbolicLink(file, outside)
+                    }
+                    else -> root.resolve("gradle.properties").writeText("changed")
+                }
+            }
+            assertTrue(result.totalErrors > 0)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before["build.gradle"], tree(root)["build.gradle"])
+            assertFalse(tree(root).keys.any { ".modporter-" in it })
+            if (kind == "link") assertEquals(config, outside.readText())
+        }
+    }
+
+    @Test
+    fun lateVetoDiscardsEarlierAcceptedApiChanges() {
+        val root = project("veto", extra = """dependencies {
+            modImplementation "unknown.group:sample:1"
+        }""")
+        val file = Files.createDirectories(root.resolve("src/main/java")).resolve("Example.java")
+        file.writeText("""
+            import net.fabricmc.loader.api.FabricLoader;
+            class Example { Object path() { return FabricLoader.getInstance().getGameDir(); } }
+        """.trimIndent())
+        val analysis = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext()).analyze(root)
+        assertTrue(analysis.changes.any { it.ruleId == "f2n.1211.api.fabric-loader-game-dir" }, analysis.toString())
+        val blocked = refused(root)
+        assertTrue(blocked.passResults.last().refusals.any { it.ruleId == "f2n.1211.gradle.refusal-unsupported-dependency" })
+        root.resolve("build.gradle").writeText("mappings loom.officialMojangMappings()\n")
+        val ok = apply(root)
+        assertEquals(0, ok.totalErrors, ok.toString())
+        assertEquals(1, ok.passResults.flatMap { it.changes }.count { it.ruleId == "f2n.1211.api.fabric-loader-game-dir" })
+    }
+
+    @Test
+    fun disjointRootsRenderIdenticalSafeReports() {
+        val reports = listOf("first-private", "elsewhere/second-private").mapIndexed { index, name ->
+            val root = project(name)
+            val file = root.resolve("$resources/$mixin")
+            val raw = PassResult("fixture", listOf(Change(file, 3, "Edit", "token=CANARY_SECRET",
+                "C:\\private\\CANARY_DRIVE", Confidence.MEDIUM, "change")),
+                errors = listOf("I/O: /unrelated/CANARY_SDK/private"),
+                refusals = listOf(RuleRefusal("refuse", file, 4, "Invalid file $file")))
+            val safe = Fabric1211Reports.relative(root, raw)
+            val fault = refused(root) { step, _ -> if (step == Step.DELETE) throw IOException("$root/CANARY_FAULT") }
+            val result = PipelineResult(fault.passResults + safe, false)
+            val md = temp.resolve("$index.md")
+            val json = temp.resolve("$index.json")
+            ReportGenerator().generate(result, md)
+            ReportGenerator().generateRuleReport(result, json)
+            listOf(md.readText(), json.readText()).onEach {
+                assertTrue("$resources/$mixin" in it)
+                assertFalse("CANARY" in it || name in it || temp.toString() in it)
+            }
+        }
+        assertEquals(reports.first(), reports.last())
+    }
+}

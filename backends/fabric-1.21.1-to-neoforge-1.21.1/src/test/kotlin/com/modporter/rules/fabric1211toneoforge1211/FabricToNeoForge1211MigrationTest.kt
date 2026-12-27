@@ -155,6 +155,9 @@ class FabricToNeoForge1211MigrationTest {
         hudFixture: Boolean = false,
         overloaded: Boolean = false,
         omitTarget: Boolean = false,
+        inheritedDraw: Boolean = false,
+        wrongTargetField: Boolean = false,
+        targetOverload: Boolean = false,
     ): SdkPair {
         val jars = root.resolve("sdk/jars")
         Files.createDirectories(jars)
@@ -321,10 +324,16 @@ class FabricToNeoForge1211MigrationTest {
         val srcMcJar = jars.resolve("minecraft-1.21.1-yarn.jar")
         val dstMcJar = jars.resolve("minecraft-1.21.1-neoforge.jar")
 
-        writeJar(interJar, mapOf("mappings/mappings.tiny" to interTiny))
-        writeJar(yarnJar, mapOf("mappings/mappings.tiny" to yarnTiny))
-        mojangFile.writeText(mojangTxt, UTF_8)
-        if (hudFixture) writeBinaryJar(srcMcJar, hudClasses(mojang = false, overloaded = overloaded))
+        fun draw(text: String): String = if (!inheritedDraw) text else text
+            .replace("(Lfhz;)V", "(Ljava/lang/Object;)V")
+            .replace("(Lnet/minecraft/class_332;)V", "(Ljava/lang/Object;)V")
+            .replace("renderStatusBars", "draw")
+            .replace("renderPlayerHealth(net.minecraft.client.gui.GuiGraphics)", "paint(java.lang.Object)")
+
+        writeJar(interJar, mapOf("mappings/mappings.tiny" to draw(interTiny)))
+        writeJar(yarnJar, mapOf("mappings/mappings.tiny" to draw(yarnTiny)))
+        mojangFile.writeText(draw(mojangTxt), UTF_8)
+        if (hudFixture) writeBinaryJar(srcMcJar, hudClasses(false, overloaded, inheritedDraw, false))
         else writeJar(srcMcJar, mapOf("META-INF/fabric-source.marker" to "fabric@1.21.1"))
         writeBinaryJar(
             dstMcJar,
@@ -332,7 +341,7 @@ class FabricToNeoForge1211MigrationTest {
                 "META-INF/neoforge-target.marker" to "neoforge@1.21.1".toByteArray(UTF_8),
                 "net/minecraft/client/Camera.class" to buildSyntheticNeoForgeCameraClassBytes(),
                 "net/minecraft/world/item/BundleItem.class" to buildSyntheticNeoForgeBundleItemClassBytes(),
-            ) + if (hudFixture && !omitTarget) hudClasses(mojang = true, overloaded = false) else emptyMap()
+            ) + if (hudFixture && !omitTarget) hudClasses(true, targetOverload, inheritedDraw, wrongTargetField) else emptyMap()
         )
 
         fun sha256Hex(p: Path): String {
@@ -365,7 +374,7 @@ class FabricToNeoForge1211MigrationTest {
         return SdkPair.resolve(lockFile, migCtx)!!
     }
 
-    private fun hudClasses(mojang: Boolean, overloaded: Boolean): Map<String, ByteArray> {
+    private fun hudClasses(mojang: Boolean, overloaded: Boolean, inheritedDraw: Boolean, wrongField: Boolean): Map<String, ByteArray> {
         val root = tempDir.resolve(if (mojang) "official" else "named")
         val pkg = if (mojang) "net.minecraft.client.gui" else "net.minecraft.client.gui.hud"
         val hud = if (mojang) "Gui" else "InGameHud"
@@ -381,7 +390,15 @@ class FabricToNeoForge1211MigrationTest {
                 }
             """.trimIndent(),
         )
-        if (!mojang) files["MinecraftClient"] =
+        if (inheritedDraw) {
+            files[hud] = if (mojang) "package $pkg; public class Gui { public void paint(Object x) {} }"
+            else "package $pkg; public class InGameHud extends Base { public void draw(Object x) {} }"
+            if (!mojang) files["Base"] = "package $pkg; public class Base { public void draw(String x) {} }"
+        }
+        val targetField = if (wrongField) "Object" else "$pkg.$hud"
+        if (mojang) files["Minecraft"] =
+            "package net.minecraft.client; public class Minecraft { public $targetField gui; }"
+        else files["MinecraftClient"] =
             "package net.minecraft.client; public class MinecraftClient { public $pkg.$hud inGameHud; }"
         Files.createDirectories(root)
         val sources = files.map { (name, text) -> root.resolve("$name.java").also { it.writeText(text) }.toString() }
@@ -439,6 +456,51 @@ class FabricToNeoForge1211MigrationTest {
             val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
             assertTrue(result.refusals.any { it.reason.contains("inGameHud.renderStatusBars") }, "$case: ${result.refusals}")
             assertEquals(src, root.resolve("src/main/java/example/Renderer.java").readText())
+        }
+    }
+
+    @Test
+    fun nestedInitializersCannotCaptureBoundParameter() {
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir, hudFixture = true))
+        for ((index, declaration) in listOf("class Inner", "Object inner = new Object()").withIndex()) {
+            val root = tempDir.resolve("nested-$index")
+            val src = boundSource.replaceFirst("client.inGameHud.renderStatusBars(context);", """
+                class Foreign { Local inGameHud = new Local(); }
+                $declaration {
+                    Foreign client = new Foreign();
+                    { client.inGameHud.renderStatusBars(context); }
+                };
+            """.trimIndent())
+            writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to src))
+            val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+            assertTrue(result.refusals.any { "bounded parameter binding" in it.reason }, result.toString())
+            assertEquals(0, result.changeCount)
+            assertEquals(src, root.resolve("src/main/java/example/Renderer.java").readText())
+        }
+    }
+
+    @Test
+    fun inheritedDrawStringBeatsMappedDrawObject() {
+        val root = tempDir.resolve("inherited")
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(root, hudFixture = true, inheritedDraw = true))
+        val src = boundSource.substringBefore("<T extends Local>") + "}"
+        val call = src.replace("renderStatusBars(context)", "draw(\"x\")")
+        writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to call))
+        val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+        assertTrue(result.refusals.any { "Base(Ljava/lang/String;)V" in it.reason }, result.toString())
+        assertEquals(call, root.resolve("src/main/java/example/Renderer.java").readText())
+    }
+
+    @Test
+    fun rejectsWrongTargetFieldOrCompetingTargetOverload() {
+        for (wrongField in listOf(true, false)) {
+            val root = tempDir.resolve("target-$wrongField")
+            val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(root, hudFixture = true,
+                wrongTargetField = wrongField, targetOverload = !wrongField))
+            writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to boundSource))
+            val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+            assertTrue(result.refusals.any { "target invocation" in it.reason }, result.toString())
+            assertEquals(boundSource, root.resolve("src/main/java/example/Renderer.java").readText())
         }
     }
 

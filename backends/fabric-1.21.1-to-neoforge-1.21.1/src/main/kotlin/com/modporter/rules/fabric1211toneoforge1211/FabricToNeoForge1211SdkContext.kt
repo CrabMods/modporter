@@ -5,7 +5,12 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
+import java.io.IOException
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets.UTF_8
@@ -15,7 +20,6 @@ import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Paired SDK context for Fabric 1.21.1 (Yarn or Official) -> NeoForge 1.21.1 (Mojang).
@@ -26,6 +30,7 @@ import kotlin.io.path.writeText
 internal class FabricToNeoForge1211SdkContext(
     val sdkPair: SdkPair? = null,
     val stagedPipeline: Boolean = false,
+    private val boundary: (Fabric1211ProjectFiles.Step, Path) -> Unit = { _, _ -> },
 ) {
     private val stagedWrites = LinkedHashMap<Path, String>()
     private val stagedExecutables = LinkedHashSet<Path>()
@@ -33,31 +38,24 @@ internal class FabricToNeoForge1211SdkContext(
     private var priorRefusal = false
     private val synthesizedModAnnotationsByRoot = LinkedHashSet<Path>()
 
-    fun readProjectText(path: Path): String {
-        val norm = path.toAbsolutePath().normalize()
-        stagedWrites[norm]?.let { return it }
-        return norm.readText(UTF_8)
-    }
+    private var transaction: Fabric1211ProjectFiles? = null
+    val files: Fabric1211ProjectFiles get() = checkNotNull(transaction)
+    private val pendingChanges = mutableListOf<Change>()
+    private val pendingMatches = mutableListOf<String>()
+
+    fun readProjectText(path: Path): String = stagedWrites[path] ?: files.read(path)
 
     fun stageWrite(path: Path, content: String, executable: Boolean = false) {
-        val norm = path.toAbsolutePath().normalize()
-        stagedDeletes.remove(norm)
-        stagedWrites[norm] = content
-        if (executable) stagedExecutables.add(norm)
+        files.exists(path)
+        owned(path !in stagedDeletes, "Conflicting write and deletion")
+        stagedWrites[path] = content
+        if (executable) stagedExecutables.add(path)
     }
 
     fun stageDelete(path: Path) {
-        val norm = path.toAbsolutePath().normalize()
-        stagedWrites.remove(norm)
-        stagedExecutables.remove(norm)
-        stagedDeletes.add(norm)
+        owned(files.exists(path) && path !in stagedWrites, "Unowned or conflicting deletion")
+        stagedDeletes.add(path)
     }
-
-    fun recordRefusal() {
-        priorRefusal = true
-    }
-
-    fun hasPriorRefusal(): Boolean = priorRefusal
 
     fun markSynthesizedModAnnotation(root: Path) {
         synthesizedModAnnotationsByRoot.add(root.toAbsolutePath().normalize())
@@ -66,30 +64,49 @@ internal class FabricToNeoForge1211SdkContext(
     fun hasSynthesizedModAnnotation(root: Path): Boolean =
         root.toAbsolutePath().normalize() in synthesizedModAnnotationsByRoot
 
-    /**
-     * Atomically flushes staged writes/deletions strictly when `write && !priorRefusal`.
-     * Always clears staged buffers afterwards so no partial mutations or stale state leak.
-     */
-    fun flushOrDiscard(write: Boolean, clearModFlag: Boolean = true) {
+    fun discard(clearModFlag: Boolean = true) {
+        transaction = null
+        stagedWrites.clear()
+        stagedExecutables.clear()
+        stagedDeletes.clear()
+        pendingChanges.clear()
+        pendingMatches.clear()
+        priorRefusal = false
+        if (clearModFlag) synthesizedModAnnotationsByRoot.clear()
+    }
+
+    /** The publisher owns applied counts. Planning passes still return their own refusals and IDs. */
+    fun runPass(
+        pass: Pass, projectDir: Path, write: Boolean, last: Boolean,
+        plan: (FabricToNeoForge1211ProjectLayout.ProjectInfo) -> PassResult,
+    ): PassResult {
+        val root = projectDir.toAbsolutePath()
+        val finish = last || !stagedPipeline
+        var result = PassResult(pass.name, emptyList(), registeredRuleIds = pass.registeredRuleIds)
         try {
-            if (write && !priorRefusal) {
-                for ((target, content) in stagedWrites) {
-                    target.parent?.let { Files.createDirectories(it) }
-                    target.writeText(content, UTF_8)
-                    if (target in stagedExecutables) {
-                        target.toFile().setExecutable(true, false)
-                    }
-                }
-                for (del in stagedDeletes) {
-                    Files.deleteIfExists(del)
-                }
-            }
+            if (transaction == null) transaction = Fabric1211ProjectFiles(root)
+            val info = FabricToNeoForge1211ProjectLayout.inspect(root, files)
+            result = Fabric1211Reports.relative(root, plan(info))
+            if (result.errorCount != 0 || result.skipped.isNotEmpty()) priorRefusal = true
+            if (!write) return result
+            pendingChanges.addAll(result.changes)
+            pendingMatches.addAll(result.acceptedMatches)
+            result = result.copy(changes = emptyList(), acceptedMatches = emptyList())
+            if (!finish || priorRefusal) return result
+            files.publish(stagedWrites, stagedExecutables, stagedDeletes, boundary)
+            return result.copy(
+                changes = pendingChanges.toList(), acceptedMatches = pendingMatches.toList(),
+                registeredRuleIds = result.registeredRuleIds + pendingChanges.map { it.ruleId } + pendingMatches,
+            )
+        } catch (failure: IOException) {
+            priorRefusal = true
+            val reason = if (failure is FabricProjectProblem) failure.message else "Project I/O failed"
+            val id = "f2n.1211.project.ownership-and-publication"
+            return result.copy(changes = emptyList(), acceptedMatches = emptyList(),
+                registeredRuleIds = result.registeredRuleIds + id,
+                refusals = result.refusals + RuleRefusal(id, Path.of("."), 1, "NON_LOSSLESS_FEATURE: $reason"))
         } finally {
-            stagedWrites.clear()
-            stagedExecutables.clear()
-            stagedDeletes.clear()
-            priorRefusal = false
-            if (clearModFlag) synthesizedModAnnotationsByRoot.clear()
+            if (finish) discard(clearModFlag = last)
         }
     }
 

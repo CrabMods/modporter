@@ -2,7 +2,7 @@ package com.modporter.rules.fabric1211toneoforge1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
@@ -15,7 +15,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
 
 /**
  * Migrates Fabric 1.21.1 Gradle/Loom build files, Mixin configs, and metadata to NeoForge 1.21.1:
@@ -27,7 +26,9 @@ import kotlin.io.path.isRegularFile
  */
 internal class FabricToNeoForge1211GradlePass(
     private val sdk: FabricToNeoForge1211SdkContext,
-) : Pass {
+) : ProjectScopedPass {
+    override fun finishProject(projectDir: Path) = sdk.discard()
+
     override val name = "Fabric 1.21.1 -> NeoForge 1.21.1 Gradle & Metadata"
     override val order = 30
     override val migratesBuildRoot = true
@@ -100,28 +101,18 @@ internal class FabricToNeoForge1211GradlePass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
-        val info = FabricToNeoForge1211ProjectLayout.inspect(root)
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.runPass(this, projectDir, write, last = true, ::plan)
+
+    private fun plan(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): PassResult {
+        val root = info.root
         val changes = mutableListOf<Change>()
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
 
-        fun finish(): PassResult {
-            val result = exec.recordIn(
-                PassResult(
-                    passName = name,
-                    changes = changes,
-                    notes = notes,
-                    registeredRuleIds = registeredRuleIds,
-                )
-            )
-            if (result.refusals.isNotEmpty()) {
-                sdk.recordRefusal()
-            }
-            sdk.flushOrDiscard(write = write, clearModFlag = true)
-            return result
-        }
+        fun finish(): PassResult = exec.recordIn(
+            PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds)
+        )
 
         if (info.hasBuildGradleKts && info.buildGradleText == null) {
             exec.match("f2n.1211.gradle.refusal-kotlin-dsl", root.resolve("build.gradle.kts"), 1)
@@ -258,7 +249,7 @@ internal class FabricToNeoForge1211GradlePass(
 
         // 1. gradle-wrapper.properties -> Gradle 8.14.4 (pinned SHA-256) + normalize gradlew CRLF -> LF
         val gradlewScript = root.resolve("gradlew")
-        if (gradlewScript.isRegularFile()) {
+        if (sdk.files.exists(gradlewScript)) {
             val rawScript = sdk.readProjectText(gradlewScript)
             if (rawScript.contains('\r')) {
                 val lfScript = rawScript.replace("\r\n", "\n").replace("\r", "\n")
@@ -268,7 +259,7 @@ internal class FabricToNeoForge1211GradlePass(
             }
         }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
-        if (wrapperProps.isRegularFile()) {
+        if (sdk.files.exists(wrapperProps)) {
             val orig = sdk.readProjectText(wrapperProps)
             val distRegex = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             val updated = if (distRegex.containsMatchIn(orig)) {
@@ -308,7 +299,7 @@ internal class FabricToNeoForge1211GradlePass(
             }
             rootProject.name = '$archivesName'
         """.trimIndent() + "\n"
-        if (settingsFile.isRegularFile() && sdk.readProjectText(settingsFile) != settingsContent) {
+        if (sdk.files.exists(settingsFile) && sdk.readProjectText(settingsFile) != settingsContent) {
             changes.add(Change(settingsFile, 1, "Rewrite settings.gradle for NeoForged ModDevGradle", "settings.gradle (Fabric)", "settings.gradle (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.settings"))
             exec.match("f2n.1211.gradle.settings", settingsFile, 1).accept()
             sdk.stageWrite(settingsFile, settingsContent)
@@ -326,7 +317,7 @@ internal class FabricToNeoForge1211GradlePass(
             appendLine("mod_group_id=$mavenGroup")
             appendLine("archives_base_name=$archivesName")
         }
-        if (propsFile.isRegularFile() && sdk.readProjectText(propsFile) != propsContent) {
+        if (sdk.files.exists(propsFile) && sdk.readProjectText(propsFile) != propsContent) {
             changes.add(Change(propsFile, 1, "Rewrite gradle.properties for NeoForge $TARGET_NEOFORGE_VERSION", "gradle.properties (Fabric)", "gradle.properties (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.properties"))
             exec.match("f2n.1211.gradle.properties", propsFile, 1).accept()
             sdk.stageWrite(propsFile, propsContent)
@@ -406,7 +397,7 @@ internal class FabricToNeoForge1211GradlePass(
                 options.release = $TARGET_JAVA
             }
         """.trimIndent() + "\n"
-        if (buildFile.isRegularFile()) {
+        if (sdk.files.exists(buildFile)) {
             changes.add(Change(buildFile, 1, "Rewrite build.gradle from Fabric Loom to NeoForged ModDevGradle $TARGET_MODDEV_VERSION", "build.gradle (Loom)", "build.gradle (ModDevGradle)", Confidence.HIGH, "f2n.1211.gradle.build-script"))
             exec.match("f2n.1211.gradle.build-script", buildFile, 1).accept()
             sdk.stageWrite(buildFile, buildContent)
@@ -461,6 +452,8 @@ internal class FabricToNeoForge1211GradlePass(
                     Regex("""@(?:net\.neoforged\.fml\.common\.)?Mod\s*\(""").containsMatchIn(sdk.readProjectText(jf))
                 }
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
+            owned(sdk.files.resource(info.resourceRoots, "META-INF/neoforge.mods.toml") == null,
+                "Existing NeoForge metadata conflicts with generated output")
             val tomlContent = buildNeoForgeModsToml(meta, modVersion, modLicense, info.mixinDeclarations, hasSynthesizedOrPresentMod)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
             exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()

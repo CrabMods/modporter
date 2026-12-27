@@ -9,6 +9,8 @@
     "FabricToNeoForge1211SdkContext.kt",
     "FabricToNeoForge1211GradlePass.kt",
     "FabricToNeoForge1211MappingPass.kt",
+    "Fabric1211ProjectFiles.kt",
+    "Fabric1211Reports.kt",
     "Fabric1211BoundFieldCall.kt",
     "Fabric1211LexicalBinding.kt",
     "FabricToNeoForge1211ApiPass.kt",

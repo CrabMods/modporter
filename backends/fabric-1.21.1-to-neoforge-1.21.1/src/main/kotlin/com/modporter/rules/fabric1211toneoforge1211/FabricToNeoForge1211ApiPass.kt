@@ -49,7 +49,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.isDirectory
 
 /**
  * Cross-loader Fabric API 1.21.1 -> NeoForge 1.21.1 AST pass.
@@ -261,9 +260,11 @@ internal class FabricToNeoForge1211ApiPass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
-        val info = FabricToNeoForge1211ProjectLayout.inspect(root)
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.runPass(this, projectDir, write, last = false, ::plan)
+
+    private fun plan(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): PassResult {
+        val root = info.root
         val changes = mutableListOf<Change>()
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
@@ -283,7 +284,8 @@ internal class FabricToNeoForge1211ApiPass(
             }.onFailure { error ->
                 exec.match("f2n.1211.api.refusal-access-widener",
                     info.fabricModJson ?: root.resolve("src/main/resources/fabric.mod.json"), 1)
-                    .refuse("NON_LOSSLESS_FEATURE: Access widener '$aw' cannot be mapped safely: " + error.message)
+                    .refuse("NON_LOSSLESS_FEATURE: Access widener '$aw' cannot be mapped safely: " +
+                            if (error is java.io.IOException) "Project or SDK read failed" else error.message)
             }
         }
 
@@ -2539,7 +2541,7 @@ internal class FabricToNeoForge1211ApiPass(
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint" }) {
                 val hasGeneratedFiles = listOf("src/main/generated", "src/generated/resources").any { rel ->
                     val genDir = root.resolve(rel)
-                    genDir.isDirectory() && Files.walk(genDir).use { s -> s.anyMatch { Files.isRegularFile(it) } }
+                    sdk.files.directory(genDir) && Files.walk(genDir).use { s -> s.anyMatch { Files.isRegularFile(it) } }
                 }
                 val hasCustomDatagenConfig = hasCustomConfigureDataGeneration(info.buildGradleText)
                 val dgPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -2783,20 +2785,20 @@ internal class FabricToNeoForge1211ApiPass(
                 }
                 val resourcepacksDir = root.resolve("src/main/resources/resourcepacks")
                 fun defaultEnabledHasClientAssets(packIdExpr: Expression): Boolean {
-                    if (!Files.isDirectory(resourcepacksDir)) return true
+                    if (!sdk.files.directory(resourcepacksDir)) return true
                     val literalPath = (packIdExpr as? MethodCallExpr)
                         ?.arguments
                         ?.lastOrNull()
                         ?.let { it as? com.github.javaparser.ast.expr.StringLiteralExpr }
                         ?.asString()
                     if (!literalPath.isNullOrBlank()) {
-                        val specificDir = resourcepacksDir.resolve(literalPath).normalize()
-                        if (specificDir.startsWith(resourcepacksDir.normalize()) && Files.isDirectory(specificDir)) {
-                            return Files.isDirectory(specificDir.resolve("assets"))
+                        val specificDir = sdk.files.child(resourcepacksDir, literalPath)
+                        if (sdk.files.directory(specificDir)) {
+                            return sdk.files.directory(specificDir.resolve("assets"))
                         }
                     }
                     return Files.list(resourcepacksDir).use { stream ->
-                        stream.anyMatch { Files.isDirectory(it.resolve("assets")) }
+                        stream.anyMatch { sdk.files.directory(it.resolve("assets")) }
                     }
                 }
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
@@ -4024,12 +4026,6 @@ internal class FabricToNeoForge1211ApiPass(
                 registeredRuleIds = registeredRuleIds,
             )
         )
-        if (result.refusals.isNotEmpty()) {
-            sdk.recordRefusal()
-        }
-        if (!sdk.stagedPipeline) {
-            sdk.flushOrDiscard(write = write, clearModFlag = false)
-        }
         return result
     }
 

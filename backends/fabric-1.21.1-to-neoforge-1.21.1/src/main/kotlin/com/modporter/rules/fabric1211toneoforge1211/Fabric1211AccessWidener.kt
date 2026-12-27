@@ -3,8 +3,6 @@ package com.modporter.rules.fabric1211toneoforge1211
 import javassist.bytecode.AccessFlag
 import javassist.bytecode.ClassFile
 import java.io.DataInputStream
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.util.jar.JarFile
 
@@ -26,13 +24,9 @@ internal object Fabric1211AccessWidener {
         require(name.split('/').all { it.matches(Regex("""[A-Za-z0-9_-][A-Za-z0-9_.-]*""")) } &&
             name.endsWith(".accesswidener")) { "unsafe or unsupported resource path" }
         val roots = info.resourceRoots.distinct()
-        val candidates = roots.map { it.resolve(name) }.filter { Files.exists(it, LinkOption.NOFOLLOW_LINKS) }
-        val input = candidates.singleOrNull() ?: error("missing or ambiguous widener")
-        require(Files.isRegularFile(input) && input.toRealPath() == input.toAbsolutePath().normalize()) { "linked widener" }
-        require(roots.none { Files.exists(it.resolve(AT), LinkOption.NOFOLLOW_LINKS) }) { "target AT already exists" }
+        val input = sdk.files.resource(roots, name) ?: error("missing or ambiguous widener")
+        require(sdk.files.resource(roots, AT) == null) { "target AT already exists" }
         val output = info.primaryResourceRoot.resolve(AT)
-        require(output.parent.toFile().canonicalFile.toPath() == output.parent.toAbsolutePath().normalize() &&
-            !Files.isSymbolicLink(output.parent)) { "linked AT directory" }
         val pair = sdk.sdkPair ?: error("requires a paired SDK")
         val mappings = sdk.mappings
         require(mappings.loaded) { "missing paired mapping tables" }

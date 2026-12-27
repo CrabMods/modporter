@@ -97,30 +97,18 @@ internal class FabricToNeoForge1211MappingPass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
-        val info = FabricToNeoForge1211ProjectLayout.inspect(root)
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.runPass(this, projectDir, write, last = false, ::plan)
+
+    private fun plan(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): PassResult {
+        val root = info.root
         val changes = mutableListOf<Change>()
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
 
-        fun finish(): PassResult {
-            val result = exec.recordIn(
-                PassResult(
-                    passName = name,
-                    changes = changes,
-                    notes = notes,
-                    registeredRuleIds = registeredRuleIds,
-                )
-            )
-            if (result.refusals.isNotEmpty()) {
-                sdk.recordRefusal()
-            }
-            if (!sdk.stagedPipeline) {
-                sdk.flushOrDiscard(write = write, clearModFlag = false)
-            }
-            return result
-        }
+        fun finish(): PassResult = exec.recordIn(
+            PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds)
+        )
 
         if (info.mappingMode == FabricToNeoForge1211ProjectLayout.MappingMode.AMBIGUOUS) {
             exec.match("f2n.1211.mapping.refusal-ambiguous-mode", root.resolve("build.gradle"), 1)
@@ -211,7 +199,7 @@ internal class FabricToNeoForge1211MappingPass(
             val parseRes = parser.parse(orig)
             val cu = parseRes.result.orElse(null)
             if (cu == null) {
-                notes.add(ReportNote("Mapping", "Skipped unparseable Java file ${javaFile.fileName} during mapping pass: ${parseRes.problems.firstOrNull()?.message}"))
+                notes.add(ReportNote("Mapping", "Skipped unparseable Java file ${javaFile.fileName} during mapping pass"))
                 continue
             }
             parsedCus[javaFile] = cu
@@ -871,9 +859,7 @@ internal class FabricToNeoForge1211MappingPass(
             for (call in cu.findAll(MethodCallExpr::class.java)) {
                 val oldName = call.nameAsString
                 val scopeOpt = call.scope
-                val boundCall = Fabric1211BoundFieldCall.inspect(call, tables) { owner, method, descriptor ->
-                    (method to descriptor) in sdk.getTargetClassMethodInvokes(owner)
-                }
+                val boundCall = Fabric1211BoundFieldCall.inspect(call, tables, sdk)
                 when (boundCall) {
                     is Fabric1211BoundFieldCall.Rename -> {
                         boundFields.add(boundCall.field)
