@@ -1,0 +1,13 @@
+{
+  "id": "fabric-1.17.1-to-fabric-1.18.2",
+  "packs": ["fabric1171-fabric1182"],
+  "tables": {},
+  "directionSpecific": [
+    "Fabric1171ToFabric1182RulePackProvider.kt",
+    "Fabric1171Gradle.kt",
+    "Fabric1171Resources.kt",
+    "Fabric1171Sdk.kt",
+    "YarnNames.java",
+    "TypedMigration.java"
+  ]
+}

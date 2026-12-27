@@ -1,0 +1,60 @@
+{
+  "module": "backend-fabric-1171",
+  "api": 1,
+  "version": "1.0.0",
+  "order": 11,
+  "routes": [
+    {
+      "id": "fabric-1.17.1-to-fabric-1.18.2",
+      "from": "fabric@1.17.1",
+      "to": "fabric@1.18.2",
+      "rulePacks": ["fabric1171-fabric1182"],
+      "validationProfile": "fabric-1.18.2",
+      "status": "EXPERIMENTAL",
+      "note": "Requires --experimental and --sdk-lock with both named Yarn SDKs, Tiny v2 mappings and complete development classpaths."
+    }
+  ],
+  "packs": [
+    {
+      "id": "fabric1171-fabric1182",
+      "revision": 1,
+      "requiresSdkPair": true,
+      "from": "fabric@1.17.1",
+      "to": "fabric@1.18.2"
+    }
+  ],
+  "profiles": [
+    {
+      "platform": "fabric@1.17.1",
+      "javaRelease": 16,
+      "mappingMode": "yarn",
+      "buildPlugin": "fabric-loom",
+      "minecraftRange": "1.17.1",
+      "dataPackFormat": 7,
+      "resourcePackFormat": 7
+    },
+    {
+      "platform": "fabric@1.18.2",
+      "javaRelease": 17,
+      "mappingMode": "yarn",
+      "loaderVersion": "0.16.10",
+      "gradleVersion": "8.10.2",
+      "buildPlugin": "fabric-loom",
+      "buildPluginVersion": "1.8.13",
+      "minecraftRange": "1.18.2",
+      "loaderRange": ">=0.14.21",
+      "dataPackFormat": 9,
+      "resourcePackFormat": 8,
+      "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+    }
+  ],
+  "providers": {
+    "fabric1171-fabric1182": "com.modporter.rules.fabric1171to1182.Fabric1171ToFabric1182RulePackProvider"
+  },
+  "smoke": {
+    "fabric-1.17.1-to-fabric-1.18.2": {
+      "adapter": "component",
+      "runner": "validation/smoke_runner.py"
+    }
+  }
+}

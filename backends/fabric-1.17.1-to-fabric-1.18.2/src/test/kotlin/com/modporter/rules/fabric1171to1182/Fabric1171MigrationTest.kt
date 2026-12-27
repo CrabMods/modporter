@@ -1,0 +1,386 @@
+package com.modporter.rules.fabric1171to1182
+
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationEngine
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.RulePackProvider
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.ServiceLoader
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import javax.tools.ToolProvider
+import kotlin.io.path.createDirectories
+import kotlin.io.path.readText
+import kotlin.io.path.writeText
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+
+class Fabric1171MigrationTest {
+    @TempDir lateinit var temp: Path
+    private val project get() = temp.resolve("project")
+    private val build get() = project.resolve("build.gradle")
+    private val properties get() = project.resolve("gradle.properties")
+    private val wrapper get() = project.resolve("gradle/wrapper/gradle-wrapper.properties")
+    private val javaFile get() = project.resolve("src/main/java/example/Example.java")
+    private val mod get() = project.resolve("src/main/resources/fabric.mod.json")
+    private val pack get() = mod.resolveSibling("pack.mcmeta")
+    private val provider = Fabric1171ToFabric1182RulePackProvider()
+    private val sdk by lazy { fixturePair() }
+
+    private fun Path.put(text: String) {
+        parent.createDirectories()
+        writeText(text.trimIndent() + "\n")
+    }
+
+    @BeforeEach fun prepare() {
+        properties.put("""
+            # minecraft_version=leave-alone
+            minecraft_version=1.17.1
+            yarn_mappings=1.17.1+build.1
+            loader_version=0.12.0
+            fabric_version=0.40.0+1.17.1
+            untouched=1.17.1
+        """)
+        wrapper.put("distributionUrl=https\\://services.gradle.org/distributions/gradle-7.3-bin.zip")
+        build.put("""
+            plugins {
+                id 'fabric-loom' version '0.10-SNAPSHOT'
+                id 'maven-publish'
+            }
+            // sourceCompatibility = 16
+            sourceCompatibility = JavaVersion.VERSION_16
+            targetCompatibility = JavaVersion.VERSION_16
+            dependencies {
+                minecraft "com.mojang:minecraft:${'$'}{project.minecraft_version}"
+                mappings "net.fabricmc:yarn:${'$'}{project.yarn_mappings}:v2"
+                modImplementation "net.fabricmc:fabric-loader:${'$'}{project.loader_version}"
+                modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
+            }
+            tasks.withType(JavaCompile).configureEach {
+                it.options.encoding = 'UTF-8'
+                it.options.release = 16
+            }
+        """)
+        mod.put("""
+            { "schemaVersion":1, "id":"example", "version":"1.0.0", "description":"1.17.x",
+              "depends":{"minecraft":"1.17.x","java":">=16","fabricloader":">=0.12.0","fabric":"*"} }
+        """)
+        pack.put("""{"pack":{"pack_format":7,"description":"format 7"},"other":{"pack_format":7}}""")
+        javaFile.put("""
+            package example;
+            import net.minecraft.nbt.NbtCompound;
+            import net.minecraft.world.World;
+            import net.minecraft.world.gen.feature.Feature;
+            import net.minecraft.client.MinecraftClient;
+            class Example {
+                String key() { return "readOld"; }
+                NbtCompound next() { return new NbtCompound(); }
+                String read() { return next().readOld(/* once */ key()); }
+                int height(World world) { return world.floorOld(); }
+                int feature(Feature f) { return f.countOld(); }
+                void client(MinecraftClient mc) { mc.showOld(key()); }
+                static class Local { String readOld(String value) { return value; } }
+                String unrelated(Local next) { return next.readOld("readOld"); }
+            }
+        """)
+    }
+
+    private fun snapshot() = Files.walk(project).use { stream ->
+        stream.filter { Files.isRegularFile(it) }.toList().associate { project.relativize(it) to it.readText() }
+    }
+
+    private fun run(preview: Boolean = false) = Pipeline(provider.passes { sdk }, dryRun = preview).run(project)
+
+    private fun refused(rule: String, reason: String? = null) {
+        val before = snapshot()
+        val result = run()
+        assertEquals(before, snapshot())
+        assertEquals(0, result.totalChanges)
+        assertEquals(1, result.totalErrors, result.toString())
+        val refusal = result.passResults.last().refusals.single()
+        assertEquals("fabric1171.$rule", refusal.ruleId, refusal.reason)
+        if (reason != null) assertTrue(reason in refusal.reason, refusal.reason)
+    }
+
+    @Test fun registrationRequiresExplicitExperimentalAndSdk() {
+        val plan = MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
+            PlatformCoordinate.parse("fabric@1.18.2"))
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(plan) }
+        val ctx = MigrationEngine.context(plan, allowExperimental = true)
+        assertEquals(16, ctx.source.javaRelease)
+        assertEquals(17, ctx.target.javaRelease)
+        assertEquals(provider.javaClass, ServiceLoader.load(RulePackProvider::class.java).single { it.id == provider.id }.javaClass)
+        assertFailsWith<IllegalArgumentException> { SdkPair.resolve(null, ctx) }
+        val before = snapshot()
+        val result = Pipeline(provider.create(ctx, PipelineOptions())).run(project)
+        assertEquals(1, result.totalErrors)
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun previewThenApplyPreservesLexicalScopeAndEvaluation() {
+        val before = snapshot()
+        val preview = run(preview = true)
+        assertEquals(0, preview.totalErrors, preview.toString())
+        assertEquals(before, snapshot())
+        val result = run()
+        assertEquals(0, result.totalErrors, result.toString())
+        assertEquals(6, result.totalChanges)
+        assertEquals(preview.totalChanges, result.totalChanges)
+        assertTrue(result.passResults.all { it.fallbacks.isEmpty() && it.skipped.isEmpty() })
+        assertTrue("version '1.8.13'" in build.readText())
+        assertTrue("// sourceCompatibility = 16" in build.readText())
+        assertEquals(2, Regex("JavaVersion.VERSION_17").findAll(build.readText()).count())
+        assertTrue("it.options.release = 17" in build.readText())
+        assertTrue("gradle-8.10.2-bin.zip" in wrapper.readText())
+        assertTrue("distributionSha256Sum=31c55713" in wrapper.readText())
+        for (line in listOf("untouched=1.17.1", "minecraft_version=1.18.2", "yarn_mappings=1.18.2+build.4",
+            "loader_version=0.16.10", "fabric_version=0.77.0+1.18.2", "# minecraft_version=leave-alone")) {
+            assertTrue(line in properties.readText().lines(), line)
+        }
+        assertTrue(""""minecraft":">=1.18.2 <1.19"""" in mod.readText())
+        assertTrue(""""java":">=17"""" in mod.readText())
+        assertTrue(""""description":"1.17.x"""" in mod.readText())
+        assertEquals("""{"pack":{"pack_format":8,"description":"format 7"},"other":{"pack_format":7}}""",
+            pack.readText().trim())
+        assertEquals(before.getValue(project.relativize(javaFile))
+            .replace("next().readOld", "next().readNew")
+            .replace("world.floorOld", "world.floorNew")
+            .replace("f.countOld", "f.countNew")
+            .replace("mc.showOld", "mc.showNew"), javaFile.readText())
+    }
+
+    @Test fun pairedLockBindsNamedGameAndExactCoordinates() {
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
+            PlatformCoordinate.parse("fabric@1.18.2")), allowExperimental = true)
+        val dir = temp.resolve("sdk").createDirectories()
+        fun artifact(name: String, entries: Map<String, String>): String {
+            val file = dir.resolve(name)
+            JarOutputStream(Files.newOutputStream(file)).use { out ->
+                for ((path, value) in entries) {
+                    out.putNextEntry(JarEntry(path))
+                    out.write(value.toByteArray())
+                    out.closeEntry()
+                }
+            }
+            val digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))
+            return """{"path":"$name","sha256":"$digest"}"""
+        }
+        fun game(version: String) = artifact("game-$version.jar", mapOf(
+            "version.json" to """{"id":"$version"}""", "net/minecraft/world/World.class" to "fixture"))
+        fun libs(version: String, loader: String): String {
+            val yarn = artifact("yarn-$version+build.1-v2.jar", mapOf("mappings/mappings.tiny" to
+                "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1937\tnet/minecraft/world/World\n"))
+            val platform = artifact("loader-$version.jar", mapOf("fabric.mod.json" to
+                """{"id":"fabricloader","version":"$loader"}"""))
+            return "[$yarn,$platform]"
+        }
+        val old = game("1.17.1")
+        val target = game("1.18.2")
+        val lock = dir.resolve("sdk-lock.json")
+        lock.put("""
+            {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
+             "source":$old,"target":$target,
+             "sourceClasspath":${libs("1.17.1", "0.12.0")},"targetClasspath":${libs("1.18.2", "0.16.10")}}
+        """)
+        fun readPair() = Fabric1171Sdk.load(requireNotNull(SdkPair.resolve(lock, context)))
+        assertEquals("1.18.2+build.1", readPair().targetYarn)
+        lock.writeText(lock.readText().replace("\"source\":$old,\"target\":$target",
+            "\"source\":$target,\"target\":$old"))
+        assertFailsWith<IllegalArgumentException> { readPair() }
+    }
+
+    @Test fun exactRangeAndLiteralCoordinates() {
+        mod.writeText(mod.readText().replace("1.17.x", "1.17.1"))
+        properties.writeText(properties.readText().replace("\nminecraft_version=1.17.1\n", "\n"))
+        build.writeText(build.readText().replace("\${project.minecraft_version}", "1.17.1"))
+        val result = run()
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("com.mojang:minecraft:1.18.2" in build.readText())
+        assertTrue(""""minecraft":"1.18.2"""" in mod.readText())
+    }
+
+    @Test fun refusesUnknownBuildLogicAndConflictingDeclarations() {
+        val original = build.readText()
+        for (bad in listOf(
+            original.replace("id 'maven-publish'", "id 'unknown.plugin' version '1.0'"),
+            original.replace("id 'maven-publish'", "alias(libs.plugins.loom)"),
+            original.replace("dependencies {", "if (flag) { dependencies {"),
+            original + "apply from: 'other.gradle'\n",
+            original + "sourceCompatibility = 16\n",
+            original.replace("project.yarn_mappings", "project.other"),
+            original.replace("it.options.release = 16", "it.options.release = choose(16)"),
+            original.replace("id 'fabric-loom'", "// id 'fabric-loom'"),
+        )) {
+            build.writeText(bad)
+            refused("loom")
+        }
+        build.writeText(original)
+        properties.writeText(properties.readText() + "minecraft_version=1.17.1\n")
+        refused("loom", "Duplicate property")
+    }
+
+    @Test fun rejectsCatalogAndSettingsInjection() {
+        project.resolve("settings.gradle").put("pluginManagement { plugins { id 'other' } }")
+        refused("loom")
+        project.resolve("settings.gradle").put("rootProject.name = 'example'")
+        project.resolve("gradle/libs.versions.toml").put("[versions]")
+        refused("loom", "libs.versions.toml")
+    }
+
+    @Test fun ambiguousResourcesDoNotPublishBuildOrEarlierMetadata() {
+        val original = mod.readText()
+        for (bad in listOf(
+            original.replace("1.17.x", ">=1.17"),
+            original.replace("1.17.x", "1.18.2"),
+            original.replace(""""minecraft":"1.17.x"""", """"minecraft":["1.17.1"]"""),
+            original.replace(""""depends":""", """"mixins":["custom.json"],"depends":"""),
+            original.replace(""""depends":""", """"dep\u0065nds":{},"depends":"""),
+            "{"
+        )) {
+            mod.writeText(bad)
+            refused("resources")
+        }
+        mod.writeText(original)
+        pack.writeText(pack.readText().replace(":7", ":9"))
+        refused("resources", "format 7")
+    }
+
+    @Test fun lateJavaRefusalLeavesEveryFileUntouchedAndClearsTransaction() {
+        val original = javaFile.readText()
+        val pipeline = Pipeline(provider.passes { sdk })
+        for (bad in listOf(
+            original.replace("world.floorOld()", "256 - world.floorOld()"),
+            original.replace("class Example {", "class Example { static final int CAP = 256;")
+                .replace("world.floorOld()", "CAP - world.floorOld()"),
+            original.replace("world.floorOld()", "world.floorOld() < 0 ? -1 : 0"),
+            original.replace("f.countOld()", "f.removed()"),
+            original.replace("next().readOld", "missing.readOld"),
+            original.replace("class Example", "@org.spongepowered.asm.mixin.Mixin(Example.class) class Example"),
+            original.replace("class Example {", "class Example { net.minecraft.world.gen.chunk.ChunkGenerator terrain;"),
+            original.replace("class Example {", "class Example { net.minecraft.util.math.noise.NoiseSampler noise;"),
+            original.replace("class Example {", "class Example extends World { public int floorOld() { return 1; }"),
+            original.replace("class Example {", "class Example { java.util.function.Function<String,String> ref = next()::readOld;"),
+            original.replace("import net.minecraft.nbt.NbtCompound;", "import net.minecraft.nbt.*;"),
+            original + "class Broken {"
+        )) {
+            javaFile.writeText(bad)
+            val before = snapshot()
+            val failure = pipeline.run(project)
+            assertEquals(1, failure.totalErrors, bad)
+            assertEquals("fabric1171.yarn", failure.passResults.last().refusals.single().ruleId)
+            assertEquals(0, failure.totalChanges)
+            assertEquals(before, snapshot())
+        }
+        javaFile.writeText(original)
+        assertEquals(0, pipeline.run(project).totalErrors)
+    }
+
+    @Test fun parameterShadowsFieldInOneMethodAndLambdaInAnother() {
+        val original = javaFile.readText().replace("class Example {", """
+            class Example {
+                NbtCompound value;
+                String field() { return value.readOld(key()); }
+                String parameter(Local value) { return value.readOld(key()); }
+                java.util.function.Function<Local, String> fn = value -> value.readOld(key());
+                String commented() { return this.value./* keep */readOld("readOld"); }
+        """.trimIndent())
+        javaFile.writeText(original)
+        val result = run()
+        assertEquals(0, result.totalErrors, result.toString())
+        val source = javaFile.readText()
+        assertTrue("field() { return value.readNew(key()); }" in source)
+        assertTrue("parameter(Local value) { return value.readOld(key()); }" in source)
+        assertTrue("value -> value.readOld(key());" in source)
+        assertTrue("this.value./* keep */readNew(\"readOld\")" in source)
+    }
+
+    @Test fun rejectsUnprovenMappingsAndReboundOverloads() {
+        assertFailsWith<IllegalArgumentException> {
+            YarnNames("tiny\t2\t0\tintermediary\tnamed\nc\ta\tb\nc\tc\tb\n".reader())
+        }
+        val before = snapshot()
+        val conflicting = fixturePair(overload = true)
+        val result = Pipeline(provider.passes { conflicting }).run(project)
+        assertTrue("binding" in result.passResults.last().refusals.single().reason)
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun detectsConcurrentEditsBeforeOpeningAnyOutput() {
+        val edits = EditPlan(project, false)
+        edits.rule = "test"
+        edits.replace(build, "changed")
+        edits.replace(mod, "changed")
+        mod.writeText("author change")
+        val before = snapshot()
+        assertFailsWith<IllegalArgumentException> { edits.publish() }
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun publicationRollsBackIfSecondMoveFails() {
+        val before = snapshot()
+        val edits = EditPlan(project, false)
+        edits.rule = "test"
+        edits.replace(build, "changed")
+        edits.replace(mod, "changed")
+        var count = 0
+        assertFailsWith<IOException> {
+            edits.publish { from, to ->
+                if (++count == 2) throw IOException("simulated second move failure")
+                Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        assertEquals(2, count)
+        assertEquals(before, snapshot())
+    }
+
+    // Synthetic symbols exercise the binding algorithm. They are not a claim about published Yarn names.
+    private fun fixturePair(overload: Boolean = false): Fabric1171Sdk {
+        fun side(target: Boolean): YarnNames.Side {
+            val prefix = if (target) "New" else "Old"
+            val root = temp.resolve(prefix)
+            val classes = root.resolve("classes").createDirectories()
+            val sources = mutableListOf<String>()
+            val tiny = StringBuilder("tiny\t2\t0\tintermediary\tnamed\n")
+            fun type(name: String, body: String = "", kind: String = "class") {
+                val leaf = name.substringAfterLast('.')
+                val file = root.resolve("src/${name.replace('.', '/')}.java")
+                file.put("package ${name.substringBeforeLast('.')}; public $kind $leaf { $body }")
+                sources.add(file.toString())
+                tiny.append("c\tintermediary/$leaf\t${name.replace('.', '/')}\n")
+            }
+            val extra = if (target && overload) "public String readNew(String s) { return s; }" else ""
+            type("net.minecraft.nbt.NbtCompound", "public String read$prefix(Object s) { return null; } $extra")
+            tiny.append("\tm\t(Ljava/lang/Object;)Ljava/lang/String;\tmethod_1\tread$prefix\n")
+            if (extra.isNotEmpty()) tiny.append("\tm\t(Ljava/lang/String;)Ljava/lang/String;\tmethod_5\treadNew\n")
+            type("net.minecraft.world.World", "public int floor$prefix() { return 1; }")
+            tiny.append("\tm\t()I\tmethod_2\tfloor$prefix\n")
+            type("net.minecraft.world.gen.feature.Feature", "public int count$prefix() { return 1; }" +
+                if (!target) "public int removed() { return 1; }" else "")
+            tiny.append("\tm\t()I\tmethod_3\tcount$prefix\n")
+            if (!target) tiny.append("\tm\t()I\tmethod_6\tremoved\n")
+            type("net.minecraft.client.MinecraftClient", "public void show$prefix(String s) {}")
+            tiny.append("\tm\t(Ljava/lang/String;)V\tmethod_4\tshow$prefix\n")
+            type("net.minecraft.world.gen.chunk.ChunkGenerator")
+            type("net.minecraft.util.math.noise.NoiseSampler")
+            type("org.spongepowered.asm.mixin.Mixin", "Class<?> value();", "@interface")
+            val status = ToolProvider.getSystemJavaCompiler().run(null, null, null, "-proc:none", "--release",
+                if (target) "17" else "16", "-d", classes.toString(), *sources.toTypedArray())
+            assertEquals(0, status)
+            return YarnNames.Side(listOf(classes), YarnNames(tiny.toString().reader()))
+        }
+        return Fabric1171Sdk(side(false), side(true), "1.17.1+build.1", "1.18.2+build.4",
+            "0.12.0", "0.16.10", "0.40.0+1.17.1", "0.77.0+1.18.2", setOf("fabric"))
+    }
+}
