@@ -12,6 +12,57 @@ import zipfile
 
 ROUTE = "fabric-1.17.1-to-fabric-1.18.2"
 ROOT = Path(__file__).resolve().parents[3]
+PASSES = ("fabric1171.loom", "fabric1171.resources", "fabric1171.yarn")
+PROBE = Path("src/main/java/example/Probe.java")
+
+
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate rule ledger key")
+    return obj
+
+
+def validate_reports(markdown, ledger, *, yarn_changed):
+    """Match the fixture against the complete v1 ledger, including deferred publication."""
+    loom, resources, yarn = PASSES
+
+    def rule(name, changes=0, accepted=0):
+        return dict(ruleId=name, registered=True, changes=changes, hiddenChanges=0,
+                    accepted=accepted, refused=0, fallbacks=0)
+
+    def ran(name, *rules):
+        return {"pass": name, "status": "ran", "rules": list(rules),
+                "errors": [], "skipped": [], "refusals": [], "fallbacks": []}
+
+    # Only the final stage reports changes. The wrapper is already pinned. The paired
+    # Java proof must run even when the two SDKs have identical names for both calls.
+    expected = dict(schemaVersion=1, route=ROUTE, dryRun=False,
+                    requiredWorldGates=["modporter.dimension-visits.v1", "modporter.world-content.v1"],
+                    passes=[ran(loom, rule(loom)), ran(resources, rule(resources)),
+                            ran(yarn, rule(loom, 2), rule(resources, 2), rule(yarn, int(yarn_changed), 1))])
+    actual = json.loads(ledger, object_pairs_hook=unique_object)
+    # Canonical serialization also distinguishes booleans and floats from integer counts.
+    if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
+        raise ValueError("Unexpected migration rule ledger")
+    if re.search(r"(?i)[a-z]:[/\\]|\\|(?<![a-z0-9_.-])/|\.\./|file:|~[/\\]|"
+                 r"\$(?:\{)?(?:home|userprofile)\b|%(?:userprofile|appdata)%", markdown):
+        raise ValueError("Nonportable location in migration report")
+    lines = markdown.splitlines()
+    for prefix, value in (("**Mode**: ", "APPLIED"), ("**Total errors**: ", "0"),
+                          ("**Total skipped**: ", "0"), ("**Total changes**: ", str(4 + yarn_changed)),
+                          ("- Route: ", f"`{ROUTE}`")):
+        if [line for line in lines if line.startswith(prefix)] != [prefix + value]:
+            raise ValueError("Unexpected migration summary")
+
+
+def receipt_path(work, file):
+    if file.resolve(strict=True) != file or not file.is_file() or not file.is_relative_to(work):
+        raise ValueError("Receipt file outside the smoke workspace or aliased")
+    relative = file.relative_to(work)
+    if not all(re.fullmatch(r"[A-Za-z0-9_+-][A-Za-z0-9_.+-]*", part) for part in relative.parts):
+        raise ValueError("Nonportable receipt path")
+    return relative.as_posix()
 
 
 def digest(file):
@@ -107,8 +158,10 @@ def main():
     lock = args.sdk_lock.resolve(strict=True)
     jar = args.jar.resolve(strict=True)
     producer = digest(jar)
+    lock_digest = digest(lock)
     source, out, report = work / "source", work / "ported", work / "report.md"
-    if any(path.exists() for path in (source, out, report, args.result)):
+    ledger = work / "rules.json"
+    if any(path.exists() or path.is_symlink() for path in (source, out, report, ledger, args.result)):
         raise FileExistsError("Smoke requires a fresh workspace and receipt")
     home = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
     java = home / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -123,15 +176,18 @@ def main():
     build(source, "compileJava")
     subprocess.run([java, "-jar", jar, "port", "--src", source, "--out", out,
                     "--from", "fabric@1.17.1", "--to", "fabric@1.18.2", "--experimental", "--offline",
-                    "--sdk-lock", lock, "--report", report], check=True, cwd=work, env=env)
-    lines = report.read_text(encoding="utf8").splitlines()
-    if not {"**Total errors**: 0", "**Total skipped**: 0", f"- Route: `{ROUTE}`"}.issubset(lines):
-        raise RuntimeError("Migration report failed")
+                    "--sdk-lock", lock, "--report", report, "--rule-report", ledger], check=True, cwd=work, env=env)
+    markdown_path, ledger_path = receipt_path(work, report), receipt_path(work, ledger)
+    markdown, outcomes = report.read_bytes(), ledger.read_bytes()
+    validate_reports(markdown.decode("utf8"), outcomes,
+                     yarn_changed=(source / PROBE).read_bytes() != (out / PROBE).read_bytes())
     build(out, "remapJar")
     jars = [path for path in (out / "build/libs").glob("*.jar")
             if not path.name.endswith(("-dev.jar", "-sources.jar", "-javadoc.jar"))]
-    if len(jars) != 1 or digest(jar) != producer:
-        raise RuntimeError("Expected the original producer and one remapped artifact")
+    if (len(jars) != 1 or digest(jar) != producer or digest(lock) != lock_digest or
+            markdown != report.read_bytes() or outcomes != ledger.read_bytes()):
+        raise RuntimeError("Expected unchanged inputs, reports and one remapped artifact")
+    artifact = receipt_path(work, jars[0])
     with zipfile.ZipFile(jars[0]) as archive:
         deps = json.loads(archive.read("fabric.mod.json"))["depends"]
         if (deps["minecraft"] != "1.18.2" or deps["java"] != ">=17" or
@@ -139,8 +195,10 @@ def main():
                 int.from_bytes(archive.read("example/Probe.class")[6:8], "big") != 61 or archive.testzip()):
             raise RuntimeError("Wrong target metadata, class version or archive")
     with args.result.open("x", encoding="utf8") as receipt:
-        json.dump(dict(passed=True, producer=producer, sdkLock=digest(lock), project="ported",
-                       report=report.name, built=[jars[0].relative_to(work).as_posix()]), receipt, indent=2)
+        json.dump(dict(passed=True, route=ROUTE, producer=producer, sdkLock=lock_digest, project="ported",
+                       report=markdown_path, ruleReport=ledger_path, built=[artifact],
+                       ruleReportSha256=hashlib.sha256(outcomes).hexdigest(),
+                       reportSha256=hashlib.sha256(markdown).hexdigest()), receipt, indent=2)
 
 
 if __name__ == "__main__":

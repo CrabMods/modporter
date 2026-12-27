@@ -1,9 +1,11 @@
 package com.modporter.rules.fabric1171to1182
 
+import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.RulePackProvider
@@ -239,6 +241,34 @@ class Fabric1171MigrationTest {
         refused("loom", "libs.versions.toml")
     }
 
+    @Test fun scopedGroovyTokensPreserveCommentsAndRejectForeignOwners() {
+        val original = build.readText()
+        val settings = project.resolve("settings.gradle")
+        settings.put("""
+            pluginManagement {
+                repositories {
+                    maven { url = 'https://maven.fabricmc.net/' }
+                    gradlePluginPortal()
+                }
+            }
+            rootProject.name = 'example'
+        """)
+        for (bad in listOf(
+            original.replace("it.options.release = 16", "other.options.release = 16"),
+            original.replace("it.options.release = 16", "it.options.release.set(16 + 1)"),
+            original.replace("id 'fabric-loom'", "id('fabric-loom' + suffix)"),
+            original.replace("dependencies {", "java { dependencies { } }\ndependencies {")
+        )) {
+            build.writeText(bad)
+            refused("loom")
+        }
+        build.writeText(original.replace("id 'fabric-loom'", "id('fabric-loom')")
+            .replace("it.options.release = 16", "options.release.set(/* keep 16 */ 16)"))
+        val result = run()
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("options.release.set(/* keep 16 */ 17)" in build.readText())
+    }
+
     @Test fun ambiguousResourcesDoNotPublishBuildOrEarlierMetadata() {
         val original = mod.readText()
         for (bad in listOf(
@@ -285,6 +315,50 @@ class Fabric1171MigrationTest {
         }
         javaFile.writeText(original)
         assertEquals(0, pipeline.run(project).totalErrors)
+    }
+
+    @Test fun evaluatesVerticalOperandsWithJavaPromotionAndOverflow() {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        for (limit in listOf("(1 << 8)", "(1 << 40L)", "((int)(1L << 72))", "(128 + 128)",
+            "(0x7fffffff + 0x7fffffff + 258)", "((char) 0x10100)", "((byte) 192)",
+            "((short) 0xffc0)", "(-1 >>> 24)", "((~0 ^ -257) * 2 / 2)", "(true ? 256 : 12)")) {
+            javaFile.writeText(original.replace("world.floorOld()", "$limit - world.floorOld()"))
+            refused("yarn", "Fixed vertical bound")
+        }
+        javaFile.writeText(original.replace(signature,
+            "int height(World world) { int h = world.floorOld(); return (h + 1) < (512 % 257) ? 1 : 2; }"))
+        refused("yarn", "Fixed vertical bound")
+        javaFile.writeText(original.replace(signature,
+            "int height(World world, int limit) { return (limit << 1) - world.floorOld(); }"))
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(original.replace(signature,
+            "int height(World world) { return (byte) (128 + 128) - world.floorOld() + 1; }"))
+        assertEquals(0, run().totalErrors)
+    }
+
+    @Test fun onlyMiddlePositionArgumentIsAVerticalBound() {
+        val original = javaFile.readText()
+        fun position(y: String) = original.replace("class Example {", """
+            class Example {
+                Object position(int unknown) {
+                    return new net.minecraft.util.math.BlockPos(128 + 128, $y, (1 << 8));
+                }
+        """.trimIndent())
+        javaFile.writeText(position("128 + 128"))
+        refused("yarn", "Fixed vertical bound")
+        javaFile.writeText(position("unknown"))
+        refused("yarn", "Unresolved vertical bound")
+        fun comparison(axis: String) = position("42").replace("class Example {", """
+            class Example {
+                boolean check(net.minecraft.util.math.BlockPos pos) { return pos.get$axis() < (1 << 8); }
+        """.trimIndent())
+        javaFile.writeText(comparison("Y"))
+        refused("yarn", "Fixed vertical bound")
+        javaFile.writeText(comparison("X"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(comparison("Z"))
+        assertEquals(0, run().totalErrors)
     }
 
     @Test fun parameterShadowsFieldInOneMethodAndLambdaInAnother() {
@@ -345,6 +419,135 @@ class Fabric1171MigrationTest {
         assertEquals(before, snapshot())
     }
 
+    private fun twoEdits() = EditPlan(project, false).apply {
+        rule = "test"
+        replace(build, "changed build")
+        replace(mod, "changed descriptor")
+    }
+
+    private fun install(from: Path, to: Path) {
+        Files.move(from, to, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+    }
+
+    @Test fun cleanupFailureAfterCommitIsOnlyAWarning() {
+        var retained: Path? = null
+        val passes = provider.passes(publish = { plan ->
+            plan.publish(remove = { file ->
+                if (retained == null) {
+                    retained = file
+                    throw IOException("cannot delete $file")
+                }
+                Files.deleteIfExists(file)
+            })
+        }) { sdk }
+        val result = Pipeline(passes).run(project)
+        assertEquals(0, result.totalErrors)
+        assertEquals(6, result.totalChanges)
+        assertTrue("world.floorNew()" in javaFile.readText())
+        val note = result.passResults.last().notes.single()
+        assertEquals("Cleanup warnings", note.section)
+        assertTrue(requireNotNull(retained).fileName.toString() in note.text && temp.toString() !in note.text)
+        assertTrue(Files.exists(requireNotNull(retained)))
+    }
+
+    @Test fun exceptionAfterLastRenameRollsBackThatFileToo() {
+        val before = snapshot()
+        val error = assertFailsWith<IOException> {
+            twoEdits().publish { from, to ->
+                install(from, to)
+                if (to == mod) throw IOException("after final move")
+            }
+        }
+        assertEquals("after final move", error.message)
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun rechecksLaterDestinationAndFullInventory() {
+        val original = build.readText()
+        var moves = 0
+        assertFailsWith<IllegalArgumentException> {
+            twoEdits().publish { from, to ->
+                install(from, to)
+                if (++moves == 1) mod.writeText("concurrent change")
+            }
+        }
+        assertEquals(1, moves)
+        assertEquals(original, build.readText())
+        assertEquals("concurrent change", mod.readText())
+        val added = javaFile.resolveSibling("Added.java")
+        assertFailsWith<IllegalArgumentException> {
+            twoEdits().publish { from, to ->
+                install(from, to)
+                if (to == build) added.put("class Added {}")
+            }
+        }
+        assertEquals(original, build.readText())
+        assertEquals("concurrent change", mod.readText())
+        assertTrue(Files.exists(added))
+    }
+
+    @Test fun rollbackDoesNotOverwriteWriterOrLosePrimaryFailureAndRecoveryCopy() {
+        val original = build.readText()
+        val failure = IOException("primary failure")
+        val thrown = assertFailsWith<IOException> {
+            twoEdits().publish(remove = { throw IOException("cleanup failure") }) { from, to ->
+                if (to == mod) {
+                    build.writeText("author edit")
+                    throw failure
+                }
+                install(from, to)
+            }
+        }
+        assertTrue(thrown === failure)
+        assertEquals("author edit", build.readText())
+        val recovery = thrown.suppressed.single { "restoring from" in it.message.orEmpty() }
+        val backup = project.resolve(requireNotNull(recovery.message).substringAfter("restoring from "))
+        assertEquals(original, backup.readText())
+        assertTrue(thrown.suppressed.any { it.cause?.message == "cleanup failure" })
+    }
+
+    @Test fun disjointRootsProducePortableReportsWithoutSourceOrDiagnosticLeaks() {
+        val other = temp.resolve("sibling")
+        val secret = "private-canary-429"
+        val original = javaFile.readText()
+        val ctx = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
+            PlatformCoordinate.parse("fabric@1.18.2")), allowExperimental = true)
+        fun reports(root: Path, broken: Boolean): Pair<String, String> {
+            if (root != project) for ((file, text) in snapshot()) root.resolve(file).put(text.trimEnd())
+            val source = root.resolve(project.relativize(javaFile))
+            source.writeText(original.replace("/* once */", "/* $secret ${root.toUri()} */") +
+                if (broken) "\nclass Broken { /* $secret ${root.toUri()} */" else "")
+            val result = Pipeline(provider.passes { sdk }, dryRun = true, migrationContext = ctx).run(root)
+            val last = result.passResults.last()
+            assertEquals(if (broken) 1 else 0, result.totalErrors)
+            val path = if (broken) last.refusals.single().file else last.changes.single { it.ruleId == "fabric1171.yarn" }.file
+            assertEquals("src/main/java/example/Example.java", path.toString())
+            val md = temp.resolve("report.md")
+            val json = temp.resolve("ledger.json")
+            // The Markdown writer prints excerpts only for medium/low confidence changes.
+            val visible = result.copy(passResults = result.passResults.map { pass ->
+                pass.copy(changes = pass.changes.map { it.copy(confidence = Confidence.MEDIUM) })
+            })
+            ReportGenerator().apply { generate(visible, md); generateRuleReport(result, json) }
+            val output = md.readText() to json.readText()
+            assertTrue("src/main/java/example/Example.java:" in output.first)
+            if (broken) assertTrue("src/main/java/example/Example.java" in output.second)
+            else assertTrue("Before:" in output.first && "After:" in output.first)
+            val all = output.first + output.second + last.changes
+            for (canary in listOf(secret, temp.toString(), temp.fileName.toString(), root.toUri().toString())) {
+                assertTrue(canary !in all)
+            }
+            return output
+        }
+        for (broken in listOf(false, true)) {
+            assertEquals(reports(project, broken), reports(other, broken))
+        }
+        val privateFailure = Pipeline(provider.passes { throw IOException("$secret at $temp") }).run(project)
+        val refusal = privateFailure.passResults.single().refusals.single()
+        assertEquals(".", refusal.file.toString())
+        assertEquals("Project or SDK I/O failed", refusal.reason)
+    }
+
     // Synthetic symbols exercise the binding algorithm. They are not a claim about published Yarn names.
     private fun fixturePair(overload: Boolean = false): Fabric1171Sdk {
         fun side(target: Boolean): YarnNames.Side {
@@ -366,6 +569,9 @@ class Fabric1171MigrationTest {
             if (extra.isNotEmpty()) tiny.append("\tm\t(Ljava/lang/String;)Ljava/lang/String;\tmethod_5\treadNew\n")
             type("net.minecraft.world.World", "public int floor$prefix() { return 1; }")
             tiny.append("\tm\t()I\tmethod_2\tfloor$prefix\n")
+            type("net.minecraft.util.math.BlockPos", "public BlockPos(int x, int y, int z) {} " +
+                "public int getX(){return 0;} public int getY(){return 0;} public int getZ(){return 0;}")
+            for (axis in listOf("X", "Y", "Z")) tiny.append("\tm\t()I\tmethod_$axis\tget$axis\n")
             type("net.minecraft.world.gen.feature.Feature", "public int count$prefix() { return 1; }" +
                 if (!target) "public int removed() { return 1; }" else "")
             tiny.append("\tm\t()I\tmethod_3\tcount$prefix\n")

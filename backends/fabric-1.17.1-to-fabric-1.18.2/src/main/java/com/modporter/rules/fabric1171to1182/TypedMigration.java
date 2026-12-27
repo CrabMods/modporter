@@ -2,6 +2,7 @@ package com.modporter.rules.fabric1171to1182;
 
 import com.sun.source.tree.*;
 import com.sun.source.util.JavacTask;
+import com.sun.source.util.TreePath;
 import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 import javax.lang.model.element.*;
@@ -20,6 +21,16 @@ import java.util.stream.Collectors;
  * source discovery or execution. Match the declaration selected at each use, including overloads.
  */
 final class TypedMigration {
+    static final class Rejection extends IllegalArgumentException {
+        final Path file;
+        final int line;
+        Rejection(Path file, long line, String reason) {
+            super(reason);
+            this.file = file;
+            this.line = line > 0 && line <= Integer.MAX_VALUE ? (int) line : 1;
+        }
+    }
+
     private record Source(Path path, String text) {
         JavaFileObject file() {
             return new SimpleJavaFileObject(path.toUri(), JavaFileObject.Kind.SOURCE) {
@@ -53,7 +64,11 @@ final class TypedMigration {
             var parsed = task.parse();
             task.analyze();
             diagnostics.getDiagnostics().stream().filter(d -> d.getKind() == Diagnostic.Kind.ERROR)
-                .findFirst().ifPresent(d -> { throw new IllegalArgumentException("Java " + release + ": " + d); });
+                .findFirst().ifPresent(d -> {
+                    String reason = "Java " + release + " attribution failed";
+                    if (d.getSource() == null) throw new IllegalArgumentException(reason);
+                    throw new Rejection(Path.of(d.getSource().toUri()), d.getLineNumber(), reason);
+                });
             var files = new LinkedHashMap<Path,String>();
             var proof = new LinkedHashMap<Path,List<String>>();
             for (var unit : parsed) {
@@ -79,12 +94,11 @@ final class TypedMigration {
         private final List<String> bindings = new ArrayList<>();
         private final NavigableMap<Integer, Edit> edits = new TreeMap<>();
         private record Edit(int end, String value) {}
-        private static final class HeightScope {
-            boolean world;
-            boolean fixedBound;
-        }
-        private HeightScope height = new HeightScope();
-        private boolean importing;
+        private final Map<Tree, Long> constants = new IdentityHashMap<>();
+        private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Set<Element> verticalAliases = new HashSet<>();
+        private boolean worldScope;
+        private Tree fixedBound;
 
         Visitor(JavacTask task, CompilationUnitTree unit, String text, YarnNames from, YarnNames to) {
             this.trees = Trees.instance(task);
@@ -95,20 +109,24 @@ final class TypedMigration {
             this.from = from;
             this.to = to;
             String pkg = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
-            if (pkg.equals("net.minecraft") || pkg.startsWith("net.minecraft.") ||
-                pkg.startsWith("org.spongepowered.asm.mixin")) {
+            if (protectedNamespace(pkg)) {
                 throw new IllegalArgumentException("Source shadows a protected SDK namespace: " + pkg);
             }
         }
 
+        private static boolean protectedNamespace(String name) {
+            return List.of("net.minecraft", "org.spongepowered.asm.mixin", "com.llamalad7.mixinextras")
+                .stream().anyMatch(prefix -> name.equals(prefix) || name.startsWith(prefix + "."));
+        }
+
         private IllegalArgumentException reject(Tree node, String reason) {
             long start = trees.getSourcePositions().getStartPosition(unit, node);
-            return new IllegalArgumentException(unit.getSourceFile().getName() + ":" +
-                (start < 0 ? "?" : unit.getLineMap().getLineNumber(start)) + " " + reason);
+            return new Rejection(Path.of(unit.getSourceFile().toUri()),
+                start < 0 ? 1 : unit.getLineMap().getLineNumber(start), reason);
         }
 
         String render() {
-            checkHeight(unit);
+            checkScope();
             var out = new StringBuilder(text);
             int last = text.length();
             for (var entry : edits.descendingMap().entrySet()) {
@@ -170,9 +188,9 @@ final class TypedMigration {
                 owner.contains("/NoiseConfig") || owner.contains("/GenerationShapeConfig")) {
                 throw reject(node, "Unverified terrain generator or noise contract: " + owner);
             }
-            if (!importing && (owner.startsWith("net/minecraft/world/") || owner.startsWith("net/minecraft/server/world/") ||
+            if (owner.startsWith("net/minecraft/world/") || owner.startsWith("net/minecraft/server/world/") ||
                 owner.startsWith("net/minecraft/client/world/") || owner.equals("net/minecraft/util/math/BlockPos") ||
-                owner.equals("net/minecraft/util/math/ChunkSectionPos"))) height.world = true;
+                owner.equals("net/minecraft/util/math/ChunkSectionPos")) worldScope = true;
         }
 
         private void bind(Tree node, String token) {
@@ -181,7 +199,6 @@ final class TypedMigration {
                 if (variable.asType() instanceof DeclaredType declared && declared.asElement() instanceof TypeElement type) {
                     guard(node, binary(type));
                 }
-                if (variable.getConstantValue() instanceof Number value) checkBound(value);
             }
             if (symbol instanceof TypeElement type) {
                 String owner = binary(type);
@@ -227,12 +244,10 @@ final class TypedMigration {
             if (name.startsWith("net.minecraft.") && (node.isStatic() || name.endsWith(".*"))) {
                 throw reject(node, "Static or wildcard Minecraft import");
             }
-            importing = true;
-            try {
-                return super.visitImport(node, p);
-            } finally {
-                importing = false;
-            }
+            boolean previous = worldScope;
+            super.visitImport(node, p);
+            worldScope = previous;
+            return null;
         }
 
         @Override public Void visitIdentifier(IdentifierTree node, Void p) {
@@ -259,12 +274,20 @@ final class TypedMigration {
                 guard(node, binary(type));
                 bindings.add("new " + from.id(binary(type)) + from.intermediary(signature(ctor)));
             }
-            return super.visitNewClass(node, p);
+            super.visitNewClass(node, p);
+            if (ref instanceof ExecutableElement constructor &&
+                    constructor.getEnclosingElement() instanceof TypeElement owner &&
+                    binary(owner).equals("net/minecraft/util/math/BlockPos") && node.getArguments().size() == 3) {
+                checkBound(node.getArguments().get(1), false);
+            }
+            return null;
         }
 
         @Override public Void visitMethod(MethodTree node, Void p) {
-            var outer = height;
-            height = new HeightScope();
+            boolean outerWorld = worldScope;
+            Tree outerBound = fixedBound;
+            worldScope = false;
+            fixedBound = null;
             Element declaration = trees.getElement(getCurrentPath());
             if (declaration instanceof ExecutableElement method && method.getKind() == ElementKind.METHOD &&
                 method.getEnclosingElement() instanceof TypeElement type) {
@@ -281,29 +304,209 @@ final class TypedMigration {
                 }
             }
             super.visitMethod(node, p);
-            checkHeight(node);
-            height = outer;
+            checkScope();
+            worldScope = outerWorld;
+            fixedBound = outerBound;
             return null;
         }
 
-        @Override public Void visitLiteral(LiteralTree node, Void p) {
-            if (node.getValue() instanceof Number number) checkBound(number);
-            return super.visitLiteral(node, p);
+        private void checkScope() {
+            if (worldScope && fixedBound != null) throw reject(fixedBound, "Fixed vertical bound");
         }
 
-        private void checkBound(Number number) {
-            double n = number.doubleValue();
-            Tree parent = getCurrentPath().getParentPath().getLeaf();
-            if (n == 255 || n == 256 || n == 319 || n == 320 || n == 384 || n == -64 ||
-                (n == 64 && parent.getKind() == Tree.Kind.UNARY_MINUS)) height.fixedBound = true;
-            if (n == 0 && parent instanceof BinaryTree binary && switch (binary.getKind()) {
-                case LESS_THAN, GREATER_THAN, LESS_THAN_EQUAL, GREATER_THAN_EQUAL -> true;
-                default -> false;
-            }) height.fixedBound = true;
+        // Record attributed operands bottom-up. Only bound symbols can introduce vertical data.
+        @Override public Void scan(Tree tree, Void p) {
+            TreePath parent = getCurrentPath();
+            super.scan(tree, p);
+            if (parent == null || tree == null) return null;
+            TreePath path = new TreePath(parent, tree);
+            if (tree instanceof VariableTree variable && vertical.contains(variable.getInitializer())) {
+                verticalAliases.add(trees.getElement(path));
+            }
+            if (tree instanceof AssignmentTree assignment && vertical.contains(assignment.getExpression())) {
+                verticalAliases.add(trees.getElement(new TreePath(path, assignment.getVariable())));
+                vertical.add(tree);
+            }
+            if (tree instanceof CompoundAssignmentTree update && vertical.contains(update.getVariable())) {
+                checkBound(update.getExpression(), false);
+                vertical.add(tree);
+            }
+            if (!(tree instanceof ExpressionTree expr)) return null;
+            TypeMirror type = trees.getTypeMirror(path);
+            if (type == null || !type.getKind().isPrimitive()) return null;
+            TypeKind kind = type.getKind();
+            Long value = constant(expr, path, kind);
+            if (expr instanceof BinaryTree binary) {
+                ExpressionTree left = binary.getLeftOperand(), right = binary.getRightOperand();
+                boolean comparison = switch (binary.getKind()) {
+                    case LESS_THAN, GREATER_THAN, LESS_THAN_EQUAL, GREATER_THAN_EQUAL, EQUAL_TO, NOT_EQUAL_TO -> true;
+                    default -> false;
+                };
+                if (vertical.contains(left)) checkBound(right, comparison);
+                if (vertical.contains(right)) checkBound(left, comparison);
+                if (!comparison && (vertical.contains(left) || vertical.contains(right))) vertical.add(expr);
+                if (value == null && !vertical.contains(left) && !vertical.contains(right) &&
+                        (limitOperand(left, comparison) || limitOperand(right, comparison)) &&
+                        !horizontalRead(path, left) && !horizontalRead(path, right) &&
+                        !horizontalArgument(parent, expr)) fixedBound = expr;
+            } else if (expr instanceof ParenthesizedTree group && vertical.contains(group.getExpression()) ||
+                       expr instanceof TypeCastTree cast && vertical.contains(cast.getExpression()) ||
+                       expr instanceof UnaryTree unary && vertical.contains(unary.getExpression())) {
+                vertical.add(expr);
+            } else if (expr instanceof ConditionalExpressionTree choice &&
+                       (vertical.contains(choice.getTrueExpression()) || vertical.contains(choice.getFalseExpression()))) {
+                checkBound(choice.getTrueExpression(), false);
+                checkBound(choice.getFalseExpression(), false);
+                vertical.add(expr);
+            } else if (expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
+                       expr instanceof MethodInvocationTree) {
+                Element element = trees.getElement(path);
+                if (element != null && (verticalAliases.contains(element) || verticalSource(element))) vertical.add(expr);
+            }
+            if (value != null) {
+                constants.put(expr, value);
+                // Keep the existing conservative guard for standalone limits in world code.
+                // Test only complete constants; subexpressions may narrow or overflow.
+                Tree context = parent.getLeaf();
+                if (isLimit(value, false) && !(context instanceof BinaryTree || context instanceof UnaryTree ||
+                    context instanceof TypeCastTree || context instanceof ParenthesizedTree ||
+                    context instanceof ConditionalExpressionTree || horizontalArgument(parent, expr))) fixedBound = expr;
+            }
+            return null;
         }
 
-        private void checkHeight(Tree node) {
-            if (height.world && height.fixedBound) throw reject(node, "Fixed vertical bound in a world scope");
+        private boolean limitOperand(Tree operand, boolean comparison) {
+            Long value = constants.get(operand);
+            return value != null && isLimit(value, comparison);
+        }
+
+        private boolean horizontalRead(TreePath parent, ExpressionTree operand) {
+            TreePath path = new TreePath(parent, operand);
+            if (operand instanceof ParenthesizedTree group) return horizontalRead(path, group.getExpression());
+            if (operand instanceof TypeCastTree cast) return horizontalRead(path, cast.getExpression());
+            Element symbol = trees.getElement(path);
+            if (symbol == null || !(symbol.getEnclosingElement() instanceof TypeElement owner)) return false;
+            return Set.of("net/minecraft/util/math/Vec3i", "net/minecraft/util/math/BlockPos",
+                "net/minecraft/util/math/ChunkSectionPos").contains(binary(owner)) &&
+                Set.of("getX", "getZ", "getSectionX", "getSectionZ", "x", "z").contains(symbol.getSimpleName().toString());
+        }
+
+        private boolean horizontalArgument(TreePath parent, Tree expr) {
+            while (parent.getLeaf() instanceof ParenthesizedTree || parent.getLeaf() instanceof TypeCastTree ||
+                    parent.getLeaf() instanceof UnaryTree || parent.getLeaf() instanceof BinaryTree) {
+                expr = parent.getLeaf();
+                parent = parent.getParentPath();
+            }
+            if (!(parent.getLeaf() instanceof NewClassTree call) || call.getArguments().size() != 3 ||
+                call.getArguments().get(1) == expr) return false;
+            return trees.getElement(parent) instanceof ExecutableElement ctor &&
+                ctor.getEnclosingElement() instanceof TypeElement owner &&
+                binary(owner).equals("net/minecraft/util/math/BlockPos");
+        }
+
+        private boolean verticalSource(Element element) {
+            if (!(element.getEnclosingElement() instanceof TypeElement owner)) return false;
+            String name = element.getSimpleName().toString();
+            String type = binary(owner);
+            if (type.equals("net/minecraft/util/math/Vec3i") || type.equals("net/minecraft/util/math/BlockPos") ||
+                type.equals("net/minecraft/util/math/ChunkSectionPos")) {
+                return name.equals("getY") || name.equals("y") || name.equals("getSectionY");
+            }
+            if (!(element instanceof ExecutableElement method) || method.getReturnType().getKind() == TypeKind.BOOLEAN ||
+                !(type.startsWith("net/minecraft/world/") || type.startsWith("net/minecraft/server/world/") ||
+                  type.startsWith("net/minecraft/client/world/"))) return false;
+            if (name.equals("getX") || name.equals("getZ")) return false;
+            return name.endsWith("Y") || name.contains("Height") ||
+                (method.getParameters().isEmpty() && (type.endsWith("/World") || type.endsWith("/ServerWorld") ||
+                    type.endsWith("/ClientWorld") || type.endsWith("/HeightLimitView")));
+        }
+
+        private void checkBound(ExpressionTree operand, boolean comparison) {
+            if (vertical.contains(operand)) return;
+            Long value = constants.get(operand);
+            if (value == null) throw reject(operand, "Unresolved vertical bound");
+            if (isLimit(value, comparison)) throw reject(operand, "Fixed vertical bound");
+        }
+
+        private static boolean isLimit(long value, boolean comparison) {
+            return value == 255 || value == 256 || value == 319 || value == 320 || value == 384 || value == -64 ||
+                (comparison && value == 0);
+        }
+
+        // javac supplies the promoted result type at every node. Narrow each intermediate result,
+        // including char casts and int overflow, before its parent consumes it. Never execute a call.
+        private Long constant(ExpressionTree expr, TreePath path, TypeKind kind) {
+            if (kind == TypeKind.FLOAT || kind == TypeKind.DOUBLE) return null;
+            Long value;
+            if (expr instanceof LiteralTree literal) {
+                value = scalar(literal.getValue());
+            } else if ((expr instanceof IdentifierTree || expr instanceof MemberSelectTree) &&
+                       trees.getElement(path) instanceof VariableElement variable) {
+                value = scalar(variable.getConstantValue());
+            } else if (expr instanceof ParenthesizedTree group) {
+                value = constants.get(group.getExpression());
+            } else if (expr instanceof TypeCastTree cast) {
+                value = constants.get(cast.getExpression());
+            } else if (expr instanceof ConditionalExpressionTree choice) {
+                Long test = constants.get(choice.getCondition());
+                if (test == null) return null;
+                value = constants.get(test != 0 ? choice.getTrueExpression() : choice.getFalseExpression());
+            } else if (expr instanceof UnaryTree unary) {
+                Long argument = constants.get(unary.getExpression());
+                if (argument == null) return null;
+                value = switch (expr.getKind()) {
+                    case UNARY_PLUS -> argument;
+                    case UNARY_MINUS -> -argument;
+                    case BITWISE_COMPLEMENT -> ~argument;
+                    case LOGICAL_COMPLEMENT -> argument == 0 ? 1L : 0L;
+                    default -> null;
+                };
+            } else if (expr instanceof BinaryTree binary) {
+                Long left = constants.get(binary.getLeftOperand()), right = constants.get(binary.getRightOperand());
+                if (left == null || right == null) return null;
+                value = binaryValue(expr.getKind(), left, right, kind == TypeKind.LONG);
+            } else return null;
+            if (value == null) return null;
+            long n = value;
+            return switch (kind) {
+                case BYTE -> (long) (byte) n;
+                case SHORT -> (long) (short) n;
+                case CHAR -> (long) (char) n;
+                case INT -> (long) (int) n;
+                case LONG, BOOLEAN -> n;
+                default -> null;
+            };
+        }
+
+        private static Long scalar(Object value) {
+            if (value instanceof Character c) return (long) c;
+            if (value instanceof Boolean b) return b ? 1L : 0L;
+            if (value instanceof Byte || value instanceof Short || value instanceof Integer || value instanceof Long)
+                return ((Number) value).longValue();
+            return null;
+        }
+
+        private static Long binaryValue(Tree.Kind op, long a, long b, boolean wide) {
+            return switch (op) {
+                case PLUS -> a + b;
+                case MINUS -> a - b;
+                case MULTIPLY -> a * b;
+                case DIVIDE -> b == 0 ? null : a / b;
+                case REMAINDER -> b == 0 ? null : a % b;
+                case LEFT_SHIFT -> wide ? a << b : (int) a << b;
+                case RIGHT_SHIFT -> wide ? a >> b : (int) a >> b;
+                case UNSIGNED_RIGHT_SHIFT -> wide ? a >>> b : (int) a >>> b;
+                case AND, CONDITIONAL_AND -> a & b;
+                case OR, CONDITIONAL_OR -> a | b;
+                case XOR -> a ^ b;
+                case EQUAL_TO -> a == b ? 1L : 0L;
+                case NOT_EQUAL_TO -> a != b ? 1L : 0L;
+                case LESS_THAN -> a < b ? 1L : 0L;
+                case GREATER_THAN -> a > b ? 1L : 0L;
+                case LESS_THAN_EQUAL -> a <= b ? 1L : 0L;
+                case GREATER_THAN_EQUAL -> a >= b ? 1L : 0L;
+                default -> null;
+            };
         }
     }
 }

@@ -20,17 +20,20 @@ internal object Fabric1171Gradle {
         private val edits = mutableListOf<GradleDslTextEdit>()
 
         init {
-            for (line in Regex("""[^\r\n]+""").findAll(text)) {
-                val trimmed = line.value.trimStart()
-                if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith("!")) continue
-                val match = requireNotNull(Regex("""[ \t]*([A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)""")
-                    .matchEntire(line.value)) { "Unsupported property syntax" }
-                val key = match.groupValues[1]
-                val value = match.groups[2]!!
-                require((!value.value.contains('\\') || (wrapper && key == "distributionUrl")) &&
-                    value.value == value.value.trim()) { "Ambiguous property $key" }
-                val start = line.range.first + value.range.first
-                require(values.put(key, MatchGroup(value.value, start until start + value.value.length)) == null) {
+            var offset = 0
+            while (offset < text.length) {
+                val end = text.indexOfAny(charArrayOf('\r', '\n'), offset).let { if (it < 0) text.length else it }
+                val line = text.substring(offset, end).trimStart(' ', '\t')
+                offset = end + 1
+                if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
+                val key = line.substringBefore('=').trimEnd(' ', '\t')
+                require('=' in line && key.isNotEmpty() && key.all { asciiName(it) || it == '.' }) {
+                    "Unsupported property syntax"
+                }
+                val value = line.substringAfter('=').trimStart(' ', '\t')
+                require(('\\' !in value || (wrapper && key == "distributionUrl")) &&
+                    value == value.trim()) { "Ambiguous property $key" }
+                require(values.put(key, MatchGroup(value, end - value.length until end)) == null) {
                     "Duplicate property $key"
                 }
             }
@@ -44,30 +47,55 @@ internal object Fabric1171Gradle {
         fun render() = GradleDslParser.applyEdits(text, edits)
     }
 
-    private fun statements(plan: EditPlan, path: Path) =
-        GradleDslParser.parse(plan.read(path), GradleDslDialect.GROOVY).requireBalanced().topLevelStatements
+    private fun asciiName(c: Char) = c in '0'..'9' || c in 'A'..'Z' || c in 'a'..'z' || c in "_-"
+
+    private fun numericVersion(value: String): Boolean {
+        val parts = value.split('.')
+        return parts.size in 2..3 && parts.all { part -> part.isNotEmpty() && part.all { it in '0'..'9' } }
+    }
+
+    private fun script(text: String) = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
 
     private fun GradleDslStatement.body(): List<GradleDslStatement> {
-        val block = requireNotNull(trailingBlock) { "Expected block: $rawText" }
+        val block = requireNotNull(trailingBlock) { "Expected block" }
         require(block.closureParameters.isEmpty()) { "Unsupported closure parameters" }
         return block.statements
     }
 
-    private fun GradleDslStatement.leaf(): String {
-        require(trailingBlock == null) { "Unsupported nested block: $rawText" }
-        return rawText
+    private fun GradleDslStatement.leaf(): List<GradleDslToken> {
+        require(trailingBlock == null) { "Unsupported nested block" }
+        return tokens
+    }
+
+    private fun GradleDslToken.literal(): String {
+        require(text.length >= 2 && text.first() in "'\"" && '\\' !in text)
+        val value = requireNotNull(unquotedLiteralOrNull(GradleDslDialect.GROOVY))
+        require(text.length == value.length + 2)
+        return value
+    }
+
+    private fun GradleDslStatement.assignedString(): String {
+        val parts = leaf()
+        require(assignmentTarget != null && assignmentValueSpan == parts.last().span)
+        return parts.last().literal()
     }
 
     private fun repositories(statements: List<GradleDslStatement>) {
         for (s in statements) {
             if (s.trailingBlock?.qualifiedHeader == "maven") {
-                val lines = s.body().map { it.leaf() }
-                require(lines.count { it.trimStart().startsWith("url") } == 1 && lines.all {
-                    it.matches(Regex("""name\s*=\s*(['"])[A-Za-z0-9 -]+\1""")) ||
-                    it.matches(Regex("""url\s*=\s*(['"])https://(?:maven\.fabricmc\.net|libraries\.minecraft\.net)/?\1"""))
+                val entries = s.body()
+                require(entries.count { it.assignmentTarget == "url" } == 1 && entries.all { entry ->
+                    val value = entry.assignedString()
+                    when (entry.assignmentTarget) {
+                        "name" -> value.isNotEmpty() && value.all { (asciiName(it) && it != '_') || it == ' ' }
+                        "url" -> value.removeSuffix("/") in setOf("https://maven.fabricmc.net", "https://libraries.minecraft.net")
+                        else -> false
+                    }
                 }) { "Unsupported repository definition" }
-            } else require(s.leaf() in setOf("mavenCentral()", "gradlePluginPortal()")) {
-                "Unsupported repository expression"
+            } else {
+                val words = s.leaf().map { it.text }
+                require(words.size == 3 && words.first() in setOf("mavenCentral", "gradlePluginPortal") &&
+                    words.drop(1) == listOf("(", ")")) { "Unsupported repository expression" }
             }
         }
     }
@@ -76,14 +104,14 @@ internal object Fabric1171Gradle {
         val settings = plan.root.resolve("settings.gradle")
         if (!Files.exists(settings, NOFOLLOW_LINKS)) return
         val seen = mutableSetOf<String>()
-        for (s in statements(plan, settings)) {
+        for (s in script(plan.read(settings)).topLevelStatements) {
             if (s.trailingBlock?.qualifiedHeader == "pluginManagement") {
                 require(seen.add("plugins")) { "Conflicting plugin management" }
                 val repos = s.body().single()
                 require(repos.trailingBlock?.qualifiedHeader == "repositories") { "Unsupported plugin resolution" }
                 repositories(repos.body())
-            } else require(seen.add("name") && s.leaf().matches(
-                Regex("""rootProject\.name\s*=\s*(['"])[A-Za-z0-9_.-]+\1"""))) {
+            } else require(seen.add("name") && s.assignmentTarget == "rootProject.name" &&
+                s.assignedString().let { name -> name.isNotEmpty() && name.all { asciiName(it) || it == '.' } }) {
                 "Unsupported settings, version catalog or composite build"
             }
         }
@@ -96,13 +124,16 @@ internal object Fabric1171Gradle {
             return
         }
         val props = Properties(plan.read(file), wrapper = true)
-        require(props["distributionUrl"]?.matches(
-            Regex("""https\\?://services\.gradle\.org/distributions/gradle-[78]\.\d+(?:\.\d+)?-(?:bin|all)\.zip""")
-        ) == true) { "Unsupported wrapper distribution" }
+        val url = requireNotNull(props["distributionUrl"]).replaceFirst("https\\://", "https://")
+        val prefix = "https://services.gradle.org/distributions/gradle-"
+        val suffix = listOf("-bin.zip", "-all.zip").single { url.endsWith(it) }
+        val version = url.removePrefix(prefix).removeSuffix(suffix)
+        require(url == prefix + version + suffix && numericVersion(version) &&
+            version.substringBefore('.') in setOf("7", "8")) { "Unsupported wrapper distribution" }
         props.set("distributionUrl", DIST)
         val original = props["distributionSha256Sum"]
         if (original != null) {
-            require(original.matches(Regex("[a-f0-9]{64}"))) { "Invalid Gradle distribution checksum" }
+            require(original.length == 64 && original.all { it in "0123456789abcdef" }) { "Invalid Gradle distribution checksum" }
             props.set("distributionSha256Sum", SHA)
         }
         val updated = props.render()
@@ -131,17 +162,21 @@ internal object Fabric1171Gradle {
 
         fun plugins(items: List<GradleDslStatement>) {
             for (s in items) {
-                val line = s.leaf()
-                if (line.matches(Regex("""id\s+(['"])maven-publish\1"""))) {
+                val tokens = s.leaf()
+                require(tokens.first().text == "id")
+                if (tokens.size == 2 && tokens[1].literal() == "maven-publish") {
                     once("maven-publish")
                     continue
                 }
-                require(line.matches(Regex("""id\s+(['"])fabric-loom\1\s+version\s+(['"])\d+\.\d+(?:\.\d+)?(?:-SNAPSHOT)?\2""")) ||
-                    line.matches(Regex("""id\((['"])fabric-loom\1\)\s+version\s+(['"])\d+\.\d+(?:\.\d+)?(?:-SNAPSHOT)?\2"""))) {
-                    "Unsupported or ambiguous plugin: $line"
+                val id = when {
+                    tokens.size == 4 -> tokens[1]
+                    tokens.size == 6 && tokens[1].text == "(" && tokens[3].text == ")" -> tokens[2]
+                    else -> error("Unsupported plugin expression")
                 }
+                val version = tokens.last()
+                require(id.literal() == "fabric-loom" && tokens[tokens.lastIndex - 1].text == "version" &&
+                    numericVersion(version.literal().removeSuffix("-SNAPSHOT"))) { "Unsupported or ambiguous plugin" }
                 once("fabric-loom")
-                val version = s.tokens.last()
                 val quote = version.text.first()
                 write(version, "$quote$LOOM$quote")
             }
@@ -149,12 +184,11 @@ internal object Fabric1171Gradle {
 
         fun dependencies(items: List<GradleDslStatement>) {
             for (s in items) {
-                val tokens = s.tokens
-                val line = s.leaf()
+                val tokens = s.leaf()
                 val token = when {
                     tokens.size == 2 -> tokens[1]
                     tokens.size == 4 && tokens[1].text == "(" && tokens[3].text == ")" -> tokens[2]
-                    else -> error("Unverified dependency expression: $line")
+                    else -> error("Unverified dependency expression")
                 }
                 require(token.text.first() in "'\"" && token.text.last() == token.text.first())
                 val coord = token.text.drop(1).dropLast(1)
@@ -192,28 +226,34 @@ internal object Fabric1171Gradle {
         }
 
         fun java(s: GradleDslStatement, scope: String) {
-            val line = s.leaf()
+            val words = s.leaf().map { it.text }
+            val simple = if (words.take(2) == listOf("it", ".")) words.drop(2) else words
             when {
-                scope == "compile" && line.matches(Regex("""(?:it\.)?options\.encoding\s*=\s*(['"])UTF-8\1""")) ->
-                    once("encoding")
-                scope == "compile" && line.matches(Regex("""(?:it\.)?options\.release(?:\s*=\s*16|\.set\(16\))""")) -> {
+                scope == "compile" && s.assignmentTarget in setOf("options.encoding", "it.options.encoding") &&
+                    s.assignedString() == "UTF-8" -> once("encoding")
+                scope == "compile" && (simple == listOf("options", ".", "release", "=", "16") ||
+                    simple == listOf("options", ".", "release", ".", "set", "(", "16", ")")) -> {
                     once("release")
                     write(s.tokens.single { it.text == "16" }, "17")
                 }
-                scope != "compile" && line.matches(Regex("""(?:source|target)Compatibility\s*=\s*(?:JavaVersion\.VERSION_16|16)""")) -> {
-                    once(s.tokens.first().text)
+                scope != "compile" && words.first() in setOf("sourceCompatibility", "targetCompatibility") &&
+                    (words.drop(1) == listOf("=", "JavaVersion", ".", "VERSION_16") ||
+                        words.drop(1) == listOf("=", "16")) -> {
+                    once(words.first())
                     val value = s.tokens.last()
                     write(value, if (value.text == "16") "17" else "VERSION_17")
                 }
-                scope == "java" && line.matches(Regex("""toolchain\.languageVersion\s*=\s*JavaLanguageVersion\.of\(16\)""")) -> {
+                scope == "java" && words == listOf("toolchain", ".", "languageVersion", "=",
+                    "JavaLanguageVersion", ".", "of", "(", "16", ")") -> {
                     once("toolchain")
                     write(s.tokens.single { it.text == "16" }, "17")
                 }
-                else -> error("Unsupported $scope statement: $line")
+                else -> error("Unsupported Java configuration")
             }
         }
 
-        val top = statements(plan, build)
+        val input = script(plan.read(build))
+        val top = input.topLevelStatements
         require(top.firstOrNull()?.trailingBlock?.qualifiedHeader == "plugins") { "Missing leading plugins block" }
         for (s in top) {
             when (val header = s.trailingBlock?.qualifiedHeader) {
@@ -233,7 +273,8 @@ internal object Fabric1171Gradle {
                     if (prop == null) java(s, "project")
                     else {
                         once(key)
-                        require(s.leaf().matches(Regex("""$key\s*=\s*project\.$prop""")) && props[prop] != null) {
+                        require(s.leaf().map { it.text } == listOf(key, "=", "project", ".", prop) &&
+                            props[prop] != null) {
                             "Ambiguous $key assignment"
                         }
                     }
@@ -249,6 +290,15 @@ internal object Fabric1171Gradle {
         require(props["fabric_version"] == null || "fabric_version" in seen) { "Unbound Fabric API property" }
         plan.declaresApi = "fabric_version" in seen
         plan.replace(propsFile, props.render())
-        plan.replace(build, GradleDslParser.applyEdits(plan.read(build), edits))
+        val updated = GradleDslParser.applyEdits(input.source, edits)
+        val output = script(updated)
+        val bySpan = edits.associateBy { it.startOffset to it.endOffset }
+        require(input.allStatements.size == output.allStatements.size &&
+            input.allStatements.zip(output.allStatements).all { (before, after) ->
+                before.ownerChain == after.ownerChain && before.statementKind == after.statementKind &&
+                    before.tokens.map { bySpan[it.startOffset to it.endOffset]?.replacement ?: it.text } ==
+                    after.tokens.map { it.text }
+            }) { "Gradle edit changed a statement or scope" }
+        plan.replace(build, updated)
     }
 }

@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.PipelineOptions
 import com.modporter.routes.MigrationContext
@@ -15,6 +16,8 @@ import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
+import java.nio.file.attribute.FileTime
 
 class Fabric1171ToFabric1182RulePackProvider : RulePackProvider {
     override val id = "fabric1171-fabric1182"
@@ -24,8 +27,11 @@ class Fabric1171ToFabric1182RulePackProvider : RulePackProvider {
         return passes { Fabric1171Sdk.load(requireNotNull(options.sdkPair) { "Missing paired Yarn SDK lock" }) }
     }
 
-    internal fun passes(load: () -> Fabric1171Sdk): List<Pass> {
-        val transaction = Transaction()
+    internal fun passes(
+        publish: (EditPlan) -> List<ReportNote> = { it.publish() },
+        load: () -> Fabric1171Sdk,
+    ): List<Pass> {
+        val transaction = Transaction(publish)
         return listOf(
             Stage(transaction, 1, "loom") { plan ->
                 plan.sdk = load()
@@ -41,7 +47,7 @@ class Fabric1171ToFabric1182RulePackProvider : RulePackProvider {
     }
 }
 
-private class Transaction {
+private class Transaction(val publish: (EditPlan) -> List<ReportNote>) {
     var active: EditPlan? = null
 }
 
@@ -61,9 +67,9 @@ private class Stage(
 
     private fun runStage(dir: Path, preview: Boolean): PassResult {
         val root = dir.toAbsolutePath().normalize()
-        if (order == 1) transaction.active = EditPlan(root, preview)
-        val plan = transaction.active
         try {
+            if (order == 1) transaction.active = EditPlan(root, preview)
+            val plan = transaction.active
             require(plan != null && plan.root == root && plan.preview == preview && plan.next == order) {
                 "Incomplete or interleaved Fabric migration"
             }
@@ -73,18 +79,59 @@ private class Stage(
             plan.next++
             // A rejected project reports no applied changes, including earlier proposals.
             if (order < 3) return PassResult(name, emptyList())
-            if (!preview) plan.publish()
+            val notes = if (preview) emptyList() else transaction.publish(plan)
             transaction.active = null
-            return PassResult(name, plan.changes, registeredRuleIds = plan.changes.map { it.ruleId }.toSet())
+            // A paired attribution proof is an observed match even when all names are stable.
+            return PassResult(name, plan.changes, notes = notes, acceptedMatches = listOf(name),
+                registeredRuleIds = plan.changes.map { it.ruleId }.toSet() + name)
         } catch (e: Exception) {
+            val plan = transaction.active
             transaction.active = null
-            val reason = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-            return PassResult(name, emptyList(), refusals = listOf(
-                RuleRefusal(name, plan?.current ?: root, 1, reason)
+            val source = e as? TypedMigration.Rejection
+            val file = reportFile(root, source?.file ?: plan?.current ?: root)
+            val issues = e.suppressed.filterIsInstance<PublicationIssue>()
+            val recovery = if (issues.any { it.rollback }) " Rollback incomplete. See recovery notes." else ""
+            return PassResult(name, emptyList(), notes = issues.map { it.note }, refusals = listOf(
+                RuleRefusal(name, file, source?.line ?: 1, publicReason(e) + recovery)
             ))
         }
     }
 }
+
+// Never forward exception text, compiler source excerpts, SDK locations or property values.
+private fun publicReason(e: Exception): String {
+    val reason = e.message.orEmpty()
+    return when {
+        e is java.io.IOException -> "Project or SDK I/O failed"
+        reason.startsWith("Duplicate property ") -> "Duplicate property"
+        reason == "Unsupported build input: gradle/libs.versions.toml" -> reason
+        reason.startsWith("Missing Yarn binding:") -> "Missing Yarn binding"
+        reason.startsWith("Ambiguous Yarn binding:") -> "Ambiguous Yarn binding"
+        reason in setOf("Expected resource pack format 7", "Target changed an owner, overload, evaluation or binding",
+            "Fixed vertical bound", "Unresolved vertical bound", "Java 16 attribution failed", "Java 17 attribution failed",
+            "Project inventory changed", "Input changed during analysis", "Missing paired Yarn SDK lock",
+            "Cannot prove installed file identity", "Unsafe project entry", "Unsafe project input", "Staged output changed",
+            "Unsupported repository definition", "Unproved Java 16 target", "Incomplete Fabric Loom coordinates",
+            "Unsupported property syntax", "Unverified Minecraft source range", "Unverified Java source range",
+            "Custom Mixin selectors require manual review", "Missing leading plugins block") -> reason
+        else -> "Cannot prove migration preconditions"
+    }
+}
+
+// The shared reporters call Path.toString(), including on Windows.
+private class SlashPath(private val path: Path) : Path by path {
+    override fun toString() = path.joinToString("/")
+}
+
+private fun reportFile(root: Path, file: Path): Path {
+    if (!file.startsWith(root) || file == root || file.normalize() != file) return Path.of(".")
+    val relative = root.relativize(file)
+    if (relative.any { part -> part.toString().any { it in "\\:`" || it.isISOControl() } }) return Path.of(".")
+    return if (relative.fileSystem.separator == "/") relative else SlashPath(relative)
+}
+
+private class PublicationIssue(val note: ReportNote, val rollback: Boolean, cause: Exception) :
+    Exception(note.text, cause)
 
 /** Every inspected input is snapshotted. No file is opened for writing during planning. */
 internal class EditPlan(val root: Path, val preview: Boolean) {
@@ -94,19 +141,39 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
     lateinit var rule: String
     var current: Path = root
     var next = 1
-    private val originals = linkedMapOf<Path, String>()
+    private val initialInventory = inventory(emptySet())
+    private val originals = linkedMapOf<Path, Snapshot>()
     private val replacements = linkedMapOf<Path, String>()
     val changes = mutableListOf<Change>()
 
-    private fun verified(path: Path): Path {
+    // Some providers omit fileKey. A stamp detects inventory drift; only an isSameFile
+    // comparison with a retained link can authorize rollback of an installed file.
+    private data class Stamp(val key: Any?, val created: FileTime?, val modified: FileTime?, val size: Long?)
+    private fun stamp(path: Path): Stamp {
+        val a = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        require(!a.isSymbolicLink && (a.isRegularFile || a.isDirectory)) { "Unsafe project entry" }
+        return if (a.isDirectory) Stamp(a.fileKey(), null, null, null)
+        else Stamp(a.fileKey(), a.creationTime(), a.lastModifiedTime(), a.size())
+    }
+
+    private fun inventory(temporary: Set<Path>) = Files.walk(root).use { paths ->
+        paths.filter { it !in temporary }.toList().associateWith(::stamp)
+    }
+
+    private data class Snapshot(val stamp: Stamp, val text: String)
+
+    private fun snapshot(path: Path): Snapshot {
         require(path.startsWith(root) && path.normalize() == path && path.toRealPath() == path &&
-            Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unsafe project input $path" }
-        return path
+            Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unsafe project input" }
+        val before = stamp(path)
+        val text = Files.readString(path)
+        require(before == stamp(path)) { "Input changed during analysis" }
+        return Snapshot(before, text)
     }
 
     fun read(path: Path): String {
         current = path
-        return originals.getOrPut(path) { Files.readString(verified(path)) }
+        return originals.getOrPut(path) { snapshot(path) }.text
     }
 
     fun replace(path: Path, text: String) {
@@ -114,56 +181,130 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
         if (old == text) return
         require(replacements.putIfAbsent(path, text) == null) { "Conflicting plans for $path" }
         val offset = old.commonPrefixWith(text).length
+        val suffix = old.commonSuffixWith(text).length.coerceAtMost(minOf(old.length, text.length) - offset)
         val line = old.take(offset).count { it == '\n' } + 1
-        fun excerpt(s: String) = s.drop(offset).substringBefore('\n').take(120)
-        changes += Change(root.relativize(path), line, "Retarget ${path.fileName} for Fabric 1.18.2",
-            excerpt(old), excerpt(text), Confidence.HIGH, rule)
+        changes += Change(reportFile(root, path), line, "Retarget for Fabric 1.18.2",
+            "Original span (${old.length - offset - suffix} characters)",
+            "Migrated span (${text.length - offset - suffix} characters)", Confidence.HIGH, rule)
     }
 
-    /** Refusals precede publication. Each replacement is atomic. Restore prior files on I/O failure. */
-    fun publish(move: (Path, Path) -> Unit = { src, dst -> Files.move(src, dst, ATOMIC_MOVE, REPLACE_EXISTING) }) {
+    /** Recheck membership, identities and all inspected bytes before and after the ordered installs. */
+    fun publish(
+        remove: (Path) -> Unit = { Files.deleteIfExists(it) },
+        move: (Path, Path) -> Unit = { src, dst -> Files.move(src, dst, ATOMIC_MOVE, REPLACE_EXISTING) },
+    ): List<ReportNote> {
         require(!preview)
         val staged = linkedMapOf<Path, Path>()
         val backups = linkedMapOf<Path, Path>()
-        val installed = mutableListOf<Path>()
+        val anchors = linkedMapOf<Path, Path>()
+        val journal = linkedMapOf<Path, Snapshot>()
         val temporary = mutableSetOf<Path>()
-        fun copy(path: Path): Path {
-            val tmp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-            temporary.add(tmp)
-            return Files.copy(path, tmp, REPLACE_EXISTING, COPY_ATTRIBUTES)
+        val warnings = mutableListOf<ReportNote>()
+        var primary: Exception? = null
+        fun temp(path: Path) = Files.createTempFile(path.parent, ".modporter-", ".tmp").also { temporary.add(it) }
+        fun stageCopy(path: Path): Path {
+            val stage = temp(path)
+            return Files.copy(path, stage, REPLACE_EXISTING, COPY_ATTRIBUTES)
         }
-        try {
-            for ((path, old) in originals) {
-                current = path
-                require(Files.readString(verified(path)) == old) { "Input changed during analysis: $path" }
+        fun displace(path: Path): Path {
+            val target = temp(path)
+            return Files.move(path, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        }
+        fun compare(path: Path, expected: Snapshot) {
+            current = path
+            require(snapshot(path) == expected) { "Input changed during analysis" }
+        }
+        fun validateInventory(includeContents: Boolean) {
+            current = root
+            require(inventory(temporary) == initialInventory + journal.mapValues { it.value.stamp }) {
+                "Project inventory changed"
             }
-            for ((path, text) in replacements) {
-                current = path
-                backups[path] = copy(path)
-                staged[path] = Files.writeString(copy(path), text)
-            }
-            for ((path, file) in staged) {
-                current = path
-                move(file, path)
-                installed.add(path)
-            }
-        } catch (failure: Exception) {
-            for (path in installed.asReversed()) {
-                val backup = backups.getValue(path)
-                try {
-                    Files.move(backup, path, ATOMIC_MOVE, REPLACE_EXISTING)
-                } catch (restore: Exception) {
-                    temporary.remove(backup)
-                    failure.addSuppressed(IllegalStateException("Restore $path from $backup", restore))
+            if (includeContents) for ((path, old) in originals) {
+                compare(path, journal[path] ?: old)
+                if (path in journal) require(Files.isSameFile(path, anchors.getValue(path))) {
+                    "Cannot prove installed file identity"
                 }
             }
-            if (failure.suppressed.isNotEmpty()) {
-                error("Publication failed and rollback is incomplete: " +
-                    failure.suppressed.joinToString { it.message.orEmpty() })
+        }
+        fun retain(path: Path, backup: Path, problem: Exception, failure: Exception) {
+            temporary.remove(backup)
+            val note = ReportNote("Recovery", "Inspect ${reportFile(root, path)} before restoring from " +
+                reportFile(root, backup))
+            failure.addSuppressed(PublicationIssue(note, true, problem))
+        }
+        fun rollback(path: Path, installed: Snapshot, failure: Exception) {
+            val backup = backups.getValue(path)
+            val old = originals.getValue(path)
+            try {
+                val live = snapshot(path)
+                if (live == old) return // A move failed before changing the destination.
+                val anchor = anchors.getValue(path)
+                require(live == installed && Files.isSameFile(path, anchor)) { "Destination changed after install" }
+                require(snapshot(backup).text == old.text) { "Recovery copy changed" }
+                // A writer can arrive between the check and the rename. Inspect the displaced
+                // inode, then link into an absent name only. Never REPLACE an author's new file.
+                val displaced = displace(path)
+                try {
+                    require(snapshot(displaced) == installed && Files.isSameFile(displaced, anchor)) {
+                        "Destination changed during rollback"
+                    }
+                    Files.createLink(path, backup)
+                } catch (restore: Exception) {
+                    try {
+                        Files.createLink(path, displaced)
+                    } catch (conflict: Exception) {
+                        retain(path, displaced, conflict, failure)
+                    }
+                    throw restore
+                }
+            } catch (restore: Exception) {
+                retain(path, backup, restore, failure)
             }
+        }
+        try {
+            validateInventory(includeContents = true)
+            for ((path, text) in replacements) {
+                current = path
+                val backup = stageCopy(path)
+                backups[path] = backup
+                require(snapshot(backup).text == originals.getValue(path).text) { "Input changed during analysis" }
+                val stage = stageCopy(path)
+                staged[path] = Files.writeString(stage, text)
+                // Prove hard-link support before any install, and keep the inode alive until cleanup.
+                val anchor = Files.createLink(stage.resolveSibling("${stage.fileName}.identity"), stage)
+                temporary.add(anchor)
+                anchors[path] = anchor
+            }
+            for ((path, file) in staged) {
+                validateInventory(includeContents = journal.isEmpty())
+                current = path
+                val replacement = snapshot(file)
+                require(replacement.text == replacements.getValue(path) && Files.isSameFile(file, anchors.getValue(path))) {
+                    "Staged output changed"
+                }
+                compare(path, originals.getValue(path))
+                // Journal before calling the mover: it may throw after completing the rename.
+                journal[path] = replacement
+                move(file, path)
+                temporary.remove(file)
+            }
+            validateInventory(includeContents = true)
+        } catch (failure: Exception) {
+            primary = failure
+            for ((path, installed) in journal.entries.toList().asReversed()) rollback(path, installed, failure)
             throw failure
         } finally {
-            temporary.forEach { Files.deleteIfExists(it) }
+            for (file in temporary) {
+                try {
+                    remove(file)
+                } catch (cleanup: Exception) {
+                    val note = ReportNote("Cleanup warnings", "Could not remove ${reportFile(root, file)}")
+                    val failure = primary
+                    if (failure == null) warnings.add(note)
+                    else failure.addSuppressed(PublicationIssue(note, false, cleanup))
+                }
+            }
         }
+        return warnings
     }
 }
