@@ -1,5 +1,5 @@
 {
-  "baseCommit": "36b9cceafe1bc849acb4c0c1c75ea0d5ad0902db",
+  "baseCommit": "a57a51732aeb9f689ce91d4e6f2fb49defbabe0e",
   "files": {
     "src/main/kotlin/com/modporter/rules/unified/SymbolResolverAdapter.kt": {
       "blob": "fd63b1bdef507afd8ea4194eb2a34e25abf5c7bd",
@@ -42,9 +42,24 @@
       "reason": "Additive opt-in multi-hop composition executor with 26.2 ladder, cross-loader adjacency proofs, --explain-plan JSON schema validation, strict replay Merkle checks, and bundle export/verify (not invoked by existing single-step routes)."
     },
     "src/main/kotlin/com/modporter/core/pipeline/GradleDslParser.kt": {
-      "blob": "994650883cfefa03739819c1a673e7930df15728",
+      "blob": "887a726bd872d770bd2ae537112a180097e1cd03",
       "routes": [],
-      "reason": "Additive shared pure Gradle Groovy/Kotlin DSL lexer, block-scope tree parser, and disjoint span TextEdit utility not yet wired into any existing production route."
+      "reason": "Pure Gradle DSL lexer, block scopes and span edits. No production route calls the parser."
+    },
+    "src/main/kotlin/com/modporter/core/pipeline/GradleDslCatalog.kt": {
+      "blob": "9e7cd8638ce3ab3e9b91ae95185ad451a4e3f007",
+      "routes": [],
+      "reason": "Default catalog reader used only by the opt-in shared plugin pin helper."
+    },
+    "src/main/kotlin/com/modporter/core/pipeline/GradleDslReferences.kt": {
+      "blob": "7d0e12f87ebca62c050fddcef71f962fe4387c3d",
+      "routes": [],
+      "reason": "Symbolic expression inspection for the shared DSL parser and its opt-in pin helper."
+    },
+    "src/main/kotlin/com/modporter/core/pipeline/GradleDslPluginPins.kt": {
+      "blob": "e716b6e9d642a2a56a113e4561e1a34fa605a88b",
+      "routes": [],
+      "reason": "Opt-in, in-memory plugin pinning for explicitly supplied scripts. No production route calls it."
     }
   }
 }

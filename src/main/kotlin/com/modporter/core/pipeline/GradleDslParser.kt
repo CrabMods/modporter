@@ -47,7 +47,9 @@ enum class GradleStringQuoteStyle {
     SINGLE,
     DOUBLE,
     TRIPLE_SINGLE,
-    TRIPLE_DOUBLE
+    TRIPLE_DOUBLE,
+    SLASHY,
+    DOLLAR_SLASHY
 }
 
 data class GradleDslSpan(
@@ -83,22 +85,7 @@ data class GradleDslToken(
      * Returns `null` for non-strings or strings containing GString / Kotlin template interpolation so
      * callers never guess interpolated runtime values.
      */
-    fun unquotedLiteralOrNull(): String? {
-        if (kind != GradleDslTokenKind.STRING || hasInterpolation) return null
-        val style = quoteStyle ?: return null
-        val delimLen = when (style) {
-            GradleStringQuoteStyle.SINGLE, GradleStringQuoteStyle.DOUBLE -> 1
-            GradleStringQuoteStyle.TRIPLE_SINGLE, GradleStringQuoteStyle.TRIPLE_DOUBLE -> 3
-        }
-        if (text.length < delimLen * 2) return null
-        val inner = text.substring(delimLen, text.length - delimLen)
-        if (style == GradleStringQuoteStyle.TRIPLE_DOUBLE && inner.indexOf('\\') >= 0) {
-            // Raw Kotlin triple-quoted strings do not interpret backslashes; Groovy triple-double
-            // strings do, so callers needing dialect-specific unescaping can inspect unquotedLiteralOrNull(dialect).
-            return inner
-        }
-        return unescapeStandardString(inner)
-    }
+    fun unquotedLiteralOrNull(): String? = unquotedLiteralOrNull(GradleDslDialect.KOTLIN)
 
     fun unquotedLiteralOrNull(dialect: GradleDslDialect): String? {
         if (kind != GradleDslTokenKind.STRING || hasInterpolation) return null
@@ -106,6 +93,8 @@ data class GradleDslToken(
         val delimLen = when (style) {
             GradleStringQuoteStyle.SINGLE, GradleStringQuoteStyle.DOUBLE -> 1
             GradleStringQuoteStyle.TRIPLE_SINGLE, GradleStringQuoteStyle.TRIPLE_DOUBLE -> 3
+            // Pattern text is opaque. Never interpret its escapes as plugin IDs or versions.
+            GradleStringQuoteStyle.SLASHY, GradleStringQuoteStyle.DOLLAR_SLASHY -> return null
         }
         if (text.length < delimLen * 2) return null
         val inner = text.substring(delimLen, text.length - delimLen)
@@ -115,14 +104,14 @@ data class GradleDslToken(
         return unescapeStandardString(inner)
     }
 
-    private fun unescapeStandardString(raw: String): String {
+    private fun unescapeStandardString(raw: String): String? {
         if ('\\' !in raw) return raw
         val sb = StringBuilder(raw.length)
         var i = 0
         while (i < raw.length) {
             val ch = raw[i]
             if (ch == '\\' && i + 1 < raw.length) {
-                when (val next = raw[i + 1]) {
+                when (raw[i + 1]) {
                     'n' -> { sb.append('\n'); i += 2 }
                     'r' -> { sb.append('\r'); i += 2 }
                     't' -> { sb.append('\t'); i += 2 }
@@ -137,16 +126,10 @@ data class GradleDslToken(
                             if (hex != null) {
                                 sb.append(hex.toChar())
                                 i += 6
-                            } else {
-                                sb.append(ch)
-                                i++
-                            }
-                        } else {
-                            sb.append(ch)
-                            i++
-                        }
+                            } else return null
+                        } else return null
                     }
-                    else -> { sb.append(next); i += 2 }
+                    else -> return null
                 }
             } else {
                 sb.append(ch)
@@ -162,7 +145,12 @@ enum class GradleDslDiagnosticKind {
     UNTERMINATED_STRING,
     UNTERMINATED_INTERPOLATION,
     UNMATCHED_CLOSING_BRACE,
-    UNCLOSED_BLOCK
+    UNCLOSED_BLOCK,
+    UNTERMINATED_IDENTIFIER,
+    UNMATCHED_CLOSING_DELIMITER,
+    MISMATCHED_DELIMITER,
+    UNCLOSED_DELIMITER,
+    NESTING_LIMIT
 }
 
 data class GradleDslDiagnostic(
@@ -247,55 +235,61 @@ data class GradleDslStatement(
      * Never matches inside comments or string literals.
      */
     fun clauseValueSpan(keyword: String): GradleDslSpan? {
-        mapEntries.firstOrNull { it.key == keyword }?.let { return it.valueSpan }
-        var pDepth = 0
-        var bDepth = 0
-        var cDepth = 0
-        for (i in tokens.indices) {
-            val tok = tokens[i]
+        val named = mapEntries.filter { it.key == keyword }
+        require(named.size <= 1) { "Duplicate '$keyword' at $startOffset" }
+        var found = named.singleOrNull()?.valueSpan
+        var depth = 0
+        for ((i, tok) in tokens.withIndex()) {
             when (tok.kind) {
-                GradleDslTokenKind.LPAREN -> pDepth++
-                GradleDslTokenKind.RPAREN -> if (pDepth > 0) pDepth--
-                GradleDslTokenKind.LBRACKET -> bDepth++
-                GradleDslTokenKind.RBRACKET -> if (bDepth > 0) bDepth--
-                GradleDslTokenKind.LBRACE -> cDepth++
-                GradleDslTokenKind.RBRACE -> if (cDepth > 0) cDepth--
+                GradleDslTokenKind.LPAREN, GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LBRACE -> depth++
+                GradleDslTokenKind.RPAREN, GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> depth--
                 GradleDslTokenKind.IDENTIFIER -> {
-                    if (pDepth == 0 && bDepth == 0 && cDepth == 0 && i > 0 && tok.text == keyword) {
-                        val nextIdx = i + 1
-                        if (nextIdx >= tokens.size) continue
-                        val next = tokens[nextIdx]
-                        if (next.kind == GradleDslTokenKind.LPAREN) {
-                            var d = 0
-                            for (k in nextIdx until tokens.size) {
-                                when (tokens[k].kind) {
-                                    GradleDslTokenKind.LPAREN -> d++
-                                    GradleDslTokenKind.RPAREN -> {
-                                        d--
-                                        if (d == 0) {
-                                            return if (k > nextIdx + 1) {
-                                                GradleDslSpan(tokens[nextIdx + 1].startOffset, tokens[k - 1].endOffset)
-                                            } else {
-                                                GradleDslSpan(next.endOffset, tokens[k].startOffset)
-                                            }
-                                        }
+                    if (depth != 0 || i == 0 || tok.text != keyword) continue
+                    val first = tokens.getOrNull(i + 1) ?: continue
+                    val value = when (first.kind) {
+                        GradleDslTokenKind.LPAREN -> {
+                            val close = closingIndex(i + 1)
+                            require(close > i + 2) { "Empty '$keyword' at ${tok.startOffset}" }
+                            GradleDslSpan(tokens[i + 2].startOffset, tokens[close - 1].endOffset)
+                        }
+                        GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> first.span
+                        GradleDslTokenKind.IDENTIFIER -> {
+                            // Keep a whole provider/catalog expression, including chained calls and subscripts.
+                            var end = i + 1
+                            while (end + 1 < tokens.size) {
+                                when (tokens[end + 1].kind) {
+                                    GradleDslTokenKind.LPAREN, GradleDslTokenKind.LBRACKET -> end = closingIndex(end + 1)
+                                    GradleDslTokenKind.DOT, GradleDslTokenKind.SAFE_DOT -> {
+                                        val member = tokens.getOrNull(end + 2) ?: break
+                                        if (member.kind != GradleDslTokenKind.IDENTIFIER || member.text == "apply") break
+                                        end += 2
                                     }
-                                    else -> Unit
+                                    else -> break
                                 }
                             }
-                        } else if (next.kind in setOf(
-                                GradleDslTokenKind.STRING,
-                                GradleDslTokenKind.IDENTIFIER,
-                                GradleDslTokenKind.NUMBER
-                            )) {
-                            return next.span
+                            GradleDslSpan(first.startOffset, tokens[end].endOffset)
                         }
+                        else -> continue
                     }
+                    require(found == null) { "Duplicate '$keyword' at ${tok.startOffset}" }
+                    found = value
                 }
                 else -> Unit
             }
         }
-        return null
+        return found
+    }
+
+    private fun closingIndex(open: Int): Int {
+        var depth = 0
+        for (i in open until tokens.size) {
+            when (tokens[i].kind) {
+                GradleDslTokenKind.LPAREN, GradleDslTokenKind.LBRACKET -> depth++
+                GradleDslTokenKind.RPAREN, GradleDslTokenKind.RBRACKET -> if (--depth == 0) return i
+                else -> Unit
+            }
+        }
+        throw IllegalArgumentException("Unclosed clause at ${tokens[open].startOffset}")
     }
 
     /** Returns true if [clauseValueSpan] finds [keyword] (and optionally matches trimmed [expectedRawValue]). */
@@ -397,13 +391,45 @@ object GradleDslParser {
         source: String,
         dialect: GradleDslDialect = GradleDslDialect.GROOVY
     ): Pair<List<GradleDslToken>, List<GradleDslDiagnostic>> {
-        val tokens = mutableListOf<GradleDslToken>()
         val diagnostics = mutableListOf<GradleDslDiagnostic>()
-        var i = 0
+        val (tokens, _) = scanCode(source, dialect, 0, 0, diagnostics)
+        return tokens to diagnostics
+    }
+
+    // Templates use the same lexical rules as the outer script. Their tokens stay private
+    // so that e.g. a closure inside a GString can never become a script-level block.
+    private fun scanCode(
+        source: String,
+        dialect: GradleDslDialect,
+        startOffset: Int,
+        templateDepth: Int,
+        diagnostics: MutableList<GradleDslDiagnostic>
+    ): Pair<List<GradleDslToken>, Int> {
+        val tokens = mutableListOf<GradleDslToken>()
+        var i = startOffset
         val n = source.length
+        val delimiters = ArrayDeque<Int>()
 
         while (i < n) {
             val ch = source[i]
+            if (ch == '}' && templateDepth > 0 && delimiters.isEmpty()) return tokens to i + 1
+            if (ch in "([{") {
+                if (delimiters.size >= 256) {
+                    diagnostics += GradleDslDiagnostic(GradleDslDiagnosticKind.NESTING_LIMIT, i, "Delimiter nesting exceeds 256")
+                    return tokens to n
+                }
+                delimiters.addLast(i)
+            } else if (ch in ")]}") {
+                val open = delimiters.removeLastOrNull()
+                if (open == null) {
+                    val kind = if (ch == '}') GradleDslDiagnosticKind.UNMATCHED_CLOSING_BRACE
+                        else GradleDslDiagnosticKind.UNMATCHED_CLOSING_DELIMITER
+                    diagnostics += GradleDslDiagnostic(kind, i, "Unexpected closing '$ch'")
+                } else if ("([{".indexOf(source[open]) != ")]}".indexOf(ch)) {
+                    diagnostics += GradleDslDiagnostic(GradleDslDiagnosticKind.MISMATCHED_DELIMITER, i,
+                        "'$ch' does not close '${source[open]}' at $open")
+                }
+            }
             when {
                 ch == ' ' || ch == '\t' || ch == '\u000C' -> i++
                 ch == '\r' -> {
@@ -426,8 +452,9 @@ object GradleDslParser {
                     i = scanBlockComment(source, i, dialect, diagnostics)
                     tokens += GradleDslToken(GradleDslTokenKind.BLOCK_COMMENT, start, i, source.substring(start, i))
                 }
-                ch == '\'' || ch == '"' -> {
-                    val (tok, nextPos) = scanStringLiteral(source, i, dialect, diagnostics)
+                ch == '\'' || ch == '"' || (dialect == GradleDslDialect.GROOVY &&
+                    (source.startsWith("$/", i) || (ch == '/' && canStartSlashy(tokens)))) -> {
+                    val (tok, nextPos) = scanStringLiteral(source, i, dialect, diagnostics, templateDepth)
                     tokens += tok
                     i = nextPos
                 }
@@ -505,7 +532,10 @@ object GradleDslParser {
                     val start = i
                     i++
                     while (i < n && source[i] != '`' && source[i] != '\n' && source[i] != '\r') i++
-                    if (i < n && source[i] == '`') i++
+                    if (i < n && source[i] == '`') i++ else {
+                        diagnostics += GradleDslDiagnostic(GradleDslDiagnosticKind.UNTERMINATED_IDENTIFIER,
+                            start, "Unterminated backtick identifier")
+                    }
                     tokens += GradleDslToken(GradleDslTokenKind.IDENTIFIER, start, i, source.substring(start, i))
                 }
                 isIdentStart(ch) -> {
@@ -534,7 +564,26 @@ object GradleDslParser {
                 }
             }
         }
-        return tokens to diagnostics
+        for (open in delimiters) {
+            val kind = if (source[open] == '{') GradleDslDiagnosticKind.UNCLOSED_BLOCK else GradleDslDiagnosticKind.UNCLOSED_DELIMITER
+            diagnostics += GradleDslDiagnostic(kind, open, "Unclosed '${source[open]}'")
+        }
+        if (templateDepth > 0) {
+            diagnostics += GradleDslDiagnostic(GradleDslDiagnosticKind.UNTERMINATED_INTERPOLATION,
+                startOffset - 2, "Unterminated string interpolation")
+        }
+        return tokens to i
+    }
+
+    private fun canStartSlashy(tokens: List<GradleDslToken>): Boolean {
+        val previous = tokens.lastOrNull { !it.isTrivia } ?: return true
+        return when (previous.kind) {
+            GradleDslTokenKind.IDENTIFIER -> previous.text in setOf("return", "throw", "case", "in", "assert")
+            GradleDslTokenKind.NUMBER, GradleDslTokenKind.STRING, GradleDslTokenKind.RPAREN,
+            GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> false
+            GradleDslTokenKind.OPERATOR -> previous.text != "++" && previous.text != "--"
+            else -> true
+        }
     }
 
     /**
@@ -546,7 +595,8 @@ object GradleDslParser {
         dialect: GradleDslDialect = GradleDslDialect.GROOVY,
         maskStrings: Boolean = true
     ): String {
-        val (tokens, _) = lex(source, dialect)
+        val (tokens, diagnostics) = lex(source, dialect)
+        require(diagnostics.isEmpty()) { "Cannot mask invalid Gradle DSL: $diagnostics" }
         val chars = source.toCharArray()
         for (tok in tokens) {
             val shouldMask = tok.isTrivia || (maskStrings && tok.kind == GradleDslTokenKind.STRING)
@@ -566,6 +616,11 @@ object GradleDslParser {
         dialect: GradleDslDialect = GradleDslDialect.GROOVY
     ): GradleDslDocument {
         val (tokens, lexDiagnostics) = lex(source, dialect)
+        if (lexDiagnostics.isNotEmpty()) {
+            // Never expose a partially indexed script to a caller that queries before requireBalanced().
+            return GradleDslDocument(source, dialect, tokens, emptyList(), emptyList(), emptyList(),
+                emptyList(), emptyList(), lexDiagnostics)
+        }
         val diagnostics = lexDiagnostics.toMutableList()
         val allBlocks = mutableListOf<GradleDslBlock>()
         val allStatements = mutableListOf<GradleDslStatement>()
@@ -607,14 +662,16 @@ object GradleDslParser {
         if (edits.isEmpty()) return source
         val sorted = edits.sortedWith(compareBy<GradleDslTextEdit> { it.startOffset }.thenBy { it.endOffset })
         var prevEnd = 0
+        var prevStart = -1
         for (edit in sorted) {
             require(edit.endOffset <= source.length) {
                 "Edit span [${edit.startOffset}, ${edit.endOffset}) exceeds source length ${source.length}"
             }
-            require(edit.startOffset >= prevEnd) {
+            require(edit.startOffset >= prevEnd && edit.startOffset != prevStart) {
                 "Overlapping GradleDslTextEdit spans: previous ended at $prevEnd, next starts at ${edit.startOffset}"
             }
             prevEnd = edit.endOffset
+            prevStart = edit.startOffset
         }
         val sb = StringBuilder(source)
         for (edit in sorted.asReversed()) {
@@ -657,50 +714,71 @@ object GradleDslParser {
         source: String,
         start: Int,
         dialect: GradleDslDialect,
-        diagnostics: MutableList<GradleDslDiagnostic>
+        diagnostics: MutableList<GradleDslDiagnostic>,
+        templateDepth: Int
     ): Pair<GradleDslToken, Int> {
         val n = source.length
         val quote = source[start]
-        val triple = start + 2 < n && source[start + 1] == quote && source[start + 2] == quote
+        val triple = quote in "'\"" && start + 2 < n && source[start + 1] == quote && source[start + 2] == quote
         val style = when {
+            quote == '/' -> GradleStringQuoteStyle.SLASHY
+            quote == '$' -> GradleStringQuoteStyle.DOLLAR_SLASHY
             quote == '\'' && triple -> GradleStringQuoteStyle.TRIPLE_SINGLE
             quote == '\'' -> GradleStringQuoteStyle.SINGLE
             triple -> GradleStringQuoteStyle.TRIPLE_DOUBLE
             else -> GradleStringQuoteStyle.DOUBLE
         }
-        val supportsInterpolation = (quote == '"')
-        val supportsBackslashEscape = !(dialect == GradleDslDialect.KOTLIN && style == GradleStringQuoteStyle.TRIPLE_DOUBLE)
-        val delimLen = if (triple) 3 else 1
+        val slashy = style == GradleStringQuoteStyle.SLASHY
+        val dollarSlashy = style == GradleStringQuoteStyle.DOLLAR_SLASHY
+        val supportsInterpolation = quote != '\''
+        val supportsBackslashEscape = !dollarSlashy && !slashy &&
+            !(dialect == GradleDslDialect.KOTLIN && style == GradleStringQuoteStyle.TRIPLE_DOUBLE)
+        val delimLen = if (triple) 3 else if (dollarSlashy) 2 else 1
         val interpolations = mutableListOf<GradleDslSpan>()
 
         var i = start + delimLen
         var terminated = false
         while (i < n) {
             val ch = source[i]
-            if (supportsBackslashEscape && ch == '\\') {
+            if (dollarSlashy && source.startsWith("/$", i)) {
+                i += 2
+                terminated = true
+                break
+            }
+            if ((supportsBackslashEscape && ch == '\\') || (slashy && source.startsWith("\\/", i)) ||
+                (dollarSlashy && ch == '$' && (source.getOrNull(i + 1) == '$' || source.getOrNull(i + 1) == '/'))) {
                 i = minOf(i + 2, n)
                 continue
             }
             if (supportsInterpolation && ch == '$') {
                 if (i + 1 < n && source[i + 1] == '{') {
                     val interpStart = i
-                    val afterInterp = scanInterpolationBlock(source, i + 1, dialect, diagnostics)
+                    if (templateDepth >= 64) {
+                        diagnostics += GradleDslDiagnostic(GradleDslDiagnosticKind.NESTING_LIMIT, i, "Template nesting exceeds 64")
+                        i = n
+                        break
+                    }
+                    val (_, afterInterp) = scanCode(source, dialect, i + 2, templateDepth + 1, diagnostics)
                     interpolations += GradleDslSpan(interpStart, afterInterp)
                     i = afterInterp
                     continue
                 } else if (i + 1 < n && isIdentStart(source[i + 1])) {
                     val interpStart = i
                     i += 2
-                    while (i < n && isIdentPart(source[i])) i++
+                    while (i < n && isIdentPart(source[i]) && source[i] != '$') i++
                     if (dialect == GradleDslDialect.GROOVY) {
                         while (i + 1 < n && source[i] == '.' && isIdentStart(source[i + 1])) {
                             i += 2
-                            while (i < n && isIdentPart(source[i])) i++
+                            while (i < n && isIdentPart(source[i]) && source[i] != '$') i++
                         }
                     }
                     interpolations += GradleDslSpan(interpStart, i)
                     continue
                 }
+            }
+            if (dollarSlashy) {
+                i++
+                continue
             }
             if (triple) {
                 if (ch == quote && i + 2 < n && source[i + 1] == quote && source[i + 2] == quote) {
@@ -721,7 +799,7 @@ object GradleDslParser {
                     terminated = true
                     break
                 }
-                if (ch == '\n' || ch == '\r') {
+                if (!slashy && (ch == '\n' || ch == '\r')) {
                     break
                 }
             }
@@ -743,44 +821,6 @@ object GradleDslParser {
             interpolations = interpolations
         )
         return token to i
-    }
-
-    private fun scanInterpolationBlock(
-        source: String,
-        openBraceIdx: Int,
-        dialect: GradleDslDialect,
-        diagnostics: MutableList<GradleDslDiagnostic>
-    ): Int {
-        val n = source.length
-        var i = openBraceIdx + 1
-        var depth = 1
-        while (i < n && depth > 0) {
-            val ch = source[i]
-            when {
-                ch == '/' && i + 1 < n && source[i + 1] == '/' -> {
-                    i += 2
-                    while (i < n && source[i] != '\n' && source[i] != '\r') i++
-                }
-                ch == '/' && i + 1 < n && source[i + 1] == '*' -> {
-                    i = scanBlockComment(source, i, dialect, diagnostics)
-                }
-                ch == '\'' || ch == '"' -> {
-                    val (_, nextPos) = scanStringLiteral(source, i, dialect, diagnostics)
-                    i = nextPos
-                }
-                ch == '{' -> { depth++; i++ }
-                ch == '}' -> { depth--; i++ }
-                else -> i++
-            }
-        }
-        if (depth > 0) {
-            diagnostics += GradleDslDiagnostic(
-                GradleDslDiagnosticKind.UNTERMINATED_INTERPOLATION,
-                openBraceIdx - 1,
-                "Unterminated string interpolation starting at offset ${openBraceIdx - 1}"
-            )
-        }
-        return i
     }
 
     private fun parseScope(
