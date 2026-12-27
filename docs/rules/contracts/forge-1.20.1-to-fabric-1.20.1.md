@@ -26,23 +26,41 @@ general Forge MDKs, arbitrary Groovy and complete mapping translation.
 
 | Surface | Required evidence | Refusal examples |
 | --- | --- | --- |
-| Build | Whole-file Groovy plugin management, ForgeGradle 6, official mappings, matching dependency, group, version, properties and 8.8 wrapper | Kotlin DSL, extra task, plugin or dependency, duplicate keys, includes, access transformers, MixinGradle |
+| Build | Shared GradleDslParser checks Groovy scopes, complete statements and token values on input and rendered output. ForgeGradle 6, official mappings, matching dependency, group, version, properties and 8.8 wrapper | Kotlin DSL, extra task, plugin or dependency, duplicate keys, includes, access transformers, MixinGradle |
 | Metadata | One literal javafml 47 descriptor, matching ID and version, license and only supported loader or Minecraft constraints | Template values, unknown fields, integrations, ordering, side restrictions, mixin configs, coremods, extra loader descriptors |
 | Entrypoints | One public concrete `@Mod` and explicitly bound top-level subscriber classes. The mod initializes before common subscribers. Only `Dist.CLIENT` subscribers become client initializers. | Conflicting IDs, methods with priority or cancellation options, ambiguous buses, client types in common code |
 | Registry | One owned vanilla item or block register, literal unique paths, direct vanilla factories and one matching mod-bus binding | Wrong owner, conditional or repeated binding, computed key, custom factory or registry. Lazy reads retain `.get()` through a supplier backed by the registered value. |
 | Common events | Server started, stopping or stopped, phase-guarded server ticks, observational right-click item or block handlers and command registration | Phase ambiguity, event escape, event mutation, early interaction return, repeated handlers for one callback |
 | Client events | Direct key and entity renderer registrations on the mod bus, or guarded client ticks, post-HUD and three-argument tooltip callbacks on the Forge bus | Wrong side, wrong bus, unsupported event getters or renderer callback |
 | Java ownership | Resolved SDK owners, exact parameter identity, explicit imports and an attributable target snapshot | Wildcard imports, nested classes, captured event variables, generated-name collisions, capabilities, SimpleChannel and unmapped Forge hooks |
+| Resources | Inspect JSON under data and assets and check pack metadata. Preserve the inventory through descriptor retirement. | Loader conditions, ambiguous keys, unknown resources, late additions or edits |
+
+Before editing any compilation unit, check the source bindings for references
+to listener methods and initializer overloads on entrypoints and subclasses.
+Ordinary constructors remain in place. Their class gets an empty initializer.
+Only a proven registry bus binding moves into initialization. Constant and
+enum extraction must preserve receiver evaluation. A static subscriber with
+an instance block or initialized instance field cannot become an entrypoint.
 
 ## Transaction and evidence
 
 One engine pass plans the build, resources and Java changes in memory.
 Analysis uses the same plan and never publishes it. Every rule refusal
 returns zero changes and zero accepted matches. The pass rechecks its inputs
-before publication. File replacements use same-directory atomic moves with
-rollback on I/O failure. An I/O failure is an error. This does not provide
-crash-atomic multi-file filesystem commits. The CLI can separately copy a
+before publication. It moves originals into a private journal and installs
+staged files with non-replacing hard links. This requires file identities,
+atomic rename and hard links on one filesystem. The pass checks the full
+inventory again and verifies the Forge descriptor's identity and digest
+before and after moving it. Rollback checks ownership and content so a
+concurrent editor's save survives. Publication failures are errors. This
+does not provide crash-atomic multi-file commits. The CLI can separately copy a
 source tree to the requested output and write reports.
+
+Reports use project-relative slash paths and retain the fourteen
+`forge2fabric.*` IDs. Each initializer shell, listener and registry handle
+counts as one accepted match under its own rule. A match can produce several
+ordered edits, including a deletion and a separate insertion. Import removal
+and retained SDK type rewrites belong to the scope rule.
 
 JUnit uses synthetic, disjoint SDKs and compares complete directory snapshots
 on refusals, including a missing target callback. On Linux, run
@@ -58,8 +76,12 @@ The smoke first adds a Forge-only type to a separate copy of the project.
 Preview and in-place apply must both report a Fabric attribution refusal
 at that file with zero edits, accepted matches or fallbacks. The runner
 checks the full directory inventory and file hashes after each invocation.
-The positive case requires an unchanged input, a successful port, a remapped
-jar, a Fabric descriptor and packaged common and client entrypoints.
+The positive case requires an unchanged input, an applied rule report for
+this exact route with all expected counts, a remapped jar, a Fabric descriptor
+and packaged common and client entrypoints. Duplicate JSON keys, skipped
+passes, hidden changes, fallbacks and unresolved rules fail the smoke.
+Run the offline report controls with
+`python -B -m unittest discover -s backends/forge-1.20.1-to-fabric-1201/validation -p test_smoke_runner.py`.
 The receipt binds both controls to the producer and SDK lock hashes.
 
 Real-mod source and target builds, registry timing, event order and results,

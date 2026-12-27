@@ -1,5 +1,9 @@
 package com.modporter.rules.forge1201tofabric1201
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.routes.MigrationContext
 
 internal data class BuildPlan(val id: String, val version: String, val files: Map<String, String>)
@@ -9,21 +13,93 @@ internal object ForgeGradlePass {
     const val FABRIC = "0.92.6+1.20.1"
     const val LOADER = "0.16.10"
 
-    private val settings = Regex(
-        """\s*pluginManagement\s*\{\s*repositories\s*\{\s*(?:mavenCentral\(\)\s+)?
-            gradlePluginPortal\(\)\s+maven\s*\{\s*url\s*=\s*'https://maven\.minecraftforge\.net/?'\s*}\s*}\s*}
-            \s*rootProject\.name\s*=\s*'([A-Za-z0-9_-][A-Za-z0-9_.-]*)'\s*""".trimIndent().replace(Regex("""\n\s*"""), "")
-    )
+    private fun script(text: String): List<GradleDslStatement> {
+        val doc = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
+        require(doc.tokens.none { it.isTrivia || it.kind in setOf(GradleDslTokenKind.SEMICOLON,
+            GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN) }) { "Unsupported Gradle syntax or comment" }
+        return doc.topLevelStatements
+    }
 
-    private val build = Regex(
-        """\s*plugins\s*\{\s*(?:id\s+'(java|java-library)'\s+)?
-            id\s+'net\.minecraftforge\.gradle'\s+version\s+'(?:\[6\.0,6\.2\)|6\.0\.\d+)'\s*}
-            \s*((?:version\s*=\s*(?:project\.)?mod_version\s+|group\s*=\s*(?:project\.)?mod_group_id\s+){2})
-            java\.toolchain\.languageVersion\s*=\s*JavaLanguageVersion\.of\(17\)
-            \s*minecraft\s*\{\s*mappings\s+channel\s*:\s*'official'\s*,\s*version\s*:\s*(?:minecraft_version|'1\.20\.1')\s*}
-            \s*dependencies\s*\{\s*minecraft\s+"net\.minecraftforge:forge:(?:\$\{minecraft_version}-\$\{forge_version}|1\.20\.1-47\.4\.0)"\s*}\s*"""
-            .trimIndent().replace(Regex("""\n\s*"""), "")
-    )
+    private fun GradleDslStatement.block(name: String): List<GradleDslStatement> {
+        val block = requireNotNull(trailingBlock) { "Expected $name block" }
+        require(block.qualifiedHeader == name && block.ownerChain == ownerChain + name &&
+            block.closureParameters.isEmpty()) { "Unexpected Gradle block header" }
+        return block.statements
+    }
+
+    private fun GradleDslStatement.words(): List<String> {
+        require(trailingBlock == null) { "Unexpected nested Gradle block" }
+        return tokens.map { it.text }
+    }
+
+    private fun settings(text: String, fabric: Boolean): String {
+        val top = script(text)
+        require(top.size == 2)
+        val repos = top.first().block("pluginManagement").single().block("repositories")
+        val central = listOf("mavenCentral", "(", ")")
+        val portal = listOf("gradlePluginPortal", "(", ")")
+        if (fabric) {
+            require(repos.size == 3 && repos[1].words() == portal && repos[2].words() == central)
+            require(repos[0].block("maven").single().words() == listOf("url", "=", "'https://maven.fabricmc.net/'"))
+        } else {
+            require(repos.size in 2..3 && (repos.size == 2 || repos.first().words() == central))
+            require(repos[repos.size - 2].words() == portal)
+            val url = repos.last().block("maven").single().words()
+            require(url.size == 3 && url.take(2) == listOf("url", "=") &&
+                url.last() in setOf("'https://maven.minecraftforge.net/'", "'https://maven.minecraftforge.net'"))
+        }
+        val assignment = top.last().words()
+        require(assignment.size == 5 && assignment.take(4) == listOf("rootProject", ".", "name", "=") &&
+            assignment.last().matches(Regex("'[A-Za-z0-9_-][A-Za-z0-9_.-]*'")))
+        return assignment.last().drop(1).dropLast(1)
+    }
+
+    private fun build(text: String, fabric: Boolean): Boolean {
+        val top = script(text)
+        require(top.size == 6) { "Unexpected top-level Gradle statements" }
+        val plugins = top.first().block("plugins").map { it.words() }
+        require(plugins.size in 1..2)
+        val library = plugins.first() == listOf("id", "'java-library'")
+        require(plugins.size == 1 || library || (!fabric && plugins.first() == listOf("id", "'java'")))
+        val plugin = plugins.last()
+        if (fabric) {
+            require(plugin == listOf("id", "'fabric-loom'", "version", "'1.8.13'"))
+        } else {
+            require(plugin.size == 4 && plugin.take(3) == listOf("id", "'net.minecraftforge.gradle'", "version") &&
+                (plugin.last() == "'[6.0,6.2)'" || plugin.last().matches(Regex("""'6\.0\.\d+'"""))))
+        }
+        val assignments = top.subList(1, 3).map { it.words() }
+        for ((key, property) in mapOf("version" to "mod_version", "group" to "mod_group_id")) {
+            require(assignments.count { it == listOf(key, "=", "project", ".", property) ||
+                (!fabric && it == listOf(key, "=", property)) } == 1) { "Missing or ambiguous $key" }
+        }
+        require(top[3].words() == listOf("java", ".", "toolchain", ".", "languageVersion", "=",
+            "JavaLanguageVersion", ".", "of", "(", "17", ")"))
+        val deps = top[5].block("dependencies").map { it.words() }
+        if (fabric) {
+            require(top[4].block("repositories").single().words() == listOf("mavenCentral", "(", ")"))
+            require(deps == listOf(
+                listOf("minecraft", "\"com.mojang:minecraft:\${project.minecraft_version}\""),
+                listOf("mappings", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\""),
+                listOf("modImplementation", "\"net.fabricmc:fabric-loader:\${project.loader_version}\""),
+                listOf("modImplementation", "\"net.fabricmc.fabric-api:fabric-api:\${project.fabric_version}\"")
+            ))
+        } else {
+            val mapping = top[4].block("minecraft").single().words()
+            require(mapping.dropLast(1) == listOf("mappings", "channel", ":", "'official'", ",", "version", ":") &&
+                mapping.last() in setOf("minecraft_version", "'1.20.1'"))
+            val forge = deps.single()
+            require(forge.size == 2 && forge[0] == "minecraft" && forge[1] in setOf(
+                "\"net.minecraftforge:forge:\${minecraft_version}-\${forge_version}\"", "\"net.minecraftforge:forge:1.20.1-47.4.0\""))
+        }
+        return library
+    }
+
+    internal fun verifyRendered(settingsText: String, buildText: String, project: String, library: Boolean) {
+        require(settings(settingsText, true) == project && build(buildText, true) == library) {
+            "Rendered Loom scripts disagree with the source plan"
+        }
+    }
 
     private fun properties(text: String): MutableMap<String, String> {
         val result = linkedMapOf<String, String>()
@@ -44,15 +120,8 @@ internal object ForgeGradlePass {
         require(target.mappingMode == "yarn" && target.buildPlugin == "fabric-loom" &&
             target.buildPluginVersion == "1.8.13" && target.loaderVersion == LOADER &&
             target.gradleVersion == "8.10.2" && target.javaRelease == 17)
-        val project = requireNotNull(settings.matchEntire(input.getValue("settings.gradle"))) {
-            "Expected a single Forge project with explicit Forge plugin management"
-        }.groupValues[1]
-        val match = requireNotNull(build.matchEntire(input.getValue("build.gradle"))) {
-            "Unproven ForgeGradle DSL, plugin, dependency, MixinGradle or access transformer"
-        }
-        require("mod_version" in match.groupValues[2] && "mod_group_id" in match.groupValues[2]) {
-            "Expected unique group and version assignments"
-        }
+        val project = settings(input.getValue("settings.gradle"), false)
+        val library = build(input.getValue("build.gradle"), false)
         val props = properties(input.getValue("gradle.properties"))
         val id = props.getValue("mod_id")
         val version = props.getValue("mod_version")
@@ -92,7 +161,7 @@ internal object ForgeGradlePass {
             }
             rootProject.name = '$project'
         """.trimIndent()
-        val javaPlugin = if (match.groupValues[1] == "java-library") "    id 'java-library'\n" else ""
+        val javaPlugin = if (library) "    id 'java-library'\n" else ""
         val buildText = """
             plugins {
                 id 'fabric-loom' version '${target.buildPluginVersion}'
@@ -109,6 +178,7 @@ internal object ForgeGradlePass {
                 modImplementation "net.fabricmc.fabric-api:fabric-api:${'$'}{project.fabric_version}"
             }
         """.trimIndent().replace("plugins {\n", "plugins {\n$javaPlugin")
+        verifyRendered(settingsText, buildText, project, library)
         fun lines(map: Map<String, String>) = map.entries.joinToString("\n", postfix = "\n") { "${it.key}=${it.value}" }
         return BuildPlan(id, version, mapOf("build.gradle" to "$buildText\n", "settings.gradle" to "$settingsText\n",
             "gradle.properties" to lines(props), WRAPPER to lines(wrapper)))

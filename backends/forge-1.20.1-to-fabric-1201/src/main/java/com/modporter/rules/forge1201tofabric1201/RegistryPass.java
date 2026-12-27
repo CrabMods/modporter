@@ -19,19 +19,17 @@ final class RegistryPass {
 
     private final Unit unit;
     private final String id;
-    private final Set<String> matches;
     private final Set<String> keys = new HashSet<>();
-    private final StringBuilder registrations = new StringBuilder();
+    private final List<Initializer> registrations = new ArrayList<>();
     private Element registry;
     private String sourceType, targetType, kind;
 
-    RegistryPass(Unit unit, String id, Set<String> matches) {
+    RegistryPass(Unit unit, String id) {
         this.unit = unit;
         this.id = id;
-        this.matches = matches;
     }
 
-    String convert() {
+    List<Initializer> convert() {
         MethodTree constructor = null;
         for (var member : unit.type.getMembers()) {
             if (member instanceof VariableTree field && field.getType() instanceof ParameterizedTypeTree generic) {
@@ -54,18 +52,13 @@ final class RegistryPass {
                 constructor = m;
             }
         }
-        if (constructor == null) {
-            require(registry == null, unit.type, "Missing registry bus binding");
-            return "";
-        }
-        StringBuilder init = new StringBuilder();
+        if (registry == null) return List.of(); // Ordinary construction still runs at every new expression.
+        require(constructor != null, unit.type, "Missing registry bus binding");
         Element bus = null;
         boolean bound = false;
         for (var statement : constructor.getBody().getStatements()) {
             if (unit.end(statement) < 0) continue; // javac-inserted super()
-            if (registry == null) {
-                init.append("        ").append(unit.render(statement)).append('\n');
-            } else if (statement instanceof VariableTree local) {
+            if (statement instanceof VariableTree local) {
                 require(bus == null && !bound && BUS.equals(unit.typeName(local.getType())) &&
                         local.getModifiers().getAnnotations().isEmpty() && isModBus(local.getInitializer()), local,
                         "Expected IEventBus from FMLJavaModLoadingContext");
@@ -81,13 +74,11 @@ final class RegistryPass {
                                 bus.equals(unit.symbol(call.getArguments().get(0)))),
                         statement, "Unproven or repeated registry bus registration");
                 bound = true;
-                init.append(registrations);
-                matches.add(REGISTRY);
             }
         }
-        require(registry == null || bound, constructor, "Missing registry bus registration");
-        unit.replace(constructor, "");
-        return init.toString();
+        require(bound, constructor, "Missing registry bus registration");
+        unit.replace(constructor, "", REGISTRY);
+        return registrations;
     }
 
     private boolean isModBus(ExpressionTree value) {
@@ -112,7 +103,7 @@ final class RegistryPass {
         sourceType = type;
         kind = key.getIdentifier().contentEquals("ITEMS") ? "ITEM" : "BLOCK";
         targetType = kind.equals("ITEM") ? "net.minecraft.item.Item" : "net.minecraft.block.Block";
-        unit.replace(field, "");
+        unit.replace(field, "", REGISTRY);
     }
 
     private void register(VariableTree field, String type, MethodInvocationTree call) {
@@ -151,11 +142,10 @@ final class RegistryPass {
         // The handle stays lazy. The constructor runs once, at the proven bus-binding site.
         unit.replace(field, "private static " + targetType + " " + slot + ";\n    " + visibility +
                 "static final java.util.function.Supplier<" + targetType + "> " + field.getName() +
-                " = () -> java.util.Objects.requireNonNull(" + slot + ");");
-        registrations.append("        ").append(slot).append(" = net.minecraft.registry.Registry.register(")
-                .append("net.minecraft.registry.Registries.").append(kind)
-                .append(", new net.minecraft.util.Identifier(\"").append(id).append("\", \"")
-                .append(value).append("\"), ").append(expression).append(");\n");
+                " = () -> java.util.Objects.requireNonNull(" + slot + ");", REGISTRY);
+        registrations.add(new Initializer(REGISTRY, slot + " = net.minecraft.registry.Registry.register(" +
+                "net.minecraft.registry.Registries." + kind + ", new net.minecraft.util.Identifier(\"" +
+                id + "\", \"" + value + "\"), " + expression + ");"));
     }
 
     private void require(boolean ok, Tree node, String reason) {

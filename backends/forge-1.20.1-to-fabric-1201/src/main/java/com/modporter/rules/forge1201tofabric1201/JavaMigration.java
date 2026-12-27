@@ -39,11 +39,15 @@ final class JavaMigration {
         }
     }
 
-    record Result(Map<String, String> sources, List<String> main, List<String> client, Set<String> matches) {}
+    record SourceEdit(String path, int line, int start, int end, String before, String after, String rule) {}
+    record Result(Map<String, String> sources, List<String> main, List<String> client,
+                  List<String> matches, List<SourceEdit> edits) {}
+    record Initializer(String rule, String code) {}
 
     private final String id;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
-    final Set<String> matches = new LinkedHashSet<>();
+    final List<String> matches = new ArrayList<>();
+    private final List<SourceEdit> edits = new ArrayList<>();
     final Set<String> events = new HashSet<>();
     private String entry;
 
@@ -58,7 +62,7 @@ final class JavaMigration {
         if (migration.entry == null) throw new Refusal(API, "src/main/java", 1, "Missing @Mod entrypoint");
         migration.main.add(0, migration.entry);
         migration.attribute(output, fabric, true);
-        return new Result(output, migration.main, migration.client, migration.matches);
+        return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -95,17 +99,67 @@ final class JavaMigration {
                             (target ? "Fabric target" : "Forge source") + " rejected: " + d.getMessage(Locale.ROOT));
                 }
             }
+            var attributed = new ArrayList<Unit>();
             for (var tree : units) {
                 String path = tree.getSourceFile().toUri().getPath().substring(1);
-                var unit = new Unit(tree, Trees.instance(task), path, sources.get(path));
+                attributed.add(new Unit(tree, Trees.instance(task), path, sources.get(path)));
+            }
+            if (!target) checkBindings(task, attributed);
+            for (var unit : attributed) {
                 unit.checkOwners(target, client);
                 if (!target) {
                     convert(unit);
-                    output.put(path, unit.render(0, unit.text.length()));
+                    output.put(unit.path, unit.render(0, unit.text.length()));
+                    unit.collectEdits(edits);
                 }
             }
         }
         return output;
+    }
+
+    // Inspect the complete attributed source graph before even planning import removals.
+    private static void checkBindings(JavacTask task, List<Unit> units) {
+        var generated = new LinkedHashMap<TypeElement, String>();
+        var removed = new HashSet<Element>();
+        for (var unit : units) {
+            for (var annotation : unit.type.getModifiers().getAnnotations()) {
+                var owner = unit.typeName(annotation);
+                if (!MOD.equals(owner) && !SUBSCRIBER.equals(owner)) continue;
+                boolean client = SUBSCRIBER.equals(owner) && unit.arguments(annotation).containsKey("value");
+                generated.put((TypeElement) unit.symbol(unit.type), client ? "onInitializeClient" : "onInitialize");
+                if (SUBSCRIBER.equals(owner)) {
+                    for (var member : unit.type.getMembers()) {
+                        if (member instanceof MethodTree m && m.getModifiers().getAnnotations().stream()
+                                .anyMatch(a -> SUBSCRIBE.equals(unit.typeName(a)))) removed.add(unit.symbol(m));
+                    }
+                }
+            }
+        }
+        var types = task.getTypes();
+        for (var unit : units) {
+            var type = (TypeElement) unit.symbol(unit.type);
+            generated.forEach((base, name) -> {
+                if (types.isSubtype(types.erasure(type.asType()), types.erasure(base.asType()))) {
+                    unit.require(task.getElements().getAllMembers(type).stream().noneMatch(m ->
+                            m.getKind() == ElementKind.METHOD && m.getSimpleName().contentEquals(name)),
+                            API, unit.type, "Generated initializer conflicts with existing overload " + name);
+                }
+            });
+            new TreePathScanner<Void, Void>() {
+                private void check(Tree node) {
+                    unit.require(!removed.contains(unit.trees.getElement(getCurrentPath())), SCOPE, node,
+                            "Reference to a removed subscriber method");
+                }
+                @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
+                    check(node);
+                    return super.visitMethodInvocation(node, p);
+                }
+                @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {
+                    check(node);
+                    return super.visitMemberReference(node, p);
+                }
+            }.scan(unit.tree, null);
+        }
     }
 
     private void convert(Unit unit) {
@@ -119,12 +173,12 @@ final class JavaMigration {
         String qualified = unit.typeName(type);
         boolean isMain = MOD.equals(unit.typeName(annotation));
         boolean isClient = false;
-        StringBuilder body = new StringBuilder();
+        List<Initializer> body;
         if (isMain) {
             unit.require(entry == null && args.keySet().equals(Set.of("value")) &&
                     id.equals(unit.constant(args.get("value"))), API, annotation, "Expected a unique matching @Mod id");
             entry = qualified;
-            body.append(new RegistryPass(unit, id, matches).convert());
+            body = new RegistryPass(unit, id).convert();
         } else {
             unit.require(args.keySet().equals(Set.of("modid", "bus")) ||
                     args.keySet().equals(Set.of("modid", "bus", "value")), API, annotation,
@@ -139,20 +193,25 @@ final class JavaMigration {
                         API, annotation, "Unsupported distribution");
                 isClient = true;
             }
-            body.append(new SubscriberPass(unit, bus, isClient, this).convert());
+            body = new SubscriberPass(unit, bus, isClient, this).convert();
             (isClient ? client : main).add(qualified);
         }
         var header = Pattern.compile("\\s*public\\s+(?:final\\s+)?class\\s+" +
                 Pattern.quote(type.getSimpleName().toString()) + "\\s*\\{").matcher(unit.text);
         header.region(unit.end(annotation), unit.end(type));
         unit.require(header.lookingAt(), API, type, "Expected a public concrete entrypoint without inheritance");
-        unit.replace(annotation, "");
+        unit.replace(annotation, "", API);
         String api = isClient ? "ClientModInitializer" : "ModInitializer";
-        unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ");
+        unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ", API);
         int close = unit.end(type) - 1;
         String method = isClient ? "onInitializeClient" : "onInitialize";
-        unit.edit(close, close, "\n    @Override public void " + method + "() {\n" + body + "\n    }\n");
+        unit.edit(close, close, "\n    @Override public void " + method + "() {\n", API);
         matches.add(API);
+        for (var part : body) {
+            unit.edit(close, close, "        " + part.code() + "\n", part.rule());
+            matches.add(part.rule());
+        }
+        unit.edit(close, close, "    }\n", API);
     }
 
     /** Names are rewritten only for symbols resolved to these exact SDK types. */
@@ -176,7 +235,7 @@ final class JavaMigration {
         final Trees trees;
         final String path, text;
         final ClassTree type;
-        private record Edit(int start, int end, String value) {}
+        private record Edit(int start, int end, String value, String rule) {}
         private final List<Edit> edits = new ArrayList<>();
 
         Unit(CompilationUnitTree tree, Trees trees, String path, String text) {
@@ -206,14 +265,19 @@ final class JavaMigration {
             return symbol(node) instanceof TypeElement t ? t.getQualifiedName().toString() : "";
         }
 
+        private boolean constantReference(ExpressionTree node) {
+            return node instanceof IdentifierTree ||
+                    node instanceof MemberSelectTree sel && symbol(sel.getExpression()) instanceof TypeElement;
+        }
+
         Object constant(ExpressionTree value) {
             if (value instanceof LiteralTree literal) return literal.getValue();
-            return symbol(value) instanceof VariableElement v ? v.getConstantValue() : null;
+            return constantReference(value) && symbol(value) instanceof VariableElement v ? v.getConstantValue() : null;
         }
 
         String enumValue(ExpressionTree node, String owner) {
             Element element = symbol(node);
-            require(element != null && element.getKind() == ElementKind.ENUM_CONSTANT &&
+            require(constantReference(node) && element != null && element.getKind() == ElementKind.ENUM_CONSTANT &&
                     owner.equals(element.getEnclosingElement().toString()), SCOPE, node, "Expected " + owner + " constant");
             return element.getSimpleName().toString();
         }
@@ -229,14 +293,29 @@ final class JavaMigration {
 
         String render(Tree node) { return render(start(node), end(node)); }
         String render(int from, int to) {
-            var out = new StringBuilder(text.substring(from, to));
-            edits.stream().filter(e -> e.start >= from && e.end <= to)
-                    .sorted(Comparator.comparingInt(Edit::start).reversed())
-                    .forEach(e -> out.replace(e.start - from, e.end - from, e.value));
-            return out.toString();
+            var out = new StringBuilder();
+            int cursor = from;
+            for (var edit : ordered()) {
+                if (edit.start < from || edit.end > to) continue;
+                out.append(text, cursor, edit.start).append(edit.value);
+                cursor = edit.end;
+            }
+            return out.append(text, cursor, to).toString();
         }
 
-        void replace(Tree node, String value) {
+        // Stable order at a shared insertion offset keeps the shell and each binding separate.
+        private List<Edit> ordered() {
+            return edits.stream().sorted(Comparator.comparingInt(Edit::start).thenComparingInt(Edit::end)).toList();
+        }
+
+        void collectEdits(List<SourceEdit> result) {
+            for (var e : ordered()) {
+                result.add(new SourceEdit(path, (int) tree.getLineMap().getLineNumber(e.start),
+                        e.start, e.end, text.substring(e.start, e.end), e.value, e.rule));
+            }
+        }
+
+        void replace(Tree node, String value, String rule) {
             int from = start(node), to = end(node);
             require(from >= 0 && to > from, SCOPE, node, "Missing lexical range");
             String original = text.substring(from, to);
@@ -244,12 +323,12 @@ final class JavaMigration {
                     "A comment or ambiguous delimiter would move with this rewrite");
             // Inner symbol edits have already been consumed by render() for retained subtrees.
             edits.removeIf(e -> e.start >= from && e.end <= to);
-            edit(from, to, value);
+            edit(from, to, value, rule);
         }
 
-        void edit(int from, int to, String value) {
+        void edit(int from, int to, String value, String rule) {
             require(edits.stream().noneMatch(e -> from < e.end && to > e.start), SCOPE, type, "Overlapping edits");
-            edits.add(new Edit(from, to, value));
+            edits.add(new Edit(from, to, value, rule));
         }
 
         void checkOwners(boolean target, List<String> clientEntries) {
@@ -262,7 +341,7 @@ final class JavaMigration {
                         SCOPE, imp, "Unexpected loader import " + name);
                 if (!target && (name.startsWith("net.minecraftforge.") || TYPES.containsKey(name))) {
                     require(TYPES.containsKey(name) || allowedForge(name), SCOPE, imp, "Unsupported Forge owner " + name);
-                    replace(imp, "");
+                    replace(imp, "", SCOPE);
                 }
             }
             new TreePathScanner<Void, Void>() {
@@ -297,7 +376,7 @@ final class JavaMigration {
                             (!owner.startsWith("net.minecraftforge.") || (!target && allowedForge(owner))),
                             SCOPE, node, "Unsupported loader symbol " + owner);
                     if (!target && TYPES.containsKey(owner)) {
-                        replace(node, TYPES.get(owner));
+                        replace(node, TYPES.get(owner), SCOPE);
                         return true;
                     }
                     return false;

@@ -11,6 +11,71 @@ import zipfile
 
 ROUTE = "forge-1.20.1-to-fabric-1.20.1"
 BACKEND = Path(__file__).resolve().parents[1]
+PASS = "Forge 1.20.1 to Fabric 1.20.1 (PROTOCOL_V1)"
+# (visible edits, accepted source constructs) for the bundled fixture.
+EXPECTED = {"forge2fabric." + name: counts for name, counts in {
+    "layout": (0, 0), "sdk": (0, 0), "gradle": (4, 0), "metadata": (2, 0),
+    "scope": (29, 0), "entrypoint": (16, 4), "registry": (4, 1),
+    "lifecycle": (2, 1), "tick": (4, 2), "interaction": (4, 2), "command": (2, 1),
+    "keybinding": (2, 1), "render": (2, 1), "tooltip": (2, 1),
+}.items()}
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def read_json(raw):
+    def invalid_constant(_):
+        raise ValueError("Non-finite JSON number")
+    return json.loads(raw, object_pairs_hook=unique_object, parse_constant=invalid_constant)
+
+
+def verify_report(raw, *, dry=False, refusal_file=None):
+    data = read_json(raw)
+    if (type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
+            or data["route"] != ROUTE or data["dryRun"] is not dry
+            or not isinstance(data["passes"], list) or len(data["passes"]) != 1):
+        raise ValueError("Unexpected rule report schema, route, mode or pass count")
+    step, = data["passes"]
+    if (step["pass"] != PASS or step["status"] != "ran"
+            or any(step[key] != [] for key in ("errors", "skipped", "fallbacks"))
+            or not isinstance(step["rules"], list) or len(step["rules"]) != len(EXPECTED)):
+        raise ValueError("Missing or blocked Forge to Fabric pass")
+    failed = refusal_file is not None
+    if not failed:
+        if step["refusals"] != []:
+            raise ValueError("Unexpected refusal on apply")
+    else:
+        refusal, = step["refusals"]
+        if (refusal["ruleId"] != "forge2fabric.scope" or refusal["file"] != refusal_file
+                or type(refusal["line"]) is not int or refusal["line"] != 1
+                or not refusal["reason"].startswith("Fabric target rejected:")):
+            raise ValueError("Wrong refusal cause or location")
+    seen = set()
+    for rule in step["rules"]:
+        name = rule["ruleId"]
+        if name in seen or name not in EXPECTED or rule["registered"] is not True:
+            raise ValueError("Duplicate, unknown or unregistered rule")
+        seen.add(name)
+        changes, accepted = (0, 0) if failed else EXPECTED[name]
+        expected = dict(changes=changes, accepted=accepted, hiddenChanges=0, fallbacks=0,
+                        refused=int(failed and name == "forge2fabric.scope"))
+        for key, value in expected.items():
+            if type(rule[key]) is not int or rule[key] != value:
+                raise ValueError(f"Unexpected {name} {key}: expected {value}, got {rule[key]!r}")
+    return step
+
+
+def check_paths(path, *roots):
+    text = path.read_text(encoding="utf-8").replace("\\\\", "\\").replace("\\", "/")
+    if any(root.as_posix() in text for root in roots):
+        raise ValueError("Host path exposed in report")
 
 
 def digest(path):
@@ -46,17 +111,8 @@ def verify_refusal(command, src, work, env):
         result = subprocess.run(args, env=env, cwd=work)
         if result.returncode <= 0 or snapshot(project) != before:
             raise RuntimeError(f"Expected a clean refusal with unchanged project in {mode}")
-        data = json.loads(report.read_bytes())
-        step, = data["passes"]
-        refusal, = step["refusals"]
-        if (data["schemaVersion"] != 1 or data["route"] != ROUTE or data["dryRun"] is not dry
-                or step["status"] != "ran" or step["errors"] or step["skipped"] or step["fallbacks"]
-                or refusal["ruleId"] != "forge2fabric.scope" or Path(refusal["file"]) != probe
-                or not refusal["reason"].startswith("Fabric target rejected:")
-                or [r["ruleId"] for r in step["rules"] if r["refused"]] != [refusal["ruleId"]]
-                or sum(r["refused"] for r in step["rules"]) != 1
-                or any(r[k] for r in step["rules"] for k in ("changes", "hiddenChanges", "accepted", "fallbacks"))):
-            raise RuntimeError(f"Unexpected rule outcomes for late target refusal in {mode}")
+        verify_report(report.read_bytes(), dry=dry, refusal_file=probe.relative_to(project).as_posix())
+        check_paths(report, work, Path.home())
     return {"rule": "forge2fabric.scope", "snapshot": before, "modes": ["preview", "apply"]}
 
 
@@ -83,7 +139,8 @@ def main():
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     env = dict(os.environ, JAVA_HOME=str(jdk), GRADLE_USER_HOME=str(home))
     src, out, report = work / "native", work / "ported", work / "report.md"
-    if any(p.exists() for p in (src, out, report, args.result)):
+    rules = work / "rules.json"
+    if any(p.exists() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
     shutil.copytree(BACKEND / "src/test/resources/forge1201", src)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
@@ -92,11 +149,15 @@ def main():
                "--to", "fabric@1.20.1", "--offline", "--sdk-lock", lock]
     refusal = verify_refusal(command, src, work, env)
     original = snapshot(src)
-    subprocess.run([*command, "--src", src, "--out", out, "--report", report], env=env, cwd=work, check=True)
+    subprocess.run([*command, "--src", src, "--out", out, "--report", report, "--rule-report", rules],
+                   env=env, cwd=work, check=True)
     if snapshot(src) != original:
         raise RuntimeError("Port modified its source")
     if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
         raise RuntimeError("Incomplete migration or empty report")
+    applied = verify_report(rules.read_bytes())
+    for path in (rules, report):
+        check_paths(path, work, home, jdk, lock.parent, producer.parent, Path.home())
     if args.dependencies:
         subprocess.run([sys.executable, "-B", args.dependencies.resolve(strict=True), "prepare",
                         "--pipeline", args.pipeline, "--wrapper", out / "gradle/wrapper/gradle-wrapper.properties",
@@ -107,7 +168,7 @@ def main():
     jar, = [f for f in (out / "build/libs").glob("*.jar")
             if not f.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
     with zipfile.ZipFile(jar) as archive:
-        descriptor = json.loads(archive.read("fabric.mod.json"))
+        descriptor = read_json(archive.read("fabric.mod.json"))
         entries = descriptor["entrypoints"]
         if ("META-INF/mods.toml" in archive.namelist() or not entries["main"] or not entries["client"]
                 or any(name.replace(".", "/") + ".class" not in archive.namelist()
@@ -117,6 +178,7 @@ def main():
         raise RuntimeError("Producer or SDK lock changed during smoke")
     receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
                    report="report.md", built=[jar.relative_to(work).as_posix()], builtSha256=digest(jar),
+                   ruleReport="rules.json", ruleReportSha256=digest(rules), rules=applied["rules"],
                    atomicRefusal=refusal)
     with args.result.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2)

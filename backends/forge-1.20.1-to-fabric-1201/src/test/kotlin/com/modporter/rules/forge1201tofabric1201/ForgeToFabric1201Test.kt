@@ -1,6 +1,8 @@
 package com.modporter.rules.forge1201tofabric1201
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
@@ -16,11 +18,14 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.util.Base64
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -249,6 +254,279 @@ class ForgeToFabric1201Test {
             val path = project(root)
             path.edit(file, from, to)
             refused(path, rule)
+        }
+    }
+
+    private fun ordinary(root: Path, extra: String = "", body: String = "count++;"): Path {
+        val path = project(root)
+        Files.writeString(path.resolve(lamp), """
+            package org.example;
+            import net.minecraftforge.fml.common.Mod;
+            @Mod(Lamp.ID)
+            public class Lamp {
+                public static final String ID = "signal_lamp";
+                static int count;
+                public Lamp() { $body }
+                static Lamp again() { return new Lamp(); }
+                $extra
+            }
+        """.trimIndent())
+        return path
+    }
+
+    @Test fun rejectsInitializerOverloadsIncludingSubclassesAndClient(@TempDir root: Path) {
+        val overload = "static void onInitialize(Object... args) { count++; }"
+        refused(ordinary(root, overload, "onInitialize();"), JavaMigration.API)
+        val child = ordinary(root)
+        Files.writeString(child.resolve(java + "Child.java"),
+            "package org.example; class Child extends Lamp { $overload void init() { onInitialize(); } }")
+        refused(child, JavaMigration.API)
+        val client = project(root)
+        client.edit(display, "private static int frames;", """
+            private static int frames;
+            static void onInitializeClient(Object... args) { frames++; }
+            void init() { onInitializeClient(); }
+        """.trimIndent())
+        refused(client, JavaMigration.API)
+        val unrelated = ordinary(root)
+        Files.writeString(unrelated.resolve(java + "Other.java"),
+            "package org.example; class Other { void onInitialize(Object... args) {} }")
+        assertEquals(0, pass().apply(unrelated).errorCount)
+    }
+
+    @Test fun preservesOrdinaryConstructorAndEmitsEmptyShell(@TempDir root: Path) {
+        val path = ordinary(root)
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val text = Files.readString(path.resolve(lamp))
+        assertTrue("public Lamp() { count++; }" in text && "return new Lamp();" in text)
+        assertTrue(Regex("""void onInitialize\(\) \{\s*}""").containsMatchIn(text))
+        assertTrue(result.changes.none { it.ruleId == JavaMigration.REGISTRY })
+    }
+
+    @Test fun rejectsComputedNamespaceAndEnumReceivers(@TempDir root: Path) {
+        val registry = project(root)
+        registry.edit(lamp, "public Lamp()", "static Lamp touch() { throw new Error(); } public Lamp()")
+        registry.edit(lamp, "ForgeRegistries.ITEMS, ID", "ForgeRegistries.ITEMS, touch().ID")
+        refused(registry, JavaMigration.REGISTRY)
+        val tick = project(root)
+        tick.edit(hooks, "private static int ticks;", """
+            private static int ticks;
+            static TickEvent.Phase touch() { ticks++; return null; }
+        """.trimIndent())
+        tick.edit(hooks, "TickEvent.Phase.END", "touch().END")
+        refused(tick, JavaMigration.SCOPE)
+        val qualified = project(root)
+        qualified.edit(lamp, "ForgeRegistries.ITEMS, ID", "ForgeRegistries.ITEMS, org.example.Lamp.ID")
+        assertEquals(0, pass().apply(qualified).errorCount)
+    }
+
+    @Test fun refusesRebindingOfRemovedListenersAcrossCompilationUnits(@TempDir root: Path) {
+        for (use in listOf("void use() { Hooks.started(null); }",
+            "java.util.function.Consumer<net.minecraftforge.event.server.ServerStartedEvent> use = Hooks::started;")) {
+            val path = project(root)
+            path.edit(hooks, "private static int ticks;", "static void started(Object o) {} private static int ticks;")
+            Files.writeString(path.resolve(java + "Earlier.java"), "package org.example; class Earlier { $use }")
+            refused(path, JavaMigration.SCOPE)
+            val refusal = pass().analyze(path).refusals.single()
+            assertEquals(java + "Earlier.java", refusal.file.toString())
+            assertTrue("removed subscriber" in refusal.reason)
+        }
+        val local = project(root)
+        local.edit(hooks, "private static int ticks;",
+            "static void started(Object o) {} static void use() { started(null); } private static int ticks;")
+        refused(local, JavaMigration.SCOPE)
+        local.edit(hooks, "started(null)", "started(new Object())")
+        assertEquals(0, pass().apply(local).errorCount)
+    }
+
+    @Test fun staticSubscribersCannotAcquireInstanceEffects(@TempDir root: Path) {
+        for (member in listOf("{ ticks++; }", "int count = ++ticks;")) {
+            val path = project(root)
+            path.edit(hooks, "private static int ticks;", "private static int ticks; $member")
+            refused(path, JavaMigration.API)
+        }
+        val path = project(root)
+        path.edit(hooks, "private static int ticks;", "private static int ticks; static { ticks++; }")
+        assertEquals(0, pass().apply(path).errorCount)
+    }
+
+    @Test fun locksAllFourteenLegacyRuleIds() {
+        val ids = setOf("layout", "sdk", "gradle", "metadata", "entrypoint", "scope", "registry", "lifecycle",
+            "tick", "interaction", "command", "keybinding", "render", "tooltip").map { "forge2fabric.$it" }.toSet()
+        assertEquals(14, ids.size)
+        assertEquals(ids, pass().registeredRuleIds)
+    }
+
+    @Test fun reportsOrderedSourceEditsPerHandlerAndHandle(@TempDir root: Path) {
+        val path = project(root)
+        path.edit(lamp, "public Lamp()", """
+            public static final RegistryObject<Item> OTHER = ITEMS.register("other", () -> new Item(new Item.Properties()));
+            public Lamp()
+        """.trimIndent())
+        val sources = listOf(display, hooks, keys, lamp).associateWith { Files.readString(path.resolve(it)) }
+        val result = JavaMigration.migrate(sources, "signal_lamp", listOf(sdk.source) + sdk.sourceClasspath,
+            listOf(sdk.target) + sdk.targetClasspath)
+        for ((file, edits) in result.edits().groupBy { it.path() }) {
+            val original = sources.getValue(file)
+            var cursor = 0
+            val rebuilt = buildString {
+                for (edit in edits) {
+                    assertTrue(edit.start() >= cursor)
+                    assertEquals(original.substring(edit.start(), edit.end()), edit.before())
+                    assertEquals(original.substring(0, edit.start()).count { it == '\n' } + 1, edit.line())
+                    append(original.substring(cursor, edit.start())).append(edit.after())
+                    cursor = edit.end()
+                }
+                append(original.substring(cursor))
+            }
+            assertEquals(result.sources().getValue(file), rebuilt)
+        }
+        val applied = pass().apply(path)
+        assertEquals(result.matches(), applied.acceptedMatches)
+        val counts = applied.ruleOutcomes().associateBy { it.ruleId }
+        assertEquals(4, counts.getValue(JavaMigration.API).accepted)
+        assertEquals(2, counts.getValue(JavaMigration.REGISTRY).accepted)
+        assertEquals(2, counts.getValue(SubscriberPass.INTERACTION).accepted)
+        assertEquals(2, counts.getValue(SubscriberPass.TICK).accepted)
+        val javaChanges = applied.changes.filter { it.file.toString().endsWith(".java") }
+        assertEquals(result.edits().map { it.rule() to it.line() }, javaChanges.map { it.ruleId to it.line })
+        assertTrue(javaChanges.filter { it.ruleId == JavaMigration.API }.none { ".register(" in it.after })
+        assertTrue(javaChanges.any { it.ruleId == SubscriberPass.TICK && "void tick(" in it.before && it.line > 1 })
+        assertEquals(2, javaChanges.count { it.ruleId == JavaMigration.REGISTRY && "Registry.register(" in it.after })
+    }
+
+    @Test fun rejectsSpoofedGroovyScopesAndRechecksRenderedScripts(@TempDir root: Path) {
+        for ((from, to) in listOf("dependencies {" to "dependencies { ignored ->",
+            "minecraft {" to "project.minecraft {", "mod_version" to "mod_group_id",
+            "id 'java-library'" to "/* id 'java-library' */", "minecraft_version}" to "minecraft_version.toString()}",
+            "mappings channel" to "mappings; channel")) {
+            val path = project(root)
+            path.edit("build.gradle", from, to)
+            refused(path, GRADLE)
+        }
+        val path = project(root)
+        val build = ForgeGradlePass.plan(ProjectInventory.inspect(path).inputs, context)
+        val settings = build.files.getValue("settings.gradle")
+        val script = build.files.getValue("build.gradle")
+        for ((s, b) in listOf(settings + "\ninclude ':other'" to script,
+            settings to script.replace("modImplementation", "implementation"),
+            settings to script.replace("fabric-loom", "other-plugin"), settings to "$script\n}")) {
+            assertFailsWith<IllegalArgumentException> { ForgeGradlePass.verifyRendered(s, b, "signal-lamp", true) }
+        }
+    }
+
+    @Test fun reportsAreRelativeAndIdenticalAcrossDisjointRoots(@TempDir root: Path) {
+        fun reports(dirname: String, bad: Boolean): List<String> {
+            val folder = Files.createDirectories(root.resolve(dirname))
+            val project = project(folder)
+            if (bad) project.edit(hooks, "last = e.getEntity();", "last = e;")
+            val result = pass().apply(project)
+            assertEquals(if (bad) 1 else 0, result.errorCount)
+            for (file in result.changes.map { it.file } + result.refusals.map { it.file }) {
+                assertFalse(file.isAbsolute || '\\' in file.toString())
+            }
+            val pipeline = PipelineResult(listOf(result), false, migrationContext = context)
+            val generator = ReportGenerator()
+            generator.generateRuleReport(pipeline, folder.resolve("report.json"))
+            generator.generate(pipeline, folder.resolve("report.md"))
+            return listOf("report.json", "report.md").map {
+                val text = Files.readString(folder.resolve(it))
+                assertFalse(dirname in text || root.toString() in text)
+                if (bad) assertTrue(hooks in text)
+                text
+            }
+        }
+        for (bad in listOf(false, true)) {
+            assertEquals(reports("private-first-$bad", bad), reports("private-second-$bad", bad))
+        }
+        val path = project(root)
+        path.edit(TOML, "modId=\"forge\"", "modId=\"/private/sdk/missing\"")
+        val refusal = pass().apply(path).refusals.single()
+        assertFalse("/private" in refusal.reason)
+    }
+
+    private val recipe = "src/main/resources/data/sample/recipes/test.json"
+
+    @Test fun conditionalAndAmbiguousResourcesAreAtomicRefusals(@TempDir root: Path) {
+        for (json in listOf("""{"fabric:load_conditions":[]}""", """{"nested":[{"conditions":[]}]}""",
+            """{"cond\u0069tions":[]}""", """{"outer":{"conditions":[]},"outer":{}}""", """{"unfinished":""")) {
+            val path = project(root)
+            Files.createDirectories(path.resolve(recipe).parent)
+            Files.writeString(path.resolve(recipe), json)
+            refused(path, LAYOUT)
+        }
+        val path = project(root)
+        Files.createDirectories(path.resolve(recipe).parent)
+        Files.writeString(path.resolve(recipe), """{"text":"conditions","part":[{"type":"plain"}]}""")
+        assertEquals(0, pass().apply(path).errorCount)
+    }
+
+    @Test fun competingDescriptorAndUnpublishedSourceAreNeverOverwritten(@TempDir root: Path) {
+        for (key in listOf(JSON, lamp)) {
+            val path = project(root)
+            val expected = snapshot(path).toMutableMap()
+            val pipeline = ForgeToFabricPass(context, sdk) {
+                if (it == key) Files.writeString(path.resolve(key), "foreign save")
+            }
+            assertFailsWith<IOException> { pipeline.apply(path) }
+            expected[Path.of(key)] = Base64.getEncoder().encodeToString("foreign save".toByteArray())
+            assertEquals(expected, snapshot(path))
+        }
+    }
+
+    @Test fun verifiesTomlIdentityAndBytesAtRetirement(@TempDir root: Path) {
+        for (sameBytes in listOf(false, true)) {
+            val path = project(root)
+            val toml = path.resolve(TOML)
+            val expected = snapshot(path).toMutableMap()
+            val replacement = if (sameBytes) Files.readString(toml) else "edited in place"
+            var identity: Any? = null
+            val pipeline = ForgeToFabricPass(context, sdk) {
+                if (it == TOML) {
+                    if (sameBytes) Files.move(toml, root.resolve("saved.toml"))
+                    Files.writeString(toml, replacement)
+                    identity = Files.readAttributes(toml, BasicFileAttributes::class.java).fileKey()
+                }
+            }
+            assertFailsWith<IOException> { pipeline.apply(path) }
+            assertEquals(identity, Files.readAttributes(toml, BasicFileAttributes::class.java).fileKey())
+            expected[Path.of(TOML)] = Base64.getEncoder().encodeToString(replacement.toByteArray())
+            assertEquals(expected, snapshot(path))
+        }
+    }
+
+    @Test fun rollbackPreservesReplacedAndEditedOutputs(@TempDir root: Path) {
+        for (key in listOf(JSON, hooks)) {
+            val path = project(root)
+            val expected = snapshot(path).toMutableMap()
+            val pipeline = ForgeToFabricPass(context, sdk) {
+                if (it == TOML) {
+                    val published = path.resolve(key)
+                    if (key == JSON) Files.move(published, root.resolve("previous.json"))
+                    Files.writeString(published, "editor saved")
+                    throw IOException("injected late failure")
+                }
+            }
+            assertFailsWith<IOException> { pipeline.apply(path) }
+            expected[Path.of(key)] = Base64.getEncoder().encodeToString("editor saved".toByteArray())
+            assertEquals(expected, snapshot(path))
+        }
+    }
+
+    @Test fun rechecksEntireInventoryBeforeRetiringToml(@TempDir root: Path) {
+        for (key in listOf(recipe, "src/main/resources/extra.mixins.json", "notes.txt")) {
+            val path = project(root)
+            Files.createDirectories(path.resolve(key).parent)
+            if (key == recipe) Files.writeString(path.resolve(key), "{}")
+            val expected = snapshot(path).toMutableMap()
+            val value = if (key == recipe) """{"conditions":[]}""" else "new file"
+            val pipeline = ForgeToFabricPass(context, sdk) {
+                if (it == TOML) Files.writeString(path.resolve(key), value)
+            }
+            assertFailsWith<IOException> { pipeline.apply(path) }
+            expected[Path.of(key)] = Base64.getEncoder().encodeToString(value.toByteArray())
+            assertEquals(expected, snapshot(path))
         }
     }
 

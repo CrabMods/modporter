@@ -1,0 +1,77 @@
+"""Offline controls for the exact smoke fixture and structured producer evidence."""
+import copy
+import importlib.util
+import json
+from pathlib import Path
+import unittest
+
+spec = importlib.util.spec_from_file_location("forge1201_smoke", Path(__file__).with_name("smoke_runner.py"))
+runner = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(runner)
+
+
+class RuleReportTest(unittest.TestCase):
+    def setUp(self):
+        rules = [dict(ruleId=name, registered=True, changes=changes, accepted=accepted, hiddenChanges=0,
+                      fallbacks=0, refused=0) for name, (changes, accepted) in runner.EXPECTED.items()]
+        self.step = {"pass": runner.PASS, "status": "ran", "errors": [], "skipped": [], "refusals": [],
+                     "fallbacks": [], "rules": rules}
+        self.report = dict(schemaVersion=1, route=runner.ROUTE, dryRun=False, passes=[self.step])
+
+    def check(self, **kwargs):
+        runner.verify_report(json.dumps(self.report), **kwargs)
+
+    def test_exact_route_pass_and_apply_mode(self):
+        self.check()
+        self.assertEqual(14, len(self.step["rules"]))
+        for obj, key, value in [(self.report, "schemaVersion", True), (self.report, "route", "wrong"),
+                                (self.report, "dryRun", True), (self.report, "passes", [self.step] * 2),
+                                (self.step, "status", "NOT_APPLICABLE"), (self.step, "pass", "other")]:
+            with self.subTest(key=key):
+                old, obj[key] = obj[key], value
+                with self.assertRaises(ValueError):
+                    self.check()
+                obj[key] = old
+
+    def test_blocking_or_unaccounted_outcomes(self):
+        for key in ("errors", "skipped", "refusals", "fallbacks"):
+            self.step[key] = ["blocked"]
+            with self.assertRaises(ValueError):
+                self.check()
+            self.step[key] = []
+        rules = self.step["rules"]
+        for row in rules:
+            for key in ("hiddenChanges", "refused", "fallbacks", "changes", "accepted", "registered"):
+                old = row[key]
+                row[key] = False if key == "registered" else (0 if old else 1)
+                with self.assertRaises(ValueError):
+                    self.check()
+                row[key] = old
+        rules[-1] = copy.copy(rules[0])
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_duplicate_keys_at_any_depth_and_non_numbers(self):
+        for raw in ('{"x":1,"x":1}', '{"passes":[{"rules":[{"a":1,"\\u0061":2}]}]}', '{"bad":NaN}'):
+            with self.assertRaises(ValueError):
+                runner.read_json(raw)
+        self.step["rules"][0]["changes"] = False
+        with self.assertRaises(ValueError):
+            self.check()
+
+    def test_refusal_requires_relative_probe_and_zero_mutations(self):
+        file = "src/main/java/example/Unmapped.java"
+        self.step["refusals"] = [dict(ruleId="forge2fabric.scope", file=file, line=1,
+                                      reason="Fabric target rejected: unmapped")]
+        for rule in self.step["rules"]:
+            rule.update(changes=0, accepted=0, refused=int(rule["ruleId"] == "forge2fabric.scope"))
+        self.check(refusal_file=file)
+        with self.assertRaises(ValueError):
+            self.check(refusal_file="/scratch/" + file)
+        self.step["rules"][0]["accepted"] = 1
+        with self.assertRaises(ValueError):
+            self.check(refusal_file=file)
+
+
+if __name__ == "__main__":
+    unittest.main()

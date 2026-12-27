@@ -9,12 +9,7 @@ import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
-import java.io.IOException
-import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 class ForgeToFabric1201RulePackProvider : RulePackProvider {
     override val id = "forge1201-fabric1201"
@@ -34,8 +29,35 @@ internal const val METADATA = "forge2fabric.metadata"
 internal const val LAYOUT = "forge2fabric.layout"
 internal const val SDK = "forge2fabric.sdk"
 
+// The shared Markdown and JSON writers both use Path.toString(), including on Windows.
+private data class ReportFile(val relative: Path) : Path by relative {
+    override fun toString() = relative.joinToString("/")
+}
+
+private fun reportFile(key: String): Path {
+    val path = Path.of(key)
+    require(!path.isAbsolute && path.none { it.toString() == ".." })
+    return if (path.toString() == key) path else ReportFile(path)
+}
+
+private val hostPath = Regex("""(?i)(?:[a-z]:[/\\]|\\\\|file:/|(?:^|[\s('"=])/(?!/))""")
+
+private fun diagnostic(failure: Exception): String {
+    // Filesystem, SDK and parser exceptions can embed arbitrary paths or complete inputs.
+    val message = failure.message.orEmpty()
+    if (failure is JavaMigration.Refusal || failure.javaClass == IllegalArgumentException::class.java ||
+        failure.javaClass == IllegalStateException::class.java) {
+        if (message.isNotBlank() && !hostPath.containsMatchIn(message)) return message
+    }
+    return "Migration check failed (${failure.javaClass.simpleName})"
+}
+
 /** One invocation owns the entire plan. No shared preview state or independently flushing subpass. */
-internal class ForgeToFabricPass(private val context: MigrationContext, private val sdk: SdkPair?) : Pass {
+internal class ForgeToFabricPass(
+    private val context: MigrationContext,
+    private val sdk: SdkPair?,
+    private val beforePublish: (String) -> Unit = {}
+) : Pass {
     override val name = "Forge 1.20.1 to Fabric 1.20.1 (PROTOCOL_V1)"
     override val order = 10
     override val migratesBuildRoot = true
@@ -47,123 +69,56 @@ internal class ForgeToFabricPass(private val context: MigrationContext, private 
     private fun execute(dir: Path, write: Boolean): PassResult {
         val root = dir.toAbsolutePath().normalize()
         var rule = LAYOUT
-        var file = root
-        fun refused(reason: String, line: Int = 1) = PassResult(name, emptyList(),
-            refusals = listOf(RuleRefusal(rule, file, line, reason)), registeredRuleIds = registeredRuleIds)
+        var file = "."
+        fun refused(e: Exception, line: Int = 1) = PassResult(name, emptyList(),
+            refusals = listOf(RuleRefusal(rule, reportFile(file), line, diagnostic(e))), registeredRuleIds = registeredRuleIds)
 
-        val before: Map<String, String>
-        val edits = linkedMapOf<String, Pair<String, String?>>()
-        val matches: Set<String>
+        val before: ProjectInventory
+        val writes = linkedMapOf<String, String>()
+        val changes = mutableListOf<Change>()
+        val result: JavaMigration.Result
         try {
-            before = inspect(root)
+            before = ProjectInventory.inspect(root)
+            fun plan(path: String, text: String?, owner: String) {
+                if (text != null) writes[path] = text
+                changes += Change(reportFile(path), 1, "Convert $path", before.inputs[path].orEmpty(),
+                    text.orEmpty(), Confidence.MEDIUM, owner)
+            }
             rule = GRADLE
-            file = root.resolve("build.gradle")
-            val build = ForgeGradlePass.plan(before, context)
-            build.files.forEach { (path, text) -> edits[path] = GRADLE to text }
+            file = "build.gradle"
+            val build = ForgeGradlePass.plan(before.inputs, context)
+            build.files.forEach { (path, text) -> plan(path, text, GRADLE) }
             rule = METADATA
-            file = root.resolve(TOML)
-            val metadata = ForgeMetadataPass.parse(before.getValue(TOML), build)
+            file = TOML
+            val metadata = ForgeMetadataPass.parse(before.inputs.getValue(TOML), build)
             rule = SDK
+            file = "src/main/java"
             val pair = requireNotNull(sdk) { "Missing locked Forge and Yarn Fabric SDK pair" }
-            val sources = before.filterKeys { it.endsWith(".java") }
-            val result = JavaMigration.migrate(sources, build.id,
+            val sources = before.inputs.filterKeys { it.endsWith(".java") }
+            result = JavaMigration.migrate(sources, build.id,
                 listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
-            matches = result.matches()
             result.sources().forEach { (path, text) ->
-                if (text != before[path]) edits[path] = JavaMigration.API to text
+                if (text != sources[path]) writes[path] = text
+            }
+            result.edits().forEach { edit ->
+                changes += Change(reportFile(edit.path()), edit.line(), "Apply ${edit.rule()}", edit.before(),
+                    edit.after(), Confidence.MEDIUM, edit.rule())
             }
             rule = METADATA
-            edits[JSON] = METADATA to ForgeMetadataPass.render(metadata, result.main(), result.client())
-            edits[TOML] = METADATA to null
+            file = JSON
+            plan(JSON, ForgeMetadataPass.render(metadata, result.main(), result.client()), METADATA)
+            plan(TOML, null, METADATA)
             rule = LAYOUT
-            file = root
-            require(inspect(root) == before) { "Project changed while planning migration" }
+            file = "."
+            require(ProjectInventory.inspect(root) == before) { "Project changed while planning migration" }
         } catch (e: JavaMigration.Refusal) {
             rule = e.rule
-            file = root.resolve(e.path)
-            return refused(e.message!!, e.line)
+            file = e.path
+            return refused(e, e.line)
         } catch (e: Exception) {
-            return refused(e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.name)
+            return refused(e)
         }
-        val changes = edits.map { (path, edit) ->
-            Change(root.resolve(path), 1, "Convert $path", before[path].orEmpty(), edit.second.orEmpty(),
-                Confidence.MEDIUM, edit.first)
-        }
-        // All refusal paths end above. An I/O failure during publication is a pipeline error.
-        if (write) publish(root, before, edits.mapValues { it.value.second })
-        return PassResult(name, changes, acceptedMatches = matches.toList(), registeredRuleIds = registeredRuleIds)
-    }
-
-    private fun inspect(root: Path): Map<String, String> {
-        require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
-        val read = mutableMapOf<String, String>()
-        val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
-        Files.walk(root).use { stream ->
-            stream.sorted().forEach { path ->
-                val key = root.relativize(path).joinToString("/")
-                if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
-                require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Indirect path $key" }
-                if (Files.isDirectory(path, NOFOLLOW_LINKS)) return@forEach
-                require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unexpected file $key" }
-                val lower = key.lowercase()
-                val java = key.startsWith("src/main/java/") && key.endsWith(".java")
-                when {
-                    key in required || java -> read[key] = Files.readString(path)
-                    key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
-                    lower.contains("mixin") || lower.contains("accesstransformer") ||
-                        lower.contains("coremod") || lower.endsWith(".accesswidener") ||
-                        lower.endsWith("mods.toml") || lower.endsWith("fabric.mod.json") ||
-                        lower.endsWith("quilt.mod.json") || lower.contains("meta-inf/") ||
-                        lower.startsWith("buildsrc/") || lower.startsWith("gradle/") ||
-                        lower.endsWith(".gradle") || lower.endsWith(".gradle.kts") ||
-                        lower.endsWith("/gradle.properties") || lower.endsWith(".jar") ||
-                        lower.endsWith(".class") || lower.endsWith(".java") || lower.endsWith(".kt") ||
-                        lower.endsWith(".groovy") || lower.endsWith(".scala") ->
-                        error("Unsupported module, build logic or loader resource $key")
-                    key.startsWith("src/") -> require(key == "src/main/resources/pack.mcmeta" ||
-                        key.startsWith("src/main/resources/assets/") || key.startsWith("src/main/resources/data/")) {
-                        "Unclassified source or resource $key"
-                    }
-                }
-            }
-        }
-        require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
-        require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
-        require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
-        return read
-    }
-
-    /** Same-directory atomic file replacements with rollback. Never retry a non-atomic move. */
-    private fun publish(root: Path, before: Map<String, String>, edits: Map<String, String?>) {
-        val applied = mutableListOf<String>()
-        fun replace(key: String, value: String?) {
-            val path = root.resolve(key)
-            if (value == null) {
-                Files.delete(path)
-                return
-            }
-            val temp = Files.createTempFile(path.parent, ".modporter-", ".tmp")
-            try {
-                Files.writeString(temp, value)
-                Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temp)
-            }
-        }
-        try {
-            edits.forEach { (key, value) ->
-                replace(key, value)
-                applied.add(key)
-            }
-        } catch (failure: Exception) {
-            applied.asReversed().forEach { key ->
-                try {
-                    replace(key, before[key])
-                } catch (rollback: Exception) {
-                    failure.addSuppressed(rollback)
-                }
-            }
-            throw IOException("Could not publish Forge to Fabric plan", failure)
-        }
+        if (write) ProjectPublication(root, before, beforePublish).publish(writes)
+        return PassResult(name, changes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
     }
 }

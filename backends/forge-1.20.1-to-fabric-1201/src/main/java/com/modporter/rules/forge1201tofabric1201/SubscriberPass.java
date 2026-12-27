@@ -42,9 +42,13 @@ final class SubscriberPass {
         this.migration = migration;
     }
 
-    String convert() {
-        var output = new StringBuilder();
+    List<Initializer> convert() {
+        var output = new ArrayList<Initializer>();
         for (Tree member : unit.type.getMembers()) {
+            unit.require(!(member instanceof BlockTree block && !block.isStatic()) &&
+                    !(member instanceof VariableTree field && field.getInitializer() != null &&
+                            !field.getModifiers().getFlags().contains(Modifier.STATIC)),
+                    API, member, "Static subscriber would run an instance initializer");
             if (!(member instanceof MethodTree method)) continue;
             if (method.getReturnType() == null) {
                 unit.require(unit.end(method) < 0, API, method, "Subscriber constructor would acquire new side effects");
@@ -66,14 +70,15 @@ final class SubscriberPass {
                     event.equals(TICKS + "ClientTickEvent");
             unit.require(bus.equals(modBus ? "MOD" : "FORGE") && client == clientEvent, API, method,
                     "Wrong distribution or event bus for " + event);
-            output.append("        ").append(handler(event, unit.symbol(parameter), method.getBody())).append('\n');
-            unit.replace(method, "");
+            var binding = handler(event, unit.symbol(parameter), method.getBody());
+            output.add(binding);
+            unit.replace(method, "", binding.rule());
         }
         unit.require(!output.isEmpty(), API, unit.type, "Subscriber has no supported methods");
-        return output.toString();
+        return output;
     }
 
-    private String handler(String event, Element parameter, BlockTree body) {
+    private Initializer handler(String event, Element parameter, BlockTree body) {
         String rule, callback, args;
         String phase = "";
         String direct = null;
@@ -152,10 +157,9 @@ final class SubscriberPass {
                 body.getStatements().stream().allMatch(s -> s instanceof ExpressionStatementTree)),
                 rule, body, "Expected only direct event registrations");
         String code = unit.render(body);
-        migration.matches.add(rule);
-        if (direct != null) return code;
+        if (direct != null) return new Initializer(rule, code);
         if (!suffix.isEmpty()) code = code.substring(0, code.length() - 1) + "\n            " + suffix + "\n        }";
-        return API_ROOT + callback + ".register((" + args + ") -> " + code + ");";
+        return new Initializer(rule, API_ROOT + callback + ".register((" + args + ") -> " + code + ");");
     }
 
     private final class EventUses extends TreePathScanner<Void, Void> {
@@ -199,13 +203,13 @@ final class SubscriberPass {
                 if (direct != null) {
                     unit.require(name.equals(direct) && getCurrentPath().getParentPath().getLeaf() instanceof ExpressionStatementTree &&
                             node.getArguments().size() == (rule.equals(KEY) ? 1 : 2), rule, node, "Unsupported registration");
-                    unit.replace(sel, target);
+                    unit.replace(sel, target, rule);
                     registrations++;
                     scan(node.getArguments(), p);
                 } else {
                     unit.require(getters.containsKey(name) && node.getArguments().isEmpty(), rule, node,
                             "Unmapped or cancellable event API " + name);
-                    unit.replace(node, getters.get(name));
+                    unit.replace(node, getters.get(name), rule);
                 }
                 return null;
             }
