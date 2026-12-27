@@ -699,6 +699,19 @@ class Hop1StrictVerifierTest(unittest.TestCase):
             )
             self.assertTrue(any("blocking WARN" in e for e in unknown_errs), unknown_errs)
 
+    def test_strict_runner_base_env_preserves_inherited_java_tool_options(self) -> None:
+        import os
+        from unittest import mock
+        import strict_runner
+
+        with mock.patch.dict(os.environ, {"JAVA_TOOL_OPTIONS": "-Duser.home=cold-home"}, clear=False):
+            env = strict_runner.base_env(Path("jdk21"), None)
+        opts = env["JAVA_TOOL_OPTIONS"]
+        self.assertIn("-Duser.home=cold-home", opts)
+        self.assertIn("-Duser.language=en", opts)
+        self.assertIn("-Duser.country=US", opts)
+        self.assertIn("-Dfile.encoding=UTF-8", opts)
+
 
 if __name__ == "__main__":
     unittest.main()

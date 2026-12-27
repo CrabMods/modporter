@@ -150,14 +150,20 @@ internal object NeoBackportJSpecify {
         return script.trimEnd('\r', '\n') + nl + nl + "dependencies {" + nl + insert + "}" + nl
     }
 
-    fun stage(root: Path) {
+    fun stage(root: Path, staging: NeoBackportStagingBuffer? = null) {
+        val target = root.resolve("src/main/resources").resolve(LICENSE)
+        if (staging != null) {
+            if (!Files.exists(target, NOFOLLOW_LINKS)) {
+                staging.stageBinaryWrite(target, license, allowOverwrite = false)
+            }
+            return
+        }
         var parent = root
         for (component in Path.of("src/main/resources").resolve(LICENSE).parent) {
             parent = parent.resolve(component)
             if (!Files.exists(parent, NOFOLLOW_LINKS)) Files.createDirectory(parent)
             require(Files.isDirectory(parent, NOFOLLOW_LINKS)) { "JSpecify license path is not an ordinary directory" }
         }
-        val target = parent.resolve("Apache-2.0.txt")
         if (!Files.exists(target, NOFOLLOW_LINKS)) {
             Files.write(target, license, CREATE_NEW)
         }

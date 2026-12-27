@@ -1,5 +1,11 @@
 package com.modporter.rules.neoforge2612to1211
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
+import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.PlatformProfiles
@@ -48,6 +54,895 @@ class Neo2612To1211RulesTest {
         val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
         val result = Pipeline(passes, dryRun = false, migrationContext = context()).run(project)
         return project to result
+    }
+
+    @Test
+    fun `Java 21 build uses one verified CurseForge plugin and upload Java tag`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val plugin = "id 'net.darkhax.curseforgegradle' version '1.2.30'"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+                $plugin
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+            task publishMod(type: net.darkhax.curseforgegradle.TaskPublishCurseForge) {
+                def artifact = upload(project.id, jar)
+                artifact.addJavaVersion("Java 25")
+            }
+            // $plugin
+        """.trimIndent()
+        fun run(text: String) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to text))
+        for (version in listOf("1.2.30", "1.3.33")) {
+            val (project, result) = run(script.replaceFirst("1.2.30", version))
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+            assertEquals(script.replaceFirst("1.2.30", "1.1.28").replace("of(25)", "of(21)")
+                .replace("Java 25", "Java 21"), project.resolve("build.gradle").readText())
+        }
+        for (bad in listOf(script.replaceFirst(plugin, "$plugin\n    $plugin"),
+            script.replaceFirst(plugin, "$plugin apply false"), script.replace("artifact.add", "other.add"),
+            script.replace("Java 25", "Java 24"))) {
+            val (root, failed) = run(bad)
+            assertTrue(failed.totalErrors > 0)
+            assertEquals(bad, root.resolve("build.gradle").readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+        val comment = script.replaceFirst(plugin, "// $plugin").substringBefore("task publishMod")
+        assertEquals(comment.replace("of(25)", "of(21)"), run(comment).first.resolve("build.gradle").readText())
+    }
+
+    @Test
+    fun `only an exact embedded library pair supplies the exploded development runtime`() {
+        val props = "minecraft_version=26.1.2\nneo_version=26.1.2.29-beta\nsqljet_version=1.1.15\n"
+        val pin = "${'$'}{sqljet_version}"
+        val build = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            dependencies {
+                implementation("org.tmatesoft.sqljet:sqljet:$pin") {
+                }
+                jarJar(group: 'org.tmatesoft.sqljet', name: 'sqljet', version: "$pin") {
+                    version { strictly "$pin" }
+                }
+                jarJar(group: 'org.antlr', name: 'antlr-runtime', version: "3.4") {
+                    version { strictly "3.4" }
+                    transitive(false)
+                }
+            }
+        """.trimIndent()
+        fun run(text: String, properties: String = props) =
+            runPipeline(mapOf("gradle.properties" to properties, "build.gradle" to text))
+        val (project, result) = run(build)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        val updated = project.resolve("build.gradle").readText()
+        for (lib in listOf("org.tmatesoft.sqljet:sqljet:1.1.15", "org.antlr:antlr-runtime:3.4")) {
+            assertTrue("add('additionalRuntimeClasspath', '$lib') { transitive = false }" in updated)
+        }
+        assertEquals(build, updated.lines().filterNot { "additionalRuntimeClasspath" in it }.joinToString("\n"))
+        val publishing = "\npublishing {\n    dependencies {\n    }\n}"
+        assertEquals(updated + publishing, run(build + publishing).first.resolve("build.gradle").readText())
+        val other = build.replace("org.tmatesoft.sqljet", "example.other")
+        assertEquals(other, run(other).first.resolve("build.gradle").readText())
+        for ((bad, pins) in listOf(build.replace("3.4", "3.5") to props, build to props.replace("1.1.15", "1.1.16"),
+            build to (props + "sqljet_version=1.1.15\n"), (build + "\nadditionalRuntimeClasspath 'other:lib:1'") to props,
+            (build + "\ndependencies {}") to props, build.replace("dependencies {", "other.dependencies {") to props,
+            build.replace("    jarJar(group: 'org.antlr'", "}\nother {\n    jarJar(group: 'org.antlr'") to props,
+            build.replace("jarJar(group: 'org.antlr'", "if (false)\n    jarJar(group: 'org.antlr'") to props,
+            build.replace("jarJar(group: 'org.tmatesoft", "while (enabled)\n    jarJar(group: 'org.tmatesoft") to props,
+            build.replace("dependencies {", "if (false)\ndependencies {") to props,
+            build.replace("transitive(false)", "transitive(false)\n        version { prefer '3.5' }") to props,
+            build.replace("strictly \"$pin\"", "strictly \"1.1.14\"") to props,
+            build.replace("dependencies {", "def sqljet_version = '1.1.14'\ndependencies {") to props)) {
+            val (root, failed) = run(bad, pins)
+            assertTrue(failed.totalErrors > 0)
+            assertEquals(0, failed.totalChanges)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(bad, root.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun `only a resolved direct loot codec may retain default priority`() {
+        val fixture = LootCodecFixture(temp)
+        val config = fixture.config
+        val data = temp.resolve("src/main/resources/data/sample/loot_modifiers/entry.json")
+        data.parent.createDirectories()
+        val source = fixture.source
+        assertTrue(fixture.compiles(source, target = false))
+        fun rewrite(text: String, resolved: Boolean = true): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val edits = NeoBackportLootPriority.edits(temp, text, unit, starts, resolved)
+            val result = edits.sortedByDescending { it.offset() }
+                .fold(text) { s, e -> s.replaceRange(e.offset(), e.offset() + e.before().length, e.after()) }
+            if (edits.isNotEmpty()) NeoBackportLootPriority.verifyGenerated(
+                JavaParser(config).parse(result).result.orElseThrow(), 1
+            )
+            return result
+        }
+        data.writeText("""{"conditions":[]}""")
+        val after = rewrite(source)
+        assertTrue(fixture.compiles(after, target = true))
+        assertFalse(fixture.compiles(after.replace(".and(", ".unknown("), target = true))
+        assertFalse(fixture.compiles(after.replace("<Extra>forGetter", "<String>forGetter"), target = true))
+        assertTrue("super(tests); if (rank != 1000)" in after)
+        assertTrue("""Codec.intRange(1000, 1000).optionalFieldOf("priority", 1000)""" in after)
+        data.writeText("""{"conditions":[], "priority":1000}""")
+        assertEquals(after, rewrite(source))
+        val field = "static final MapCodec"
+        fun member(declaration: String) = source.replace(field, "$declaration\n    $field")
+        fun factory(rank: String) = member("static Extra make(LootItemCondition[] xs, int n) { return new Extra(xs, $rank); }")
+        assertTrue(fixture.compiles(rewrite(factory("1000")), target = true))
+        for (bad in listOf(member("static final int com = 1;"), factory("7"), factory("n"), factory("500 + 500"),
+            member("static java.util.function.BiFunction<LootItemCondition[],Integer,Extra> make = Extra::new;"))) {
+            assertTrue(fixture.compiles(bad, target = false))
+            assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        }
+        val foreign = source.replace("net.neoforged.neoforge.common.loot", "other")
+        assertEquals(foreign, rewrite(foreign))
+        assertFailsWith<IllegalArgumentException> {
+            rewrite(source.replace("com.mojang.serialization.codecs", "other"))
+        }
+        assertFailsWith<IllegalArgumentException> { rewrite(source, false) }
+        for (bad in listOf(source.replace("tests, rank", "tests, rank + 1"),
+            source.replace("Extra::new", "Extra::factory"), source.replace("int rank", "long rank"),
+            source.replace("super(tests", "super(/* retain */tests"))) {
+            assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        }
+        for (priority in listOf("0", "1001", "null", "\"1000\"", "1000.5", "1,\"priority\":1000")) {
+            data.writeText("""{"conditions":[], "priority":$priority}""")
+            assertFailsWith<IllegalArgumentException> { rewrite(source) }
+        }
+    }
+
+    @Test
+    fun mixedLootAndIdentifierKeepIndividualSpansAndRejectExternalCallers() {
+        val fixture = LootCodecFixture(temp)
+        val folder = temp.resolve("src/main/java/example").createDirectories()
+        val file = folder.resolve("Extra.java")
+        val source = fixture.source.replace("package example;", "package example;\nimport net.minecraft.resources.Identifier;")
+            .replace("static final MapCodec", "Identifier id;\n    static final MapCodec")
+        file.writeText(source)
+        val cp = Neo2612SourceClasspath(context().source, true)
+        for ((key, value) in mapOf("resolved" to true, "solver" to fixture.solver)) {
+            cp.javaClass.getDeclaredField(key).apply { isAccessible = true }.set(cp, value)
+        }
+        val pass = Neo2612To1211ApiPass(context(), cp, "/rules/neoforge2612to1211/target-members-1.21.1.tsv.gz",
+            "/rules/neoforge2612to1211/api-types.json")
+        val result = pass.analyze(temp)
+        assertEquals(0, result.errorCount, result.errors.toString())
+        val loot = result.changes.filter { it.ruleId == NeoBackportLootPriority.SECTION }
+        assertEquals(2, loot.size)
+        assertTrue(loot.all { "Identifier" !in it.before && it.line > 1 })
+        val ids = result.changes.filter { it.ruleId == "backport-identifier" }
+        assertEquals(2, ids.size)
+        assertTrue(ids.all { it.before == "Identifier" && it.after == "ResourceLocation" })
+        folder.resolve("Other.java").writeText("package example; class Other { Extra bad() { return new Extra(null, 7); } }")
+        assertTrue(pass.apply(temp).errorCount > 0)
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun reportAndRegistrationSurviveInactiveAndRefusedProjects() {
+        val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
+        assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
+        assertTrue(passes.any { NeoBackportLootPriority.SECTION in it.registeredRuleIds })
+        assertTrue(passes.any { NeoBackportCommitGatePass.RULE in it.registeredRuleIds })
+        val (_, stopped) = runPipeline(mapOf("src/main/java/Bad.java" to "class Bad {"))
+        assertTrue(stopped.unrunPasses.any { NeoBackportLootPriority.SECTION in it.registeredRuleIds })
+        val props = "minecraft_version=26.1.2\nneo_version=26.1.2.76\npassword=CANARY_SECRET\norg.gradle.java.home=$temp\n"
+        val (root, ok) = runPipeline(mapOf("gradle.properties" to props))
+        assertTrue(ok.totalChanges > 0)
+        assertTrue(ok.passResults.flatMap { it.changes }.all { !it.file.isAbsolute && "CANARY" !in it.before })
+        val raw = com.modporter.core.pipeline.PassResult("test", emptyList(),
+            errors = listOf("failed: C:\\CANARY_PATH\\sdk", "failed: /home/CANARY_PATH", "token=CANARY_SECRET"),
+            refusals = listOf(com.modporter.core.pipeline.RuleRefusal("rule", root.resolve("src/Example.java"), 2,
+                "caught: $root/CANARY_PATH")))
+        val result = ok.copy(passResults = ok.passResults + raw.report(root))
+        val generator = com.modporter.report.ReportGenerator()
+        val md = temp.resolve("report.md")
+        val json = temp.resolve("report.json")
+        generator.generate(result, md)
+        generator.generateRuleReport(result, json)
+        for (report in listOf(md.readText(), json.readText())) {
+            assertTrue("src/Example.java" in report.replace("\\\\", "/").replace('\\', '/'))
+            assertFalse("CANARY" in report || temp.toString() in report)
+        }
+    }
+
+    @Test
+    fun failedPayloadAttributionIsTerminal() {
+        val text = "package example;\nclass Send { void send(){ ${NeoBackportClientPayload.SOURCE}.sendToServer(new Unknown()); } }"
+        val file = temp.resolve("src/main/java/example/Send.java")
+        file.parent.createDirectories()
+        file.writeText(text)
+        val parser = JavaParser(ParserConfiguration().setSymbolResolver(JavaSymbolSolver(ReflectionTypeSolver())))
+        val unit = parser.parse(text).result.orElseThrow()
+        val payload = NeoBackportClientPayload(temp, mapOf(file to unit))
+        val failure = assertFailsWith<IllegalArgumentException> { payload.edits(file, text, listOf(0, 17), true) }
+        assertTrue(failure.message.orEmpty().contains("attribution failed"), failure.message)
+        assertTrue(failure.cause != null)
+    }
+
+    @Test
+    fun minecraftRangeUsesDecodedPropertyAndUniqueLiteral() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"
+        val key = "minecraft_version_range"
+        val escaped = "minecraft\\u005fversion_range"
+        val closed = "[26.1,26.1.2]"
+        for (prefix in listOf("$key: ", "$key \t", "$escaped=", "$escaped :\t")) {
+            for ((value, target) in listOf(closed to "[1.21.1]", "[26.1.2,27)" to "[1.21.1]",
+                "[26.1.2,26.2)" to "[1.21.1,1.22)", "26.1.2" to "1.21.1")) {
+                val comment = "# $key=$value\r\nother=$value\r\n"
+                val (project, result) = runPipeline(mapOf(path to pins + comment + prefix + value + "  \r\n"))
+                assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+                assertTrue(project.resolve(path).readText().endsWith(comment + prefix + target + "  \r\n"))
+            }
+        }
+        for (bad in listOf("$key: [26.1,26.1.1]", "$escaped [26.1,26.1.2)",
+            "$key=$closed\n$escaped: $closed", "$key: [26.1,\\\n 26.1.2]",
+            "other=continued\\\n$key=$closed\n$escaped: [26.1,\\\n26.1.2]")) {
+            val (project, result) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(result.totalErrors > 0, bad)
+            assertEquals(pins + bad, project.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `closed Minecraft patch range pins the tested target and rejects conflicting bounds`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"
+        val source = "minecraft_version_range = [26.1,26.1.2]  \r\n"
+        val (project, result) = runPipeline(mapOf(path to pins + source))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("minecraft_version_range = [1.21.1]  \r\n"))
+        for (bad in listOf(
+            source.replace("26.1.2]", "26.1.1]"),
+            source.replace("26.1.2]", "26.1.2)"),
+            source + source,
+            source + "minecraft_version_range: [26.1,26.1.2]\n"
+        )) {
+            val (failed, report) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(report.totalErrors > 0, bad)
+            assertEquals(pins + bad, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `a single applied Groovy plugin can bind an exact ModDevGradle property`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmoddev_version=2.0.141\n"
+        val build = """
+            plugins {
+                id 'java'
+                id 'net.neoforged.moddev' version "${'$'}{moddev_version}"
+            }
+        """.trimIndent()
+        fun run(properties: String, script: String) = runPipeline(mapOf(
+            "gradle.properties" to properties, "build.gradle" to script
+        ))
+        val (project, result) = run(pins, build)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve("gradle.properties").readText().endsWith("moddev_version=2.0.140\n"))
+        assertEquals(build, project.resolve("build.gradle").readText())
+        for ((properties, script) in listOf(
+            pins + "moddev_version: 2.0.141\n" to build,
+            pins.replace("2.0.141", "2.0.+") to build,
+            pins to build.replace("version \"", "version \"prefix"),
+            pins to build.replace("\"\n}", "\" apply false\n}"),
+            pins to build + "\nprintln moddev_version",
+            pins to build.replace("plugins {", "subprojects {")
+        )) {
+            val (failed, report) = run(properties, script)
+            assertTrue(report.totalErrors > 0, script)
+            assertEquals(properties, failed.resolve("gradle.properties").readText())
+            assertEquals(script, failed.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun `calendar year Minecraft bound narrows to the tested patch without accepting adjacent ranges`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val year = "minecraft_version_range=[26.1.2,27)\n"
+        val (project, report) = runPipeline(mapOf(path to pins + year))
+        assertEquals(0, report.totalErrors)
+        assertTrue(project.resolve(path).readText().endsWith("minecraft_version_range=[1.21.1]\n"))
+        for (unproved in listOf(year.replace("27)", "27]"), year.replace("27)", "27.1)"),
+            year + "minecraft_version_range: [26.1.2]\n")) {
+            val (failed, result) = runPipeline(mapOf(path to pins + unproved))
+            assertTrue(result.totalErrors > 0)
+            assertEquals(pins + unproved, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `entity climate variants block nested loot conditions atomically`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.126\n"
+        for (key in listOf("minecraft:cow/variant", "pig/variant", "minecraft:chicken/var\\u0069ant")) {
+            val path = "src/main/resources/data/demo/loot_table/entities/sample.json"
+            val text = """{"pools":[{"conditions":[{"condition":"minecraft:entity_properties",
+                "entity":"this","predicate":{"components":{"$key":"minecraft:warm"}}}]}]}"""
+            val (project, report) = runPipeline(mapOf("gradle.properties" to pins, path to text))
+            assertTrue(report.passResults.flatMap { it.errors }.any { "Entity variant component" in it })
+            assertEquals(text, project.resolve(path).readText())
+            assertEquals(pins, project.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun nestedEntityVariantsRespectPredicateOwners() {
+        val path = "src/main/resources/data/demo/predicate/vehicle.json"
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.126\n"
+        val pig = """{"components":{"minecraft:pig/variant":"minecraft:warm"}}"""
+        fun condition(predicate: String) =
+            """{"condition":"minecraft:entity_properties","entity":"this","predicate":$predicate}"""
+        for (predicate in listOf(
+            """{"vehicle":$pig}""", """{"passenger":$pig}""",
+            """{"vehicle":{"passenger":{"targeted_entity":$pig}}}""",
+            """{"type_specific":{"type":"minecraft:player","looking_at":$pig}}""",
+            """{"type_specific":{"type":"lightning","entity_struck":$pig}}"""
+        )) {
+            val text = condition(predicate)
+            val (root, failed) = runPipeline(mapOf(path to text, "gradle.properties" to pins))
+            assertTrue(failed.passResults.flatMap { it.errors }.any { "Entity variant component minecraft:pig/variant" in it })
+            assertEquals(text, root.resolve(path).readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+        for (text in listOf(
+            condition("""{"vehicle":$pig}""").replace("minecraft:pig/", "example:pig/"),
+            condition("""{"passenger":$pig}""").replace("minecraft:entity_properties", "example:entity_properties"),
+            condition("""{"type_specific":{"type":"example:player","looking_at":$pig}}"""),
+            condition("""{"equipment":{"head":$pig}}""")
+        )) {
+            val (root, result) = runPipeline(mapOf(path to text))
+            assertEquals(0, result.totalErrors, text)
+            assertEquals(text, root.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `independent variant names and unrelated loot conditions remain intact`() {
+        val path = "src/generated/resources/data/demo/predicate/check.json"
+        val text = """[{"condition":"entity_properties","predicate":{"components":{"example:pig/variant":1}}},
+            {"condition":"demo:entity_properties","predicate":{"components":{"minecraft:pig/variant":1}}}]"""
+        val (project, result) = runPipeline(mapOf(path to text))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(text, project.resolve(path).readText())
+        val (_, bad) = runPipeline(mapOf(path to text.replace("example:", "minecraft:")))
+        assertTrue(bad.totalErrors > 0)
+    }
+
+    private val lootingPath = "src/main/resources/data/minecraft/enchantment/looting.json"
+    private val looting = """
+        {
+          "description":{"translate":"enchantment.minecraft.looting"},
+          "supported_items":"#minecraft:enchantable/melee_weapon",
+          "effects":{"minecraft:equipment_drops":[{
+            "effect":{"type":"minecraft:add","value":{"type":"minecraft:linear","base":0.125,"per_level_above_first":0.25}},
+            "enchanted":"attacker",
+            "requirements":{"condition":"minecraft:entity_properties","entity":"attacker","predicate":{"type":"minecraft:player"}}
+          }]},
+          "max_cost":{"base":65,"per_level_above_first":9}, "max_level":3,
+          "min_cost":{"base":15,"per_level_above_first":9}, "slots":["mainhand"],
+          "anvil_cost":4, "weight":2
+        }
+    """.trimIndent()
+
+    @Test
+    fun `only stock Looting eligibility moves and the exact drop rate tokens survive`() {
+        val other = lootingPath.replace("minecraft/", "example/")
+        val foreign = looting.replace("#minecraft:", "#example:")
+        val (project, result) = runPipeline(mapOf(lootingPath to looting, other to foreign))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(looting.replace("melee_weapon", "sword"), project.resolve(lootingPath).readText())
+        assertEquals(foreign, project.resolve(other).readText())
+    }
+
+    @Test
+    fun `custom eligibility duplicate keys and competing resources refuse before any write`() {
+        val pins = "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.55-beta\n"
+        for (case in listOf(
+            mapOf(lootingPath.replace("minecraft/", "example/") to looting),
+            mapOf(lootingPath to looting.replace("mainhand", "offhand")),
+            mapOf(lootingPath to looting.replace("\"#minecraft:enchantable/melee_weapon\"", "[\"#minecraft:enchantable/melee_weapon\"]")),
+            mapOf(lootingPath to looting.replace("0.125", "\"0.125\"")),
+            mapOf(lootingPath to looting.replace("\"weight\":2", "\"weight\":7,\"weight\":2")),
+            mapOf(lootingPath to looting, lootingPath.replace("/main/", "/generated/") to looting),
+            mapOf(lootingPath to looting,
+                "src/generated/resources/data/minecraft/tags/item/spears.json" to """{"values":["example:pike"]}""")
+        )) {
+            val files = case + pins
+            val (project, result) = runPipeline(files)
+            assertTrue(result.passResults.flatMap { it.errors }.any { "enchantments:" in it })
+            for ((path, text) in files) assertEquals(text, project.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `resolved reader bounds retain the inclusive upper limit and reject unsafe contexts`() {
+        val dir = temp.resolve("net/minecraft/world/level").createDirectories()
+        dir.resolve("LevelHeightAccessor.java").writeText("""
+            package net.minecraft.world.level;
+            public interface LevelHeightAccessor { int getMinY(); int getMaxY(); }
+        """)
+        dir.resolve("LevelReader.java").writeText("""
+            package net.minecraft.world.level;
+            public interface LevelReader extends LevelHeightAccessor { int getMinY(); }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            return NeoBackportWorldCalls.edits(text, unit, starts, true).sortedByDescending { it.offset() }
+                .fold(text) { s, e -> s.replaceRange(e.offset(), e.offset() + e.before().length, e.after()) }
+        }
+        val source = """
+            import net.minecraft.world.level.LevelReader;
+            class Bounds {
+                int getMaxY() { return 7; }
+                int size(LevelReader level, Bounds other) {
+                    other.getMaxY();
+                    return 2 * level.getMaxY() - level.getMinY();
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("level.getMaxY()", "(level.getMaxBuildHeight() - 1)")
+            .replace("level.getMinY()", "level.getMinBuildHeight()"), rewrite(source))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("other.getMaxY();", "level.getMaxY();")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("level.getMaxY()", "level.getMaxY(/* keep */)")) }
+        val file = "src/main/java/Bounds.java"
+        val (project, result) = runPipeline(mapOf(file to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required" in it })
+        assertEquals(source, project.resolve(file).readText())
+    }
+
+    @Test
+    fun inferredHeightReceiverResolvesAcrossSourceFiles() {
+        val sdk = temp.resolve("net/minecraft/world/level").createDirectories()
+        sdk.resolve("LevelHeightAccessor.java").writeText(
+            "package net.minecraft.world.level; public interface LevelHeightAccessor { int getMaxY(); int getMinY(); }"
+        )
+        sdk.resolve("LevelReader.java").writeText(
+            "package net.minecraft.world.level; public interface LevelReader extends LevelHeightAccessor {}"
+        )
+        val dir = temp.resolve("demo").createDirectories()
+        val provider = """
+            package demo;
+            import net.minecraft.world.level.LevelReader;
+            public interface Provider { LevelReader reader(); Other other(); }
+        """.trimIndent()
+        dir.resolve("Provider.java").writeText(provider)
+        dir.resolve("Other.java").writeText("package demo; public interface Other { int getMaxY(); }")
+        val consumer = """
+            package demo;
+            class Consumer {
+                int top(Provider provider) { var r = provider.reader(); return r.getMaxY() + 1; }
+                int bottom(Provider provider) { var r = provider.reader(); return r.getMinY(); }
+                int other(Provider provider) { var local = provider.other(); return local.getMaxY(); }
+            }
+        """.trimIndent()
+        dir.resolve("Consumer.java").writeText(consumer)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
+            .setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        val unit = JavaParser(config).parse(dir.resolve("Consumer.java")).result.orElseThrow()
+        val starts = listOf(0) + consumer.indices.filter { consumer[it] == '\n' }.map { it + 1 }
+        val edits = NeoBackportWorldCalls.edits(consumer, unit, starts, true)
+        val actual = edits.sortedByDescending { it.offset() }.fold(consumer) { s, e ->
+            s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+        }
+        assertEquals(consumer.replace("r.getMaxY()", "(r.getMaxBuildHeight() - 1)")
+            .replace("r.getMinY()", "r.getMinBuildHeight()"), actual)
+
+        // The full pass must also reach this file without a classpath, then refuse atomically.
+        val files = mapOf("src/main/java/demo/Provider.java" to provider, "src/main/java/demo/Consumer.java" to consumer,
+            "src/main/java/demo/Other.java" to dir.resolve("Other.java").readText())
+        val (root, report) = runPipeline(files)
+        assertTrue(report.passResults.flatMap { it.errors }.any { "Source classpath required for getMaxY" in it })
+        for ((name, original) in files) assertEquals(original, root.resolve(name).readText())
+    }
+
+    @Test
+    fun `only a resolved Creeper ModifyArgs invocation can change receiver and discarded result`() {
+        fun sdk(type: String, declaration: String) {
+            val path = temp.resolve(type.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${type.substringBeforeLast('.')}; public $declaration")
+        }
+        val mixin = "org.spongepowered.asm.mixin"
+        sdk("$mixin.Mixin", "@interface Mixin { Class<?> value(); }")
+        sdk("$mixin.injection.At", "@interface At { String value(); String target(); }")
+        sdk("$mixin.injection.ModifyArgs", "@interface ModifyArgs { String method(); At at(); }")
+        sdk("$mixin.injection.Redirect", "@interface Redirect { String method(); At at(); }")
+        sdk("$mixin.injection.invoke.arg.Args", "class Args {}")
+        sdk("net.minecraft.world.entity.monster.Creeper", "class Creeper {}")
+        val args = "(Lnet/minecraft/world/entity/Entity;DDDFLnet/minecraft/world/level/Level\$ExplosionInteraction;)"
+        val input = "Lnet/minecraft/server/level/ServerLevel;explode${args}V"
+        val output = "Lnet/minecraft/world/level/Level;explode${args}Lnet/minecraft/world/level/Explosion;"
+        val source = """
+            import $mixin.Mixin;
+            import $mixin.injection.At;
+            import $mixin.injection.ModifyArgs;
+            import $mixin.injection.invoke.arg.Args;
+            @Mixin(net.minecraft.world.entity.monster.Creeper.class)
+            class Demo {
+                String untouched = "$input";
+                @ModifyArgs(method = "explodeCreeper", at = @At(value = "INVOKE", target = "$input"))
+                private void change(Args args) {}
+            }
+        """.trimIndent()
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val edit = NeoBackportExplosionInjection.edits(text, unit, starts, true).single()
+            return text.replaceRange(edit.offset(), edit.offset() + edit.before().length, edit.after())
+        }
+        assertEquals(source.replace("target = \"$input\"", "target = \"$output\""), rewrite(source))
+        for (bad in listOf(
+            source.replace("ModifyArgs", "Redirect"), source.replace("explodeCreeper", "tick"),
+            source.replace("INVOKE", "INVOKE_ASSIGN"), source.replace("Args args", "Object args"),
+            source.replace("net.minecraft.world.entity.monster.Creeper.class", "String.class")
+        )) assertFailsWith<IllegalArgumentException> { rewrite(bad) }
+        val path = "src/main/java/Demo.java"
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required for explosion injection" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `only the resolved gamemaster command permission lowers to level two`() {
+        fun sdk(type: String, declaration: String) {
+            val path = temp.resolve(type.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${type.substringBeforeLast('.')}; public $declaration")
+        }
+        val perms = "net.minecraft.server.permissions"
+        sdk("$perms.Permission", "interface Permission {}")
+        sdk("$perms.Permissions", "class Permissions { public static final Permission COMMANDS_GAMEMASTER = null; }")
+        sdk("$perms.PermissionSet", "interface PermissionSet { boolean hasPermission(Permission rule); }")
+        sdk("net.minecraft.commands.CommandSourceStack", """
+            class CommandSourceStack { public $perms.PermissionSet permissions() { return null; } }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            return NeoBackportItemApis.edits(text, unit, starts, true) { _, _ -> false }
+                .sortedByDescending { it.offset() }.fold(text) { s, e ->
+                    s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+                }
+        }
+        val source = """
+            import net.minecraft.commands.CommandSourceStack;
+            import $perms.Permissions;
+            class Access {
+                boolean allowed(CommandSourceStack src) {
+                    return src.permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER);
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("import $perms.Permissions;", "")
+            .replace("permissions().hasPermission(Permissions.COMMANDS_GAMEMASTER)", "hasPermission(2)"), rewrite(source))
+        val other = source.replace("COMMANDS_GAMEMASTER", "COMMANDS_ENTITY_SELECTORS")
+        assertEquals(other, rewrite(other))
+        val mixed = source.replace("return src", "Object p = Permissions.COMMANDS_GAMEMASTER; return src")
+        assertEquals(mixed, rewrite(mixed))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace(".permissions()", ".permissions(/* keep */)")) }
+        val path = "src/main/java/Access.java"
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.totalErrors > 0)
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `bounded NeoForge interval admits only the verified target and refuses ambiguity`() {
+        val path = "gradle.properties"
+        val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.22-beta\r\n"
+        val line = "neo_version_range = [26.1,26.2)  \r\n"
+        val (project, result) = runPipeline(mapOf(path to pins + line))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("neo_version_range = [21.1.230]  \r\n"))
+        for (bad in listOf(line + line, line + "neoforge_version_range: [26,)\n",
+            line.replace("26.2)", "26.1.2)"), line.replace("26.2)", "26.2]"))) {
+            val (failed, report) = runPipeline(mapOf(path to pins + bad))
+            assertTrue(report.totalErrors > 0, bad)
+            assertEquals(pins + bad, failed.resolve(path).readText())
+        }
+    }
+
+    @Test
+    fun `indirect Groovy toolchain migrates one bound property and rejects duplicate or shadowed pins`() {
+        val path = "gradle.properties"
+        val build = "build.gradle"
+        val source = "minecraft_version=26.1.2\nneo_version=26.1.2.130\nmod_java_version=25\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.148'
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(mod_java_version as int)
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source, build to script))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertTrue(project.resolve(path).readText().endsWith("mod_java_version=21\n"))
+        assertTrue("JavaLanguageVersion.of(mod_java_version as int)" in project.resolve(build).readText())
+        for ((props, gradle) in listOf(
+            source + "mod_java_version: 25\n" to script,
+            source + "javaVersion=25\n" to script,
+            source.replace("=25", "=24") to script,
+            source to "def mod_java_version = 25\n$script"
+        )) {
+            val (failed, report) = runPipeline(mapOf(path to props, build to gradle))
+            assertTrue(report.totalErrors > 0)
+            assertEquals(props, failed.resolve(path).readText())
+            assertEquals(gradle, failed.resolve(build).readText())
+        }
+        val commented = script.replace("java.toolchain", "// java.toolchain")
+        val (unchanged, ignored) = runPipeline(mapOf(path to source, build to commented))
+        assertEquals(0, ignored.totalErrors)
+        assertTrue(unchanged.resolve(path).readText().endsWith("mod_java_version=25\n"))
+    }
+
+    @Test
+    fun `native leash flags and nullable loot calls preserve their resolved operation`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.world.entity.Leashable", """
+            public interface Leashable {
+                default void dropLeash() {}
+                default void removeLeash() {}
+            }
+        """)
+        sdk("net.minecraft.world.entity.Mob", "public class Mob implements Leashable {}")
+        sdk("net.minecraft.util.context.ContextKey", "public class ContextKey<T> {}")
+        sdk("net.minecraft.world.level.storage.loot.LootContext", """
+            public class LootContext {
+                public <T> T getOptionalParameter(net.minecraft.util.context.ContextKey<T> key) { return null; }
+            }
+        """)
+        sdk("net.minecraft.world.level.storage.loot.parameters.LootContextParams", """
+            public class LootContextParams {
+                public static net.minecraft.util.context.ContextKey<Object> ATTACKING_ENTITY, THIS_ENTITY, OTHER;
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val changes = NeoBackportWorldCalls.edits(text, unit, starts, true)
+            return changes.sortedByDescending { it.offset() }.fold(text) { s, e ->
+                s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+            }
+        }
+        val source = """
+            package demo;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.world.level.storage.loot.LootContext;
+            import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
+            class Example {
+                void dropLeash() {}
+                Object read(Mob mob, LootContext context, Example foreign) {
+                    foreign.dropLeash();
+                    mob.dropLeash();
+                    mob.removeLeash();
+                    return context.getOptionalParameter(LootContextParams.ATTACKING_ENTITY);
+                }
+            }
+        """.trimIndent()
+        assertEquals(source.replace("mob.dropLeash()", "mob.dropLeash(true, true)")
+            .replace("mob.removeLeash()", "mob.dropLeash(true, false)")
+            .replace("getOptionalParameter", "getParamOrNull"), rewrite(source))
+        val self = source.replace("ATTACKING_ENTITY", "THIS_ENTITY")
+        assertTrue("context.getParamOrNull(LootContextParams.THIS_ENTITY)" in rewrite(self))
+        val foreign = self.replace("class Example {", """
+            class Example {
+                static class Other {
+                    static net.minecraft.util.context.ContextKey<Object> THIS_ENTITY;
+                }
+        """).replace("LootContextParams.THIS_ENTITY", "Other.THIS_ENTITY")
+        assertFailsWith<IllegalArgumentException> { rewrite(foreign) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ATTACKING_ENTITY", "OTHER")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("mob.dropLeash()", "mob.dropLeash(/* keep */)")) }
+    }
+
+    @Test
+    fun `native leash call without classpath refuses before writes`() {
+        val path = "src/main/java/demo/Leash.java"
+        val source = """
+            package demo;
+            import net.minecraft.world.entity.Mob;
+            import net.minecraft.resources.Identifier;
+            class Leash {
+                Identifier id;
+                void release(Mob mob) { mob.dropLeash(); }
+            }
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Source classpath required for dropLeash" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `only resolved stack membership keeps the spears resource key on the target`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.tags.TagKey", "public class TagKey<T> {}")
+        sdk("net.minecraft.world.item.Item", "public class Item {}")
+        sdk("net.minecraft.tags.ItemTags", """
+            public class ItemTags {
+                public static final TagKey<net.minecraft.world.item.Item> SPEARS = new TagKey<>();
+            }
+        """)
+        sdk("net.minecraft.core.TypedInstance", """
+            public interface TypedInstance<T> {
+                default boolean is(net.minecraft.tags.TagKey<T> tag) { return false; }
+            }
+        """)
+        sdk("net.minecraft.world.item.ItemStack", """
+            public class ItemStack implements net.minecraft.core.TypedInstance<Item> {
+                public boolean is(java.util.function.Predicate<Item> predicate) { return false; }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(text: String): String {
+            val unit = JavaParser(config).parse(text).result.orElseThrow()
+            val starts = listOf(0) + text.indices.filter { text[it] == '\n' }.map { it + 1 }
+            val changes = NeoBackportItemTagQueries.edits(text, unit, starts) { listOf(unit) }
+            return changes.sortedByDescending { it.offset() }.fold(text) { s, e ->
+                s.replaceRange(e.offset(), e.offset() + e.before().length, e.after())
+            }
+        }
+        val source = """
+            package demo;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.*;
+            enum Check {
+                ANY;
+                static boolean test(ItemStack s) {
+                    return s.is(ItemTags./* key */SPEARS) || s.is(ItemTags.SPEARS);
+                }
+            }
+        """.trimIndent()
+        val expected = source.replace("SPEARS", "create(net.minecraft.resources.ResourceLocation.withDefaultNamespace(\"spears\"))")
+        assertEquals(expected, rewrite(source))
+        val foreign = source.replace("net.minecraft.tags.ItemTags", "example.ItemTags")
+        assertEquals(foreign, rewrite(foreign))
+        val escape = source.replace("return s.is(ItemTags./* key */SPEARS) || s.is(ItemTags.SPEARS);",
+            "Object key = ItemTags.SPEARS; return key != null;")
+        assertEquals(escape, rewrite(escape))
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ANY;", "ANY; static Object net;")) }
+        assertFailsWith<IllegalArgumentException> { rewrite(source.replace("ItemStack s", "Object s")) }
+    }
+
+    @Test
+    fun `unresolved spears membership refuses atomically even beside a known rewrite`() {
+        val path = "src/main/java/demo/Query.java"
+        val source = """
+            package demo;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.world.item.ItemStack;
+            import net.minecraft.resources.Identifier;
+            class Query {
+                Identifier key;
+                boolean test(ItemStack stack) { return stack.is(ItemTags.SPEARS); }
+            }
+        """.trimIndent()
+        val (project, result) = runPipeline(mapOf(path to source))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "ItemTags#SPEARS" in it })
+        assertEquals(source, project.resolve(path).readText())
+    }
+
+    @Test
+    fun `inline item factories preserve the function and remove only the matching registry identity`() {
+        fun sdk(name: String, body: String) {
+            val path = temp.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package ${name.substringBeforeLast('.')}; $body")
+        }
+        sdk("net.minecraft.world.item.Item", """
+            public class Item {
+                public Item(Properties props) {}
+                public static class Properties {
+                    public Properties setId(Object key) { return this; }
+                    public Properties stacksTo(int count) { return this; }
+                }
+            }
+        """)
+        sdk("net.minecraft.core.registries.Registries", "public class Registries { public static final Object ITEM = new Object(); }")
+        sdk("net.minecraft.resources.ResourceKey", "public class ResourceKey { public static Object create(Object registry, Object id) { return id; } }")
+        sdk("net.neoforged.neoforge.registries.DeferredRegister", """
+            public class DeferredRegister {
+                public static Items createItems(String name) { return new Items(); }
+                public static class Items {
+                    public Object register(String key, java.util.function.Function<String, Object> f) { return f.apply(key); }
+                }
+            }
+        """)
+        val solver = CombinedTypeSolver()
+        val config = ParserConfiguration().setTabSize(1).setSymbolResolver(JavaSymbolSolver(solver))
+        solver.add(JavaParserTypeSolver(temp, config))
+        solver.add(ReflectionTypeSolver())
+        fun rewrite(source: String): String {
+            val unit = JavaParser(config).parse(source).result.orElseThrow()
+            val edits = NeoBackportStaticItemFactories.inlineItemIds(source, unit, true)
+            return edits.sortedByDescending { it.offset() }.fold(source) { result, edit ->
+                assertEquals(edit.before(), source.substring(edit.offset(), edit.offset() + edit.before().length))
+                result.replaceRange(edit.offset(), edit.offset() + edit.before().length, edit.after())
+            }
+        }
+        val suffix = ".setId(net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, entry))"
+        val source = """
+            package demo;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            import net.minecraft.world.item.Item;
+            class Catalog {
+                static final DeferredRegister.Items REG = DeferredRegister.createItems("demo");
+                static final Object A = REG.register("a", entry -> new Item(new Item.Properties()$suffix));
+                static final Object B = REG.register("b", entry -> new Item(new Item.Properties().stacksTo(1)$suffix));
+                String hint = "setId";
+            }
+        """.trimIndent().replace("\n", "\r\n")
+        assertEquals(source.replace(suffix, ""), rewrite(source))
+        val foreign = source.replace("net.minecraft.world.item.Item", "other.Item")
+        assertEquals(foreign, rewrite(foreign))
+        for ((from, to) in listOf(
+            "ITEM, entry" to "ITEM, different",
+            "ITEM, entry" to "ITEM, compute(entry)",
+            "Registries.ITEM" to "Registries.BLOCK",
+            "ResourceKey.create" to "ResourceKey.other",
+            "net.minecraft.resources.ResourceKey.create" to "foreign.ResourceKey.create",
+            "static final Object B" to "static Object B",
+            "new Item.Properties()" to "shared",
+            ".setId(" to ".setId(/* preserve */",
+            "createItems" to "createBlocks",
+            "class Catalog {" to "class Catalog { static Object net;"
+        )) {
+            assertFailsWith<IllegalArgumentException>(to) { rewrite(source.replaceFirst(from, to)) }
+        }
+    }
+
+    @Test
+    fun `unresolved inline item registration refuses before applying unrelated edits`() {
+        val path = "src/main/java/demo/Catalog.java"
+        val source = """
+            package demo;
+            import net.minecraft.world.item.Item;
+            import net.neoforged.neoforge.registries.DeferredRegister;
+            class Catalog {
+                static final DeferredRegister.Items REG = DeferredRegister.createItems("demo");
+                static final Object A = REG.register("a", id -> new Item(new Item.Properties().setId(
+                    net.minecraft.resources.ResourceKey.create(net.minecraft.core.registries.Registries.ITEM, id))));
+            }
+        """.trimIndent()
+        val inputs = mapOf(path to source, "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n")
+        val (project, result) = runPipeline(inputs)
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Inline Item.Properties.setId requires" in it })
+        inputs.forEach { (file, before) -> assertEquals(before, project.resolve(file).readText()) }
     }
 
     @Test
@@ -119,7 +1014,7 @@ class Neo2612To1211RulesTest {
 
     @Test
     fun `compound tag getStringOr contract rewrites empty literal and rejects nonempty or computed defaults`() {
-        val (_, okResult) = runPipeline(
+        val (project, okResult) = runPipeline(
             mapOf(
                 "src/main/java/com/example/NbtOk.java" to """
                     package com.example;
@@ -133,7 +1028,10 @@ class Neo2612To1211RulesTest {
             )
         )
         assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.errors }.joinToString())
-        val edited = okResult.passResults.flatMap { it.changes }.single().after
+        val edits = okResult.passResults.flatMap { it.changes }
+        assertEquals(listOf("getStringOr", ", \"\""), edits.map { it.before })
+        assertTrue(edits.all { it.ruleId == "backport-compound-string" && it.line == 5 })
+        val edited = project.resolve("src/main/java/com/example/NbtOk.java").readText()
         assertTrue("tag.getString(key)" in edited, edited)
 
         val (_, nonemptyResult) = runPipeline(
@@ -1634,5 +2532,1050 @@ class Neo2612To1211RulesTest {
         )
         assertTrue(badRes.totalErrors > 0, "Expected refusal when live code references LegacyAttachments")
         assertTrue(java.nio.file.Files.exists(badProj.resolve("src/main/java/com/modporter/generated/ex/v2612/attachment/LegacyAttachments.java")))
+    }
+
+    private fun snapshotTree(root: Path): Map<String, ByteArray> {
+        val out = sortedMapOf<String, ByteArray>()
+        java.nio.file.Files.walk(root).use { stream ->
+            stream.filter { java.nio.file.Files.isRegularFile(it) }.sorted().forEach { f ->
+                out[root.relativize(f).toString().replace('\\', '/')] = java.nio.file.Files.readAllBytes(f)
+            }
+        }
+        return out
+    }
+
+    private fun assertTreeUnchanged(expected: Map<String, ByteArray>, root: Path, label: String) {
+        val actual = snapshotTree(root)
+        assertEquals(expected.keys, actual.keys, "$label: file set mutated on refusal (expected=${expected.keys}, actual=${actual.keys})")
+        for ((k, beforeBytes) in expected) {
+            assertTrue(
+                beforeBytes.contentEquals(actual.getValue(k)),
+                "$label: file '$k' was mutated on disk despite pipeline refusal"
+            )
+        }
+    }
+
+    @Test
+    fun `atomic staging leaves zero disk mutations when ApiPass refuses after BuildPass JSpecify and ResourcesPass`() {
+        val inputs = mapOf(
+            "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atomicmod\n",
+            "build.gradle" to """
+                plugins {
+                    id 'net.neoforged.moddev' version '2.0.146'
+                }
+                java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                dependencies {
+                }
+            """.trimIndent(),
+            "gradle/wrapper/gradle-wrapper.properties" to
+                "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.2.1-bin.zip\n" +
+                "distributionSha256Sum=72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f\n",
+            "src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":[84,0],"max_format":[84,0]}}""",
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent(),
+            "src/main/java/com/ex/GoodId.java" to """
+                package com.ex;
+                import net.minecraft.resources.Identifier;
+                import org.jspecify.annotations.NonNull;
+                public class GoodId {
+                    public @NonNull Identifier make() { return Identifier.fromNamespaceAndPath("atomicmod", "ok"); }
+                }
+            """.trimIndent(),
+            "src/main/java/com/ex/BadTool.java" to """
+                package com.ex;
+                import net.minecraft.world.item.ToolMaterial;
+                public class BadTool {
+                    public ToolMaterial pick() { return ToolMaterial.DIAMOND; }
+                }
+            """.trimIndent()
+        )
+        val project = temp.resolve("atomic-api-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in inputs) {
+            val f = project.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val beforeSnap = snapshotTree(project)
+        val passes = Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true))
+        val result = Pipeline(passes, dryRun = false, migrationContext = context()).run(project)
+
+        assertTrue(result.totalErrors > 0, "Expected ApiPass refusal on ToolMaterial")
+        assertTrue(
+            result.passResults.flatMap { it.notes }.any { it.section == "Atomic staging" && "zero files modified on disk" in it.text },
+            "Expected atomic staging abort note"
+        )
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.all { it.hiddenRuleChanges.isEmpty() })
+        assertTreeUnchanged(beforeSnap, project, "ApiPass refusal")
+    }
+
+    @Test
+    fun `atomic staging leaves zero disk mutations when ResourcesPass or MetadataPass refuses`() {
+        val baseInputs = mapOf(
+            "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atomicmod\n",
+            "build.gradle" to """
+                plugins {
+                    id 'net.neoforged.moddev' version '2.0.146'
+                }
+                java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+            """.trimIndent(),
+            "src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":[84,0],"max_format":[84,0]}}""",
+            "src/main/java/com/ex/GoodId.java" to """
+                package com.ex;
+                import net.minecraft.resources.Identifier;
+                public class GoodId {
+                    public Identifier make() { return Identifier.fromNamespaceAndPath("atomicmod", "ok"); }
+                }
+            """.trimIndent()
+        )
+
+        // Case 1: ResourcesPass refuses an unrestorable item model while pack.mcmeta, BuildPass, ApiPass, and MetadataPass succeed.
+        val resInputs = baseInputs + mapOf(
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent(),
+            "src/main/resources/assets/atomicmod/items/good.json" to """{"model":{"type":"minecraft:model","model":"atomicmod:item/good"}}""",
+            "src/main/resources/assets/atomicmod/models/item/good.json" to """{"parent":"item/generated"}""",
+            "src/main/resources/assets/atomicmod/items/bad.json" to """{"model":{"type":"minecraft:select","property":"minecraft:component","cases":[],"fallback":{"type":"minecraft:model","model":"atomicmod:item/good"}}}"""
+        )
+        val resProj = temp.resolve("atomic-res-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in resInputs) {
+            val f = resProj.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val resBefore = snapshotTree(resProj)
+        val resResult = Pipeline(
+            Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true)),
+            dryRun = false,
+            migrationContext = context()
+        ).run(resProj)
+        assertTrue(resResult.totalErrors > 0, "Expected ResourcesPass refusal")
+        assertTreeUnchanged(resBefore, resProj, "ResourcesPass refusal")
+
+        // Case 2: MetadataPass refuses missing mixin JSON while BuildPass, ApiPass, and ResourcesPass succeed.
+        val metaInputs = baseInputs + mapOf(
+            "src/main/resources/META-INF/neoforge.mods.toml" to """
+                license = "MIT"
+                [[mods]]
+                modId = "atomicmod"
+                version = "1.0.0"
+                displayName = "Atomic Mod"
+                [[mixins]]
+                config = "missing.mixins.json"
+                [[dependencies.atomicmod]]
+                modId = "neoforge"
+                type = "required"
+                versionRange = "[26.1.2,)"
+                ordering = "AFTER"
+                side = "BOTH"
+                [[dependencies.atomicmod]]
+                modId = "minecraft"
+                type = "required"
+                versionRange = "[26.1.2]"
+                ordering = "AFTER"
+                side = "BOTH"
+            """.trimIndent()
+        )
+        val metaProj = temp.resolve("atomic-meta-${System.nanoTime()}").createDirectories()
+        for ((rel, text) in metaInputs) {
+            val f = metaProj.resolve(rel)
+            f.parent.createDirectories()
+            f.writeText(text)
+        }
+        val metaBefore = snapshotTree(metaProj)
+        val metaResult = Pipeline(
+            Neo2612To1211RulePackProvider().create(context(), PipelineOptions(offline = true)),
+            dryRun = false,
+            migrationContext = context()
+        ).run(metaProj)
+        assertTrue(metaResult.totalErrors > 0, "Expected MetadataPass refusal")
+        assertTreeUnchanged(metaBefore, metaProj, "MetadataPass refusal")
+    }
+
+    @Test
+    fun `source classpath preserves inherited JAVA_TOOL_OPTIONS when appending locale flags`() {
+        assertEquals(
+            "-Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions(null)
+        )
+        assertEquals(
+            "-Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("   ")
+        )
+        assertEquals(
+            "-Duser.home=cold-home -Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("-Duser.home=cold-home")
+        )
+        assertEquals(
+            "-Duser.home=cold-home -Duser.language=en -Duser.country=US",
+            Neo2612SourceClasspath.mergeJavaToolOptions("-Duser.home=cold-home -Duser.language=en -Duser.country=US")
+        )
+    }
+
+    @Test
+    fun `build pass supports settings moddev repositories plugin and range pins while rejecting orphan repositories plugin`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    minecraft_version_range=26.1.2
+                    neoforge_version=26.1.2.78
+                    neoforge_version_range=[26.1.1.0-alpha,)
+                    loader_version_range=[2,)
+                """.trimIndent() + "\n",
+                "settings.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev.repositories' version '2.0.134'
+                    }
+                """.trimIndent(),
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev'
+                    }
+                    java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val props = okProj.resolve("gradle.properties").readText()
+        assertTrue("minecraft_version=1.21.1" in props, props)
+        assertTrue("minecraft_version_range=1.21.1" in props, props)
+        assertTrue("neoforge_version_range=[21.1,)" in props, props)
+        assertTrue("loader_version_range=[1,)" in props, props)
+        assertTrue("2.0.134" in okProj.resolve("settings.gradle").readText())
+        assertTrue("JavaLanguageVersion.of(21)" in okProj.resolve("build.gradle").readText())
+
+        // Higher version 2.0.146 in settings.gradle downgrades cleanly to 2.0.140
+        val (downProj, downRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "settings.gradle" to "plugins {\n    id 'net.neoforged.moddev.repositories' version '2.0.146'\n}\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev'\n}\n"
+            )
+        )
+        assertEquals(0, downRes.totalErrors, downRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("2.0.140" in downProj.resolve("settings.gradle").readText())
+
+        // Negative: settings repositories plugin without build.gradle net.neoforged.moddev must fail closed
+        val (_, badRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
+                "settings.gradle" to "plugins {\n    id 'net.neoforged.moddev.repositories' version '2.0.134'\n}\n",
+                "build.gradle" to "plugins {\n    id 'java'\n}\n"
+            )
+        )
+        assertTrue(badRes.totalErrors > 0, "Orphan settings moddev.repositories plugin must be refused")
+    }
+
+    @Test
+    fun `metadata pass handles quoted and spaced dependency interpolations trailing comments and interpolated mixin paths`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=coolmod\n",
+                "src/main/resources/coolmod.mixins.json" to """{"required":true,"package":"com.ex","mixins":[]}""",
+                "src/main/templates/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "${'$'}{mod_id}" #mandatory
+                    version = "1.0.0" #mandatory
+                    displayName = "Cool Mod"
+                    [[mixins]]
+                    config = "${'$'}{mod_id}.mixins.json" #optional
+                    [[dependencies."${'$'}{mod_id}"]]
+                    modId = "neoforge" #mandatory
+                    type = "required"
+                    versionRange = "[26.1.1.0-alpha,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.${'$'}{ mod_id }]]
+                    modId = "minecraft" #mandatory
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val toml = okProj.resolve("src/main/templates/META-INF/neoforge.mods.toml").readText()
+        assertTrue("versionRange = \"[21.1,)\"" in toml, toml)
+        assertTrue("versionRange = \"[1.21.1,1.22)\"" in toml, toml)
+
+        // Negative: unresolved interpolation in mixin path refuses cleanly
+        val (_, badMixin) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=coolmod\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "coolmod"
+                    version = "1.0.0"
+                    displayName = "Cool Mod"
+                    [[mixins]]
+                    config = "${'$'}{unknown_prop}.mixins.json"
+                    [[dependencies.coolmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.coolmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2]"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badMixin.totalErrors > 0, "Unresolved mixin template interpolation must be refused")
+    }
+
+    @Test
+    fun `resources pass handles scalar pack format numbers and refuses mismatched format envelopes`() {
+        val (okResProj, okRes) = runPipeline(
+            mapOf("src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":101.1,"max_format":101.1}}""")
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("\"pack_format\": 48" in okResProj.resolve("src/main/resources/pack.mcmeta").readText())
+
+        val (_, badPack) = runPipeline(
+            mapOf("src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":84,"max_format":99}}""")
+        )
+        assertTrue(badPack.totalErrors > 0, "Mismatched pack format range must be refused")
+    }
+
+    @Test
+    fun `api pass refuses 26_1_2 only ItemTags SPEARS while allowing 1_21_1 ItemTags SWORDS and foreign ItemTags`() {
+        val (_, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ValidTags.java" to """
+                    package com.ex;
+                    import net.minecraft.tags.ItemTags;
+                    public class ValidTags {
+                        public Object ok() { return ItemTags.SWORDS; }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignTags.java" to """
+                    package com.ex;
+                    import org.other.ItemTags;
+                    public class ForeignTags {
+                        public Object ok() { return ItemTags.SPEARS; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/NewTag.java" to """
+                    package com.ex;
+                    import net.minecraft.tags.ItemTags;
+                    public class NewTag {
+                        public Object bad() { return ItemTags.SPEARS; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(
+            badRes.passResults.flatMap { it.errors }.any { "net.minecraft.tags.ItemTags#SPEARS" in it },
+            "Expected explicit refusal for 26.1.2-only ItemTags.SPEARS; got: ${badRes.passResults.flatMap { it.errors }}"
+        )
+        assertTrue("ItemTags.SPEARS" in badProj.resolve("src/main/java/com/ex/NewTag.java").readText())
+    }
+
+    @Test
+    fun `sdk verified entity subpackage relocations rewrite Evoker and SpellcasterIllager while leaving foreign Evoker untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/IllagerGoal.java" to """
+                    package com.ex;
+                    import net.minecraft.world.entity.monster.illager.Evoker;
+                    import net.minecraft.world.entity.monster.illager.SpellcasterIllager;
+                    public class IllagerGoal {
+                        public boolean check(Object o) { return o instanceof Evoker || o instanceof SpellcasterIllager; }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignEvoker.java" to """
+                    package com.ex;
+                    import org.other.Evoker;
+                    public class ForeignEvoker {
+                        public boolean check(Object o) { return o instanceof Evoker; }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/ex/IllagerGoal.java").readText()
+        assertTrue("import net.minecraft.world.entity.monster.Evoker;" in code, code)
+        assertTrue("import net.minecraft.world.entity.monster.SpellcasterIllager;" in code, code)
+        assertFalse("monster.illager." in code, code)
+        val foreign = project.resolve("src/main/java/com/ex/ForeignEvoker.java").readText()
+        assertTrue("import org.other.Evoker;" in foreign, foreign)
+    }
+
+    @Test
+    fun `authlib 6 GameProfile 3-arg and PropertyMap 1-arg constructors backport to 1_21_1 while leaving foreign classes untouched`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ProxyAuth.java" to """
+                    package com.ex;
+                    import com.google.common.collect.ImmutableMultimap;
+                    import com.mojang.authlib.GameProfile;
+                    import com.mojang.authlib.properties.Property;
+                    import com.mojang.authlib.properties.PropertyMap;
+                    import java.util.UUID;
+                    public class ProxyAuth {
+                        public GameProfile make(UUID id, String name, PropertyMap props) {
+                            return new GameProfile(id, name, props);
+                        }
+                        public PropertyMap wrap(ImmutableMultimap<String, Property> m) {
+                            return new PropertyMap(m);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignAuth.java" to """
+                    package com.ex;
+                    import org.other.GameProfile;
+                    import org.other.PropertyMap;
+                    public class ForeignAuth {
+                        public Object make(Object a, Object b, Object c) { return new GameProfile(a, b, c); }
+                        public Object wrap(Object m) { return new PropertyMap(m); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = project.resolve("src/main/java/com/ex/ProxyAuth.java").readText()
+        assertTrue("__gp.getProperties().putAll(__pm)" in code, code)
+        assertTrue("new com.mojang.authlib.GameProfile(id, name)" in code, code)
+        assertTrue("__pm.putAll(__src)" in code, code)
+        val foreign = project.resolve("src/main/java/com/ex/ForeignAuth.java").readText()
+        assertTrue("new GameProfile(a, b, c)" in foreign, foreign)
+        assertTrue("new PropertyMap(m)" in foreign, foreign)
+        assertFalse("__gp.getProperties()" in foreign, foreign)
+    }
+
+    @Test
+    fun `access transformer rewrites relocated 26_1_2 entity types and Mth sin cos unwraps double cast`() {
+        val (project, result) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=atmod\n",
+                "src/main/resources/META-INF/accesstransformer.cfg" to """
+                    # Keep comments intact
+                    public net.minecraft.world.entity.monster.illager.SpellcasterIllager${'$'}IllagerSpell
+                    public net.minecraft.world.entity.monster.illager.Evoker${'$'}EvokerAttackSpellGoal
+                    public net.minecraft.world.entity.monster.illager.SpellcasterIllager spellCastingTickCount
+                    public org.other.Evoker someField
+                """.trimIndent() + "\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "atmod"
+                    version = "1.0.0"
+                    displayName = "AT Mod"
+                    [[accessTransformers]]
+                    file = "META-INF/accesstransformer.cfg"
+                    [[dependencies.atmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.atmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.1,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent(),
+                "src/main/java/com/ex/Trig.java" to """
+                    package com.ex;
+                    import net.minecraft.util.Mth;
+                    public class Trig {
+                        public float eval(float angle) { return Mth.cos((double) angle) + Mth.sin((double) angle); }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignTrig.java" to """
+                    package com.ex;
+                    import org.other.Mth;
+                    public class ForeignTrig {
+                        public float eval(float angle) { return Mth.cos((double) angle); }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString("\n"))
+        val at = project.resolve("src/main/resources/META-INF/accesstransformer.cfg").readText()
+        assertTrue("public net.minecraft.world.entity.monster.SpellcasterIllager\$IllagerSpell" in at, at)
+        assertTrue("public net.minecraft.world.entity.monster.Evoker\$EvokerAttackSpellGoal" in at, at)
+        assertTrue("public net.minecraft.world.entity.monster.SpellcasterIllager spellCastingTickCount" in at, at)
+        assertTrue("public org.other.Evoker someField" in at, at)
+        assertFalse("monster.illager." in at, at)
+        val trig = project.resolve("src/main/java/com/ex/Trig.java").readText()
+        assertTrue("Mth.cos(angle) + Mth.sin(angle)" in trig, trig)
+        val foreignTrig = project.resolve("src/main/java/com/ex/ForeignTrig.java").readText()
+        assertTrue("Mth.cos((double) angle)" in foreignTrig, foreignTrig)
+    }
+
+    @Test
+    fun `metadata pass downgrades Mixin compatibilityLevel JAVA_25 to JAVA_21 and refuses unsupported future levels`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/resources/mixmod.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin",
+                      "compatibilityLevel": "JAVA_25",
+                      "mixins": ["SampleMixin"]
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "mixmod.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.mixmod]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val mixinJson = okProj.resolve("src/main/resources/mixmod.mixins.json").readText()
+        assertTrue("\"compatibilityLevel\": \"JAVA_21\"" in mixinJson, mixinJson)
+        assertFalse("JAVA_25" in mixinJson, mixinJson)
+
+        // Negative: unsupported future JAVA_26 level fails closed with zero disk mutation
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=mixmod\n",
+                "src/main/resources/mixmod.mixins.json" to """{"required":true,"compatibilityLevel":"JAVA_26","mixins":[]}""",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "mixmod"
+                    version = "1.0.0"
+                    displayName = "Mix Mod"
+                    [[mixins]]
+                    config = "mixmod.mixins.json"
+                    [[dependencies.mixmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "JAVA_26" in it }, "Expected refusal for JAVA_26")
+        assertTrue("JAVA_26" in badProj.resolve("src/main/resources/mixmod.mixins.json").readText())
+    }
+
+    @Test
+    fun `wildcard import rewrites EntitySpawnReason to MobSpawnType while leaving unrelated wildcard types untouched`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/MobEvents.java" to """
+                    package com.ex;
+                    import net.minecraft.world.entity.*;
+                    public class MobEvents {
+                        public boolean forced(EntitySpawnReason reason) {
+                            return reason == EntitySpawnReason.SPAWNER || reason == EntitySpawnReason.TRIAL_SPAWNER;
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignWildcard.java" to """
+                    package com.ex;
+                    import org.other.*;
+                    public class ForeignWildcard {
+                        public boolean forced(EntitySpawnReason reason) {
+                            return reason == EntitySpawnReason.SPAWNER;
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = proj.resolve("src/main/java/com/ex/MobEvents.java").readText()
+        assertTrue("forced(MobSpawnType reason)" in code, code)
+        assertTrue("reason == MobSpawnType.SPAWNER || reason == MobSpawnType.TRIAL_SPAWNER" in code, code)
+        assertFalse("EntitySpawnReason" in code, code)
+        val foreign = proj.resolve("src/main/java/com/ex/ForeignWildcard.java").readText()
+        assertTrue("EntitySpawnReason.SPAWNER" in foreign, foreign)
+    }
+
+    @Test
+    fun `commands permissions chat events event loop FML dist singleplayer owner and CompoundTag default orElse backport cleanly`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/ServerRules.java" to """
+                    package com.ex;
+                    import net.minecraft.commands.CommandSourceStack;
+                    import net.minecraft.commands.Commands;
+                    import net.minecraft.nbt.CompoundTag;
+                    import net.minecraft.network.chat.ClickEvent;
+                    import net.minecraft.network.chat.Component;
+                    import net.minecraft.network.chat.HoverEvent;
+                    import net.minecraft.server.MinecraftServer;
+                    import net.minecraft.server.TickTask;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.item.ItemStack;
+                    import net.minecraft.world.item.component.CustomData;
+                    import net.neoforged.fml.loading.FMLEnvironment;
+                    public class ServerRules {
+                        public boolean check(CommandSourceStack source, ServerPlayer player, MinecraftServer server) {
+                            if (FMLEnvironment.getDist().isDedicatedServer()) {
+                                server.schedule(new TickTask(0, () -> {}));
+                            }
+                            if (Commands.LEVEL_GAMEMASTERS.check(source.permissions())) return true;
+                            return server.isSingleplayerOwner(player.nameAndId());
+                        }
+                        public Object chat(Component text, ItemStack stack) {
+                            Object a = new ClickEvent.RunCommand("/help");
+                            Object b = new ClickEvent.SuggestCommand("/say ");
+                            Object c = new ClickEvent.ChangePage(2);
+                            Object d = new HoverEvent.ShowText(text);
+                            Object e = new HoverEvent.ShowItem(stack);
+                            return a.toString() + b + c + d + e;
+                        }
+                        public long tags(CompoundTag tag, CustomData data) {
+                            boolean clear = data.copyTag().getBoolean("clear").orElse(false);
+                            int agg = tag.getInt("agg").orElse(0);
+                            long ts = tag.getLong("ts").orElse(0L);
+                            int keepCustomDefault = tag.getInt("custom").orElse(42);
+                            return (clear ? 1L : 0L) + agg + ts + keepCustomDefault;
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ForeignControls.java" to """
+                    package com.ex;
+                    import org.other.Commands;
+                    import org.other.ClickEvent;
+                    import org.other.FMLEnvironment;
+                    import org.other.CompoundTag;
+                    public class ForeignControls {
+                        public Object untouched(CompoundTag tag) {
+                            Object a = FMLEnvironment.getDist();
+                            Object b = new ClickEvent.RunCommand("/x");
+                            Object c = tag.getInt("k").orElse(0);
+                            return a.toString() + b + c + Commands.LEVEL_ALL;
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val code = proj.resolve("src/main/java/com/ex/ServerRules.java").readText()
+        assertTrue("FMLEnvironment.dist.isDedicatedServer()" in code, code)
+        assertTrue("server.tell(new TickTask(0, () -> {}))" in code, code)
+        assertTrue("source.hasPermission(Commands.LEVEL_GAMEMASTERS)" in code, code)
+        assertTrue("server.isSingleplayerOwner(player.getGameProfile())" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.RUN_COMMAND, \"/help\")" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.SUGGEST_COMMAND, \"/say \")" in code, code)
+        assertTrue("new ClickEvent(ClickEvent.Action.CHANGE_PAGE, Integer.toString(2))" in code, code)
+        assertTrue("new HoverEvent(HoverEvent.Action.SHOW_TEXT, text)" in code, code)
+        assertTrue("new HoverEvent(HoverEvent.Action.SHOW_ITEM, new HoverEvent.ItemStackInfo(stack))" in code, code)
+        assertTrue("boolean clear = data.copyTag().getBoolean(\"clear\");" in code, code)
+        assertTrue("int agg = tag.getInt(\"agg\");" in code, code)
+        assertTrue("long ts = tag.getLong(\"ts\");" in code, code)
+        // Non-zero default MUST NOT be silently stripped!
+        assertTrue("int keepCustomDefault = tag.getInt(\"custom\").orElse(42);" in code, code)
+
+        // Foreign imports MUST remain completely untouched
+        val foreign = proj.resolve("src/main/java/com/ex/ForeignControls.java").readText()
+        assertTrue("FMLEnvironment.getDist()" in foreign, foreign)
+        assertTrue("new ClickEvent.RunCommand(\"/x\")" in foreign, foreign)
+        assertTrue("tag.getInt(\"k\").orElse(0)" in foreign, foreign)
+    }
+
+    @Test
+    fun `build and metadata passes downgrade nested Java 25 toolchain props and javafml 11 loader ranges while refusing unknown loader ranges`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    neo_version=26.1.2.126
+                    java_version=25
+                    loader_version_range=[11,)
+                    mod_id=rgdemo
+                """.trimIndent() + "\n",
+                "build.gradle" to """
+                    plugins {
+                        id 'net.neoforged.moddev' version '2.0.140'
+                    }
+                    java {
+                        toolchain {
+                            languageVersion = JavaLanguageVersion.of(25)
+                        }
+                        sourceCompatibility = JavaVersion.VERSION_25
+                        targetCompatibility = JavaVersion.VERSION_25
+                    }
+                """.trimIndent(),
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "javafml"
+                    loaderVersion = "[11,)"
+                    license = "LGPL-3.0-only"
+                    [[mods]]
+                    modId = "rgdemo"
+                    version = "1.0.0"
+                    displayName = "RG Demo"
+                    [[dependencies.rgdemo]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rgdemo]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val props = okProj.resolve("gradle.properties").readText()
+        assertTrue("java_version=21" in props, props)
+        assertTrue("loader_version_range=[1,)" in props, props)
+        val build = okProj.resolve("build.gradle").readText()
+        assertTrue("JavaLanguageVersion.of(21)" in build, build)
+        assertTrue("JavaVersion.VERSION_21" in build, build)
+        assertFalse("25" in build, build)
+        val toml = okProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("loaderVersion = \"[1,)\"" in toml, toml)
+
+        // Negative: unverified future loaderVersion "[99,)" fails closed with zero mutation
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "javafml"
+                    loaderVersion = "[99,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "rgdemo"
+                    version = "1.0.0"
+                    displayName = "RG Demo"
+                    [[dependencies.rgdemo]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "[99,)" in it }, "Expected refusal for [99,)")
+        assertTrue("[99,)" in badProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+
+        // Closed right-bracket minecraft range [26.1.2,26.2], open [26.1,26.2), major-only neoforge [26,),
+        // external wildcard versionRange="*", and PlayerTabOverlay.extractRenderState -> render
+        val (extProj, extRes) = runPipeline(
+            mapOf(
+                "gradle.properties" to """
+                    minecraft_version=26.1.2
+                    minecraft_version_range=[26.1.2,26.2]
+                    neo_version=26.1.2.126
+                    neo_version_range=[26,)
+                    mod_id=rangetest
+                """.trimIndent() + "\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "rangetest"
+                    version = "1.0.0"
+                    displayName = "Range Test"
+                    [[dependencies.rangetest]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rangetest]]
+                    modId = "minecraft"
+                    type = "required"
+                    versionRange = "[26.1,26.2]"
+                    ordering = "NONE"
+                    side = "BOTH"
+                    [[dependencies.rangetest]]
+                    modId = "voicechat"
+                    type = "optional"
+                    versionRange = "*"
+                    ordering = "AFTER"
+                    side = "SERVER"
+                """.trimIndent(),
+                "src/main/java/com/ex/TabDraw.java" to """
+                    package com.ex;
+                    import net.minecraft.client.gui.GuiGraphicsExtractor;
+                    import net.minecraft.client.gui.components.PlayerTabOverlay;
+                    import net.minecraft.world.scores.Objective;
+                    import net.minecraft.world.scores.Scoreboard;
+                    public class TabDraw {
+                        private PlayerTabOverlay tabList;
+                        public void draw(GuiGraphicsExtractor g, Scoreboard s, Objective o) {
+                            this.tabList.extractRenderState(g, g.guiWidth(), s, o);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, extRes.totalErrors, extRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val extProps = extProj.resolve("gradle.properties").readText()
+        assertTrue("minecraft_version_range=[1.21.1,1.22)" in extProps, extProps)
+        assertTrue("neo_version_range=[21.1,)" in extProps, extProps)
+        val extToml = extProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("versionRange = \"[21.1,)\"" in extToml, extToml)
+        assertTrue("versionRange = \"[1.21.1,1.22)\"" in extToml, extToml)
+        assertTrue("versionRange = \"*\"" in extToml, extToml)
+        val tabCode = extProj.resolve("src/main/java/com/ex/TabDraw.java").readText()
+        assertTrue("this.tabList.render(g, g.guiWidth(), s, o);" in tabCode, tabCode)
+    }
+
+    @Test
+    fun `common Mod IConfigScreenFactory registration is dist-isolated and unbacked Mojang-mapped refmap is cleaned while preserving real refmaps`() {
+        val (proj, res) = runPipeline(
+            mapOf(
+                "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=cfgmod\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "src/main/resources/cfgmod.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin",
+                      "compatibilityLevel": "JAVA_25",
+                      "refmap": "cfgmod.refmap.json",
+                      "mixins": []
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/keep.mixins.json" to """
+                    {
+                      "required": true,
+                      "package": "com.ex.mixin2",
+                      "compatibilityLevel": "JAVA_21",
+                      "refmap": "existing.refmap.json",
+                      "mixins": []
+                    }
+                """.trimIndent() + "\n",
+                "src/main/resources/existing.refmap.json" to """{"mappings":{}}""",
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    license = "MIT"
+                    [[mods]]
+                    modId = "cfgmod"
+                    version = "1.0.0"
+                    displayName = "Cfg Mod"
+                    [[mixins]]
+                    config = "cfgmod.mixins.json"
+                    [[mixins]]
+                    config = "keep.mixins.json"
+                    [[dependencies.cfgmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent(),
+                "src/main/java/com/ex/CommonMod.java" to """
+                    package com.ex;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+                    @Mod("cfgmod")
+                    public class CommonMod {
+                        public CommonMod(ModContainer modContainer) {
+                            modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+                        }
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ClientOnlyMod.java" to """
+                    package com.ex;
+                    import net.neoforged.api.distmarker.Dist;
+                    import net.neoforged.fml.ModContainer;
+                    import net.neoforged.fml.common.Mod;
+                    import net.neoforged.neoforge.client.gui.ConfigurationScreen;
+                    import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+                    @Mod(value = "cfgmod", dist = Dist.CLIENT)
+                    public class ClientOnlyMod {
+                        public ClientOnlyMod(ModContainer modContainer) {
+                            modContainer.registerExtensionPoint(IConfigScreenFactory.class, ConfigurationScreen::new);
+                        }
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.errors }.joinToString("\n"))
+        val commonCode = proj.resolve("src/main/java/com/ex/CommonMod.java").readText()
+        assertTrue("FMLEnvironment.dist.isClient()" in commonCode, commonCode)
+        assertTrue("new Runnable()" in commonCode, commonCode)
+        assertTrue("__mpMc.registerExtensionPoint(" in commonCode, commonCode)
+        // Client-only @Mod must remain untouched
+        val clientCode = proj.resolve("src/main/java/com/ex/ClientOnlyMod.java").readText()
+        assertFalse("FMLEnvironment.dist.isClient()" in clientCode, clientCode)
+        // Unbacked refmap cleaned, backed refmap preserved!
+        val cleanedMixin = proj.resolve("src/main/resources/cfgmod.mixins.json").readText()
+        assertFalse("cfgmod.refmap.json" in cleanedMixin, cleanedMixin)
+        assertTrue("\"compatibilityLevel\": \"JAVA_21\"" in cleanedMixin, cleanedMixin)
+        val keptMixin = proj.resolve("src/main/resources/keep.mixins.json").readText()
+        assertTrue("\"refmap\": \"existing.refmap.json\"" in keptMixin, keptMixin)
+    }
+
+    @Test
+    fun `EventBusSubscriber removes empty no-op annotation adds Bus MOD for IModBusEvent and refuses mixed-bus classes`() {
+        val (okProj, okRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/EmptyConfig.java" to """
+                    package com.ex;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    @EventBusSubscriber
+                    public class EmptyConfig {
+                        public static final int X = 1;
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/ModBusOnly.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class ModBusOnly {
+                        @SubscribeEvent
+                        public static void onSetup(FMLCommonSetupEvent event) {}
+                    }
+                """.trimIndent(),
+                "src/main/java/com/ex/GameBusOnly.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.neoforge.event.server.ServerStartingEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class GameBusOnly {
+                        @SubscribeEvent
+                        public static void onStart(ServerStartingEvent event) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, okRes.totalErrors, okRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        val emptyCode = okProj.resolve("src/main/java/com/ex/EmptyConfig.java").readText()
+        assertFalse("@EventBusSubscriber" in emptyCode, emptyCode)
+        assertFalse("EventBusSubscriber" in emptyCode, emptyCode)
+        val modBusCode = okProj.resolve("src/main/java/com/ex/ModBusOnly.java").readText()
+        assertTrue("bus = net.neoforged.fml.common.EventBusSubscriber.Bus.MOD" in modBusCode, modBusCode)
+        val gameBusCode = okProj.resolve("src/main/java/com/ex/GameBusOnly.java").readText()
+        assertFalse("Bus.MOD" in gameBusCode, gameBusCode)
+
+        // Negative: mixed IModBusEvent + game-bus @SubscribeEvent in one @EventBusSubscriber class must fail closed
+        val (badProj, badRes) = runPipeline(
+            mapOf(
+                "src/main/java/com/ex/MixedBus.java" to """
+                    package com.ex;
+                    import net.neoforged.bus.api.SubscribeEvent;
+                    import net.neoforged.fml.common.EventBusSubscriber;
+                    import net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent;
+                    import net.neoforged.neoforge.event.server.ServerStartingEvent;
+                    @EventBusSubscriber(modid = "demo")
+                    public class MixedBus {
+                        @SubscribeEvent public static void onSetup(FMLCommonSetupEvent e) {}
+                        @SubscribeEvent public static void onStart(ServerStartingEvent e) {}
+                    }
+                """.trimIndent()
+            )
+        )
+        assertTrue(badRes.passResults.flatMap { it.errors }.any { "mixes IModBusEvent and game-bus" in it })
+        assertFalse("Bus.MOD" in badProj.resolve("src/main/java/com/ex/MixedBus.java").readText())
+
+        // Built-in lowcodefml is accepted; third-party kotlinforforge is still refused loudly
+        val (lowProj, lowRes) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "lowcodefml"
+                    loaderVersion = "[4,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "lowmod"
+                    version = "1.0.0"
+                    displayName = "Lowcode Mod"
+                    [[dependencies.lowmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertEquals(0, lowRes.totalErrors, lowRes.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertTrue("modLoader = \"lowcodefml\"" in lowProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+        assertTrue("loaderVersion = \"[1,)\"" in lowProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
+
+        val (_, badLoader) = runPipeline(
+            mapOf(
+                "src/main/resources/META-INF/neoforge.mods.toml" to """
+                    modLoader = "kotlinforforge"
+                    loaderVersion = "[5,)"
+                    license = "MIT"
+                    [[mods]]
+                    modId = "ktmod"
+                    version = "1.0.0"
+                    displayName = "KT Mod"
+                    [[dependencies.ktmod]]
+                    modId = "neoforge"
+                    type = "required"
+                    versionRange = "[26.1.2,)"
+                    ordering = "NONE"
+                    side = "BOTH"
+                """.trimIndent()
+            )
+        )
+        assertTrue(badLoader.totalErrors > 0, "Third-party kotlinforforge loader must be refused")
     }
 }

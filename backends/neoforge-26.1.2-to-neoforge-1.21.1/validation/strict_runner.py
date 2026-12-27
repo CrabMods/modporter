@@ -90,10 +90,16 @@ def base_env(jdk_home: Path, gradle_home: Path | None) -> dict[str, str]:
     env = os.environ.copy()
     env["JAVA_HOME"] = str(jdk_home)
     env["PATH"] = f"{jdk_home / 'bin'}{os.pathsep}{env.get('PATH', '')}"
-    env["JAVA_TOOL_OPTIONS"] = (
+    locale_opts = (
         "-Duser.language=en -Duser.country=US "
         "-Dfile.encoding=UTF-8 -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8"
     )
+    existing_opts = env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if existing_opts:
+        missing = [tok for tok in locale_opts.split() if tok not in existing_opts]
+        env["JAVA_TOOL_OPTIONS"] = " ".join([existing_opts, *missing]) if missing else existing_opts
+    else:
+        env["JAVA_TOOL_OPTIONS"] = locale_opts
     if gradle_home is not None:
         env["GRADLE_USER_HOME"] = str(gradle_home)
     return env

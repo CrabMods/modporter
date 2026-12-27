@@ -24,6 +24,69 @@ final class NeoBackportStaticItemFactories {
     private static final String EVENT_BUS = "net.neoforged.bus.api.IEventBus";
     private static final String KEY = "net.minecraft.resources.ResourceKey";
 
+    /**
+     * Both versions pass the registry entry's actual id to Items.register(String, Function).
+     * A plain 1.21.1 Item gets its identity from registration. Keep the same overload and
+     * builder, removing only the redundant key on a fresh, non-escaping Properties instance.
+     */
+    static List<NeoBackportItemPredicateOwner.Edit> inlineItemIds(String source, CompilationUnit unit, boolean resolved) {
+        var edits = new ArrayList<NeoBackportItemPredicateOwner.Edit>();
+        for (var call : unit.findAll(MethodCallExpr.class)) {
+            if (!call.getNameAsString().equals("register") || call.getArguments().size() != 2 ||
+                !(call.getArgument(1) instanceof LambdaExpr lambda) ||
+                !(lambda.getBody() instanceof ExpressionStmt body) ||
+                !(body.getExpression() instanceof ObjectCreationExpr item) ||
+                !bound(unit, item.getType().getNameWithScope(), ITEM) || item.getArguments().size() != 1 ||
+                !(item.getArgument(0) instanceof MethodCallExpr set) || !set.getNameAsString().equals("setId")) continue;
+
+            check(resolved, "Inline Item.Properties.setId requires the resolved source classpath");
+            if (!item.getType().resolve().asReferenceType().getQualifiedName().equals(ITEM)) continue;
+            check(item.getAnonymousClassBody().isEmpty() && item.getScope().isEmpty() &&
+                set.getTypeArguments().isEmpty() && set.getArguments().size() == 1 &&
+                set.getScope().filter(p -> safePropertyBuilder(p, unit, "")).isPresent(),
+                "Inline item identity requires fresh ordinary Item.Properties");
+            check(call.getScope().filter(Expression::isNameExpr).isPresent() && call.getTypeArguments().isEmpty() &&
+                call.getArgument(0).isStringLiteralExpr() && lambda.getParameters().size() == 1 &&
+                lambda.getParameter(0).getType().isUnknownType() && lambda.getParameter(0).getAnnotations().isEmpty(),
+                "Inline item identity needs one inferred registration id");
+            var receiver = call.getScope().orElseThrow().asNameExpr();
+            if (!(call.getParentNode().orElse(null) instanceof VariableDeclarator holder) ||
+                !(holder.getParentNode().orElse(null) instanceof FieldDeclaration declaration) ||
+                !declaration.isStatic() || !declaration.isFinal() ||
+                !(declaration.getParentNode().orElse(null) instanceof ClassOrInterfaceDeclaration owner)) {
+                throw new IllegalArgumentException("Inline item registration must initialize a direct static final field");
+            }
+            var field = one(owner.getFields().stream().filter(f -> f.isStatic() && f.isFinal())
+                .flatMap(f -> f.getVariables().stream()).toList(),
+                v -> v.getNameAsString().equals(receiver.getNameAsString()), "one static final item register");
+            check(field.getInitializer().orElse(null) instanceof MethodCallExpr factory &&
+                factory.getNameAsString().equals("createItems") && factory.getArguments().size() == 1 &&
+                factory.getScope().filter(s -> bound(unit, s.toString(), REGISTER)).isPresent() &&
+                factory.resolve().declaringType().getQualifiedName().equals(REGISTER) &&
+                receiver.calculateResolvedType().describe().equals(REGISTER + ".Items"),
+                "Unproved DeferredRegister.Items receiver for inline item identity");
+            check(!shadowsValue(unit, Set.of("net", "Item", "ResourceKey", "Registries", "DeferredRegister")) &&
+                unit.getImports().stream().noneMatch(i -> i.isStatic() || i.isAsterisk() || i.getName().getIdentifier().equals("net")),
+                "Ambiguous inline registry key owner");
+            check(set.getArgument(0) instanceof MethodCallExpr key && key.getNameAsString().equals("create") &&
+                key.getTypeArguments().isEmpty() && key.getScope().filter(s -> bound(unit, s.toString(), KEY)).isPresent() &&
+                key.getArguments().size() == 2 && isMember(unit, key.getArgument(0), REGISTRIES, "ITEM") &&
+                sameName(key.getArgument(1), lambda.getParameter(0).getNameAsString()) &&
+                key.resolve().declaringType().getQualifiedName().equals(KEY) &&
+                key.getArgument(0).asFieldAccessExpr().resolve().asField().declaringType().getQualifiedName().equals(REGISTRIES),
+                "Inline item key must be Registries.ITEM with this lambda's id");
+            var base = set.getScope().orElseThrow();
+            check(base.calculateResolvedType().describe().equals(ITEM + ".Properties"),
+                "Unproved inline Item.Properties owner");
+            int start = range(source, base, "").b, end = range(source, set, "").b;
+            String suffix = source.substring(start, end);
+            check(suffix.stripLeading().startsWith(".setId") && !suffix.contains("/*") && !suffix.contains("//") &&
+                !suffix.contains("\\u"), "Cannot discard inline item identity comments or escapes");
+            edits.add(new NeoBackportItemPredicateOwner.Edit(start, suffix, ""));
+        }
+        return List.copyOf(edits);
+    }
+
     record ItemBinding(String itemId, String holderField, String concreteFactory, String propertiesOwner,
                        String propertiesFactory, List<String> nonPropertiesArguments, int line) {}
     record Witness(String declaringMod, String bootstrapOwner, String declarationOwner, String registerField,

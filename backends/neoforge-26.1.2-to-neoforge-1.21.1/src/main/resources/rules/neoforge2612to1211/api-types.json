@@ -1082,6 +1082,204 @@
       "to": "net.minecraft.world.entity.monster.Drowned",
       "targetSource": "net/minecraft/world/entity/monster/zombie/Drowned.java",
       "targetSourceSha256": "36955d3809ed91306e109ad8050cdc75e6c1a9f0a66641f8925da2ee8be38610"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.cow.Cow",
+      "to": "net.minecraft.world.entity.animal.Cow",
+      "targetSource": "net/minecraft/world/entity/animal/cow/Cow.java",
+      "targetSourceSha256": "a28f082c00411fd4e75cbdea49e7033be07b9fd55722f05c3525cc66bb78aca4"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.cow.MushroomCow",
+      "to": "net.minecraft.world.entity.animal.MushroomCow",
+      "targetSource": "net/minecraft/world/entity/animal/cow/MushroomCow.java",
+      "targetSourceSha256": "91b298c3bd235327af3dbc989006ef8d2b04df6eef3acd5f8a75422854ad6740"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.dolphin.Dolphin",
+      "to": "net.minecraft.world.entity.animal.Dolphin",
+      "targetSource": "net/minecraft/world/entity/animal/dolphin/Dolphin.java",
+      "targetSourceSha256": "0407ad7f9925b4c9bf8f05984410b78697a44c39530de90aeb05443ff52e6b2d"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.feline.CatVariant",
+      "to": "net.minecraft.world.entity.animal.CatVariant",
+      "targetSource": "net/minecraft/world/entity/animal/feline/CatVariant.java",
+      "targetSourceSha256": "7bd46db6910e1ed037dd5450ec418678c979ca9ba915d324f727647b45196222"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.Cod",
+      "to": "net.minecraft.world.entity.animal.Cod",
+      "targetSource": "net/minecraft/world/entity/animal/fish/Cod.java",
+      "targetSourceSha256": "71f6bb2b081f42382a3dc8731d8a2407d4e028c9ec34a4497ae8d864414d300f"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.Pufferfish",
+      "to": "net.minecraft.world.entity.animal.Pufferfish",
+      "targetSource": "net/minecraft/world/entity/animal/fish/Pufferfish.java",
+      "targetSourceSha256": "fe8ea87cf107ffbd80d1aee3c6cf9dab0fa7112015336024856e6f74446d80f7"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.fish.Salmon",
+      "to": "net.minecraft.world.entity.animal.Salmon",
+      "targetSource": "net/minecraft/world/entity/animal/fish/Salmon.java",
+      "targetSourceSha256": "13ef825a64b9c3b041ffe7fd633413dee4c118ca6fce57e4863eeafd98f0d20b"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.panda.Panda",
+      "to": "net.minecraft.world.entity.animal.Panda",
+      "targetSource": "net/minecraft/world/entity/animal/panda/Panda.java",
+      "targetSourceSha256": "66bf76d3b14da3c983820e3e6ca02f8c0ef20a97e252f9e3d1ac8800f0e5ebaa"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.polarbear.PolarBear",
+      "to": "net.minecraft.world.entity.animal.PolarBear",
+      "targetSource": "net/minecraft/world/entity/animal/polarbear/PolarBear.java",
+      "targetSourceSha256": "42a88220e6fa30fd85be25d852b9fc385797f82017c8550714c1773566e84731"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.turtle.Turtle",
+      "to": "net.minecraft.world.entity.animal.Turtle",
+      "targetSource": "net/minecraft/world/entity/animal/turtle/Turtle.java",
+      "targetSourceSha256": "c0f8d7574cae609140efdb67023c995a39a7b66fdfe4e87a63034d43618d1d86"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.wolf.WolfVariant",
+      "to": "net.minecraft.world.entity.animal.WolfVariant",
+      "targetSource": "net/minecraft/world/entity/animal/wolf/WolfVariant.java",
+      "targetSourceSha256": "93e75844982261d89167b2c48f8b3039e765a0c79d97387374fe4c522a215a22"
+    },
+    {
+      "from": "net.minecraft.world.entity.animal.wolf.WolfVariants",
+      "to": "net.minecraft.world.entity.animal.WolfVariants",
+      "targetSource": "net/minecraft/world/entity/animal/wolf/WolfVariants.java",
+      "targetSourceSha256": "f3b4ec05164ece83845b7f854109274076cbf126915ed87033b0ef58051a8dee"
+    },
+    {
+      "from": "net.minecraft.world.entity.decoration.painting.PaintingVariants",
+      "to": "net.minecraft.world.entity.decoration.PaintingVariants",
+      "targetSource": "net/minecraft/world/entity/decoration/painting/PaintingVariants.java",
+      "targetSourceSha256": "f3ea942382b73dacf4e01f0cf73abe9d24534e1b70f52e8a9bb36ba0124a95d5"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.AbstractIllager",
+      "to": "net.minecraft.world.entity.monster.AbstractIllager",
+      "targetSource": "net/minecraft/world/entity/monster/illager/AbstractIllager.java",
+      "targetSourceSha256": "7ee81062773df59cddfca2ec20aa65f5d7d714f455e8478b35bdce5c24a299ef"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.Evoker",
+      "to": "net.minecraft.world.entity.monster.Evoker",
+      "targetSource": "net/minecraft/world/entity/monster/illager/Evoker.java",
+      "targetSourceSha256": "93f07833c695f2b5a5eea8a6d2745bd6521d3aa2be5cf6a6ef0c604e948df5e2"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.Illusioner",
+      "to": "net.minecraft.world.entity.monster.Illusioner",
+      "targetSource": "net/minecraft/world/entity/monster/illager/Illusioner.java",
+      "targetSourceSha256": "2ab2a50413b62b841d1af550edafca6a309e89a8ffc4a0c2f262e787afad9264"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.SpellcasterIllager",
+      "to": "net.minecraft.world.entity.monster.SpellcasterIllager",
+      "targetSource": "net/minecraft/world/entity/monster/illager/SpellcasterIllager.java",
+      "targetSourceSha256": "8b54658f46792beaf84c3c415e7a37378247aabab7360e05fb6644abc93c1782"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.illager.Vindicator",
+      "to": "net.minecraft.world.entity.monster.Vindicator",
+      "targetSource": "net/minecraft/world/entity/monster/illager/Vindicator.java",
+      "targetSourceSha256": "97a4ed4c25e95379600d5f585772ee8847c0c33ddcde44757d4ef8fb86e4d37e"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.skeleton.Bogged",
+      "to": "net.minecraft.world.entity.monster.Bogged",
+      "targetSource": "net/minecraft/world/entity/monster/skeleton/Bogged.java",
+      "targetSourceSha256": "e316aee0dc769fb2a58905a9fdded48b08e456bf2fed03c1b4b7b4e46d1d42b2"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.skeleton.Stray",
+      "to": "net.minecraft.world.entity.monster.Stray",
+      "targetSource": "net/minecraft/world/entity/monster/skeleton/Stray.java",
+      "targetSourceSha256": "ad6c984e59f0d7f9314551dd132318941c2a3a9c79b26749c82968b7cf479801"
+    },
+    {
+      "from": "net.minecraft.world.entity.monster.spider.CaveSpider",
+      "to": "net.minecraft.world.entity.monster.CaveSpider",
+      "targetSource": "net/minecraft/world/entity/monster/spider/CaveSpider.java",
+      "targetSourceSha256": "cd6ca16df0ca3e4b81af28a6272d8ccd3a43098dec4b5b55323595592bba518a"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.wanderingtrader.WanderingTrader",
+      "to": "net.minecraft.world.entity.npc.WanderingTrader",
+      "targetSource": "net/minecraft/world/entity/npc/wanderingtrader/WanderingTrader.java",
+      "targetSourceSha256": "41d84894586f07cb0ab862aeef497fc3ecc0a80ffbe6264a2a6070f24a296259"
+    },
+    {
+      "from": "net.minecraft.world.entity.npc.wanderingtrader.WanderingTraderSpawner",
+      "to": "net.minecraft.world.entity.npc.WanderingTraderSpawner",
+      "targetSource": "net/minecraft/world/entity/npc/wanderingtrader/WanderingTraderSpawner.java",
+      "targetSourceSha256": "7deb4602c0ee2069479d80b7b2d0bd1f1e68e5d7b7e6dd5c3b9b01e79e1d9666"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.arrow.SpectralArrow",
+      "to": "net.minecraft.world.entity.projectile.SpectralArrow",
+      "targetSource": "net/minecraft/world/entity/projectile/arrow/SpectralArrow.java",
+      "targetSourceSha256": "fae5dc10d009ae71647508e6af92165718e318388830b8ad14ea8640f761c19e"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.hurtingprojectile.WitherSkull",
+      "to": "net.minecraft.world.entity.projectile.WitherSkull",
+      "targetSource": "net/minecraft/world/entity/projectile/hurtingprojectile/WitherSkull.java",
+      "targetSourceSha256": "30d3b2d01762b22b3a157f7a2e2bb5dde8eb0cbd8839db88f5c6337759f7d61e"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownEnderpearl",
+      "to": "net.minecraft.world.entity.projectile.ThrownEnderpearl",
+      "targetSource": "net/minecraft/world/entity/projectile/throwableitemprojectile/ThrownEnderpearl.java",
+      "targetSourceSha256": "f865520fd7c7ce17760c90960020d3dc8e3110a558b7d971dccb035f77ba987e"
+    },
+    {
+      "from": "net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownExperienceBottle",
+      "to": "net.minecraft.world.entity.projectile.ThrownExperienceBottle",
+      "targetSource": "net/minecraft/world/entity/projectile/throwableitemprojectile/ThrownExperienceBottle.java",
+      "targetSourceSha256": "bfafa95e34c51dec52da9666b1cf14d4c210abe8ba4306f0994c3141ccc24fd2"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.boat.ChestBoat",
+      "to": "net.minecraft.world.entity.vehicle.ChestBoat",
+      "targetSource": "net/minecraft/world/entity/vehicle/boat/ChestBoat.java",
+      "targetSourceSha256": "fb61f899734da503f9d36f7fc25ca91ab025ddbc5d4f9ff8d383dd3081229a47"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.AbstractMinecartContainer",
+      "to": "net.minecraft.world.entity.vehicle.AbstractMinecartContainer",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/AbstractMinecartContainer.java",
+      "targetSourceSha256": "7ec1eb6c22f49a6a837785f085dd8347668971155f818f03991ab2ffc91b32e8"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartCommandBlock",
+      "to": "net.minecraft.world.entity.vehicle.MinecartCommandBlock",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartCommandBlock.java",
+      "targetSourceSha256": "39a230cf93c09ef65c7daebc1ea6f4144e00dea1d2ce3c454b7471e103cf4866"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartHopper",
+      "to": "net.minecraft.world.entity.vehicle.MinecartHopper",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartHopper.java",
+      "targetSourceSha256": "3f90e0aeb047a46b4fd9bccd7130e48eba7459be15645dd22ca7e27ba78de1b3"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartSpawner",
+      "to": "net.minecraft.world.entity.vehicle.MinecartSpawner",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartSpawner.java",
+      "targetSourceSha256": "80373cdaeca5aa734193442399a909366593a68d6a9b641709922f0a00ee8ebc"
+    },
+    {
+      "from": "net.minecraft.world.entity.vehicle.minecart.MinecartTNT",
+      "to": "net.minecraft.world.entity.vehicle.MinecartTNT",
+      "targetSource": "net/minecraft/world/entity/vehicle/minecart/MinecartTNT.java",
+      "targetSourceSha256": "5ea40b59bac5903419fc17ebd3317d442e522fe25fad9dc570e26abc5e6a3631"
     }
   ],
   "methods": [

@@ -17,24 +17,33 @@ import kotlin.io.path.writeText
 /** Downgrades NeoForge 26.1.2 Gradle/ModDevGradle/Java 25 bootstrap pins to NeoForge 1.21.1 (Java 21, Gradle 8.14.4). */
 internal class Neo2612To1211BuildPass(
     private val context: MigrationContext,
-    private val portCatalog: PortCandidateCatalog
+    private val portCatalog: PortCandidateCatalog,
+    private val staging: NeoBackportStagingBuffer? = null
 ) : Pass {
     override val name = "Backport NeoForge build bootstrap to 1.21.1"
+    override val registeredRuleIds = setOf(
+        "backport-neoforge-build-pins"
+    )
     override val order = 1
     override val migratesBuildRoot = true
 
-    private val plugin = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev\1[ \t]*\)?[ \t]+version[ \t]+(['"])(2\.0\.14[1-8])\2""")
-    private val pluginKotlin = Regex("""(?m)^[ \t]*id[ \t]*\([ \t]*"net\.neoforged\.moddev"[ \t]*\)[ \t]+version[ \t]+\(?[ \t]*"(2\.0\.14[1-8])"[ \t]*\)?""")
-    private val java25 = Regex("""(?m)^[ \t]*(?:java\.toolchain\.languageVersion|toolchain\.languageVersion)[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*25[ \t]*\)""")
+    private val plugin = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev(?:\.repositories)?\1[ \t]*\)?[ \t]+version[ \t]+(['"])(2\.0\.1(?:[23]\d|4\d|5\d))\2""")
+    private val pluginKotlin = Regex("""(?m)^[ \t]*id[ \t]*\([ \t]*"net\.neoforged\.moddev(?:\.repositories)?"[ \t]*\)[ \t]+version[ \t]+\(?[ \t]*"(2\.0\.1(?:[23]\d|4\d|5\d))"[ \t]*\)?""")
+    private val unversionedModdev = Regex("""(?m)^[ \t]*id[ \t]*\(?(?:[ \t]*)(['"])net\.neoforged\.moddev\1[ \t]*\)?[ \t]*(?://.*)?$""")
+    private val java25 = Regex("""(?m)^[ \t]*(?:(?:java\.)?toolchain\.)?languageVersion(?:[ \t]*=[ \t]*|\.set\([ \t]*)JavaLanguageVersion\.of\([ \t]*25[ \t]*\)\)?""")
+    private val javaCompat25 = Regex("""(?m)^[ \t]*(?:sourceCompatibility|targetCompatibility)[ \t]*=[ \t]*JavaVersion\.VERSION_25""")
     private val javaRelease25 = Regex("""(?m)^[ \t]*(?:options\.release(?:\.set)?|release\.set)\(?[ \t]*25[ \t]*\)?""")
     private val datagen = Regex("""(?m)^[ \t]*data[ \t]*\{[ \t]*\r?\n[ \t]*clientData\([ \t]*\)""")
     private val buildNames = setOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
+    private val curseId = "net.darkhax.curseforgegradle"
+    private val cursePin = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.darkhax\.curseforgegradle\1[ \t]+version[ \t]+(['"])(1\.2\.30|1\.3\.33)\2[ \t]*\r?$""")
+    private val javaTag = Regex("""(?m)^[ \t]*\w+\.addJavaVersion\((['"])Java 25\1\)[ \t]*\r?$""")
     private val excludes = setOf(".git", ".gradle", "build", "run", "out", "runs")
     private val wrapper921Sha = "72f44c9f8ebcb1af43838f45ee5c4aa9c5444898b3468ab3f4af7b6076c5bc3f"
     private val wrapper8144Sha = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
 
-    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
-    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
+    override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false).report(projectDir)
+    override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true).report(projectDir, staging)
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val propsFile = project.resolve("gradle.properties")
@@ -64,6 +73,8 @@ internal class Neo2612To1211BuildPass(
             }
         }
 
+        var propertyPlugin = false
+        var sqlJetVersion: String? = null
         try {
             if (propsFile.isRegularFile()) {
                 edit(propsFile) { before ->
@@ -83,13 +94,97 @@ internal class Neo2612To1211BuildPass(
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
-                    val mcRange = Regex("""(?m)^([ \t]*minecraft_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:,26\.2\)|\]|\))(?:[ \t]*)(?=\r?$)""")
-                    if (mcRange.containsMatchIn(next)) {
-                        next = mcRange.replace(next) { "${it.groupValues[1]}[1.21.1,1.22)" }
+                    // A bounded source loader interval cannot become an open-ended
+                    // minimum. Bind only the release tested by this target profile.
+                    val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
+                    fun uniqueProperty(text: String, aliases: List<String>): String? {
+                        val props = object : java.util.Properties() {
+                            override fun put(key: Any, value: Any): Any? {
+                                require(key !in aliases || aliases.none { containsKey(it) }) {
+                                    "Duplicate property: $key"
+                                }
+                                return super.put(key, value)
+                            }
+                        }
+                        props.load(text.reader())
+                        return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
                     }
-                    val neoRange = Regex("""(?m)^([ \t]*neo_version_range[ \t]*=[ \t]*)\[26\.1\.2(?:\.\d+)?,\)([ \t]*)(?=\r?$)""")
+                    if (project.resolve("build.gradle").isRegularFile() &&
+                        "org.tmatesoft.sqljet" in SourceMask.mask(project.resolve("build.gradle").readText(), literals = false)) {
+                        sqlJetVersion = uniqueProperty(next, listOf("sqljet_version"))
+                    }
+                    val bounded = uniqueProperty(next, loaderKeys)
+                    if (bounded != null && bounded.startsWith("[26") && ',' in bounded && !bounded.endsWith(",)")) {
+                        require(bounded == "[26.1,26.2)") { "Unverified bounded NeoForge range" }
+                        val tested = "[${requireNotNull(context.target.loaderVersion)}]"
+                        next = replaceExactPin(next, loaderKeys, bounded, tested)
+                        require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
+                    }
+                    // Dispatch on the decoded key/value, including escaped keys and
+                    // whitespace separators. Only edit a single physical literal.
+                    val gameKeys = listOf("minecraft_version_range")
+                    val gameRange = uniqueProperty(next, gameKeys)
+                    if (gameRange != null) {
+                        val target = when {
+                            gameRange == "[26.1.2,27)" || gameRange == "[26.1,26.1.2]" ->
+                                "[${context.target.coordinate.minecraft}]"
+                            gameRange == context.source.coordinate.minecraft -> context.target.coordinate.minecraft
+                            Regex("""\[26\.1(?:\.[12])?(?:,26\.2[)\]]|,?\)|\])""").matches(gameRange) ->
+                                "[1.21.1,1.22)"
+                            else -> throw IllegalArgumentException("Unverified Minecraft version range: $gameRange")
+                        }
+                        val literal = Regex("""(?m)^[^\r\n]*[:= \t\f](${Regex.escape(gameRange)})[ \t]*(?=\r?$)""")
+                        val match = literal.findAll(next).singleOrNull { uniqueProperty(it.value, gameKeys) == gameRange }
+                        require(match != null) { "Expected one literal Minecraft version range" }
+                        next = next.replaceRange(match.groups[1]!!.range, target)
+                        require(uniqueProperty(next, gameKeys) == target) { "Ambiguous Minecraft version range" }
+                    }
+                    val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
                     if (neoRange.containsMatchIn(next)) {
                         next = neoRange.replace(next) { "${it.groupValues[1]}[21.1,)${it.groupValues[2]}" }
+                    }
+                    val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4|10|11)(?:\.\d+)*,\)([ \t]*)(?=\r?$)""")
+                    if (loaderRange.containsMatchIn(next)) {
+                        next = loaderRange.replace(next) { "${it.groupValues[1]}[1,)${it.groupValues[2]}" }
+                    }
+                    val javaProp = Regex("""(?m)^([ \t]*(?:java_version|javaVersion)[ \t]*=[ \t]*)25([ \t]*)(?=\r?$)""")
+                    if (javaProp.containsMatchIn(next)) {
+                        next = javaProp.replace(next) { "${it.groupValues[1]}21${it.groupValues[2]}" }
+                    }
+                    val groovy = project.resolve("build.gradle")
+                    if (groovy.isRegularFile() && !groovy.isSymbolicLink()) {
+                        val build = groovy.readText()
+                        val syntax = SourceMask.mask(build)
+                        val pluginKey = "moddev_version"
+                        val declaration = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.neoforged\.moddev\1[ \t]+version[ \t]+"[$][{]moddev_version[}]"[ \t]*\r?$""")
+                        val pins = declaration.findAll(SourceMask.appliedBuildCode(build)).toList()
+                        if (pins.isNotEmpty()) {
+                            val block = Regex("""^\s*plugins\s*\{[^{}]*}""").find(syntax)
+                            val pin = pins.singleOrNull()
+                            require(pin != null && block != null && pin.range.first in block.range &&
+                                Regex("""id\s+version""").matches(syntax.substring(pin.range).trim()) &&
+                                !Files.exists(project.resolve("build.gradle.kts"))) { "Unproved ModDevGradle plugin block" }
+                            val keys = listOf(pluginKey)
+                            val version = uniqueProperty(before, keys)
+                            require(version != null && Regex("""2\.0\.1[2-5]\d""").matches(version)) {
+                                "Unverified ModDevGradle property version"
+                            }
+                            val target = if (version.substringAfterLast('.').toInt() > 140) "2.0.140" else version
+                            next = replaceExactPin(next, keys, version, target)
+                            require(uniqueProperty(next, keys) == target) { "Unbound ModDevGradle version" }
+                            propertyPlugin = true
+                        }
+                        val property = "mod_java_version"
+                        val toolchain = Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*mod_java_version[ \t]+as[ \t]+int[ \t]*\)[ \t]*\r?$""")
+                        if (toolchain.containsMatchIn(syntax)) {
+                            val keys = listOf(property, "java_version", "javaVersion")
+                            require(Regex("""\bmod_java_version\b""").findAll(syntax).count() == 1 &&
+                                Regex("""\blanguageVersion\b""").findAll(syntax).count() == 1 &&
+                                !Files.exists(project.resolve("build.gradle.kts")) &&
+                                uniqueProperty(before, keys) == "25") { "Ambiguous Java toolchain property" }
+                            next = replaceExactPin(next, listOf(property), "25", "21")
+                            require(uniqueProperty(next, keys) == "21") { "Unbound Java toolchain property" }
+                        }
                     }
                     next
                 }
@@ -122,9 +217,14 @@ internal class Neo2612To1211BuildPass(
                 }
             }
 
-            var pluginPins = 0
+            var pluginPins = if (propertyPlugin) 1 else 0
+            var settingsRepoPluginPins = 0
+            var unversionedBuildModdev = false
             val jspecifyPlan = NeoBackportJSpecify.detect(project)
             if (hasBuild) {
+                val rootBuild = project.resolve("build.gradle")
+                val curseCandidate = rootBuild.isRegularFile() && SourceMask.mask(rootBuild.readText(), literals = false)
+                    .let { Regex("""(?m)^\s*id\s*\(?\s*['"]${Regex.escape(curseId)}['"][^\r\n]*['"](?:1\.2\.30|1\.3\.33)['"]""").containsMatchIn(it) }
                 Files.walk(project).use { paths ->
                     paths.filter {
                         it.fileName.toString() in buildNames &&
@@ -139,15 +239,48 @@ internal class Neo2612To1211BuildPass(
                                 offset >= 0 && offset < syntax.length && !syntax[offset].isWhitespace()
                             }.toList()
 
+                            val isSettings = script.fileName.toString().startsWith("settings.gradle")
+                            if (propertyPlugin) {
+                                val expected = if (script == project.resolve("build.gradle")) 1 else 0
+                                require(Regex("""\bmoddev_version\b""").findAll(code).count() == expected &&
+                                    Regex("""net\.neoforged\.moddev\b""").findAll(code).count() == expected) {
+                                    "Conflicting ModDevGradle property or plugin declaration"
+                                }
+                            }
+                            if (!isSettings && unversionedModdev.syntaxMatches().isNotEmpty()) {
+                                unversionedBuildModdev = true
+                            }
                             val pluginMatches = (plugin.syntaxMatches() + pluginKotlin.syntaxMatches()).distinctBy { it.range }
-                            pluginPins += pluginMatches.size
+                            if (isSettings) {
+                                settingsRepoPluginPins += pluginMatches.count { "net.neoforged.moddev.repositories" in it.value }
+                                pluginPins += pluginMatches.count { "net.neoforged.moddev.repositories" !in it.value }
+                            } else {
+                                pluginPins += pluginMatches.size
+                            }
                             val replacements = buildList<Pair<IntRange, Pair<String, String>>> {
+                                if (curseCandidate) {
+                                    val root = script == rootBuild
+                                    val pins = cursePin.syntaxMatches()
+                                    val ids = Regex("""\bnet\.darkhax\.curseforgegradle\b(?!\.)""").findAll(code).count()
+                                    require(ids == (if (root) 1 else 0) && pins.size == ids) {
+                                        "Ambiguous CurseForgeGradle plugin pin"
+                                    }
+                                    if (root) {
+                                        require(!Files.exists(project.resolve("build.gradle.kts")) &&
+                                            java25.syntaxMatches().size == 1) { "Unproved CurseForgeGradle toolchain" }
+                                        addAll(curseForgeEdits(syntax, pins.single(), javaTag.syntaxMatches()))
+                                    }
+                                }
                                 pluginMatches.forEach { m ->
                                     val foundVer = m.groups.lastOrNull { it != null }?.value
-                                        ?: Regex("""2\.0\.14[1-8]""").find(m.value)!!.value
-                                    add(m.range to (foundVer to "2.0.140"))
+                                        ?: Regex("""2\.0\.1(?:[23]\d|4\d|5\d)""").find(m.value)!!.value
+                                    val patch = foundVer.substringAfterLast('.').toIntOrNull() ?: 0
+                                    if (patch > 140) {
+                                        add(m.range to (foundVer to "2.0.140"))
+                                    }
                                 }
                                 java25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
+                                javaCompat25.syntaxMatches().forEach { add(it.range to ("VERSION_25" to "VERSION_21")) }
                                 javaRelease25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
                                 datagen.syntaxMatches().forEach { add(it.range to ("clientData" to "data")) }
                             }
@@ -165,35 +298,131 @@ internal class Neo2612To1211BuildPass(
                             if (jspecifyPlan.used && script == project.resolve("build.gradle")) {
                                 updated = NeoBackportJSpecify.addDependency(updated)
                             }
+                            if (script == rootBuild) updated = bindEmbeddedLibraries(updated, sqlJetVersion)
                             updated
                         }
                     }
                 }
-                if (pluginPins == 0) {
-                    errors += "Expected one exact ModDevGradle 2.0.141-2.0.148 plugin declaration; found 0"
-                } else if (pluginPins > 1) {
-                    errors += "Expected one exact ModDevGradle 2.0.141-2.0.148 plugin declaration; found $pluginPins"
+                val effectivePins = pluginPins + if (settingsRepoPluginPins == 1 && unversionedBuildModdev) 1 else 0
+                if (effectivePins == 0) {
+                    errors += "Expected one exact ModDevGradle 2.0.120-2.0.159 plugin declaration; found 0"
+                } else if (effectivePins > 1) {
+                    errors += "Expected one exact ModDevGradle 2.0.120-2.0.159 plugin declaration; found $effectivePins"
                 }
             }
             if (jspecifyPlan.pendingReason != null) {
                 errors += "JSpecify: ${jspecifyPlan.pendingReason}"
             }
             if (apply && errors.isEmpty() && jspecifyPlan.used) {
-                NeoBackportJSpecify.stage(project)
+                NeoBackportJSpecify.stage(project, staging)
             }
         } catch (err: IllegalArgumentException) {
             errors += err.message ?: "Cannot prove NeoForge source build pins"
         }
 
         if (apply && errors.isEmpty()) {
-            edits.forEach { (file, pair) -> file.writeText(pair.second) }
+            if (staging != null) {
+                edits.forEach { (file, pair) -> staging.stageTextWrite(file, pair.first, pair.second) }
+            } else {
+                edits.forEach { (file, pair) -> file.writeText(pair.second) }
+            }
         }
         return PassResult(
             name,
-            edits.map { (file, pair) ->
-                Change(file, 1, name, pair.first, pair.second, Confidence.HIGH, "backport-neoforge-build-pins")
+            edits.keys.map { file ->
+                Change(file, 1, name, "26.1.2 build configuration", "1.21.1 build configuration", Confidence.HIGH, "backport-neoforge-build-pins")
             },
             errors = errors
         )
+    }
+
+    // Both reviewed source plugins require a Java 25 Gradle daemon. The 1.1.28
+    // JVM 8 variant supports the same TaskPublishCurseForge upload declarations.
+    private fun curseForgeEdits(
+        syntax: String, pin: MatchResult, tags: List<MatchResult>
+    ): List<Pair<IntRange, Pair<String, String>>> = buildList {
+        val block = Regex("""^\s*plugins\s*\{[^{}]*}""").find(syntax)
+        require(block != null && pin.range.last < block.range.last) { "Unproved CurseForgeGradle plugin block" }
+        add(pin.range to (pin.groupValues[3] to "1.1.28"))
+        require(tags.size == Regex("""\baddJavaVersion\b""").findAll(syntax).count() &&
+            tags.size <= 1) { "Unproved CurseForge Java version metadata" }
+        tags.singleOrNull()?.let { tag ->
+            val receiver = tag.value.trim().substringBefore('.')
+            val task = Regex("""(?m)^\s*task\s+\w+\s*\(type:\s*net\.darkhax\.curseforgegradle\.TaskPublishCurseForge\)\s*\{[^{}]*}""")
+                .findAll(syntax).singleOrNull()
+            val binding = Regex("""(?m)^\s*def\s+${Regex.escape(receiver)}\s*=\s*upload\(""")
+                .findAll(syntax).singleOrNull()
+            require(task != null && binding != null && binding.range.first in task.range &&
+                tag.range.first in task.range && binding.range.last < tag.range.first &&
+                !Regex("""\b${Regex.escape(receiver)}\s*=""")
+                    .containsMatchIn(syntax.substring(binding.range.last + 1, tag.range.first))) {
+                "Unproved CurseForge upload owner"
+            }
+            add(tag.range to ("Java 25" to "Java 21"))
+        }
+    }
+
+    // JarJar packages these two plain libraries, but ModDev's exploded 1.21.1
+    // source-set runs do not load the nested jars. Mirror only the reviewed
+    // pair in the development classpath, without transitives or packaging changes.
+    private fun bindEmbeddedLibraries(build: String, version: String?): String {
+        val code = SourceMask.mask(build, literals = false)
+        val syntax = SourceMask.mask(build)
+        val jar = Regex("""(?m)^[ \t]*jarJar\(group: 'org\.tmatesoft\.sqljet',""")
+        if (!jar.containsMatchIn(code) && !("org.tmatesoft.sqljet" in code && "jarJar" in syntax)) return build
+        val pin = "${'$'}{sqljet_version}"
+        val library = """implementation("org.tmatesoft.sqljet:sqljet:$pin") {"""
+        val sql = """jarJar(group: 'org.tmatesoft.sqljet', name: 'sqljet', version: "$pin") {"""
+        val antlr = """jarJar(group: 'org.antlr', name: 'antlr-runtime', version: "3.4") {"""
+        // A publishing extension can also have a dependencies block. Bind
+        // every declaration to the same top-level DependencyHandler closure.
+        fun owner(offset: Int): Int? {
+            val stack = ArrayDeque<Int>()
+            for (i in 0 until offset) when (syntax[i]) {
+                '{' -> stack.addLast(i)
+                '}' -> requireNotNull(stack.removeLastOrNull()) { "Unbalanced Gradle closure" }
+            }
+            return stack.lastOrNull()
+        }
+        val blocks = Regex("""\bdependencies\s*\{""").findAll(syntax).filter { owner(it.range.first) == null }
+        val block = requireNotNull(blocks.singleOrNull()) { "Ambiguous project dependencies block" }
+        require(Regex("""[ \t]*""").matches(syntax.substring(0, block.range.first).substringAfterLast('\n'))) {
+            "Unproved project dependencies receiver"
+        }
+        val brace = block.range.last
+        // Accept the entire reviewed statement sequence. A brace owner alone also
+        // admits single-statement if/else, loops, labels and chained invocations.
+        var depth = 1
+        var end = brace + 1
+        while (end < syntax.length && depth > 0) {
+            when (syntax[end++]) {
+                '{' -> depth++
+                '}' -> depth--
+            }
+        }
+        val prefix = code.substring(0, block.range.first).trimEnd()
+        require(depth == 0 && (prefix.isEmpty() || prefix.endsWith('}')) &&
+            code.substring(end).substringBefore('\n').isBlank()) { "Unproved direct dependencies block" }
+        val body = code.substring(brace + 1, end - 1).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val excludes = listOf(
+            "exclude group: 'org.antlr', module: 'ST4'",
+            "exclude group: 'org.antlr', module: 'stringtemplate'",
+            "exclude group: 'antlr', module: 'antlr'"
+        )
+        fun reviewed(exclusions: List<String>) =
+            listOf(library) + exclusions + listOf("}", sql, """version { strictly "$pin" }""",
+                "}", antlr, """version { strictly "3.4" }""") + exclusions + listOf("transitive(false)", "}")
+        require(version == "1.1.15" && (body == reviewed(emptyList()) || body == reviewed(excludes)) &&
+            Regex("""\bjarJar\b""").findAll(syntax).count() == 2 &&
+            Regex("""\bsqljet_version\b""").findAll(code).count() == 3 &&
+            Regex("""\borg\.tmatesoft\.sqljet\b""").findAll(code).count() == 2 &&
+            Regex("""\bantlr-runtime\b""").findAll(code).count() == 1 &&
+            "additionalRuntimeClasspath" !in code && "resolutionStrategy" !in syntax) {
+            "Conflicting or conditional embedded library versions or runtime bindings"
+        }
+        val nl = if ("\r\n" in build) "\r\n" else "\n"
+        val extra = listOf("org.tmatesoft.sqljet:sqljet:$version", "org.antlr:antlr-runtime:3.4")
+            .joinToString("") { "${nl}    add('additionalRuntimeClasspath', '$it') { transitive = false }" }
+        return StringBuilder(build).insert(brace + 1, extra).toString()
     }
 }

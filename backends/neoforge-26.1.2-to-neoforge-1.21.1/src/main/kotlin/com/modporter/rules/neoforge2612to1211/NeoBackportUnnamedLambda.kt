@@ -19,7 +19,7 @@ internal object NeoBackportUnnamedLambda {
     private val candidate = Regex("""(?<!\p{javaJavaIdentifierPart})_(?!\p{javaJavaIdentifierPart})""")
     private const val REASON = "'_' is a reserved keyword."
 
-    fun lower(source: String): String {
+    fun lower(source: String, report: (Int, String) -> Unit = { _, _ -> }): String {
         if (!candidate.containsMatchIn(source)) return source
         require(source.length <= 1_048_576) { "Unbounded Java source with possible unnamed bindings" }
         val parser = JavaParser(ParserConfiguration().setTabSize(1)
@@ -65,6 +65,7 @@ internal object NeoBackportUnnamedLambda {
                     require(token.range.orElseThrow() in positions) { "Unowned underscore token" }
                     var fresh: String
                     do { fresh = "modporterUnused" + next++ } while (!used.add(fresh))
+                    report(token.range.orElseThrow().begin.line, fresh)
                     emitted += fresh
                     append(fresh)
                 } else append(token.text)

@@ -27,21 +27,24 @@ class Neo2612To1211RulePackProvider : RulePackProvider {
         ) {
             "Rule pack $id applies only to neoforge@26.1.2 -> neoforge@1.21.1 (got ${context.source.platform} -> ${context.target.platform})"
         }
-        val classpath = Neo2612SourceClasspath(context.source, options.offline || !options.resolveDeps)
-        val metadata = Neo2612To1211MetadataPass(context.source.coordinate, context.target.coordinate)
+        val staging = NeoBackportStagingBuffer()
+        val classpath = Neo2612SourceClasspath(context.source, options.offline || !options.resolveDeps, staging)
+        val metadata = Neo2612To1211MetadataPass(context.source.coordinate, context.target.coordinate, staging)
         val apiPass = Neo2612To1211ApiPass(
             context = context,
             symbols = classpath,
             targetMembersResource = "/rules/neoforge2612to1211/target-members-1.21.1.tsv.gz",
-            reverseTableResource = "/rules/neoforge2612to1211/api-types.json"
+            reverseTableResource = "/rules/neoforge2612to1211/api-types.json",
+            staging = staging
         )
         return listOf(
             Neo2612SyntaxGate(),
             classpath,
-            Neo2612To1211BuildPass(context, options.portCandidates),
+            Neo2612To1211BuildPass(context, options.portCandidates, staging),
             apiPass,
             metadata,
-            Neo2612To1211ResourcesPass(context)
+            Neo2612To1211ResourcesPass(context, staging),
+            NeoBackportCommitGatePass(staging)
         )
     }
 }
@@ -49,6 +52,7 @@ class Neo2612To1211RulePackProvider : RulePackProvider {
 /** Reject unparseable Java 25 sources before any build or source writes take place. */
 internal class Neo2612SyntaxGate : ProjectScopedPass {
     override val name = "NeoForge 26.1.2 source syntax"
+    override val registeredRuleIds = setOf("backport-source-syntax")
     override val order = -3
     override val migratesBuildRoot = false
 
@@ -75,11 +79,11 @@ internal class Neo2612SyntaxGate : ProjectScopedPass {
                     }
                     val parsed = parser.parse(lowered)
                     if (!parsed.isSuccessful) {
-                        errors += "${project.relativize(file)}: ${parsed.problems.joinToString()}"
+                        errors += "${project.relativize(file)}: Java syntax could not be certified (${parsed.problems.size} problems)"
                     }
                 }
             }
         }
-        return PassResult(name, emptyList(), errors)
+        return PassResult(name, emptyList(), errors).report(project)
     }
 }
