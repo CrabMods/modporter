@@ -150,7 +150,12 @@ class FabricToNeoForge1211MigrationTest {
         return baos.toByteArray()
     }
 
-    private fun createSyntheticSdkLock(root: Path): SdkPair {
+    private fun createSyntheticSdkLock(
+        root: Path,
+        hudFixture: Boolean = false,
+        overloaded: Boolean = false,
+        omitTarget: Boolean = false,
+    ): SdkPair {
         val jars = root.resolve("sdk/jars")
         Files.createDirectories(jars)
 
@@ -319,14 +324,15 @@ class FabricToNeoForge1211MigrationTest {
         writeJar(interJar, mapOf("mappings/mappings.tiny" to interTiny))
         writeJar(yarnJar, mapOf("mappings/mappings.tiny" to yarnTiny))
         mojangFile.writeText(mojangTxt, UTF_8)
-        writeJar(srcMcJar, mapOf("META-INF/fabric-source.marker" to "fabric@1.21.1"))
+        if (hudFixture) writeBinaryJar(srcMcJar, hudClasses(mojang = false, overloaded = overloaded))
+        else writeJar(srcMcJar, mapOf("META-INF/fabric-source.marker" to "fabric@1.21.1"))
         writeBinaryJar(
             dstMcJar,
             mapOf(
                 "META-INF/neoforge-target.marker" to "neoforge@1.21.1".toByteArray(UTF_8),
                 "net/minecraft/client/Camera.class" to buildSyntheticNeoForgeCameraClassBytes(),
                 "net/minecraft/world/item/BundleItem.class" to buildSyntheticNeoForgeBundleItemClassBytes(),
-            )
+            ) + if (hudFixture && !omitTarget) hudClasses(mojang = true, overloaded = false) else emptyMap()
         )
 
         fun sha256Hex(p: Path): String {
@@ -357,6 +363,83 @@ class FabricToNeoForge1211MigrationTest {
             target = com.modporter.platforms.PlatformProfiles.get(route.target),
         )
         return SdkPair.resolve(lockFile, migCtx)!!
+    }
+
+    private fun hudClasses(mojang: Boolean, overloaded: Boolean): Map<String, ByteArray> {
+        val root = tempDir.resolve(if (mojang) "official" else "named")
+        val pkg = if (mojang) "net.minecraft.client.gui" else "net.minecraft.client.gui.hud"
+        val hud = if (mojang) "Gui" else "InGameHud"
+        val draw = if (mojang) "GuiGraphics" else "DrawContext"
+        val method = if (mojang) "renderPlayerHealth" else "renderStatusBars"
+        val files = linkedMapOf(
+            draw to "package net.minecraft.client.gui; public class $draw {}",
+            hud to """
+                package $pkg;
+                public class $hud {
+                    public void $method(net.minecraft.client.gui.$draw ctx) {}
+                    ${if (overloaded) "public void $method(int value) {}" else ""}
+                }
+            """.trimIndent(),
+        )
+        if (!mojang) files["MinecraftClient"] =
+            "package net.minecraft.client; public class MinecraftClient { public $pkg.$hud inGameHud; }"
+        Files.createDirectories(root)
+        val sources = files.map { (name, text) -> root.resolve("$name.java").also { it.writeText(text) }.toString() }
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(
+            null, null, null, "-proc:none", "-d", root.toString(), *sources.toTypedArray()
+        ))
+        return Files.walk(root).use { paths ->
+            paths.filter { it.toString().endsWith(".class") }.toList().associate {
+                root.relativize(it).toString().replace('\\', '/') to Files.readAllBytes(it)
+            }
+        }
+    }
+
+    private val boundSource = """
+        package example;
+        import net.minecraft.client.MinecraftClient;
+        import net.minecraft.client.gui.DrawContext;
+        class Renderer<T extends MinecraftClient> {
+            void render(T client, DrawContext context) {
+                client.inGameHud.renderStatusBars(context);
+            }
+            <T extends Local> void other(T client, DrawContext context) {
+                client.inGameHud.renderStatusBars(context);
+            }
+            static class Local { Local inGameHud; void renderStatusBars(DrawContext ctx) {} }
+        }
+    """.trimIndent()
+
+    @Test
+    fun `maps the declared field receiver on a bounded parameter and respects method shadowing`() {
+        val root = tempDir.resolve("bounded")
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir, hudFixture = true))
+        writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to boundSource))
+        val file = root.resolve("src/main/java/example/Renderer.java")
+        val pass = FabricToNeoForge1211MappingPass(sdk)
+        assertTrue(pass.analyze(root).refusals.isEmpty())
+        assertEquals(boundSource, file.readText())
+        val result = pass.apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(1, result.changes.count { it.ruleId == Fabric1211BoundFieldCall.RULE })
+        val text = file.readText()
+        assertTrue("client.gui.renderPlayerHealth(context)" in text, text)
+        assertTrue("client.inGameHud.renderStatusBars(context)" in text, text)
+    }
+
+    @Test
+    fun `rejects conflicting bounds missing target methods and ambiguous source descriptors atomically`() {
+        for (case in listOf("bounds", "target", "overload")) {
+            val root = tempDir.resolve(case)
+            val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(
+                root, hudFixture = true, overloaded = case == "overload", omitTarget = case == "target",
+            ))
+            val src = if (case == "bounds") boundSource.replace("extends MinecraftClient>", "extends MinecraftClient & Runnable>") else boundSource
+            writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to src))
+            val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+            assertTrue(result.refusals.any { it.reason.contains("inGameHud.renderStatusBars") }, "$case: ${result.refusals}")
+            assertEquals(src, root.resolve("src/main/java/example/Renderer.java").readText())
+        }
     }
 
     private fun writeFabricProject(
@@ -1687,6 +1770,54 @@ class FabricToNeoForge1211MigrationTest {
         rewrite(code, false, calls - ("appendFrom" to richAppend))
         rewrite(ctorCode, false, calls - ("<init>" to ctor))
         rewrite(code.replace("sink.andThen(extra)", "different"), false)
+    }
+
+    @Test
+    fun `keeps local Unique helpers distinct from same arity Mixin targets`() {
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))
+        val root = tempDir.resolve("unique")
+        val source = """
+            package example;
+            import net.minecraft.client.render.item.HeldItemRenderer;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Unique;
+            @Mixin(HeldItemRenderer.class)
+            abstract class Renderer {
+                @Unique void renderItem(String name) {}
+                void run(HeldItemRenderer other) {
+                    this.renderItem("local");
+                    renderItem("also local");
+                    other.renderItem(1);
+                }
+            }
+        """.trimIndent()
+        writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to source))
+        val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/example/Renderer.java").readText()
+        assertTrue("this.renderItem(\"local\")" in text && "renderItem(\"also local\")" in text, text)
+        assertTrue("other.renderHandsWithItems(1)" in text, text)
+    }
+
+    @Test
+    fun `refuses competing Unique and Shadow bindings without writing the mixin`() {
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))
+        val root = tempDir.resolve("conflict")
+        val source = """
+            package example;
+            import net.minecraft.client.render.item.HeldItemRenderer;
+            import org.spongepowered.asm.mixin.*;
+            @Mixin(HeldItemRenderer.class)
+            abstract class Renderer {
+                @Unique void renderItem(String name) {}
+                @Shadow abstract void renderItem(int id);
+                void run() { this.renderItem("local"); }
+            }
+        """.trimIndent()
+        writeFabricProject(root, javaFiles = mapOf("example/Renderer.java" to source))
+        val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+        assertTrue(result.refusals.any { it.reason.contains("local @Unique binding") })
+        assertEquals(source, root.resolve("src/main/java/example/Renderer.java").readText())
     }
 
     @Test

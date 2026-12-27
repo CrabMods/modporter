@@ -59,6 +59,8 @@ internal class FabricToNeoForge1211MappingPass(
     override val registeredRuleIds = setOf(
         "f2n.1211.mapping.class-rename",
         "f2n.1211.mapping.method-rename",
+        Fabric1211BoundFieldCall.RULE,
+        "f2n.1211.mapping.mixin-unique-call",
         "f2n.1211.mapping.field-rename",
         "f2n.1211.mapping.override-rename",
         "f2n.1211.mapping.method-ref-rename",
@@ -845,10 +847,21 @@ internal class FabricToNeoForge1211MappingPass(
                 return out
             }
 
+            fun isMixinAnnotation(annotation: AnnotationExpr, simple: String): Boolean {
+                val pkgName = "org.spongepowered.asm.mixin"
+                val qualified = "$pkgName.$simple"
+                if (annotation.nameAsString == qualified) return true
+                if (annotation.nameAsString != simple || simple in localDeclaredTypeNames) return false
+                val imported = explicitImports[simple]
+                return if (imported != null) imported == qualified else pkgName in wildcardPackages
+            }
+
             // =========================================================================
             // PHASE 1: MethodCallExpr renames (BEFORE mutating imports/types!)
             // =========================================================================
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
+            val boundFields = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<FieldAccessExpr, Boolean>())
+            val boundCalls = mutableListOf<Pair<MethodCallExpr, Fabric1211BoundFieldCall.Rename>>()
             val pendingEntityBuilderBuildNull = mutableListOf<MethodCallExpr>()
             // A Mixin can shadow just one overload. The other target SDK overloads are not
             // Java members of this class, even when their arity equals an expanded call's.
@@ -856,8 +869,51 @@ internal class FabricToNeoForge1211MappingPass(
             for (call in cu.findAll(MethodCallExpr::class.java)) {
                 val oldName = call.nameAsString
                 val scopeOpt = call.scope
+                val boundCall = Fabric1211BoundFieldCall.inspect(call, tables) { owner, method, descriptor ->
+                    (method to descriptor) in sdk.getTargetClassMethodInvokes(owner)
+                }
+                when (boundCall) {
+                    is Fabric1211BoundFieldCall.Rename -> {
+                        boundFields.add(boundCall.field)
+                        boundCalls.add(call to boundCall)
+                        continue
+                    }
+                    is Fabric1211BoundFieldCall.Refuse -> {
+                        exec.match("f2n.1211.mapping.refusal-ambiguous-member", javaFile, call.begin.map { it.line }.orElse(1))
+                            .refuse("AMBIGUOUS_TARGET: ${boundCall.reason}.")
+                        continue
+                    }
+                    null -> Unit
+                }
                 if (scopeOpt.isEmpty || scopeOpt.get().isThisExpr && scopeOpt.get().asThisExpr().typeName.isEmpty) {
                     val enclosing = call.findAncestor(TypeDeclaration::class.java).orElse(null)
+                    // A target's methods are not inherited by the Mixin. In particular a
+                    // same-arity @Unique helper can have a different parameter descriptor.
+                    if (enclosing is ClassOrInterfaceDeclaration && enclosing.annotations.any { isMixinAnnotation(it, "Mixin") }) {
+                        val local = enclosing.getMethodsByName(oldName).filter {
+                            it.parameters.size == call.arguments.size ||
+                                it.parameters.lastOrNull()?.isVarArgs == true && call.arguments.size >= it.parameters.size - 1
+                        }
+                        if (local.any { it.annotations.any { ann -> isMixinAnnotation(ann, "Unique") } } &&
+                            resolveMixinTargets(enclosing).any {
+                                tables.resolveMethodDetailed(it, oldName, arity = call.arguments.size) !is FabricToNeoForge1211SdkContext.MemberResolution.NotFound
+                            }
+                        ) {
+                            val helper = local.singleOrNull()
+                            val resolvedOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
+                            val line = call.begin.map { it.line }.orElse(1)
+                            if (helper == null || helper.parameters.any { it.isVarArgs } ||
+                                helper.annotations.any { it.name.identifier in setOf("Shadow", "Overwrite", "Override") } ||
+                                resolvedOwner != computeTypeDeclFqn(enclosing, pkg)
+                            ) {
+                                exec.match("f2n.1211.mapping.refusal-ambiguous-member", javaFile, line)
+                                    .refuse("AMBIGUOUS_TARGET: Cannot prove local @Unique binding for '$oldName'.")
+                            } else {
+                                exec.match("f2n.1211.mapping.mixin-unique-call", javaFile, line).accept()
+                            }
+                            continue
+                        }
+                    }
                     if (enclosing is ClassOrInterfaceDeclaration && enclosing.extendedTypes.isEmpty() &&
                         enclosing.implementedTypes.isEmpty() && enclosing.annotations.any { it.name.identifier == "Mixin" } &&
                         oldName !in staticMemberImports
@@ -944,6 +1000,7 @@ internal class FabricToNeoForge1211MappingPass(
             val pendingNameFieldRenames = mutableListOf<Pair<NameExpr, String>>()
 
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                if (fa in boundFields) continue
                 val chain = extractStaticChain(fa)
                 // Do not treat fully-qualified class names (net.minecraft.util.Identifier) as field accesses!
                 if (chain != null && tables.resolveClass(chain) != null) continue
@@ -1264,6 +1321,18 @@ internal class FabricToNeoForge1211MappingPass(
             }
 
             // Apply queued member renames
+            for ((call, plan) in boundCalls) {
+                val field = plan.field
+                val old = "${field.nameAsString}.${call.nameAsString}"
+                val replacement = "${plan.fieldName}.${plan.methodName}"
+                if (old == replacement) continue
+                val line = call.begin.map { it.line }.orElse(1)
+                field.setName(plan.fieldName)
+                call.setName(plan.methodName)
+                changes.add(Change(javaFile, line, "Map field call on a bounded parameter", old, replacement, Confidence.HIGH, Fabric1211BoundFieldCall.RULE))
+                exec.match(Fabric1211BoundFieldCall.RULE, javaFile, line).accept()
+                fileModified = true
+            }
             for ((call, mapped) in pendingMethodRenames) {
                 val old = call.nameAsString
                 val line = call.begin.map { it.line }.orElse(1)
