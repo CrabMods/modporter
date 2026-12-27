@@ -9,6 +9,8 @@ import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
+import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -43,7 +45,15 @@ internal enum class Rule(val description: String) {
 
 internal data class Edit(val rule: Rule, val line: Int, val before: String, val after: String)
 internal data class Rewrite(val text: String, val edits: List<Edit> = emptyList())
-internal class Unsupported(val rule: Rule, val line: Int, reason: String) : IllegalArgumentException(reason)
+internal class Unsupported(val rule: Rule, val line: Int, val reason: String, cause: Throwable? = null) :
+    IllegalArgumentException(reason, cause)
+
+// Only explicit rule diagnostics can cross the report boundary. Never serialize a library exception.
+internal class InvalidInput(val reason: String) : IllegalArgumentException(reason)
+
+internal inline fun requireInput(valid: Boolean, reason: () -> String) {
+    if (!valid) throw InvalidInput(reason())
+}
 
 /** All transformations share the same decision. The host may continue after a failed Pass. */
 internal class BackportPass(private val sdk: SdkPair) : Pass {
@@ -54,7 +64,7 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
     override fun analyze(projectDir: Path) = plan(projectDir, false)
     override fun apply(projectDir: Path) = plan(projectDir, true)
 
-    private data class Write(val file: Path, val original: String, val replacement: String)
+    private data class Write(val file: Path, val rule: Rule, val original: String, val replacement: String)
 
     private fun plan(root: Path, apply: Boolean): PassResult {
         val writes = mutableListOf<Write>()
@@ -64,26 +74,26 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
         try {
             SdkSurface.verify(sdk)
             rule = Rule.BUILD
-            require(Files.isDirectory(root) && !Files.isSymbolicLink(root)) { "Expected a real project directory" }
+            requireInput(Files.isDirectory(root) && !Files.isSymbolicLink(root)) { "Expected a real project directory" }
             val files = Files.walk(root).use { paths ->
                 paths.sorted().filter { file ->
-                    require(!Files.isSymbolicLink(file)) { "Symlink in project: ${root.relativize(file)}" }
+                    requireInput(!Files.isSymbolicLink(file)) { "Symlink in project: ${root.relativize(file)}" }
                     !Files.isDirectory(file)
                 }.toList()
             }
-            require(root.resolve("build.gradle") in files) { "Missing root build.gradle" }
+            requireInput(root.resolve("build.gradle") in files) { "Missing root build.gradle" }
             for (file in files) {
                 relative = root.relativize(file)
                 val path = relative.joinToString("/")
                 val base = file.fileName.toString()
-                require(Files.isRegularFile(file)) { "Non-regular input" }
+                requireInput(Files.isRegularFile(file)) { "Non-regular input" }
                 fun transform(owner: Rule, rewrite: (String) -> Rewrite) {
                     rule = owner
                     val input = Files.readString(file)
                     val output = rewrite(input)
                     if (input == output.text) return
-                    require(output.edits.isNotEmpty()) { "Unreported edit" }
-                    writes += Write(file, input, output.text)
+                    requireInput(output.edits.isNotEmpty()) { "Unreported edit" }
+                    writes += Write(file, owner, input, output.text)
                     changes += output.edits.map {
                         Change(relative, it.line, it.rule.description, it.before, it.after, Confidence.HIGH, it.rule.id)
                     }
@@ -96,7 +106,7 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                     path == "gradle.properties" -> transform(Rule.BUILD, LegacyBuild::properties)
                     base.endsWith(".gradle") || base.endsWith(".gradle.kts") ||
                         base == "gradle-wrapper.properties" || base == "gradle.properties" ||
-                        path.startsWith("buildSrc/") -> error("Unsupported build script or multi-project layout")
+                        path.startsWith("buildSrc/") -> throw InvalidInput("Unsupported build script or multi-project layout")
                     path.startsWith("src/main/resources/") -> {
                         rule = Rule.ASSETS
                         LegacyResources.checkPath(path.removePrefix("src/main/resources/"))
@@ -107,20 +117,26 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                         transform(Rule.JAVA, JavaBackport::rewrite)
                     base == "mcmod.info" || path.startsWith("src/") || base.endsWith(".java") ||
                         base.endsWith(".scala") || base.endsWith(".kt") || base.endsWith(".groovy") ->
-                        error("Unsupported source or resource layout")
+                        throw InvalidInput("Unsupported source or resource layout")
                 }
             }
             // Do not let a stale plan overwrite a concurrent edit.
             for (write in writes) {
                 relative = root.relativize(write.file)
-                require(!Files.isSymbolicLink(write.file) && Files.readString(write.file) == write.original) {
+                rule = write.rule
+                requireInput(!Files.isSymbolicLink(write.file) && Files.readString(write.file) == write.original) {
                     "Input changed during planning"
                 }
             }
         } catch (e: Exception) {
             val unsupported = e as? Unsupported
-            val refusal = RuleRefusal((unsupported?.rule ?: rule).id, relative, unsupported?.line ?: 1,
-                e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName)
+            val reason = when (e) {
+                is Unsupported -> e.reason
+                is IOException, is UncheckedIOException, is SecurityException -> "Cannot read project input"
+                is InvalidInput -> e.reason
+                else -> "Failed to validate ${rule.name.lowercase()} input"
+            }
+            val refusal = RuleRefusal((unsupported?.rule ?: rule).id, relative, unsupported?.line ?: 1, reason)
             return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
         }
         if (apply) publish(writes)

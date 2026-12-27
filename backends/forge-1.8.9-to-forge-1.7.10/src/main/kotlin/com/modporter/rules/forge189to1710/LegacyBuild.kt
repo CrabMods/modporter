@@ -20,13 +20,13 @@ internal object LegacyBuild {
 
     fun script(source: String): Rewrite {
         val document = GradleDslParser.parse(source).requireBalanced()
-        require(document.tokens.none { it.kind == GradleDslTokenKind.ARROW || it.hasInterpolation }) {
+        requireInput(document.tokens.none { it.kind == GradleDslTokenKind.ARROW || it.hasInterpolation }) {
             "Gradle closures with parameters and interpolated strings are unsupported"
         }
         val seen = mutableSetOf<String>()
         val edits = mutableListOf<Edit>()
         val replacements = mutableListOf<GradleDslTextEdit>()
-        fun once(key: String) = require(seen.add(key)) { "Repeated Gradle declaration: $key" }
+        fun once(key: String) = requireInput(seen.add(key)) { "Repeated Gradle declaration: $key" }
         for (statement in document.allStatements.sortedBy { it.startOffset }) {
             val text = statement.rawText
             val parent = statement.ownerChain.joinToString(".")
@@ -38,26 +38,26 @@ internal object LegacyBuild {
             val closure = statement.trailingBlock
             if (closure != null) {
                 val block = key(closure.name)
-                require('.' !in closure.name && closure.qualifiedHeader == closure.name && block in blocks) {
+                requireInput('.' !in closure.name && closure.qualifiedHeader == closure.name && block in blocks) {
                     "Unsupported Gradle block: ${closure.qualifiedHeader}"
                 }
-                if (block == "minecraft") require("plugin" in seen) { "Apply Forge before minecraft" }
+                if (block == "minecraft") requireInput("plugin" in seen) { "Apply Forge before minecraft" }
                 once(block)
                 continue
             }
-            require('\n' !in text && '\r' !in text) { "Expected one literal declaration per statement" }
+            requireInput('\n' !in text && '\r' !in text) { "Expected one literal declaration per statement" }
             val setting = assignment.matchEntire(text)
             when {
                 parent == "buildscript.repositories" && text == "mavenCentral()" -> once(key("central"))
                 parent == "buildscript.repositories.maven" && forgeRepo.matches(text) -> once(key("url"))
                 parent == "buildscript.dependencies" -> {
                     val value = dependency.matchEntire(text)?.groupValues?.get(2)
-                    require(value != null && fg21.any { value == group + it }) { "Unsupported ForgeGradle classpath" }
+                    requireInput(value != null && fg21.any { value == group + it }) { "Unsupported ForgeGradle classpath" }
                     once(key("classpath"))
                     replace("classpath '$group$fg12'")
                 }
                 parent.isEmpty() && apply.matches(text) -> {
-                    require("buildscript.dependencies.classpath" in seen) { "Missing preceding ForgeGradle classpath" }
+                    requireInput("buildscript.dependencies.classpath" in seen) { "Missing preceding ForgeGradle classpath" }
                     once("plugin")
                     replace("apply plugin: 'forge'")
                 }
@@ -67,49 +67,51 @@ internal object LegacyBuild {
                     once(field)
                     when (field) {
                         "minecraft.version" -> {
-                            require(value in setOf("1.8.9-11.15.1.2318-1.8.9", "1.8.9-11.15.1.2318")) {
+                            requireInput(value in setOf("1.8.9-11.15.1.2318-1.8.9", "1.8.9-11.15.1.2318")) {
                                 "Expected Forge 1.8.9 build 2318"
                             }
                             replace("version = '$target'")
                         }
                         "minecraft.mappings" -> {
-                            require(value == "stable_22") { "Only stable_22 mappings are proven" }
+                            requireInput(value == "stable_22") { "Only stable_22 mappings are proven" }
                             replace("")
                         }
-                        "minecraft.runDir" -> require(value == "run") { "Unsupported run directory" }
+                        "minecraft.runDir" -> requireInput(value == "run") { "Unsupported run directory" }
                         "version", "group", "archivesBaseName" -> Unit
-                        "sourceCompatibility", "targetCompatibility" -> require(value == "1.8") { "Expected Java 8" }
-                        else -> error("Unsupported Gradle assignment: $field")
+                        "sourceCompatibility", "targetCompatibility" -> requireInput(value == "1.8") { "Expected Java 8" }
+                        else -> throw InvalidInput("Unsupported Gradle assignment: $field")
                     }
                 }
-                else -> error("Unsupported statement in ${parent.ifEmpty { "root" }}: $text")
+                else -> throw InvalidInput("Unsupported statement in ${parent.ifEmpty { "root" }}")
             }
         }
         val required = setOf("buildscript.dependencies.classpath", "plugin", "minecraft.version", "minecraft.mappings")
-        require(seen.containsAll(required)) { "Missing declarations: ${required - seen}" }
-        require("buildscript.repositories.maven" !in seen || "buildscript.repositories.maven.url" in seen) {
+        requireInput(seen.containsAll(required)) { "Missing declarations: ${required - seen}" }
+        requireInput("buildscript.repositories.maven" !in seen || "buildscript.repositories.maven.url" in seen) {
             "Missing Forge repository URL"
         }
         fun checkVersion(text: String, expected: String) {
-            require(LegacyForgeGradleEvidence.inspect(text).minecraftVersions == setOf(expected)) {
+            requireInput(LegacyForgeGradleEvidence.inspect(text).minecraftVersions == setOf(expected)) {
                 "Cannot prove a unique Forge $expected SDK"
             }
         }
         checkVersion(source, "1.8.9")
         val output = GradleDslParser.applyEdits(source, replacements)
+        GradleDslParser.parse(output).requireBalanced()
         checkVersion(output, "1.7.10")
         return Rewrite(output, edits)
     }
 
     fun settings(text: String): Rewrite {
-        require(Regex("""(?:rootProject\.name\s*=\s*(['"])[\w.-]+\1)?""").matches(text.trim())) {
+        GradleDslParser.parse(text).requireBalanced()
+        requireInput(Regex("""(?:rootProject\.name\s*=\s*(['"])[\w.-]+\1)?""").matches(text.trim())) {
             "Only a literal rootProject.name is supported"
         }
         return Rewrite(text)
     }
 
     fun properties(text: String): Rewrite {
-        require(text.lineSequence().all {
+        requireInput(text.lineSequence().all {
             it.isBlank() || it.trimStart().startsWith('#') || it.matches(Regex("""org\.gradle\.jvmargs=-Xmx\d+[mMgG]"""))
         }) { "Unreviewed Gradle project property" }
         return Rewrite(text)
@@ -125,20 +127,20 @@ internal object LegacyBuild {
         for (line in text.lineSequence().filterNot { it.isBlank() || it.trimStart().startsWith('#') }) {
             val key = line.substringBefore('=')
             val value = line.substringAfter('=')
-            require('=' in line && props.put(key, value) == null) { "Ambiguous wrapper property: $key" }
+            requireInput('=' in line && props.put(key, value) == null) { "Ambiguous wrapper property: $key" }
             when (key) {
-                "distributionBase", "zipStoreBase" -> require(value == "GRADLE_USER_HOME")
-                "distributionPath", "zipStorePath" -> require(value == "wrapper/dists")
+                "distributionBase", "zipStoreBase" -> requireInput(value == "GRADLE_USER_HOME") { "Invalid wrapper base" }
+                "distributionPath", "zipStorePath" -> requireInput(value == "wrapper/dists") { "Invalid wrapper path" }
                 "distributionUrl", "distributionSha256Sum" -> Unit
-                else -> error("Unsupported wrapper property: $key")
+                else -> throw InvalidInput("Unsupported wrapper property: $key")
             }
         }
         val url = props.getValue("distributionUrl")
         val version = digests.keys.singleOrNull {
             url.replace("\\:", ":") == "https://services.gradle.org/distributions/gradle-$it-bin.zip"
-        } ?: error("Unsupported Gradle distribution")
+        } ?: throw InvalidInput("Unsupported Gradle distribution")
         val checksum = props["distributionSha256Sum"]
-        require(checksum == null || checksum == digests.getValue(version)) { "Wrong Gradle distribution hash" }
+        requireInput(checksum == null || checksum == digests.getValue(version)) { "Wrong Gradle distribution hash" }
         val newline = if ("\r\n" in text) "\r\n" else "\n"
         val edits = mutableListOf<Edit>()
         val result = Regex("""(?m)^distribution(?:Url|Sha256Sum)=[^\r\n]+""").replace(text) { match ->

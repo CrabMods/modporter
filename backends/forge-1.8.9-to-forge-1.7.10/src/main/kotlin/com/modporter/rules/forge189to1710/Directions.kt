@@ -10,7 +10,7 @@ internal val offsets = mapOf("getFrontOffsetX" to "offsetX", "getFrontOffsetY" t
 
 private fun JavaPlan.constant(face: FieldAccessExpr): String {
     if (!exact(face.scope.toString(), FACING)) fail(face, Rule.DIRECTION, "Unknown direction owner")
-    require(face.nameAsString in sharedFaces) { "Unshared EnumFacing constant" }
+    requireInput(face.nameAsString in sharedFaces) { "Unshared EnumFacing constant" }
     return "$DIRECTION.${face.nameAsString}"
 }
 

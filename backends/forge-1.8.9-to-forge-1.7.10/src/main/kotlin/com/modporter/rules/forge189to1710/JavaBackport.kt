@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -11,8 +12,11 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.platforms.SourceMask
 
@@ -21,22 +25,65 @@ internal const val OLD_MOD = "cpw.mods.fml.common.Mod"
 
 internal object JavaBackport {
     fun rewrite(source: String): Rewrite {
-        require(!Regex("""\\u+[0-9a-fA-F]{4}""").containsMatchIn(source)) { "Unicode escapes need lexical resolution" }
+        requireInput(!Regex("""\\u+[0-9a-fA-F]{4}""").containsMatchIn(source)) { "Unicode escapes need lexical resolution" }
         val parser = JavaParser(ParserConfiguration().setTabSize(1).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8))
         val result = parser.parse(source)
-        require(result.isSuccessful) { "Invalid Java 8 source: ${result.problems}" }
+        requireInput(result.isSuccessful) { "Invalid Java 8 source" }
         val plan = JavaPlan(result.result.orElseThrow(), source)
         plan.checkOwners()
         plan.mod()
         plan.worldPositions()
         plan.directions()
         val rewrite = plan.finish()
-        require(rewrite.edits.isEmpty() || parser.parse(rewrite.text).isSuccessful) { "Generated Java did not parse" }
+        requireInput(rewrite.edits.isEmpty() || parser.parse(rewrite.text).isSuccessful) { "Generated Java did not parse" }
         return rewrite
     }
 }
 
 internal val Node.parent: Node? get() = parentNode.orElse(null)
+
+internal tailrec fun Expression.unwrapped(): Expression = if (this is EnclosedExpr) inner.unwrapped() else this
+
+/** Look outwards from this use. A declaration in another method or sibling block has no bearing here. */
+internal fun Expression.declaredType(): String? {
+    val expr = unwrapped()
+    val name = when (expr) {
+        is NameExpr -> expr.nameAsString
+        is FieldAccessExpr -> {
+            val owner = expr.scope.unwrapped() as? ThisExpr ?: return null
+            if (owner.typeName.isPresent) return null
+            expr.nameAsString
+        }
+        is CastExpr -> return expr.type.toString()
+        is ObjectCreationExpr -> return expr.type.toString()
+        is TypeExpr -> return expr.type.toString()
+        else -> return null
+    }
+    fun local(expressions: Iterable<Expression>): String? = expressions.filterIsInstance<VariableDeclarationExpr>()
+        .flatMap { it.variables }.lastOrNull { it.nameAsString == name && it.begin.get() < expr.begin.get() }?.typeAsString
+    var child: Node = expr
+    for (scope in generateSequence(expr.parent) { it.parent }) {
+        if (scope is TypeDeclaration<*>) {
+            return scope.fields.flatMap { it.variables }.singleOrNull { it.nameAsString == name }?.typeAsString
+        }
+        if (scope is ObjectCreationExpr && scope.anonymousClassBody.isPresent) return null
+        if (expr is NameExpr) {
+            val type = when (scope) {
+                is BlockStmt -> local(scope.statements.filterIsInstance<ExpressionStmt>().map { it.expression })
+                is ForStmt -> local(scope.initialization)
+                is ForEachStmt -> if (child === scope.body) local(listOf(scope.variable)) else null
+                is TryStmt -> if (child === scope.tryBlock) local(scope.resources) else null
+                is CatchClause -> scope.parameter.takeIf { it.nameAsString == name }?.typeAsString
+                is LambdaExpr -> scope.parameters.singleOrNull { it.nameAsString == name }?.typeAsString
+                is CallableDeclaration<*> -> scope.parameters.singleOrNull { it.nameAsString == name }?.typeAsString
+                else -> null
+            }
+            if (type != null) return type.takeIf { it.isNotBlank() }
+        }
+        child = scope
+    }
+    return null
+}
 
 internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
     private val owners = setOf(WORLD, BLOCK, BLOCKS, POSITION, STATE, FACING, DIRECTION, MOD)
@@ -53,25 +100,27 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
     fun exact(text: String, owner: String): Boolean =
         text == owner || (text == owner.substringAfterLast('.') && owner in imports)
 
+    fun references(owner: String): Boolean = owner in imports || owner in code
+
     fun checkOwners() {
         val names = owners.map { it.substringAfterLast('.') }.toSet()
-        require(unit.imports.none { it.isAsterisk && (it.nameAsString.startsWith("net.minecraft") ||
+        requireInput(unit.imports.none { it.isAsterisk && (it.nameAsString.startsWith("net.minecraft") ||
             owners.any { owner -> owner.startsWith(it.nameAsString + ".") }) }) { "Ambiguous Minecraft wildcard import" }
-        require(unit.imports.none { it.isStatic && (it.nameAsString.substringAfterLast('.') in names ||
+        requireInput(unit.imports.none { it.isStatic && (it.nameAsString.substringAfterLast('.') in names ||
             owners.any { owner -> it.nameAsString.startsWith("$owner.") }) }) { "Unsupported static owner" }
-        require(unit.packageDeclaration.map { !it.nameAsString.startsWith("net.minecraft") }.orElse(true)) {
+        requireInput(unit.packageDeclaration.map { !it.nameAsString.startsWith("net.minecraft") }.orElse(true)) {
             "Project source shadows an SDK namespace"
         }
         val relevant = imports.any { it in owners } || owners.any { it in code }
         if (relevant) {
-            require(unit.imports.none { it.isAsterisk }) { "Wildcard imports obscure owner proof" }
-            require(imports.map { it.substringAfterLast('.') }.distinct().size == imports.size) { "Conflicting imports" }
-            require((definitions + bindings).none { it in names || it == "net" }) { "Shadowed API name" }
-            require(imports.none { it.endsWith(".net") || it.substringAfterLast('.') in names && it !in owners }) {
+            requireInput(unit.imports.none { it.isAsterisk }) { "Wildcard imports obscure owner proof" }
+            requireInput(imports.map { it.substringAfterLast('.') }.distinct().size == imports.size) { "Conflicting imports" }
+            requireInput((definitions + bindings).none { it in names || it == "net" }) { "Shadowed API name" }
+            requireInput(imports.none { it.endsWith(".net") || it.substringAfterLast('.') in names && it !in owners }) {
                 "Conflicting API name"
             }
         }
-        require(unit.imports.none { it.nameAsString.startsWith("net.minecraftforge.fml.") && it.nameAsString != MOD }) {
+        requireInput(unit.imports.none { it.nameAsString.startsWith("net.minecraftforge.fml.") && it.nameAsString != MOD }) {
             "Unreviewed FML import"
         }
     }
@@ -149,9 +198,9 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
     fun mod() {
         val old = unit.imports.singleOrNull { it.nameAsString == MOD } ?: return
         val annotations = unit.findAll(AnnotationExpr::class.java).filter { it.nameAsString == "Mod" }
-        require(annotations.size == 1 && annotations.single().isNormalAnnotationExpr) { "Expected one literal @Mod" }
+        requireInput(annotations.size == 1 && annotations.single().isNormalAnnotationExpr) { "Expected one literal @Mod" }
         val annotation = annotations.single().asNormalAnnotationExpr()
-        require(annotation.parent?.parent === unit) { "Expected top-level @Mod" }
+        requireInput(annotation.parent?.parent === unit) { "Expected top-level @Mod" }
         val keys = mutableSetOf<String>()
         for (pair in annotation.pairs) {
             val key = pair.nameAsString
@@ -162,7 +211,7 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
                 replace(pair.value, "\"[1.7.10]\"", Rule.MOD)
             }
         }
-        require("modid" in keys && unit.findAll(SimpleName::class.java).none { it.identifier == "Mod" } &&
+        requireInput("modid" in keys && unit.findAll(SimpleName::class.java).none { it.identifier == "Mod" } &&
             unit.findAll(AnnotationExpr::class.java).none { it.nameAsString.startsWith("Mod.") }) {
             "Unproven @Mod declaration or extra Mod use"
         }
@@ -185,10 +234,10 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
         val text = out.toString()
         val outputCode = SourceMask.mask(text)
         val qualified = outputCode.replace(Regex("""\s*\.\s*"""), ".")
-        require(!Regex("""\bnet\.minecraftforge\.fml\b""").containsMatchIn(qualified)) {
+        requireInput(!Regex("""\bnet\.minecraftforge\.fml\b""").containsMatchIn(qualified)) {
             "Unreviewed FML reference"
         }
-        require(!Regex("""\bnet\.minecraft\.(?:util\.(?:BlockPos|EnumFacing)|block\.(?:state|properties))\b""")
+        requireInput(!Regex("""\bnet\.minecraft\.(?:util\.(?:BlockPos|EnumFacing)|block\.(?:state|properties))\b""")
             .containsMatchIn(qualified)) { "Unsupported nested Minecraft owner or state API" }
         return Rewrite(text, edits.sortedBy { it.first.first }.map { it.second })
     }

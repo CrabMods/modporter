@@ -11,40 +11,48 @@ import java.util.zip.ZipFile
 internal object SdkSurface {
     private fun descriptor(owner: String) = "L" + owner.replace('.', '/') + ";"
 
-    private fun read(jar: Path, libraries: List<Path>, owners: Set<String>): Map<String, ClassFile> {
+    private fun read(side: String, jar: Path, libraries: List<Path>, owners: Set<String>): Map<String, ClassFile> {
         val paths = owners.associateBy { it.replace('.', '/') + ".class" }
         val result = mutableMapOf<String, ClassFile>()
-        for (file in listOf(jar) + libraries) {
-            ZipFile(file.toFile()).use { zip ->
-                for (entry in zip.entries()) {
-                    val owner = paths[entry.name] ?: continue
-                    require(file == jar && owner !in result) { "Ambiguous SDK owner $owner" }
-                    val type = zip.getInputStream(entry).use { ClassFile(DataInputStream(it)) }
-                    require(type.name == owner && AccessFlag.isPublic(type.accessFlags)) { "Wrong SDK owner $owner" }
-                    result[owner] = type
+        for ((index, file) in (listOf(jar) + libraries).withIndex()) {
+            try {
+                ZipFile(file.toFile()).use { zip ->
+                    for (entry in zip.entries()) {
+                        val owner = paths[entry.name] ?: continue
+                        requireInput(file == jar && owner !in result) { "Ambiguous SDK owner $owner" }
+                        val type = zip.getInputStream(entry).use { ClassFile(DataInputStream(it)) }
+                        requireInput(type.name == owner && AccessFlag.isPublic(type.accessFlags)) { "Wrong SDK owner $owner" }
+                        result[owner] = type
+                    }
                 }
+            } catch (e: InvalidInput) {
+                throw e
+            } catch (e: Exception) {
+                val artifact = if (index == 0) "$side SDK" else "$side classpath[${index - 1}]"
+                throw Unsupported(Rule.SDK, 1, "Cannot read $artifact archive", e)
             }
         }
-        require(result.keys == owners) { "Missing SDK owners: ${owners - result.keys}" }
+        requireInput(result.keys == owners) { "Missing SDK owners: ${owners - result.keys}" }
         return result
     }
 
     private fun ClassFile.method(member: String, desc: String) {
-        require(methods.count { it.name == member && it.descriptor == desc &&
+        requireInput(methods.count { it.name == member && it.descriptor == desc &&
             AccessFlag.isPublic(it.accessFlags) && it.accessFlags and AccessFlag.STATIC == 0 } == 1) {
             "Missing or ambiguous public instance method $name#$member$desc"
         }
     }
 
     private fun ClassFile.field(member: String, desc: String, flags: Int) {
-        require(fields.count { it.name == member && it.descriptor == desc &&
-            it.accessFlags and flags == flags } == 1) { "Unproven SDK field $name#$member $desc" }
+        val mask = flags or AccessFlag.STATIC or AccessFlag.ENUM
+        requireInput(fields.count { it.name == member && it.descriptor == desc &&
+            it.accessFlags and mask == flags } == 1) { "Unproven SDK field $name#$member $desc" }
     }
 
     fun verify(sdk: SdkPair) {
         val common = setOf(WORLD, BLOCK, BLOCKS)
-        val src = read(sdk.source, sdk.sourceClasspath, common + setOf(MOD, POSITION, STATE, FACING))
-        val dst = read(sdk.target, sdk.targetClasspath, common + setOf(OLD_MOD, DIRECTION))
+        val src = read("source", sdk.source, sdk.sourceClasspath, common + setOf(MOD, POSITION, STATE, FACING))
+        val dst = read("target", sdk.target, sdk.targetClasspath, common + setOf(OLD_MOD, DIRECTION))
         val pos = descriptor(POSITION)
         val state = descriptor(STATE)
         val block = descriptor(BLOCK)
@@ -65,9 +73,14 @@ internal object SdkSurface {
             side.getValue(BLOCKS).field("wool", block, constant)
         }
         for (type in listOf(src.getValue(MOD), dst.getValue(OLD_MOD))) {
-            require(type.accessFlags and AccessFlag.ANNOTATION != 0) { "Expected FML annotation" }
+            requireInput(type.accessFlags and AccessFlag.ANNOTATION != 0) { "Expected FML annotation" }
             for (key in listOf("modid", "name", "version", "acceptedMinecraftVersions"))
                 type.method(key, "()Ljava/lang/String;")
+        }
+        for (type in listOf(src.getValue(FACING), dst.getValue(DIRECTION))) {
+            requireInput(type.accessFlags and AccessFlag.ENUM != 0 && type.superclass == "java.lang.Enum") {
+                "Expected SDK enum ${type.name}"
+            }
         }
         for (face in sharedFaces) {
             src.getValue(FACING).field(face, descriptor(FACING), constant or AccessFlag.ENUM)

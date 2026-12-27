@@ -1,5 +1,7 @@
 package com.modporter.rules.forge189to1710
 
+import com.modporter.core.pipeline.PipelineResult
+import com.modporter.report.ReportGenerator
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
@@ -28,7 +30,9 @@ class BackportPassTest {
         allowExperimental = true)
 
     // Bytecode fixtures exercise the real lock and member reader, without loading any classes.
-    private fun jar(source: Boolean, broken: Boolean = false): String {
+    private enum class Defect { WORLD_OVERLOAD, STATIC_OFFSET, NOT_ENUM, WRONG_SUPERCLASS }
+
+    private fun jar(source: Boolean, defect: Defect? = null): String {
         val file = temp.resolve(if (source) "source.jar" else "target.jar")
         JarOutputStream(Files.newOutputStream(file)).use { out ->
             fun owner(name: String, body: ClassFile.() -> Unit) {
@@ -59,7 +63,7 @@ class BackportPassTest {
                     method("setBlockState", "($pos${state}I)Z")
                 } else {
                     method("getBlock", "(III)$block")
-                    method("setBlock", if (broken) "(III${block}I)Z" else "(III${block}II)Z")
+                    method("setBlock", if (defect == Defect.WORLD_OVERLOAD) "(III${block}I)Z" else "(III${block}II)Z")
                 }
             }
             owner(BLOCKS) { field("wool", block, AccessFlag.STATIC) }
@@ -79,20 +83,23 @@ class BackportPassTest {
                     method(key, "()Ljava/lang/String;")
             }
             owner(if (source) FACING else DIRECTION) {
+                if (defect != Defect.NOT_ENUM) accessFlags = accessFlags or AccessFlag.ENUM
+                if (defect != Defect.WRONG_SUPERCLASS) superclass = "java.lang.Enum"
                 for (face in listOf("DOWN", "UP", "NORTH", "SOUTH", "WEST", "EAST"))
                     field(face, "L" + name.replace('.', '/') + ";", AccessFlag.STATIC or AccessFlag.ENUM)
                 for (axis in "XYZ")
-                    if (source) method("getFrontOffset$axis", "()I") else field("offset$axis", "I", 0)
+                    if (source) method("getFrontOffset$axis", "()I")
+                    else field("offset$axis", "I", if (defect == Defect.STATIC_OFFSET && axis == 'Y') AccessFlag.STATIC else 0)
             }
         }
         val sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))
         return """{"path":"${file.fileName}","sha256":"$sha"}"""
     }
 
-    private fun pass(broken: Boolean = false): com.modporter.core.pipeline.Pass {
+    private fun pass(target: Defect? = null, source: Defect? = null): com.modporter.core.pipeline.Pass {
         val lock = temp.resolve("lock.json")
         Files.writeString(lock, """{"schema":"modporter.sdk-pair.v1","route":"$ROUTE",
-            "source":${jar(true)},"target":${jar(false, broken)},"sourceClasspath":[],"targetClasspath":[]}""")
+            "source":${jar(true, source)},"target":${jar(false, target)},"sourceClasspath":[],"targetClasspath":[]}""")
         val options = PipelineOptions(sdkPair = SdkPair.resolve(lock, context))
         return RulePacks.create(PACK, context, options).single()
     }
@@ -147,6 +154,7 @@ class BackportPassTest {
             "settings.gradle" to "include 'other'",
             "gradle/wrapper/gradle-wrapper.properties" to wrapper27.repeat(2),
             "src/main/java/Z.java" to java189("world.isAirBlock(new BlockPos(next(), y, z));"),
+            "src/main/java/Z.java" to "class Z { boolean f(net.minecraft.world.World w) { return (w).isAirBlock(w.getSpawnPoint()); } }",
             "src/main/java/Z.java" to java189("EnumFacing.values();"),
             "src/main/java/Z.java" to java189("IBlockState s = block.getDefaultState();"),
             "src/main/resources/assets/demo/blockstates/a.json" to """{"variants":{"normal":{"model":"demo:a"}}}""",
@@ -172,10 +180,72 @@ class BackportPassTest {
     @Test fun wrongTargetOverloadBlocksEvenBuildEdits() {
         val root = project()
         val before = snapshot(root)
-        val result = pass(broken = true).apply(root)
+        val result = pass(Defect.WORLD_OVERLOAD).apply(root)
         assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
         assertContains(result.refusals.single().reason, "setBlock")
         assertTrue(result.changes.isEmpty())
         assertEquals(before, snapshot(root))
+    }
+
+    @Test fun staticDirectionOffsetIsNotAnInstanceField() {
+        val root = project()
+        val before = snapshot(root)
+        val result = pass(Defect.STATIC_OFFSET).apply(root)
+        assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
+        assertContains(result.refusals.single().reason, "ForgeDirection#offsetY")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test fun bothDirectionOwnersMustBeEnums() {
+        val root = project()
+        val before = snapshot(root)
+        for (defect in listOf(Defect.NOT_ENUM, Defect.WRONG_SUPERCLASS)) {
+            for (side in listOf(FACING, DIRECTION)) {
+                val pass = if (side == FACING) pass(source = defect) else pass(target = defect)
+                val result = pass.apply(root)
+                assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
+                assertEquals("Expected SDK enum $side", result.refusals.single().reason)
+                assertTrue(result.changes.isEmpty())
+                assertEquals(before, snapshot(root))
+            }
+        }
+    }
+
+    @Test fun ioRefusalsAreStableAcrossDisjointRootsAndReports() {
+        val base = temp
+        fun reports(id: String, missing: String?): List<String> {
+            val dir = Files.createDirectory(base.resolve(id))
+            val fixture = BackportPassTest().also { it.temp = dir }
+            val pass = fixture.pass()
+            val root = fixture.project()
+            val java = "src/main/java/Sample.java"
+            if (missing != null) Files.delete(dir.resolve("$missing.jar"))
+            else Files.write(root.resolve(java), byteArrayOf(0xC3.toByte()))
+            val before = snapshot(root)
+            val result = pass.apply(root)
+            assertEquals(result, pass.analyze(root))
+            assertTrue(result.changes.isEmpty() && result.fallbacks.isEmpty())
+            assertEquals(before, snapshot(root))
+            val refusal = result.refusals.single()
+            assertEquals(if (missing != null) Rule.SDK.id else Rule.JAVA.id, refusal.ruleId)
+            assertEquals(if (missing != null) Path.of(".") else Path.of(java), refusal.file)
+            assertEquals(if (missing != null) "Cannot read $missing SDK archive" else "Cannot read project input", refusal.reason)
+            val pipeline = PipelineResult(listOf(result), false, migrationContext = context)
+            val json = dir.resolve("rules.json")
+            val markdown = dir.resolve("report.md")
+            ReportGenerator().apply {
+                generateRuleReport(pipeline, json)
+                generate(pipeline, markdown)
+            }
+            return listOf(json, markdown).map {
+                val report = Files.readString(it)
+                assertContains(report, refusal.reason)
+                assertFalse(id in report || base.toString() in report)
+                report
+            }
+        }
+        for (artifact in listOf("source", "target", null))
+            assertEquals(reports("left-private-$artifact", artifact), reports("right-private-$artifact", artifact))
     }
 }

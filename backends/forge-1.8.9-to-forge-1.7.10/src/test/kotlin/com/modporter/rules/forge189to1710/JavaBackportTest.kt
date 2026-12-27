@@ -1,6 +1,11 @@
 package com.modporter.rules.forge189to1710
 
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.URLClassLoader
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.tools.ToolProvider
 import kotlin.test.*
 
 internal fun java189(body: String) = """
@@ -54,6 +59,41 @@ class JavaBackportTest {
             "World copy = world; copy.getBlockState(position());",
             "BlockPos p = new BlockPos(x,y,z); consume(p);",
             "BlockPos p = new BlockPos(x,y,z); int pX = 0; world.isAirBlock(p);")
+    }
+
+    @Test fun enclosedWorldReceiversCannotHideSourceOnlyCalls() {
+        val code = """import net.minecraft.world.World;
+            class Sample { boolean test(World w) { return (w).isAirBlock(w.getSpawnPoint()); } }"""
+        for (receiver in listOf("(w)", "((w))", "((World) w)", "(true ? w : w)", "world()"))
+            assertFailsWith<Unsupported> { JavaBackport.rewrite(code.replace("(w).", "$receiver.")) }
+        for (op in listOf("getTileEntity", "markBlockForUpdate", "setBlockToAir", "getBlockState", "setBlockState"))
+            refuse("((world)).$op(world.getSpawnPoint());")
+        refuse("consume((world)::isAirBlock);", "consume(World::getBlockState);")
+        assertContains(lower("((world)).isAirBlock((new BlockPos(x, y, z)));"), "world.isAirBlock(x, y, z);")
+    }
+
+    @Test fun receiverBindingsAreLexicalForWorldAndBlock() {
+        val source = """
+            import net.minecraft.world.World;
+            import net.minecraft.block.Block;
+            class Sample {
+                World w;
+                Block b;
+                boolean test(Other w, Other b) { b.getDefaultState(); return (w).isAirBlock(1); }
+                void local() { Other w = new Other(); w.isAirBlock(1); }
+            }
+            class Other {
+                boolean isAirBlock(int i) { return true; }
+                void getDefaultState() {}
+                void same(Other w, Other b) { w.isAirBlock(1); b.getDefaultState(); }
+            }
+        """.trimIndent()
+        assertEquals(source, JavaBackport.rewrite(source).text)
+        for (bad in listOf(source.replace("(w).isAirBlock(1)", "(this.w).isAirBlock(w.getSpawnPoint())"),
+            source.replace("b.getDefaultState(); return", "(this.b).getDefaultState(); return"),
+            source.replace("Other w = new Other(); w.isAirBlock(1);",
+                "{ Other w = new Other(); w.isAirBlock(1); } w.isAirBlock(w.getSpawnPoint());")))
+            assertFailsWith<Unsupported> { JavaBackport.rewrite(bad) }
     }
 
     @Test fun unrelatedNamesAndLexicalTriviaSurvive() {
@@ -117,7 +157,7 @@ class JavaBackportTest {
                 int meta = s.getBlock().getMetaFromState(s);
                 world.setBlockState(new BlockPos(x, y, z), s, 2);
             """.trimIndent())
-            assertContains(output, "final net.minecraft.block.Block sBlock = Blocks.wool; final int sMeta = $value;")
+            assertContains(output, "final net.minecraft.block.Block sBlock = Blocks.wool; int sMeta = $value;")
             assertContains(output, "Object block = sBlock;")
             assertContains(output, "int meta = sMeta;")
             assertContains(output, "world.setBlock(x, y, z, sBlock, sMeta, 2);")
@@ -125,6 +165,51 @@ class JavaBackportTest {
         }
         assertContains(lower("world.setBlockState(new BlockPos(x,y,z), Blocks.wool.getStateFromMeta(3), 6);"),
             "world.setBlock(x, y, z, Blocks.wool, 3, 6);")
+    }
+
+    @Test fun metadataProjectionPreservesRuntimeStringIdentity(@TempDir root: Path) {
+        val source = """
+            import net.minecraft.init.Blocks;
+            import net.minecraft.block.state.IBlockState;
+            public class Probe {
+                public static Object[] read() {
+                    IBlockState s = Blocks.wool.getStateFromMeta(4);
+                    return new Object[]{s.getBlock().getMetaFromState(s), ("n" + s.getBlock().getMetaFromState(s)) == "n4"};
+                }
+            }
+        """.trimIndent()
+        fun run(name: String, probe: String): List<Any?> {
+            val dir = Files.createDirectory(root.resolve(name))
+            val sources = mapOf(
+                "Probe" to probe,
+                "Blocks" to """package net.minecraft.init;
+                    public class Blocks { public static final net.minecraft.block.Block wool = new net.minecraft.block.Block(); }""",
+                "Block" to """package net.minecraft.block;
+                    import net.minecraft.block.state.IBlockState;
+                    public class Block {
+                        public IBlockState getStateFromMeta(int n) { return new IBlockState(this, n); }
+                        public int getMetaFromState(IBlockState s) { return s.n; }
+                    }""",
+                "IBlockState" to """package net.minecraft.block.state;
+                    import net.minecraft.block.Block;
+                    public class IBlockState {
+                        public int n;
+                        private Block block;
+                        public IBlockState(Block b, int value) { block = b; n = value; }
+                        public Block getBlock() { return block; }
+                    }"""
+            ).map { (type, text) -> Files.writeString(dir.resolve("$type.java"), text).toString() }
+            assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null,
+                "--release", "8", "-proc:none", "-classpath", dir.toString(), "-d", dir.toString(), *sources.toTypedArray()))
+            return URLClassLoader(arrayOf(dir.toUri().toURL()), null).use { loader ->
+                (loader.loadClass("Probe").getMethod("read").invoke(null) as Array<*>).toList()
+            }
+        }
+        val lowered = JavaBackport.rewrite(source).text
+        val expected = run("source", source)
+        assertEquals(listOf(4, false), expected)
+        assertEquals(expected, run("target", lowered))
+        assertEquals(listOf(4, true), run("constant", lowered.replace("int sMeta", "final int sMeta")))
     }
 
     @Test fun refuseLossyStateAndInferredUpdates() {

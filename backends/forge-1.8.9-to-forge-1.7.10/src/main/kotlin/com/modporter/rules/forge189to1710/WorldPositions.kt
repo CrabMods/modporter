@@ -1,7 +1,5 @@
 package com.modporter.rules.forge189to1710
 
-import com.github.javaparser.ast.body.MethodDeclaration
-import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 
@@ -28,6 +26,24 @@ private fun JavaPlan.coordinates(expr: Expression): List<String> {
 }
 
 private data class PairValue(val block: String, val meta: String)
+
+private val worldOperations = coordinateCalls.keys + setOf("getBlockState", "setBlockState")
+private val stateOperations = setOf("getStateFromMeta", "getDefaultState", "getMetaFromState")
+
+// Unknown receivers are not evidence of an unrelated overload. A factory or a
+// chained call can hide both the World and the BlockPos type from the syntax.
+private fun JavaPlan.possibleWorld(scope: Expression?, position: Expression?): Boolean {
+    val type = scope?.declaredType()
+    if (type != null) return exact(type, WORLD)
+    return references(WORLD) || references(POSITION) || position is MethodCallExpr ||
+        position is ConditionalExpr || position is FieldAccessExpr
+}
+
+private fun JavaPlan.possibleBlock(scope: Expression?): Boolean {
+    if (scope is FieldAccessExpr && exact(scope.scope.unwrapped().toString(), BLOCKS)) return true
+    val type = scope?.declaredType()
+    return if (type != null) exact(type, BLOCK) else references(BLOCK) || references(BLOCKS) || references(STATE)
+}
 
 // Wool uses the same sixteen dye metadata values. Arbitrary Block implementations
 // can discard, normalize or reinterpret metadata in getStateFromMeta.
@@ -77,27 +93,22 @@ internal fun JavaPlan.worldPositions() {
             exact(v.typeAsString, STATE) -> local(v, Rule.STATE) { stmt, reads ->
                 val init = wool(v.initializer.orElseThrow())
                 val pair = PairValue(fresh(name + "Block", v, Rule.STATE), fresh(name + "Meta", v, Rule.STATE))
-                replace(stmt, "final $BLOCK ${pair.block} = ${init.block}; final int ${pair.meta} = ${init.meta};", Rule.STATE)
+                // A final int initialized by a literal would turn runtime string concatenation into an interned constant.
+                replace(stmt, "final $BLOCK ${pair.block} = ${init.block}; int ${pair.meta} = ${init.meta};", Rule.STATE)
                 reads.forEach { states[it] = pair }
             }
         }
     }
-    val worldNames = unit.findAll(VariableDeclarator::class.java).filter { exact(it.typeAsString, WORLD) }
-        .map { it.nameAsString }.toSet()
     val calls = unit.findAll(MethodCallExpr::class.java)
     for (call in calls) {
         val op = call.nameAsString
-        if (op !in coordinateCalls && op != "getBlockState" && op != "setBlockState") continue
-        val pos = call.arguments.firstOrNull()
-        val receiver = call.scope.orElse(null) as? NameExpr
+        if (op !in worldOperations) continue
+        val pos = call.arguments.firstOrNull()?.unwrapped()
+        val scope = call.scope.orElse(null)?.unwrapped()
+        val receiver = scope as? NameExpr
         val knownPosition = (pos is ObjectCreationExpr && exact(pos.type.toString(), POSITION)) ||
             (pos is NameExpr && positions.containsKey(pos))
-        val worldParameter = receiver != null && call.findAncestor(MethodDeclaration::class.java)
-            .orElse(null)?.parameters?.any { it.nameAsString == receiver.nameAsString && exact(it.typeAsString, WORLD) } == true
-        val scope = call.scope.orElse(null)
-        val worldVariable = (receiver != null && receiver.nameAsString in worldNames) ||
-            (scope is FieldAccessExpr && scope.nameAsString in worldNames)
-        if (!knownPosition && !worldParameter && !worldVariable) continue
+        if (!knownPosition && !possibleWorld(scope, pos)) continue
         if (receiver == null || !parameter(call, receiver.nameAsString, WORLD, Rule.POSITION) ||
             call.typeArguments.isPresent || pos == null)
             fail(call, Rule.POSITION, "Expected a direct, explicitly typed World parameter")
@@ -130,14 +141,14 @@ internal fun JavaPlan.worldPositions() {
     for (read in states.keys) if (!covered(read)) fail(read, Rule.STATE, "Unproven IBlockState use")
 
     // A chained state expression can contain no IBlockState type token at all.
-    val blockNames = unit.findAll(Parameter::class.java).filter { exact(it.typeAsString, BLOCK) }
-        .map { it.nameAsString } + unit.findAll(VariableDeclarator::class.java)
-        .filter { exact(it.typeAsString, BLOCK) }.map { it.nameAsString }
     for (call in calls) {
-        if (covered(call) || call.nameAsString !in setOf("getStateFromMeta", "getDefaultState", "getMetaFromState")) continue
-        val owner = call.scope.orElse(null)
-        if ((owner is NameExpr && owner.nameAsString in blockNames) ||
-            (owner is FieldAccessExpr && (exact(owner.scope.toString(), BLOCKS) || owner.nameAsString in blockNames)))
+        if (!covered(call) && call.nameAsString in stateOperations && possibleBlock(call.scope.orElse(null)?.unwrapped()))
             fail(call, Rule.STATE, "Unproven block state expression")
+    }
+    for (ref in unit.findAll(MethodReferenceExpr::class.java)) {
+        if (ref.identifier in worldOperations && possibleWorld(ref.scope, null))
+            fail(ref, Rule.POSITION, "Unsupported World method reference")
+        if (ref.identifier in stateOperations && possibleBlock(ref.scope.unwrapped()))
+            fail(ref, Rule.STATE, "Unsupported block state method reference")
     }
 }

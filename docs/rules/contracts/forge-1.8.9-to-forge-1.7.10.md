@@ -18,8 +18,14 @@ drives settings inclusion and generation of the RulePackProvider service file.
 
 The shared Gradle DSL parser supplies block ownership, statement spans and
 syntax diagnostics. The backend checks literal values, plugin order and
-declaration uniqueness before applying any edits. It rejects parameterized
-closures, interpolated strings and unreviewed statements.
+declaration uniqueness before applying any edits. It reparses the rendered
+script and rejects parameterized closures, interpolated strings and unreviewed statements.
+
+Parentheses around a receiver do not change its binding. Look up the
+declaration at each use before classifying a World or Block operation.
+A World call with a computed position, including a spawn point, cannot
+use the integer expansion. Capture wool metadata in a nonconstant local
+so Java still evaluates string concatenation at runtime.
 
 Ordinary files under a namespace's `sounds/` directory pass through.
 Namespace-level manifests such as `sounds.json` remain outside the reviewed
@@ -27,14 +33,18 @@ resource layout and block the migration.
 
 Only the direction type relationship fits the catalog's guarded rename.
 The structural decisions above require the backend's own checks. Source
-and target class files must expose the reviewed member descriptors. A
+and target class files must expose the reviewed member descriptors.
+Both direction owners must be enums. The target offsets must be public
+final instance fields of type `int`. A
 matching descriptor alone cannot establish gameplay equivalence.
 
 ## Refusal boundary and verification
 
 The provider exposes one build-root pass. All planners run against the
 original project. Preview and apply return zero changes on refusal, before
-creating even a temporary file. Successful publication replaces files
+creating even a temporary file. Report failed reads by relative input or
+logical SDK archive, without copying exception details into reports.
+Successful publication replaces files
 individually with atomic moves and attempts rollback on I/O failure. This
 does not guarantee recovery from a process or machine crash during publication.
 

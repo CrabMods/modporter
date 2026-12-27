@@ -23,7 +23,7 @@
     "evidence": [
       "net.minecraft.util.EnumFacing",
       "net.minecraftforge.common.util.ForgeDirection",
-      "require(face.nameAsString in sharedFaces)"
+      "requireInput(face.nameAsString in sharedFaces)"
     ]
   }
 }
