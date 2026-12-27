@@ -79,6 +79,9 @@ internal class Fabric262To2612ApiPass(
         RULE_EMISSIVE_RENDERING_PREDICATE,
         RULE_COLLISION_CONTEXT_OVERLOAD,
         RULE_TEXT_COLOR_CONSTANTS,
+        RULE_RESOURCE_KEY_IDS_TO_CREATE,
+        RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT,
+        RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE,
         RULE_MEMBER_UNWRAPPINGS,
         RULE_HUD_HIDE_TO_OPTIONS,
         RULE_MIXIN_HUD_TO_GUI,
@@ -102,7 +105,56 @@ internal class Fabric262To2612ApiPass(
         const val RULE_EMISSIVE_RENDERING_PREDICATE = "fabric-26.2-to-fabric-26.1.2.api.emissive-rendering-predicate"
         const val RULE_COLLISION_CONTEXT_OVERLOAD = "fabric-26.2-to-fabric-26.1.2.api.collision-context-overload"
         const val RULE_TEXT_COLOR_CONSTANTS = "fabric-26.2-to-fabric-26.1.2.api.text-color-constants"
+        const val RULE_RESOURCE_KEY_IDS_TO_CREATE = "fabric-26.2-to-fabric-26.1.2.api.resource-key-ids-to-create"
+        const val RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT = "fabric-26.2-to-fabric-26.1.2.api.extra-codecs-optional-always-present"
+        const val RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE = "fabric-26.2-to-fabric-26.1.2.api.glyph-visitor-accept-renderable"
         const val RULE_MEMBER_UNWRAPPINGS = "fabric-26.2-to-fabric-26.1.2.api.member-unwrappings"
+
+        private data class ResourceKeyIdsSpec(
+            val idsFqn: String,
+            val idsInternal: String,
+            val targetHolderInternal: String,
+            val registriesField: String,
+        )
+
+        private val RESOURCE_KEY_IDS_SPECS = listOf(
+            ResourceKeyIdsSpec(
+                "net.minecraft.world.entity.EntityTypeIds",
+                "net/minecraft/world/entity/EntityTypeIds",
+                "net/minecraft/world/entity/EntityType",
+                "ENTITY_TYPE",
+            ),
+            ResourceKeyIdsSpec(
+                "net.minecraft.references.BlockIds",
+                "net/minecraft/references/BlockIds",
+                "net/minecraft/world/level/block/Blocks",
+                "BLOCK",
+            ),
+            ResourceKeyIdsSpec(
+                "net.minecraft.references.ItemIds",
+                "net/minecraft/references/ItemIds",
+                "net/minecraft/world/item/Items",
+                "ITEM",
+            ),
+            ResourceKeyIdsSpec(
+                "net.minecraft.world.item.alchemy.PotionIds",
+                "net/minecraft/world/item/alchemy/PotionIds",
+                "net/minecraft/world/item/alchemy/Potions",
+                "POTION",
+            ),
+            ResourceKeyIdsSpec(
+                "net.minecraft.world.level.block.entity.BlockEntityTypeIds",
+                "net/minecraft/world/level/block/entity/BlockEntityTypeIds",
+                "net/minecraft/world/level/block/entity/BlockEntityType",
+                "BLOCK_ENTITY_TYPE",
+            ),
+            ResourceKeyIdsSpec(
+                "net.minecraft.world.level.material.FluidIds",
+                "net/minecraft/world/level/material/FluidIds",
+                "net/minecraft/world/level/material/Fluids",
+                "FLUID",
+            ),
+        ).associateBy { it.idsFqn }
         const val RULE_HUD_HIDE_TO_OPTIONS = "fabric-26.2-to-fabric-26.1.2.api.hud-hide-to-options"
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
         const val RULE_MIXIN_INJECT_TRIMMED_PARAMS = "fabric-26.2-to-fabric-26.1.2.mixin.inject-trimmed-params"
@@ -206,7 +258,7 @@ internal class Fabric262To2612ApiPass(
         val parsed = linkedMapOf<Path, CompilationUnit>()
         var parseErrors = 0
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = Fabric262To2612ProjectLayout.parseJavaFile(parser, file)
             if (!result.isSuccessful || result.result.isEmpty) {
                 parseErrors++
                 exec.match(RULE_PARSE_CHECK, file, 1).refuse(
@@ -250,6 +302,18 @@ internal class Fabric262To2612ApiPass(
             add("net.minecraft.client.renderer.GameRenderer")
             add("net.minecraft.client.renderer.LevelRenderer")
             add("net.minecraft.util.LightCoordsUtil")
+            add("net.minecraft.util.ExtraCodecs")
+            add("net.minecraft.world.effect.MobEffect")
+            add("net.minecraft.client.gui.Font")
+            add("net.minecraft.client.gui.Font.GlyphVisitor")
+            add("net.minecraft.client.gui.font.TextRenderable")
+            add("net.minecraft.client.gui.font.TextRenderable.Styled")
+            add("com.mojang.serialization.Codec")
+            add("java.util.Optional")
+            add("net.minecraft.core.registries.Registries")
+            add("net.minecraft.resources.ResourceKey")
+            add("net.minecraft.resources.Identifier")
+            addAll(RESOURCE_KEY_IDS_SPECS.keys)
             add("net.minecraft.world.entity.Entity")
             add("net.minecraft.world.entity.EntityType")
             add("net.minecraft.world.entity.EntityTypes")
@@ -298,6 +362,7 @@ internal class Fabric262To2612ApiPass(
                 knownTypeFqns = knownTypes,
                 sourceSolver = sourceSolver,
                 targetSolver = targetSolver,
+                sdk = sdk,
             )
 
             // A. Pre-rewrite fail-closed refusal checks
@@ -368,6 +433,18 @@ internal class Fabric262To2612ApiPass(
                 resolver.clearExprCache()
             }
             if (applyTextColorConstants(file, cu, resolver, exec, changes)) {
+                fileModified = true
+                resolver.clearExprCache()
+            }
+            if (applyResourceKeyIdsToCreate(file, cu, resolver, exec, changes, potentiallyOrphanedImports)) {
+                fileModified = true
+                resolver.clearExprCache()
+            }
+            if (applyExtraCodecsOptionalAlwaysPresent(file, cu, resolver, exec, changes, potentiallyOrphanedImports)) {
+                fileModified = true
+                resolver.clearExprCache()
+            }
+            if (applyGlyphVisitorAcceptRenderable(file, cu, resolver, exec, changes)) {
                 fileModified = true
                 resolver.clearExprCache()
             }
@@ -1932,6 +2009,185 @@ internal class Fabric262To2612ApiPass(
             match.accept()
             changed = true
         }
+        // Also rename @Override method declarations on subclasses of renamed SDK owners
+        for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
+            val candidates = renamesByNameArity[md.nameAsString to md.parameters.size] ?: continue
+            val encl = md.parentNode.orElse(null) as? com.github.javaparser.ast.body.ClassOrInterfaceDeclaration ?: continue
+            val superFqns = (encl.extendedTypes + encl.implementedTypes)
+                .mapNotNull { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+            val hit = candidates.firstOrNull { (owner, _) ->
+                superFqns.any { s -> resolver.isSubtypeOrEqual(s, setOf(owner)) }
+            } ?: continue
+            val line = md.begin.map { it.line }.orElse(1)
+            val before = md.declarationAsString
+            val oldName = md.nameAsString
+            val match = exec.match(RULE_METHOD_RENAMES, file, line)
+            md.setName(hit.second)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Rename 26.2 override ${hit.first}.$oldName -> ${hit.second}",
+                    before,
+                    md.declarationAsString,
+                    Confidence.HIGH,
+                    RULE_METHOD_RENAMES,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2 `Font.GlyphVisitor.acceptRenderable(TextRenderable)` overrides
+     * (which in 26.2 are the shared target delegated to by default `acceptGlyph(TextRenderable.Styled)`
+     * and `acceptEffect(TextRenderable)`) to Minecraft 26.1.2 by removing `@Override` on
+     * `acceptRenderable` and generating `@Override` delegating `acceptGlyph` / `acceptEffect`
+     * methods when not already overridden.
+     */
+    private fun applyGlyphVisitorAcceptRenderable(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+    ): Boolean {
+        var changed = false
+        val gvFqn = "net.minecraft.client.gui.Font.GlyphVisitor"
+        val gvInternal = "net/minecraft/client/gui/Font\$GlyphVisitor"
+        val trFqn = "net.minecraft.client.gui.font.TextRenderable"
+        val styledFqn = "net.minecraft.client.gui.font.TextRenderable.Styled"
+        val acceptRenderableDesc = "(Lnet/minecraft/client/gui/font/TextRenderable;)V"
+        val acceptGlyphDesc = "(Lnet/minecraft/client/gui/font/TextRenderable\$Styled;)V"
+        val acceptEffectDesc = "(Lnet/minecraft/client/gui/font/TextRenderable;)V"
+        val delegateInvoke = "L$gvInternal;acceptRenderable$acceptRenderableDesc"
+
+        fun processMembers(anchor: Node, members: NodeList<com.github.javaparser.ast.body.BodyDeclaration<*>>) {
+            val md = members.filterIsInstance<MethodDeclaration>().firstOrNull { m ->
+                m.nameAsString == "acceptRenderable" &&
+                    m.parameters.size == 1 &&
+                    resolver.resolveTypeFqn(m.parameters[0].type)?.replace('$', '.') == trFqn
+            } ?: return
+            val hasOverride = md.annotations.any { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+            val hasGlyph = members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == "acceptGlyph" && it.parameters.size == 1 }
+            val hasEffect = members.filterIsInstance<MethodDeclaration>().any { it.nameAsString == "acceptEffect" && it.parameters.size == 1 }
+            if (!hasOverride && hasGlyph && hasEffect) return
+
+            val line = md.begin.map { it.line }.orElse(1)
+            if (sdk.sourceClassIndex.isNotEmpty()) {
+                val srcGv = sdk.declaredMembersInSource(gvInternal)
+                val srcOk = srcGv != null &&
+                    acceptRenderableDesc in srcGv.methodDescriptors["acceptRenderable"].orEmpty() &&
+                    delegateInvoke in srcGv.methodInvokes["acceptGlyph$acceptGlyphDesc"].orEmpty() &&
+                    delegateInvoke in srcGv.methodInvokes["acceptEffect$acceptEffectDesc"].orEmpty()
+                if (!srcOk) {
+                    exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
+                        "[MISSING_SOURCE_SDK] Source 26.2 SDK does not prove Font.GlyphVisitor acceptGlyph/acceptEffect delegation to acceptRenderable."
+                    )
+                    return
+                }
+            }
+            if (sdk.targetClassIndex.isNotEmpty()) {
+                val dstGv = sdk.declaredMembersInTarget(gvInternal)
+                if (dstGv != null && acceptRenderableDesc in dstGv.methodDescriptors["acceptRenderable"].orEmpty()) {
+                    return
+                }
+                val dstOk = dstGv != null &&
+                    acceptGlyphDesc in dstGv.methodDescriptors["acceptGlyph"].orEmpty() &&
+                    acceptEffectDesc in dstGv.methodDescriptors["acceptEffect"].orEmpty()
+                if (!dstOk) {
+                    exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
+                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK Font.GlyphVisitor does not declare acceptGlyph(TextRenderable.Styled) and acceptEffect(TextRenderable)."
+                    )
+                    return
+                }
+            }
+            val callsSuper = md.findAll(MethodCallExpr::class.java).any {
+                it.nameAsString == "acceptRenderable" && it.scope.map { s -> s is com.github.javaparser.ast.expr.SuperExpr }.orElse(false)
+            }
+            if (callsSuper) {
+                exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line).refuse(
+                    "[NON_LOSSLESS_FEATURE] Font.GlyphVisitor.acceptRenderable calls super.acceptRenderable, which does not exist in Minecraft 26.1.2."
+                )
+                return
+            }
+
+            val before = md.declarationAsString
+            val match = exec.match(RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE, file, line)
+            md.annotations.removeIf { it.nameAsString == "Override" || it.nameAsString == "java.lang.Override" }
+
+            fun typeNode(fqn: String): ClassOrInterfaceType {
+                val simple = fqn.substringAfterLast('.')
+                return if (fqn == trFqn && resolver.isSimpleNameSafeAt(anchor, simple, trFqn, willImportTarget = true)) {
+                    ensureImport(cu, trFqn)
+                    ClassOrInterfaceType(null, simple)
+                } else if (fqn == styledFqn && resolver.isSimpleNameSafeAt(anchor, "TextRenderable", trFqn, willImportTarget = true)) {
+                    ensureImport(cu, trFqn)
+                    ClassOrInterfaceType(ClassOrInterfaceType(null, "TextRenderable"), "Styled")
+                } else {
+                    resolver.buildQualifiedType(fqn)
+                }
+            }
+
+            if (!hasGlyph) {
+                val gMethod = MethodDeclaration()
+                gMethod.addMarkerAnnotation("Override")
+                gMethod.addModifier(com.github.javaparser.ast.Modifier.Keyword.PUBLIC)
+                gMethod.setType(com.github.javaparser.ast.type.VoidType())
+                gMethod.setName("acceptGlyph")
+                gMethod.addParameter(Parameter(typeNode(styledFqn), "glyph"))
+                gMethod.setBody(
+                    com.github.javaparser.ast.stmt.BlockStmt(
+                        NodeList(ExpressionStmt(MethodCallExpr(null, "acceptRenderable", NodeList(NameExpr("glyph")))))
+                    )
+                )
+                members.add(gMethod)
+            }
+            if (!hasEffect) {
+                val eMethod = MethodDeclaration()
+                eMethod.addMarkerAnnotation("Override")
+                eMethod.addModifier(com.github.javaparser.ast.Modifier.Keyword.PUBLIC)
+                eMethod.setType(com.github.javaparser.ast.type.VoidType())
+                eMethod.setName("acceptEffect")
+                eMethod.addParameter(Parameter(typeNode(trFqn), "effect"))
+                eMethod.setBody(
+                    com.github.javaparser.ast.stmt.BlockStmt(
+                        NodeList(ExpressionStmt(MethodCallExpr(null, "acceptRenderable", NodeList(NameExpr("effect")))))
+                    )
+                )
+                members.add(eMethod)
+            }
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport 26.2 Font.GlyphVisitor.acceptRenderable override to 26.1.2 acceptGlyph/acceptEffect delegates",
+                    before,
+                    "acceptGlyph + acceptEffect -> acceptRenderable",
+                    Confidence.HIGH,
+                    RULE_GLYPH_VISITOR_ACCEPT_RENDERABLE,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+
+        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+            val body = oce.anonymousClassBody.orElse(null) ?: continue
+            val createdFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+            if (resolver.isSubtypeOrEqual(createdFqn, setOf(gvFqn))) {
+                processMembers(oce, body)
+            }
+        }
+        for (cid in cu.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java).toList()) {
+            val superFqns = (cid.extendedTypes + cid.implementedTypes)
+                .mapNotNull { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+            if (superFqns.any { resolver.isSubtypeOrEqual(it, setOf(gvFqn)) }) {
+                processMembers(cid, cid.members)
+            }
+        }
         return changed
     }
 
@@ -2993,7 +3249,20 @@ internal class Fabric262To2612ApiPass(
     private fun pruneUnusedExplicitImports(cu: CompilationUnit, candidateFqns: Set<String>) {
         if (candidateFqns.isEmpty()) return
         for (imp in cu.imports.toList()) {
-            if (imp.isStatic || imp.isAsterisk) continue
+            if (imp.isStatic) {
+                val owner = if (imp.isAsterisk) imp.nameAsString else imp.nameAsString.substringBeforeLast('.', "")
+                if (owner !in candidateFqns) continue
+                if (!imp.isAsterisk) {
+                    val member = imp.nameAsString.substringAfterLast('.')
+                    val usedAsName = cu.findAll(NameExpr::class.java).any { it.nameAsString == member }
+                    val usedAsCall = cu.findAll(MethodCallExpr::class.java).any { it.scope.isEmpty && it.nameAsString == member }
+                    if (!usedAsName && !usedAsCall) {
+                        imp.remove()
+                    }
+                }
+                continue
+            }
+            if (imp.isAsterisk) continue
             if (imp.nameAsString !in candidateFqns) continue
             val simple = imp.nameAsString.substringAfterLast('.')
             val usedInType = cu.findAll(ClassOrInterfaceType::class.java).any { it.nameAsString == simple && it.scope.isEmpty }
@@ -3002,6 +3271,242 @@ internal class Fabric262To2612ApiPass(
                 imp.remove()
             }
         }
+    }
+
+    /**
+     * Backports Minecraft 26.2 `*Ids.<FIELD>` (`ResourceKey<...>`) constant accesses
+     * (`EntityTypeIds`, `BlockIds`, `ItemIds`, `PotionIds`, `BlockEntityTypeIds`, `FluidIds`)
+     * to `ResourceKey.create(Registries.<REG>, Identifier.withDefaultNamespace("<id>"))`.
+     *
+     * Derives the exact `<id>` string literal directly from source 26.2 `<clinit>` bytecode,
+     * proves the target 26.1.2 registry holder declares `<FIELD>` (failing closed on 26.2-only
+     * entries like `EntityTypeIds.SULFUR_CUBE`), and preserves `==` reference equality via
+     * `ResourceKey.VALUES` interning without triggering premature registry class initialization.
+     */
+    private fun applyResourceKeyIdsToCreate(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+        potentiallyOrphanedImports: MutableSet<String>,
+    ): Boolean {
+        var changed = false
+        val registriesFqn = "net.minecraft.core.registries.Registries"
+        val resourceKeyFqn = "net.minecraft.resources.ResourceKey"
+        val identifierFqn = "net.minecraft.resources.Identifier"
+
+        fun rewriteOne(node: Expression, spec: ResourceKeyIdsSpec, fieldName: String) {
+            val line = node.begin.map { it.line }.orElse(1)
+            val srcMembers = sdk.declaredMembersInSource(spec.idsInternal)
+            val idStr = srcMembers?.clinitStringFields?.get(fieldName)
+            if (idStr == null) {
+                exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
+                    "[MISSING_SOURCE_SDK] Cannot prove exact registry ID string for ${spec.idsFqn}.$fieldName from source 26.2 SDK bytecode."
+                )
+                return
+            }
+            val targetHolder = sdk.declaredMembersInTarget(spec.targetHolderInternal)
+            if (targetHolder == null || fieldName !in targetHolder.fields) {
+                exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
+                    "[MISSING_TARGET_SDK] ${spec.idsFqn}.$fieldName has no corresponding entry in Minecraft 26.1.2 SDK (${spec.targetHolderInternal.replace('/', '.')})."
+                )
+                return
+            }
+            val regOk = sdk.declaredMembersInTarget("net/minecraft/core/registries/Registries")
+                ?.fields?.contains(spec.registriesField) == true
+            val rkOk = sdk.declaredMembersInTarget("net/minecraft/resources/ResourceKey")
+                ?.methods?.contains("create") == true
+            val idOk = sdk.declaredMembersInTarget("net/minecraft/resources/Identifier")
+                ?.methods?.contains("withDefaultNamespace") == true
+            if (!regOk || !rkOk || !idOk) {
+                exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line).refuse(
+                    "[MISSING_TARGET_SDK] Target 26.1.2 SDK lacks ResourceKey.create / Registries.${spec.registriesField} / Identifier.withDefaultNamespace."
+                )
+                return
+            }
+
+            val before = node.toString()
+            val match = exec.match(RULE_RESOURCE_KEY_IDS_TO_CREATE, file, line)
+            val rkScope = buildStaticOwnerScope(cu, resolver, node, resourceKeyFqn)
+            val regScope = buildStaticOwnerScope(cu, resolver, node, registriesFqn)
+            val idScope = buildStaticOwnerScope(cu, resolver, node, identifierFqn)
+            val replacement = MethodCallExpr(
+                rkScope,
+                "create",
+                NodeList(
+                    FieldAccessExpr(regScope, spec.registriesField),
+                    MethodCallExpr(idScope, "withDefaultNamespace", NodeList(StringLiteralExpr(idStr))),
+                ),
+            )
+            node.replace(replacement)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport 26.2 ${spec.idsFqn}.$fieldName to 26.1.2 ResourceKey.create",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_RESOURCE_KEY_IDS_TO_CREATE,
+                )
+            )
+            match.accept()
+            potentiallyOrphanedImports.add(spec.idsFqn)
+            changed = true
+        }
+
+        for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
+            val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
+            val spec = RESOURCE_KEY_IDS_SPECS[ownerFqn] ?: continue
+            rewriteOne(fa, spec, fa.nameAsString)
+        }
+        for (ne in cu.findAll(NameExpr::class.java).toList()) {
+            val parent = ne.parentNode.orElse(null)
+            if (parent is FieldAccessExpr && parent.scope === ne) continue
+            if (parent is MethodCallExpr && parent.scope.orElse(null) === ne) continue
+            val ownerFqn = resolver.staticImportOwnerFor(ne.nameAsString)?.replace('$', '.') ?: continue
+            val spec = RESOURCE_KEY_IDS_SPECS[ownerFqn] ?: continue
+            if (resolver.findDeclaredVariableType(ne, ne.nameAsString) != null) continue
+            rewriteOne(ne, spec, ne.nameAsString)
+        }
+        return changed
+    }
+
+    /**
+     * Backports Minecraft 26.2 `ExtraCodecs.optionalAlwaysPresentFieldOf(codec, name, defaultValue[, lenient])`
+     * to its exact bytecode-identical 26.1.2 DataFixerUpper expression:
+     * `Codec.optionalField(name, codec, lenient).xmap(opt -> opt.orElse(defaultValue), Optional::of)`.
+     *
+     * Refuses fail-closed if argument reordering or lambda capture could alter evaluation order
+     * or violate effective finality, or if paired SDK signatures do not match.
+     */
+    private fun applyExtraCodecsOptionalAlwaysPresent(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+        potentiallyOrphanedImports: MutableSet<String>,
+    ): Boolean {
+        var changed = false
+        val extraCodecsFqn = "net.minecraft.util.ExtraCodecs"
+        val codecFqn = "com.mojang.serialization.Codec"
+        val optionalFqn = "java.util.Optional"
+        val desc3 = "(Lcom/mojang/serialization/Codec;Ljava/lang/String;Ljava/lang/Object;)Lcom/mojang/serialization/MapCodec;"
+        val desc4 = "(Lcom/mojang/serialization/Codec;Ljava/lang/String;Ljava/lang/Object;Z)Lcom/mojang/serialization/MapCodec;"
+        val targetOptFieldDesc = "(Ljava/lang/String;Lcom/mojang/serialization/Codec;Z)Lcom/mojang/serialization/MapCodec;"
+
+        for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (mc.nameAsString != "optionalAlwaysPresentFieldOf") continue
+            val arity = mc.arguments.size
+            if (arity != 3 && arity != 4) continue
+
+            val sc = mc.scope.orElse(null)
+            val isExtraCodecsStatic = if (sc != null) {
+                resolver.resolveStaticTypeExpr(sc)?.replace('$', '.') == extraCodecsFqn
+            } else {
+                val encl = resolver.findEnclosingTypeAndFqn(mc)
+                val shadowed = encl?.first?.members?.filterIsInstance<MethodDeclaration>()
+                    ?.any { it.nameAsString == "optionalAlwaysPresentFieldOf" && it.parameters.size == arity } == true
+                !shadowed && resolver.staticImportOwnerFor("optionalAlwaysPresentFieldOf")?.replace('$', '.') == extraCodecsFqn
+            }
+            if (!isExtraCodecsStatic) continue
+
+            val line = mc.begin.map { it.line }.orElse(1)
+            val expectedSrcDesc = if (arity == 3) desc3 else desc4
+            if (sdk.sourceClassIndex.isNotEmpty()) {
+                val srcExtra = sdk.declaredMembersInSource("net/minecraft/util/ExtraCodecs")
+                val descs = srcExtra?.methodDescriptors?.get("optionalAlwaysPresentFieldOf").orEmpty()
+                if (expectedSrcDesc !in descs) {
+                    exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                        "[MISSING_SOURCE_SDK] Source 26.2 SDK does not declare ExtraCodecs.optionalAlwaysPresentFieldOf with expected $arity-arg signature."
+                    )
+                    continue
+                }
+            }
+            if (sdk.targetClassIndex.isNotEmpty()) {
+                val targetExtra = sdk.declaredMembersInTarget("net/minecraft/util/ExtraCodecs")
+                if (targetExtra != null && expectedSrcDesc in targetExtra.methodDescriptors["optionalAlwaysPresentFieldOf"].orEmpty()) {
+                    continue
+                }
+                val targetCodec = sdk.declaredMembersInTarget("com/mojang/serialization/Codec")
+                if (targetCodec != null && targetOptFieldDesc !in targetCodec.methodDescriptors["optionalField"].orEmpty()) {
+                    exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                        "[MISSING_TARGET_SDK] Target 26.1.2 SDK Codec does not provide optionalField(String, Codec, boolean)."
+                    )
+                    continue
+                }
+            }
+
+            val codecArg = mc.getArgument(0)
+            val nameArg = mc.getArgument(1)
+            val defaultArg = mc.getArgument(2)
+            val lenientArg = if (arity == 4) mc.getArgument(3) else null
+            if (!isPureConstantOrLiteralExpr(nameArg) ||
+                !isPureConstantOrLiteralExpr(defaultArg) ||
+                (lenientArg != null && !isPureConstantOrLiteralExpr(lenientArg))
+            ) {
+                exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line).refuse(
+                    "[EVALUATION_ORDER_UNSAFE] ExtraCodecs.optionalAlwaysPresentFieldOf($mc) requires pure constant/literal field name, default value, and lenient flag to preserve evaluation order and lambda capture semantics."
+                )
+                continue
+            }
+
+            val usedNames = mc.findAll(SimpleName::class.java).map { it.identifier }.toMutableSet()
+            var paramName = "opt"
+            var suffix = 1
+            while (paramName in usedNames || resolver.findDeclaredVariableType(mc, paramName) != null) {
+                paramName = "opt${suffix++}"
+            }
+
+            val before = mc.toString()
+            val match = exec.match(RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT, file, line)
+            val codecScope = buildStaticOwnerScope(cu, resolver, mc, codecFqn)
+            val optScope = buildStaticOwnerScope(cu, resolver, mc, optionalFqn)
+            val optFieldCall = MethodCallExpr(
+                codecScope,
+                "optionalField",
+                NodeList(
+                    nameArg.clone(),
+                    codecArg.clone(),
+                    lenientArg?.clone() ?: BooleanLiteralExpr(false),
+                ),
+            )
+            val decodeLambda = LambdaExpr(
+                Parameter(UnknownType(), paramName),
+                MethodCallExpr(NameExpr(paramName), "orElse", NodeList(defaultArg.clone())),
+            )
+            val encodeRef = MethodReferenceExpr(optScope, null, "of")
+            val replacement = MethodCallExpr(optFieldCall, "xmap", NodeList(decodeLambda, encodeRef))
+            mc.replace(replacement)
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Backport 26.2 ExtraCodecs.optionalAlwaysPresentFieldOf to 26.1.2 Codec.optionalField(...).xmap(...)",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_EXTRA_CODECS_OPTIONAL_ALWAYS_PRESENT,
+                )
+            )
+            match.accept()
+            potentiallyOrphanedImports.add(extraCodecsFqn)
+            changed = true
+        }
+        return changed
+    }
+
+    private fun isPureConstantOrLiteralExpr(expr: Expression): Boolean = when (expr) {
+        is com.github.javaparser.ast.expr.LiteralExpr -> true
+        is UnaryExpr -> (expr.operator == UnaryExpr.Operator.MINUS ||
+            expr.operator == UnaryExpr.Operator.PLUS ||
+            expr.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT) &&
+            isPureConstantOrLiteralExpr(expr.expression)
+        is EnclosedExpr -> isPureConstantOrLiteralExpr(expr.inner)
+        is FieldAccessExpr -> isSideEffectFreeExpr(expr.scope)
+        else -> false
     }
 
     private fun isSideEffectFreeExpr(expr: Expression): Boolean = when (expr) {

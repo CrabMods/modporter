@@ -2680,7 +2680,7 @@ class Fabric262To2612MigrationTest {
         writeProject(
             dir,
             javaFiles = mapOf(
-                "com/synth/demo/Broken.java" to "package com.synth.demo; public class Broken { void f() { var _ = 1; } }\n"
+                "com/synth/demo/Broken.java" to "package com.synth.demo; public class Broken { void f() { int x = ; } }\n"
             ),
         )
         val res = Fabric262To2612ApiPass(Fabric262To2612SdkContext()).apply(dir)

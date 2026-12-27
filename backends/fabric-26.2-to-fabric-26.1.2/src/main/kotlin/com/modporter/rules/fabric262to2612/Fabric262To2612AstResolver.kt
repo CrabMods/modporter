@@ -143,6 +143,9 @@ internal class Fabric262To2612AstResolver(
             if (dot in knownTypeFqns || fqn in knownTypeFqns || dot in allTypes || dot in hierarchyParents || dot in JAVA_UTIL_FUNCTION_TYPES) {
                 return@getOrPut true
             }
+            if (sdk != null && (sdk.hasClassInSourceSdk(dot) || sdk.hasClassInTargetSdk(dot))) {
+                return@getOrPut true
+            }
             for (solver in listOfNotNull(sourceSolver, targetSolver)) {
                 if (runCatching { solver.tryToSolveType(dot).isSolved }.getOrDefault(false)) return@getOrPut true
                 if (fqn != dot && runCatching { solver.tryToSolveType(fqn).isSolved }.getOrDefault(false)) return@getOrPut true
@@ -601,7 +604,27 @@ internal class Fabric262To2612AstResolver(
                             findDeclaredVariableTypeArg0(sc, sc.nameAsString)?.let { return it }
                         }
                     }
-                    lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)?.let { return it }
+                    if (ownerFqn.replace('$', '.') in setOf("net.minecraft.core.Holder", "net.minecraft.core.Holder.Reference") &&
+                        expr.nameAsString == "value" &&
+                        expr.arguments.isEmpty() &&
+                        scopeOpt.isPresent
+                    ) {
+                        val sc = scopeOpt.get()
+                        if (sc is NameExpr) {
+                            findDeclaredVariableTypeArg0(sc, sc.nameAsString)?.let { return it }
+                        }
+                    }
+                    val lookedUp = lookupMethodReturnType(ownerFqn, expr.nameAsString, expr.arguments.size)
+                    if (lookedUp != null && (lookedUp != "java.lang.Object" || (sourceSolver == null && targetSolver == null))) {
+                        return lookedUp
+                    }
+                    if (lookedUp == "java.lang.Object") {
+                        runCatching { expr.calculateResolvedType().describe() }.getOrNull()?.let { desc ->
+                            val clean = stripGenerics(desc)
+                            if (clean.contains('.') || clean in PRIMITIVES) return clean
+                        }
+                        return lookedUp
+                    }
                 }
             }
         }
@@ -877,6 +900,31 @@ internal class Fabric262To2612AstResolver(
                     val p = cur.parameters.firstOrNull { it.nameAsString == varName }
                     if (p != null) return extractArg0(p.type)
                 }
+                is LambdaExpr -> {
+                    val p = cur.parameters.firstOrNull { it.nameAsString == varName }
+                    if (p != null) {
+                        if (!p.type.isUnknownType) return extractArg0(p.type)
+                        resolveStreamLambdaParamType(cur)?.let { raw ->
+                            val lt = raw.indexOf('<')
+                            val gt = raw.lastIndexOf('>')
+                            if (lt > 0 && gt > lt + 1) {
+                                val inner = stripGenerics(raw.substring(lt + 1, gt).trim())
+                                if (inner.contains('.') && !inner.contains(',')) return inner
+                            }
+                        }
+                        if (sourceSolver != null || targetSolver != null) {
+                            runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
+                                val lt = desc.indexOf('<')
+                                val gt = desc.lastIndexOf('>')
+                                if (lt > 0 && gt > lt + 1) {
+                                    val inner = stripGenerics(desc.substring(lt + 1, gt).trim())
+                                    if (inner.contains('.') && !inner.contains(',')) return inner
+                                }
+                            }
+                        }
+                        return null
+                    }
+                }
                 is TypeDeclaration<*> -> {
                     for (fd in cur.members.filterIsInstance<FieldDeclaration>()) {
                         val v = fd.variables.firstOrNull { it.nameAsString == varName }
@@ -980,6 +1028,9 @@ internal class Fabric262To2612AstResolver(
                         val pIdx = cur.parameters.indexOf(p)
                         resolveEventLambdaParamType(cur, pIdx)?.let { return it }
                         resolveSameCuCallLambdaParamType(cur, pIdx)?.let { return it }
+                        if (pIdx == 0) {
+                            resolveStreamLambdaParamType(cur)?.let { return stripGenerics(it) }
+                        }
                         if (sourceSolver != null || targetSolver != null) {
                             runCatching { p.resolve().type.describe() }.getOrNull()?.let { desc ->
                                 val clean = stripGenerics(desc)
@@ -1007,6 +1058,57 @@ internal class Fabric262To2612AstResolver(
                 }
             }
             cur = cur.parentNode.orElse(null)
+        }
+        return null
+    }
+
+    private fun resolveStreamLambdaParamType(lambda: LambdaExpr): String? {
+        if (lambda.parameters.size != 1) return null
+        val call = lambda.parentNode.orElse(null) as? MethodCallExpr ?: return null
+        if (call.arguments.size != 1 || call.getArgument(0) !== lambda) return null
+        if (call.nameAsString !in setOf("filter", "map", "flatMap", "forEach", "forEachOrdered", "peek", "anyMatch", "allMatch", "noneMatch")) {
+            return null
+        }
+        val sc = call.scope.orElse(null) ?: return null
+        return resolveStreamElementType(sc)
+    }
+
+    private fun resolveStreamElementType(expr: Expression): String? {
+        if (expr !is MethodCallExpr) return null
+        val sc = expr.scope.orElse(null) ?: return null
+        return when (expr.nameAsString) {
+            "filter", "peek", "distinct", "sorted", "limit", "skip", "parallel", "sequential", "unordered" ->
+                resolveStreamElementType(sc)
+            "stream" -> {
+                if (expr.arguments.isNotEmpty()) return null
+                extractSingleTypeArgFromExpr(sc)
+            }
+            "map" -> {
+                if (expr.arguments.size != 1) return null
+                val arg = expr.getArgument(0)
+                if (arg is com.github.javaparser.ast.expr.MethodReferenceExpr && arg.identifier == "wrapAsHolder") {
+                    val inner = resolveStreamElementType(sc) ?: return null
+                    "net.minecraft.core.Holder<$inner>"
+                } else null
+            }
+            else -> null
+        }
+    }
+
+    private fun extractSingleTypeArgFromExpr(expr: Expression): String? {
+        if (expr is NameExpr) return findDeclaredVariableTypeArg0(expr, expr.nameAsString)
+        if (expr is FieldAccessExpr && sdk != null) {
+            val ownerFqn = resolveStaticTypeExpr(expr.scope)?.replace('$', '.') ?: return null
+            val sig = sdk.declaredMembersInSource(ownerFqn)?.fieldSignatures?.get(expr.nameAsString)
+                ?: sdk.declaredMembersInTarget(ownerFqn)?.fieldSignatures?.get(expr.nameAsString)
+                ?: return null
+            val lt = sig.indexOf('<')
+            val gt = sig.lastIndexOf('>')
+            if (lt < 0 || gt <= lt + 2) return null
+            val arg = sig.substring(lt + 1, gt)
+            if (arg.startsWith("L") && arg.endsWith(";") && !arg.dropLast(1).contains(';')) {
+                return arg.substring(1, arg.length - 1).substringBefore('<').replace('/', '.').replace('$', '.')
+            }
         }
         return null
     }

@@ -48,6 +48,8 @@ internal class Fabric262To2612SdkContext(
         val methodFields: Map<String, Set<String>> = emptyMap(),
         val methodSignatures: Map<String, String> = emptyMap(),
         val methodAccess: Map<String, Int> = emptyMap(),
+        val clinitStringFields: Map<String, String> = emptyMap(),
+        val fieldSignatures: Map<String, String> = emptyMap(),
     )
     data class ParsedMethodDescriptor(
         val raw: String,
@@ -605,6 +607,7 @@ internal class Fabric262To2612SdkContext(
             val cpCount = dis.readUnsignedShort()
             val utf8 = arrayOfNulls<String>(cpCount)
             val classNameIdx = IntArray(cpCount)
+            val stringLiteralIdx = IntArray(cpCount)
             val memberRefTag = IntArray(cpCount)
             val memberRefClassIdx = IntArray(cpCount)
             val memberRefNatIdx = IntArray(cpCount)
@@ -620,7 +623,8 @@ internal class Fabric262To2612SdkContext(
                         i++
                     }
                     7 -> classNameIdx[i] = dis.readUnsignedShort()
-                    8, 16, 19, 20 -> dis.skipExact(2)
+                    8 -> stringLiteralIdx[i] = dis.readUnsignedShort()
+                    16, 19, 20 -> dis.skipExact(2)
                     9, 10, 11 -> {
                         memberRefTag[i] = tag
                         memberRefClassIdx[i] = dis.readUnsignedShort()
@@ -637,7 +641,12 @@ internal class Fabric262To2612SdkContext(
                 i++
             }
             dis.readUnsignedShort() // access
-            dis.readUnsignedShort() // this
+            val thisClassCpIdx = dis.readUnsignedShort() // this
+            val thisInternal = if (thisClassCpIdx in 1 until cpCount) {
+                utf8.getOrNull(classNameIdx[thisClassCpIdx])
+            } else {
+                null
+            }
             val superClassCpIdx = dis.readUnsignedShort() // super
             val superInternal = if (superClassCpIdx in 1 until cpCount) {
                 utf8.getOrNull(classNameIdx[superClassCpIdx])
@@ -650,15 +659,6 @@ internal class Fabric262To2612SdkContext(
                 val ifaceCpIdx = dis.readUnsignedShort()
                 if (ifaceCpIdx in 1 until cpCount) {
                     utf8.getOrNull(classNameIdx[ifaceCpIdx])?.let { interfaceInternals.add(it) }
-                }
-            }
-
-            fun skipAttrs() {
-                val attrCount = dis.readUnsignedShort()
-                repeat(attrCount) {
-                    dis.skipExact(2)
-                    val len = dis.readInt()
-                    dis.skipExact(len)
                 }
             }
 
@@ -677,13 +677,25 @@ internal class Fabric262To2612SdkContext(
             }
 
             val fields = linkedSetOf<String>()
+            val fieldSignatures = linkedMapOf<String, String>()
             val fieldCount = dis.readUnsignedShort()
             repeat(fieldCount) {
                 dis.skipExact(2) // access
                 val nameIdx = dis.readUnsignedShort()
                 dis.skipExact(2) // desc
-                skipAttrs()
-                utf8.getOrNull(nameIdx)?.let { fields.add(it) }
+                val fName = utf8.getOrNull(nameIdx)
+                val fAttrCount = dis.readUnsignedShort()
+                repeat(fAttrCount) {
+                    val attrNameIdx = dis.readUnsignedShort()
+                    val attrLen = dis.readInt()
+                    if (utf8.getOrNull(attrNameIdx) == "Signature" && attrLen == 2) {
+                        val sig = utf8.getOrNull(dis.readUnsignedShort())
+                        if (fName != null && sig != null) fieldSignatures[fName] = sig
+                    } else {
+                        dis.skipExact(attrLen)
+                    }
+                }
+                if (fName != null) fields.add(fName)
             }
 
             val methods = linkedSetOf<String>()
@@ -693,6 +705,12 @@ internal class Fabric262To2612SdkContext(
             val methodFields = linkedMapOf<String, Set<String>>()
             val methodSignatures = linkedMapOf<String, String>()
             val methodAccess = linkedMapOf<String, Int>()
+            val clinitStringFields = linkedMapOf<String, String>()
+            fun resolveCpString(cpIdx: Int): String? {
+                if (cpIdx !in 1 until cpCount) return null
+                val uIdx = stringLiteralIdx[cpIdx]
+                return if (uIdx in 1 until cpCount) utf8.getOrNull(uIdx) else null
+            }
             val methodCount = dis.readUnsignedShort()
             repeat(methodCount) {
                 val mAccess = dis.readUnsignedShort()
@@ -712,7 +730,14 @@ internal class Fabric262To2612SdkContext(
                     } else if (utf8.getOrNull(attrNameIdx) == "Code" && attrLen >= 12) {
                         val attrBytes = ByteArray(attrLen)
                         dis.readFully(attrBytes)
-                        decodedCode = extractCodeReferences(attrBytes, ::resolveCpMember)
+                        val recordClinit = mName == "<clinit>" && mDesc == "()V" && thisInternal != null
+                        decodedCode = extractCodeReferences(
+                            attrBytes,
+                            ::resolveCpMember,
+                            if (recordClinit) ::resolveCpString else null,
+                            if (recordClinit) thisInternal else null,
+                            if (recordClinit) clinitStringFields else null,
+                        )
                     } else {
                         dis.skipExact(attrLen)
                     }
@@ -744,6 +769,8 @@ internal class Fabric262To2612SdkContext(
                 methodFields = methodFields,
                 methodSignatures = methodSignatures,
                 methodAccess = methodAccess,
+                clinitStringFields = clinitStringFields,
+                fieldSignatures = fieldSignatures,
             )
         }.getOrNull()
     }
@@ -751,6 +778,9 @@ internal class Fabric262To2612SdkContext(
     private fun extractCodeReferences(
         attrBytes: ByteArray,
         resolveCpMember: (Int, Boolean) -> String?,
+        resolveCpString: ((Int) -> String?)? = null,
+        clinitOwnerInternal: String? = null,
+        clinitStringFieldsOut: MutableMap<String, String>? = null,
     ): Pair<Set<String>, Set<String>>? {
         if (attrBytes.size < 8) return null
         fun b1(off: Int): Int = attrBytes[off].toInt() and 0xFF
@@ -763,33 +793,86 @@ internal class Fabric262To2612SdkContext(
 
         val invokes = linkedSetOf<String>()
         val fieldRefs = linkedSetOf<String>()
+        val expectedCreateInvoke = clinitOwnerInternal?.let {
+            "L$it;create(Ljava/lang/String;)Lnet/minecraft/resources/ResourceKey;"
+        }
+        val expectedPutPrefix = clinitOwnerInternal?.let { "L$it;" }
+        val expectedPutSuffix = ":Lnet/minecraft/resources/ResourceKey;"
+        var pendingStr: String? = null
+        var pendingCreate = false
         var pc = 0
         while (pc < codeLen) {
             val op = b1(codeStart + pc)
             when (op) {
-                in 0..15, in 26..53, in 59..131, in 133..152, in 172..177, 190, 191, 194, 195 -> pc += 1
-                16, 18, in 21..25, in 54..58, 169, 188 -> pc += 2
-                17, 19, 20, 132, in 153..168, 187, 189, 192, 193, 198, 199 -> pc += 3
+                in 0..15, in 26..53, in 59..131, in 133..152, in 172..177, 190, 191, 194, 195 -> {
+                    pendingStr = null; pendingCreate = false
+                    pc += 1
+                }
+                18 -> {
+                    if (pc + 2 > codeLen) return null
+                    pendingStr = resolveCpString?.invoke(b1(codeStart + pc + 1))
+                    pendingCreate = false
+                    pc += 2
+                }
+                16, in 21..25, in 54..58, 169, 188 -> {
+                    pendingStr = null; pendingCreate = false
+                    pc += 2
+                }
+                19 -> {
+                    if (pc + 3 > codeLen) return null
+                    pendingStr = resolveCpString?.invoke(b2(codeStart + pc + 1))
+                    pendingCreate = false
+                    pc += 3
+                }
+                17, 20, 132, in 153..168, 187, 189, 192, 193, 198, 199 -> {
+                    pendingStr = null; pendingCreate = false
+                    pc += 3
+                }
                 in 178..181 -> {
                     if (pc + 3 > codeLen) return null
-                    resolveCpMember(b2(codeStart + pc + 1), true)?.let { fieldRefs.add(it) }
+                    val fRef = resolveCpMember(b2(codeStart + pc + 1), true)
+                    if (fRef != null) {
+                        fieldRefs.add(fRef)
+                        if (op == 179 && pendingCreate && pendingStr != null &&
+                            clinitStringFieldsOut != null && expectedPutPrefix != null &&
+                            fRef.startsWith(expectedPutPrefix) && fRef.endsWith(expectedPutSuffix)
+                        ) {
+                            val fname = fRef.substring(expectedPutPrefix.length, fRef.length - expectedPutSuffix.length)
+                            if (fname.isNotEmpty()) clinitStringFieldsOut[fname] = pendingStr
+                        }
+                    }
+                    pendingStr = null; pendingCreate = false
                     pc += 3
                 }
                 in 182..184 -> {
                     if (pc + 3 > codeLen) return null
-                    resolveCpMember(b2(codeStart + pc + 1), false)?.let { invokes.add(it) }
+                    val mRef = resolveCpMember(b2(codeStart + pc + 1), false)
+                    if (mRef != null) invokes.add(mRef)
+                    if (op == 184 && pendingStr != null && mRef != null && mRef == expectedCreateInvoke) {
+                        pendingCreate = true
+                    } else {
+                        pendingStr = null; pendingCreate = false
+                    }
                     pc += 3
                 }
                 185 -> {
                     if (pc + 5 > codeLen) return null
                     resolveCpMember(b2(codeStart + pc + 1), false)?.let { invokes.add(it) }
+                    pendingStr = null; pendingCreate = false
                     pc += 5
                 }
-                186, 200, 201 -> pc += 5
-                197 -> pc += 4
+                186, 200, 201 -> {
+                    pendingStr = null; pendingCreate = false
+                    pc += 5
+                }
+                197 -> {
+                    pendingStr = null; pendingCreate = false
+                    pc += 4
+                }
                 196 -> {
                     if (pc + 2 > codeLen) return null
                     val subOp = b1(codeStart + pc + 1)
+                    pendingStr = null; pendingCreate = false
                     pc += if (subOp == 132) 6 else 4
                 }
                 170 -> {
@@ -800,6 +883,7 @@ internal class Fabric262To2612SdkContext(
                     if (high < low) return null
                     val nextPc = aligned.toLong() + 12L + (high.toLong() - low.toLong() + 1L) * 4L
                     if (nextPc > codeLen.toLong()) return null
+                    pendingStr = null; pendingCreate = false
                     pc = nextPc.toInt()
                 }
                 171 -> {
@@ -809,6 +893,7 @@ internal class Fabric262To2612SdkContext(
                     if (npairs < 0) return null
                     val nextPc = aligned.toLong() + 8L + npairs.toLong() * 8L
                     if (nextPc > codeLen.toLong()) return null
+                    pendingStr = null; pendingCreate = false
                     pc = nextPc.toInt()
                 }
                 else -> return null

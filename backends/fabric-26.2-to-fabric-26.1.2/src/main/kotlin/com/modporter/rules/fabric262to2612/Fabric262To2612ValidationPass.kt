@@ -96,7 +96,11 @@ internal class Fabric262To2612ValidationPass(
         for (file in info.allJavaFiles) {
             val normFile = file.toAbsolutePath().normalize()
             val stagedText = sdk.stagedWrites[normFile]
-            val result = if (stagedText != null) parser.parse(stagedText) else parser.parse(file)
+            val result = if (stagedText != null) {
+                Fabric262To2612ProjectLayout.parseJavaSource(parser, stagedText)
+            } else {
+                Fabric262To2612ProjectLayout.parseJavaFile(parser, file)
+            }
             if (!result.isSuccessful || result.result.isEmpty) {
                 exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, 1).refuse(
                     "[NON_LOSSLESS_FEATURE] Failed to parse Java AST during validation."
@@ -184,6 +188,56 @@ internal class Fabric262To2612ValidationPass(
                             )
                             foundViolation = true
                         }
+                    }
+                }
+
+                // Paired-SDK @Override verification on anonymous and named subclasses of SDK types
+                fun checkOverrides(
+                    superFqns: List<String>,
+                    methods: List<com.github.javaparser.ast.body.MethodDeclaration>,
+                ) {
+                    val sdkSupers = superFqns.filter { fqn ->
+                        SDK_PREFIXES.any { fqn.startsWith(it) } &&
+                            sdk.hasClassInSourceSdk(fqn) &&
+                            sdk.hasClassInTargetSdk(fqn)
+                    }
+                    if (sdkSupers.isEmpty()) return
+                    val hasNonSdkSuper = superFqns.any { fqn -> SDK_PREFIXES.none { fqn.startsWith(it) } }
+                    for (md in methods) {
+                        val hasOverride = md.annotations.any {
+                            it.nameAsString == "Override" || it.nameAsString == "java.lang.Override"
+                        }
+                        if (!hasOverride) continue
+                        val mName = md.nameAsString
+                        val arity = md.parameters.size
+                        val srcOwner = sdkSupers.firstOrNull { sdk.hasMethodWithArityInSourceHierarchy(it, mName, arity) }
+                            ?: continue
+                        val existsInAnyTarget = sdkSupers.any { sdk.hasMethodWithArityInTargetHierarchy(it, mName, arity) }
+                        if (!existsInAnyTarget && !hasNonSdkSuper) {
+                            val line = md.begin.map { it.line }.orElse(1)
+                            val key = "override:$srcOwner.$mName/$arity"
+                            if (reportedMethods.add(line to key)) {
+                                exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
+                                    "[MISSING_TARGET_SDK] @Override method '$srcOwner.$mName($arity args)' does not exist with compatible arity in Minecraft/Fabric 26.1.2 SDK."
+                                )
+                                foundViolation = true
+                            }
+                        }
+                    }
+                }
+                for (oce in cu.findAll(com.github.javaparser.ast.expr.ObjectCreationExpr::class.java)) {
+                    val body = oce.anonymousClassBody.orElse(null) ?: continue
+                    val createdFqn = resolver.resolveTypeFqn(oce.type)?.replace('$', '.') ?: continue
+                    checkOverrides(
+                        listOf(createdFqn),
+                        body.filterIsInstance<com.github.javaparser.ast.body.MethodDeclaration>(),
+                    )
+                }
+                for (cid in cu.findAll(com.github.javaparser.ast.body.ClassOrInterfaceDeclaration::class.java)) {
+                    val superFqns = (cid.extendedTypes + cid.implementedTypes)
+                        .mapNotNull { resolver.resolveTypeFqn(it)?.replace('$', '.') }
+                    if (superFqns.isNotEmpty()) {
+                        checkOverrides(superFqns, cid.methods)
                     }
                 }
             }

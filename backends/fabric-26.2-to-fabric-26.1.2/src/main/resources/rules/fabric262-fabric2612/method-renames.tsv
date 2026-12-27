@@ -10,3 +10,5 @@ M	net.minecraft.client.renderer.GameRenderer	panorama	0	getPanorama
 M	net.minecraft.client.renderer.LevelRenderer	cloudRenderer	0	getCloudRenderer
 M	net.minecraft.client.renderer.LevelRenderer	cloudsTarget	0	getCloudsTarget
 M	net.minecraft.client.renderer.LevelRenderer	itemEntityTarget	0	getItemEntityTarget
+M	net.minecraft.world.effect.MobEffect	applyInstantaneousEffect	6	applyInstantenousEffect
+M	net.minecraft.world.effect.MobEffect	isInstantaneous	0	isInstantenous

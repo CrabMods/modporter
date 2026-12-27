@@ -1,5 +1,19 @@
 package com.modporter.rules.fabric262to2612
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParseResult
+import com.github.javaparser.ast.CompilationUnit
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.LambdaExpr
+import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.TryStmt
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -159,5 +173,49 @@ internal object Fabric262To2612ProjectLayout {
         }
         val info = inspect(root)
         return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+    }
+
+    /**
+     * Parses Java source while accepting Java 22+ JEP 456 unnamed variables/patterns (`_`),
+     * which are native on Java 25 (used by both Minecraft 26.2 and 26.1.2) but rejected by
+     * JavaParser 3.26's Java 21 `UnderscoreKeywordValidator`. Every `_` token is strictly
+     * verified to occupy a legal JEP 456 unnamed-variable or pattern position; any other `_`
+     * usage or any other parse problem still fails closed.
+     */
+    fun parseJavaFile(parser: JavaParser, file: Path): ParseResult<CompilationUnit> =
+        acceptJep456UnnamedVariables(parser.parse(file))
+
+    fun parseJavaSource(parser: JavaParser, source: String): ParseResult<CompilationUnit> =
+        acceptJep456UnnamedVariables(parser.parse(source))
+
+    private fun acceptJep456UnnamedVariables(result: ParseResult<CompilationUnit>): ParseResult<CompilationUnit> {
+        if (result.isSuccessful || result.result.isEmpty) return result
+        if (result.problems.isEmpty() || result.problems.any { !it.message.contains("'_' is a reserved keyword") }) {
+            return result
+        }
+        val cu = result.result.get()
+        val underscores = cu.findAll(SimpleName::class.java).filter { it.identifier == "_" }
+        if (underscores.isEmpty() || !underscores.all { isValidJep456UnnamedPosition(it) }) {
+            return result
+        }
+        return ParseResult(cu, emptyList(), result.commentsCollection.orElse(null))
+    }
+
+    private fun isValidJep456UnnamedPosition(name: SimpleName): Boolean {
+        val parent = name.parentNode.orElse(null) ?: return false
+        return when (parent) {
+            is Parameter -> {
+                val gp = parent.parentNode.orElse(null)
+                gp is LambdaExpr || gp is CatchClause
+            }
+            is VariableDeclarator -> {
+                val gp = parent.parentNode.orElse(null)
+                if (gp !is VariableDeclarationExpr) return false
+                val ggp = gp.parentNode.orElse(null)
+                ggp is ForEachStmt || ggp is ExpressionStmt || ggp is ForStmt || ggp is TryStmt
+            }
+            is TypePatternExpr -> true
+            else -> false
+        }
     }
 }
