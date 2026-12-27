@@ -87,7 +87,7 @@ internal class Fabric1201To1192ValidationPass(
             if (ktFiles.isNotEmpty()) {
                 sdk.hasPriorRefusal = true
                 sdk.clearStagedWrites()
-                return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+                return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)).relativeLocations(root)
             }
         }
 
@@ -246,7 +246,7 @@ internal class Fabric1201To1192ValidationPass(
         } else if (!write) {
             sdk.clearStagedWrites()
         }
-        return passResult
+        return passResult.relativeLocations(root)
     }
 
     private fun isRemapDisabled(ann: AnnotationExpr): Boolean =

@@ -177,7 +177,7 @@ internal class Fabric1201To1192GradleBuildPass(
             )
             sdk.hasPriorRefusal = true
             sdk.clearStagedWrites()
-            return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+            return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).relativeLocations(root)
         }
 
         // 1. gradle-wrapper.properties -> Gradle 8.10.2 (pinned SHA-256)
@@ -714,7 +714,7 @@ internal class Fabric1201To1192GradleBuildPass(
         } else if (!sdk.hasPriorRefusal) {
             for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
         }
-        return passResult
+        return passResult.relativeLocations(root)
     }
 
     /** Loom's generated archive-name-refmap.json need not match a config's explicit resource. */

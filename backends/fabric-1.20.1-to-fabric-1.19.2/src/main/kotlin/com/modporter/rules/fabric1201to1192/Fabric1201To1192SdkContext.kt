@@ -5,6 +5,7 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.PassResult
 import com.modporter.registry.SdkPair
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -20,6 +21,19 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
+
+/** Both report writers print refusal locations verbatim. Keep the staging root private. */
+internal fun PassResult.relativeLocations(root: Path): PassResult {
+    fun relative(file: Path): Path {
+        if (!file.isAbsolute) return file
+        require(file.normalize().startsWith(root)) { "Report location outside the migration project" }
+        return root.relativize(file.normalize()).takeIf { it.toString().isNotEmpty() } ?: Path.of(".")
+    }
+    return copy(
+        changes = changes.map { it.copy(file = relative(it.file)) },
+        refusals = refusals.map { it.copy(file = relative(it.file)) },
+    )
+}
 
 /**
  * Shared paired SDK context for a Yarn Fabric 1.20.1 -> Yarn Fabric 1.19.2 backport run.

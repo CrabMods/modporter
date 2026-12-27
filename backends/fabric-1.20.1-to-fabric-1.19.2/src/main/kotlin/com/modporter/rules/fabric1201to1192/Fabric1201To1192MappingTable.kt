@@ -44,6 +44,8 @@ internal class Fabric1201To1192MappingTable(
     val targetHierarchy: Map<String, Set<String>> = emptyMap(),
     val targetFieldDescriptors: Map<Pair<String, String>, String> = emptyMap(),
     private val injectionTargets: InjectionTargets? = null,
+    val directSoundEvents: Set<String> = emptySet(),
+    val canPrefixIdentifier: Boolean = false,
 ) {
     /** Bare Intermediary selectors need an exact join, independent of the arity-based Java index. */
     internal class InjectionTargets(
@@ -200,6 +202,56 @@ internal class Fabric1201To1192MappingTable(
     }
 
     companion object {
+        private const val SOUNDS = "net.minecraft.sound.SoundEvents"
+        private const val IDENTIFIER = "net.minecraft.util.Identifier"
+        private const val ID_DESC = "Lnet/minecraft/util/Identifier;"
+        private const val STRING_DESC = "Ljava/lang/String;"
+
+        private fun primaryClass(jar: Path, owner: String): ClassFile? = JarFile(jar.toFile()).use { jf ->
+            val entry = jf.getJarEntry(owner.replace('.', '/') + ".class") ?: return null
+            DataInputStream(jf.getInputStream(entry).buffered()).use { ClassFile(it) }.takeIf { it.name == owner }
+        }
+
+        private fun ClassFile.publicInstance(name: String, descriptor: String): Boolean {
+            val method = methods.singleOrNull { it.name == name && it.descriptor == descriptor } ?: return false
+            return method.accessFlags and (AccessFlag.PUBLIC or AccessFlag.STATIC) == AccessFlag.PUBLIC
+        }
+
+        private fun supportsPrefix(source: Path, target: Path): Boolean {
+            val from = primaryClass(source, IDENTIFIER) ?: return false
+            val to = primaryClass(target, IDENTIFIER) ?: return false
+            return from.publicInstance("withPrefixedPath", "($STRING_DESC)$ID_DESC") &&
+                to.publicInstance("getPath", "()$STRING_DESC") &&
+                to.publicInstance("getNamespace", "()$STRING_DESC") &&
+                to.publicInstance("<init>", "($STRING_DESC$STRING_DESC)V")
+        }
+
+        /** Require both a stable Yarn field join and the exact generic type in the primary game jar. */
+        private fun directSounds(source: Path, target: Path, from: TinyYarn, to: TinyYarn): Set<String> {
+            val owner = from.interToNamedClass.entries.singleOrNull { it.value == SOUNDS.replace('.', '/') } ?: return emptySet()
+            if (!from.validHeader || !to.validHeader ||
+                to.interToNamedClass.entries.singleOrNull { it.value == owner.value }?.key != owner.key
+            ) return emptySet()
+            val sourceFields = primaryClass(source, SOUNDS)?.fields ?: return emptySet()
+            val targetFields = primaryClass(target, SOUNDS)?.fields ?: return emptySet()
+            val flags = AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL
+            val sound = "Lnet/minecraft/sound/SoundEvent;"
+            val reference = "Lnet/minecraft/registry/entry/RegistryEntry\$Reference"
+            val old = from.interFieldEntries.filter { it.first == owner.key }
+            val new = to.interFieldEntries.filter { it.first == owner.key }
+            return sourceFields.mapNotNullTo(mutableSetOf()) { field ->
+                if (field.accessFlags and flags != flags || field.descriptor != "$reference;") return@mapNotNullTo null
+                val signature = field.getAttribute(SignatureAttribute.tag) as? SignatureAttribute
+                if (signature?.signature != "$reference<$sound>;") return@mapNotNullTo null
+                val key = old.singleOrNull { it.third == field.name } ?: return@mapNotNullTo null
+                if (old.singleOrNull { it.second == key.second } != key ||
+                    new.singleOrNull { it.second == key.second || it.third == field.name } != key
+                ) return@mapNotNullTo null
+                val direct = targetFields.singleOrNull { it.name == field.name } ?: return@mapNotNullTo null
+                field.name.takeIf { direct.accessFlags and flags == flags && direct.descriptor == sound }
+            }
+        }
+
         private val DESC_TOKEN_RX = Regex("""L([A-Za-z0-9_/$]+);""")
         private val EVENT_SIG_RX = Regex("""^Lnet/fabricmc/fabric/api/event/Event<L([^;<]+)(?:<[^>]*>)?;>;$""")
 
@@ -226,6 +278,7 @@ internal class Fabric1201To1192MappingTable(
             val interMethodNamedWithArity: List<Triple<String, String, Pair<String, Int>>>,
             val interFieldEntries: List<Triple<String, String, String>>,
             val voidMethods: Map<Pair<String, String>, String>,
+            val validHeader: Boolean,
         )
 
         private fun parseTinyYarn(jar: Path): TinyYarn? {
@@ -271,7 +324,7 @@ internal class Fabric1201To1192MappingTable(
                     }
                 }
             }
-            return TinyYarn(classes, fields, methods, methodList, fieldList, if (validForSelectors) voidMethods else emptyMap())
+            return TinyYarn(classes, fields, methods, methodList, fieldList, if (validForSelectors) voidMethods else emptyMap(), validForSelectors)
         }
 
         internal fun countDescriptorParams(desc: String): Int {
@@ -460,6 +513,9 @@ internal class Fabric1201To1192MappingTable(
             }
             ambiguous.forEach(injectionNames::remove)
 
+            val uniqueMaps = sourceClasspath.count { it.fileName.toString().startsWith("yarn-1.20.1") } == 1 &&
+                targetClasspath.count { it.fileName.toString().startsWith("yarn-1.19.2") } == 1
+
             return Fabric1201To1192MappingTable(
                 yarn1201To1192Class = clsMap,
                 ambiguousClasses = ambigCls,
@@ -480,9 +536,9 @@ internal class Fabric1201To1192MappingTable(
                 targetFields = tgtFields,
                 targetHierarchy = tgtHierarchy,
                 targetFieldDescriptors = tgtFieldDescs,
-                injectionTargets = if (sourceClasspath.count { it.fileName.toString().startsWith("yarn-1.20.1") } == 1 &&
-                    targetClasspath.count { it.fileName.toString().startsWith("yarn-1.19.2") } == 1
-                ) InjectionTargets(source, target, injectionNames) else null,
+                injectionTargets = if (uniqueMaps) InjectionTargets(source, target, injectionNames) else null,
+                directSoundEvents = if (uniqueMaps) directSounds(source, target, srcTiny, tgtTiny) else emptySet(),
+                canPrefixIdentifier = supportsPrefix(source, target),
             )
         }
 

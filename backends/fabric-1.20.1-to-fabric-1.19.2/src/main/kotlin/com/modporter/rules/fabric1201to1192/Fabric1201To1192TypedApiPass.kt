@@ -9,6 +9,7 @@ import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -22,6 +23,7 @@ import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -62,6 +64,8 @@ internal class Fabric1201To1192TypedApiPass(
         "fabric.b1201.registries-to-registry",
         "fabric.b1201.registry-keys-to-registry",
         "fabric.b1201.sound-event-of",
+        "fabric.b1201.sound-entry-value",
+        "fabric.b1201.identifier-prefix",
         "fabric.b1201.blockpos-of-floored",
         "fabric.b1201.command-feedback-supplier",
         "fabric.b1201.blockstate-material-predicates",
@@ -304,6 +308,7 @@ internal class Fabric1201To1192TypedApiPass(
             add("net.minecraft.registry.Registries")
             add("net.minecraft.registry.RegistryKeys")
             add("net.minecraft.sound.SoundEvent")
+            add("net.minecraft.sound.SoundEvents")
             add("net.minecraft.util.math.BlockPos")
             add("net.minecraft.block.AbstractBlock")
             add("net.minecraft.block.AbstractBlock.Settings")
@@ -563,6 +568,43 @@ internal class Fabric1201To1192TypedApiPass(
                             mc.begin.map { it.line }.orElse(1),
                             "[NON_LOSSLESS_FEATURE] Fixed-range SoundEvent.of(id, range) was added in MC 1.19.3 and has no lossless 1.19.2 constructor.",
                         )
+                    }
+                }
+            }
+
+            for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                val receiver = call.scope.orElse(null) ?: continue
+                val line = call.begin.map { it.line }.orElse(1)
+                when (call.nameAsString) {
+                    "value" -> {
+                        val field = receiver as? FieldAccessExpr ?: continue
+                        if (r.resolveStaticTypeExpr(field.scope) != "net.minecraft.sound.SoundEvents") continue
+                        val rule = "fabric.b1201.sound-entry-value"
+                        if (field.nameAsString !in table.directSoundEvents || call.arguments.isNotEmpty() ||
+                            call.typeArguments.isPresent || call.comment.isPresent || call.allContainedComments.isNotEmpty()
+                        ) {
+                            refuse(rule, line, "[AMBIGUOUS_TARGET] Cannot prove a direct 1.19.2 SoundEvent for ${field.nameAsString}.value().")
+                            continue
+                        }
+                        call.replace(field.clone())
+                        hitRules.add(rule)
+                    }
+                    "withPrefixedPath" -> {
+                        val id = "net.minecraft.util.Identifier"
+                        if (r.resolveExprType(receiver) != id) continue
+                        val prefix = call.arguments.singleOrNull() as? StringLiteralExpr
+                        val rule = "fabric.b1201.identifier-prefix"
+                        if (!table.canPrefixIdentifier || prefix == null || receiver !is NameExpr ||
+                            !isLocalRead(receiver, r, id) || call.typeArguments.isPresent ||
+                            call.comment.isPresent || call.allContainedComments.isNotEmpty()
+                        ) {
+                            refuse(rule, line, "[NON_LOSSLESS_FEATURE] Identifier.withPrefixedPath requires a local receiver, literal prefix and verified SDK signatures.")
+                            continue
+                        }
+                        val namespace = MethodCallExpr(receiver.clone(), "getNamespace")
+                        val path = BinaryExpr(prefix.clone(), MethodCallExpr(receiver.clone(), "getPath"), BinaryExpr.Operator.PLUS)
+                        call.replace(ObjectCreationExpr(null, r.buildQualifiedType(id), NodeList<Expression>(namespace, path)))
+                        hitRules.add(rule)
                     }
                 }
             }
@@ -1134,7 +1176,27 @@ internal class Fabric1201To1192TypedApiPass(
         } else if (!sdk.hasPriorRefusal) {
             for ((path, content) in pendingWrites) sdk.stageWrite(path, content)
         }
-        return passResult
+        return passResult.relativeLocations(root)
+    }
+
+    /** The legacy constructor reads its receiver twice. Never duplicate a call or a field read. */
+    private fun isLocalRead(name: NameExpr, resolver: Fabric1201To1192AstResolver, type: String): Boolean {
+        var child: com.github.javaparser.ast.Node = name
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return false
+            when (parent) {
+                is BlockStmt -> for (statement in parent.statements.takeWhile { it !== child }) {
+                    val declaration = (statement as? ExpressionStmt)?.expression as? VariableDeclarationExpr ?: continue
+                    val local = declaration.variables.firstOrNull { it.nameAsString == name.nameAsString } ?: continue
+                    return resolver.resolveTypeFqn(local.type) == type
+                }
+                is MethodDeclaration -> return parent.parameters.any {
+                    it.nameAsString == name.nameAsString && resolver.resolveTypeFqn(it.type) == type
+                }
+                is ObjectCreationExpr, is TypeDeclaration<*>, is LambdaExpr -> return false
+            }
+            child = parent
+        }
     }
 
     private fun extractZeroArgLambdaExpr(lambda: LambdaExpr): Expression? {

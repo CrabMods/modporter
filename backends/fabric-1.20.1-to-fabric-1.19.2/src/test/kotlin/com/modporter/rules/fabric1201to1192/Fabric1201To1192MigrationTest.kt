@@ -115,6 +115,139 @@ class Fabric1201To1192MigrationTest {
         }
     }
 
+    private fun valueTable(conflict: Boolean = false): Fabric1201To1192MappingTable {
+        fun archive(name: String, entries: Map<String, ByteArray>): Path {
+            val jar = tempDir.resolve(name)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(jar)).use { zip ->
+                for ((entry, bytes) in entries) {
+                    zip.putNextEntry(java.util.zip.ZipEntry(entry))
+                    zip.write(bytes)
+                }
+            }
+            return jar
+        }
+        val events = "net/minecraft/sound/SoundEvents"
+        val id = "net/minecraft/util/Identifier"
+        val sound = "Lnet/minecraft/sound/SoundEvent;"
+        val ref = "Lnet/minecraft/registry/entry/RegistryEntry\$Reference"
+        fun minecraft(source: Boolean): Path {
+            val sounds = javassist.bytecode.ClassFile(false, events.replace('/', '.'), null)
+            for (name in listOf("CLICK", "OTHER")) {
+                val cp = sounds.constPool
+                sounds.addField(javassist.bytecode.FieldInfo(cp, name, if (source) "$ref;" else sound).apply {
+                    accessFlags = 0x19 // public static final
+                    if (source) {
+                        val type = if (name == "CLICK") sound else "Ljava/lang/String;"
+                        addAttribute(javassist.bytecode.SignatureAttribute(cp, "$ref<$type>;"))
+                    }
+                })
+            }
+            val identifier = javassist.bytecode.ClassFile(false, id.replace('/', '.'), null)
+            fun method(name: String, desc: String) {
+                identifier.addMethod(javassist.bytecode.MethodInfo(identifier.constPool, name, desc).apply { accessFlags = 1 })
+            }
+            if (source) method("withPrefixedPath", "(Ljava/lang/String;)L$id;") else {
+                method("getPath", "()Ljava/lang/String;")
+                method("getNamespace", "()Ljava/lang/String;")
+                if (!conflict) method("<init>", "(Ljava/lang/String;Ljava/lang/String;)V")
+            }
+            fun bytes(cf: javassist.bytecode.ClassFile) = java.io.ByteArrayOutputStream().apply {
+                cf.write(java.io.DataOutputStream(this))
+            }.toByteArray()
+            return archive("value-$source.jar", mapOf("$events.class" to bytes(sounds), "$id.class" to bytes(identifier)))
+        }
+        fun yarn(version: String, extra: String): Path {
+            val data = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1\t$events\n" +
+                "\tf\tLnet/minecraft/class_2;\tfield_1\tCLICK\n\tf\tLnet/minecraft/class_2;\tfield_2\tOTHER\n$extra"
+            return archive("yarn-$version-v2.jar", mapOf("mappings/mappings.tiny" to data.toByteArray()))
+        }
+        return Fabric1201To1192MappingTable.load(
+            minecraft(true), minecraft(false), listOf(yarn("1.20.1", "")),
+            listOf(yarn("1.19.2", if (conflict) "\tf\tI\tfield_9\tCLICK\n" else "")),
+        )
+    }
+
+    @Test
+    fun `backports a joined sound reference and prefixes a local identifier without changing its namespace`() {
+        val dir = tempDir.resolve("values")
+        val src = """
+            package demo;
+            import net.minecraft.util.Identifier;
+            import net.minecraft.sound.SoundEvents;
+            class Demo {
+                Object event() { return SoundEvents.CLICK.value(); }
+                Identifier path(Identifier id) { return id.withPrefixedPath("blocks/"); }
+            }
+        """.trimIndent()
+        writeProject(dir, mapOf("demo/Demo.java" to src))
+        val ctx = Fabric1201To1192SdkContext(mappingTableOverride = valueTable())
+        val result = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(setOf("fabric.b1201.sound-entry-value", "fabric.b1201.identifier-prefix"), result.acceptedMatches.toSet())
+        assertTrue(result.changes.all { !it.file.isAbsolute })
+        val text = ctx.readEffectiveText(dir.resolve("src/main/java/demo/Demo.java"))
+        assertTrue("return SoundEvents.CLICK;" in text, text)
+        assertTrue("""new net.minecraft.util.Identifier(id.getNamespace(), "blocks/" + id.getPath())""" in text, text)
+    }
+
+    @Test
+    fun `rejects incomplete field or constructor evidence and unstable reads before flushing Gradle changes`() {
+        val table = valueTable()
+        val conflict = valueTable(conflict = true)
+        val cases = listOf(
+            "SoundEvents.OTHER.value()" to table, "SoundEvents.CLICK.value(1)" to table,
+            "new Identifier(\"x\").withPrefixedPath(\"a\")" to table, "id.withPrefixedPath(prefix)" to table,
+            "field.withPrefixedPath(\"a\")" to table, "SoundEvents.CLICK.value()" to conflict,
+            "id.withPrefixedPath(\"a\")" to conflict,
+        )
+        for ((n, case) in cases.withIndex()) {
+            val (expr, evidence) = case
+            val dir = tempDir.resolve("bad-value-$n")
+            val src = """
+                package demo;
+                import net.minecraft.util.Identifier;
+                import net.minecraft.sound.SoundEvents;
+                class Demo {
+                    Identifier field;
+                    Object check(Identifier id, String prefix) { return $expr; }
+                }
+            """.trimIndent()
+            writeProject(dir, mapOf("demo/Demo.java" to src))
+            val file = dir.resolve("src/main/java/demo/Demo.java")
+            val props = dir.resolve("gradle.properties")
+            val original = props.readText()
+            val ctx = Fabric1201To1192SdkContext(mappingTableOverride = evidence)
+            Fabric1201To1192GradleBuildPass(ctx).apply(dir)
+            val result = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+            val expected = if (expr.startsWith("SoundEvents")) "fabric.b1201.sound-entry-value" else "fabric.b1201.identifier-prefix"
+            assertTrue(result.refusals.any { it.file == dir.relativize(file) && it.ruleId == expected }, "$expr: $result")
+            Fabric1201To1192ValidationPass(ctx).apply(dir)
+            assertEquals(src, file.readText())
+            assertEquals(original, props.readText())
+            assertTrue(ctx.stagedWrites.isEmpty())
+        }
+    }
+
+    @Test
+    fun `unrelated value and prefix methods and shadowed sound names remain untouched`() {
+        val dir = tempDir.resolve("unrelated-values")
+        val src = """
+            package demo;
+            import net.minecraft.sound.SoundEvents;
+            class Demo {
+                Demo CLICK;
+                Object value() { return null; }
+                Object withPrefixedPath(String prefix) { return null; }
+                Object check(Demo SoundEvents) { SoundEvents.CLICK.value(); return CLICK.withPrefixedPath("x"); }
+            }
+        """.trimIndent()
+        writeProject(dir, mapOf("demo/Demo.java" to src))
+        val ctx = Fabric1201To1192SdkContext(mappingTableOverride = valueTable())
+        val result = Fabric1201To1192TypedApiPass(ctx).apply(dir)
+        assertTrue(result.changes.isEmpty() && result.refusals.isEmpty(), result.toString())
+        assertEquals(src, ctx.readEffectiveText(dir.resolve("src/main/java/demo/Demo.java")))
+    }
+
     private fun injectionTable(
         extraRow: String = "",
         targetDescriptor: String = "()V",

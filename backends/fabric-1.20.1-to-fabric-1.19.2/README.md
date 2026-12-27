@@ -36,3 +36,27 @@ Loom build. It preserves the configuration itself. The rule rejects
 computed paths, multiple configurations, split source sets, an existing
 resource at that path and conflicting manual configuration. With no
 explicit reference map, Loom retains ownership of the generated name.
+
+## Sound events and identifier paths
+
+In 1.20.1, a field on `SoundEvents` can hold a registry reference. The
+corresponding 1.19.2 field can already hold the sound itself. Calling
+`.value()` on that field then fails at compile time.
+
+`fabric.b1201.sound-entry-value` removes a zero-argument `.value()` only
+for a resolved static access on `net.minecraft.sound.SoundEvents`. Both
+Yarn maps must uniquely agree on the owner, field ID and field name. The
+primary game jars must declare public static final fields with the exact
+types `RegistryEntry.Reference<SoundEvent>` and `SoundEvent`, respectively.
+A conflicting mapping or missing generic signature blocks the conversion.
+Unrelated methods called `value` are left alone.
+
+`fabric.b1201.identifier-prefix` reconstructs the namespace and prepends
+a string literal to the existing path. It checks the source method and
+the target getters and two-string constructor in the paired SDKs. Reading
+the receiver twice is safe only for the supported local variable or method
+parameter. Fields, computed receivers and nonliteral prefixes are refused.
+Neither rule infers how a 1.19.2 expression was originally written.
+
+The three passes report project-relative locations. Refusal diagnostics
+keep their file, line and rule ID without exposing the staging directory.
