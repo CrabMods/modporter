@@ -750,6 +750,20 @@ internal class Fabric2612GradleAndResourcePass(
             val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (deps != null) {
                 var fmjChanged = false
+                // The key mapping module no longer provides its 1.21.1 ID. A
+                // version bound on the old module does not constrain the new one.
+                val oldKeys = "fabric-key-binding-api-v1"
+                val newKeys = "fabric-key-mapping-api-v1"
+                if (oldKeys in deps) {
+                    if (deps[oldKeys] != JsonPrimitive("*") || newKeys in deps) {
+                        refusals.add(RuleRefusal("fabric.h2.fabric-mod-json", fmj, 1,
+                            "Cannot transfer a constrained or conflicting '$oldKeys' dependency to '$newKeys'."))
+                    } else {
+                        deps[newKeys] = deps.getValue(oldKeys)
+                        deps.remove(oldKeys)
+                        fmjChanged = true
+                    }
+                }
                 if (deps.containsKey("fabricloader")) {
                     val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.19.5"
                     val newRange = ">=$targetLoader"
@@ -775,6 +789,7 @@ internal class Fabric2612GradleAndResourcePass(
                             val prefix = mcMatch.groupValues[1].ifEmpty { if (oldMc.endsWith(".x")) "~" else "" }
                             "${prefix}26.1.2"
                         }
+                        Regex("""^>=1\.21(?:\.[01])?\s+<1\.22(?:\.0)?$""").matches(oldMc) -> "26.1.2"
                         Regex("""^>=1\.21(?:\.0)?\s*<=?\s*1\.21(?:\.\d+)?$""").matches(oldMc) -> ">=26.1.2"
                         oldMc.startsWith("\${") && propsFile.isRegularFile() ->
                             migrateMinecraftRangeTemplate(oldMc, readStaged(propsFile), activeBuildText, fmj, refusals)

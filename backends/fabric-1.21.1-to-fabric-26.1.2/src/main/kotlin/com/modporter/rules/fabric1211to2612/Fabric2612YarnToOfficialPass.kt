@@ -170,6 +170,7 @@ internal class Fabric2612YarnToOfficialPass(
     )
 
     private val methodRenameRules = listOf(
+        MethodRenameRule("getTemperature", "getBaseTemperature", setOf("net.minecraft.world.biome.Biome"), setOf(0)),
         MethodRenameRule("shouldShowDebugHud", "showDebugScreen", setOf("net.minecraft.client.gui.hud.DebugHud"), setOf(0)),
         MethodRenameRule("getDebugHud", "getDebugOverlay", setOf("net.minecraft.client.MinecraftClient"), setOf(0)),
         MethodRenameRule("getHungerManager", "getFoodData", setOf("net.minecraft.entity.player.PlayerEntity"), setOf(0)),
@@ -733,8 +734,7 @@ internal class Fabric2612YarnToOfficialPass(
                     for (ne in td.findAll(NameExpr::class.java)) {
                         val repl = renamedShadowFields[ne.nameAsString] ?: continue
                         // Skip local variables / parameters with the same name
-                        val enclCallable = ne.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java).orElse(null)
-                        if (enclCallable != null && enclCallable.parameters.any { it.nameAsString == ne.nameAsString }) continue
+                        if (resolver.isLocalOrParamOrOwnField(ne, ne.nameAsString)) continue
                         ne.setName(repl)
                         fileChanged = true
                     }

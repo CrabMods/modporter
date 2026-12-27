@@ -589,12 +589,12 @@ internal class Fabric2612AstResolver(
     fun resolveStaticTypeExpr(expr: Expression): String? {
         return when (expr) {
             is NameExpr -> {
-                if (findDeclaredVariableType(expr, expr.nameAsString) != null) return null
+                if (isLambdaParameter(expr, expr.nameAsString) || findDeclaredVariableType(expr, expr.nameAsString) != null) return null
                 resolveUnqualifiedType(expr.nameAsString, expr)
             }
             is FieldAccessExpr -> {
                 val root = rootNameExpr(expr)
-                if (root != null && findDeclaredVariableType(root, root.nameAsString) != null) return null
+                if (root != null && (isLambdaParameter(root, root.nameAsString) || findDeclaredVariableType(root, root.nameAsString) != null)) return null
                 val chain = extractQualifiedNameChain(expr) ?: return null
                 resolveQualifiedTypeFqn(chain, expr)
             }
@@ -622,7 +622,18 @@ internal class Fabric2612AstResolver(
     }
 
     fun isLocalOrParamOrOwnField(anchor: Node, name: String): Boolean =
-        findDeclaredVariableType(anchor, name, includeMixinTargetFields = false) != null
+        isLambdaParameter(anchor, name) || findDeclaredVariableType(anchor, name, includeMixinTargetFields = false) != null
+
+    private fun isLambdaParameter(anchor: Node, name: String): Boolean {
+        // An implicit lambda parameter shadows an inherited field even when its
+        // functional interface is unknown. Nested callbacks can capture it too.
+        var scope: Node? = anchor.parentNode.orElse(null)
+        while (scope != null && scope !is TypeDeclaration<*>) {
+            if (scope is LambdaExpr && scope.parameters.any { it.nameAsString == name }) return true
+            scope = scope.parentNode.orElse(null)
+        }
+        return false
+    }
 
     fun enclosingClassChain(node: Node): List<String> {
         val out = mutableListOf<String>()
@@ -705,6 +716,7 @@ internal class Fabric2612AstResolver(
             }
             is NameExpr -> {
                 findDeclaredVariableType(expr, expr.nameAsString)?.let { return it }
+                if (isLambdaParameter(expr, expr.nameAsString)) return null
                 resolveUnqualifiedType(expr.nameAsString, expr)?.let { return it }
                 for (enc in enclosingClassChain(expr)) {
                     lookupFieldType(enc, expr.nameAsString)?.let { return it }
@@ -754,6 +766,19 @@ internal class Fabric2612AstResolver(
                 val scopeOpt = expr.scope
                 if (scopeOpt.isPresent) {
                     val scopeExpr = scopeOpt.get()
+                    // Yarn World.getBiome(BlockPos) returns RegistryEntry<Biome>. Its
+                    // erased value() return type alone cannot identify the biome.
+                    if (expr.nameAsString == "value" && expr.arguments.isEmpty() &&
+                        scopeExpr is MethodCallExpr && scopeExpr.nameAsString == "getBiome" &&
+                        scopeExpr.arguments.size == 1 && "net.minecraft.util.Identifier" in knownTypeFqns
+                    ) {
+                        val world = scopeExpr.scope.map { resolveExprType(it) }.orElse(null)
+                        if (world in setOf(
+                                "net.minecraft.world.World", "net.minecraft.client.world.ClientWorld",
+                                "net.minecraft.server.world.ServerWorld", "net.minecraft.world.WorldView",
+                            )
+                        ) return "net.minecraft.world.biome.Biome"
+                    }
                     // Unwrap Optional<Resource>.get() / .orElseThrow() when produced by ResourceProvider/ResourceManager.getResource(...)
                     if (expr.nameAsString in setOf("get", "orElseThrow") && expr.arguments.isEmpty() && scopeExpr is MethodCallExpr) {
                         val innerName = scopeExpr.nameAsString
@@ -1165,6 +1190,24 @@ internal class Fabric2612AstResolver(
                     if (p != null) {
                         if (!p.type.isUnknownType) return resolveTypeFqn(p.type)
                         val paramIdx = cur.parameters.indexOf(p)
+                        // BiomeModification.add accepts either a Consumer of the
+                        // modification context or a BiConsumer with selection first.
+                        var argument: Expression = cur
+                        while (argument.parentNode.orElse(null) is EnclosedExpr) {
+                            argument = argument.parentNode.get() as EnclosedExpr
+                        }
+                        val add = argument.parentNode.orElse(null) as? MethodCallExpr
+                        if (add != null && add.nameAsString == "add" && add.arguments.size == 3 &&
+                            add.getArgument(2) === argument && cur.parameters.size in 1..2 &&
+                            paramIdx == cur.parameters.lastIndex
+                        ) {
+                            val receiver = add.scope.orElse(null)
+                            if (receiver is MethodCallExpr && receiver.nameAsString == "create" &&
+                                receiver.arguments.size == 1 &&
+                                receiver.scope.map { resolveStaticTypeExpr(it) }.orElse(null) ==
+                                    "net.fabricmc.fabric.api.biome.v1.BiomeModifications"
+                            ) return "net.fabricmc.fabric.api.biome.v1.BiomeModificationContext"
+                        }
                         val parentCall = cur.parentNode.orElse(null) as? MethodCallExpr
                         if (parentCall != null &&
                             parentCall.nameAsString in setOf("withStyle", "styled") &&
@@ -1248,6 +1291,15 @@ internal class Fabric2612AstResolver(
                                 val eventOwner = resolveStaticTypeExpr(eventExpr.scope)?.replace('$', '.')
                                 val eventField = eventExpr.nameAsString
                                 val isYarnMode = "net.minecraft.util.Identifier" in knownTypeFqns
+                                if (eventOwner == "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents" &&
+                                    eventField in setOf("BEFORE_INIT", "AFTER_INIT") && cur.parameters.size == 4
+                                ) {
+                                    return when (paramIdx) {
+                                        0 -> if (isYarnMode) "net.minecraft.client.MinecraftClient" else "net.minecraft.client.Minecraft"
+                                        1 -> if (isYarnMode) "net.minecraft.client.gui.screen.Screen" else "net.minecraft.client.gui.screens.Screen"
+                                        else -> "int"
+                                    }
+                                }
                                 val inferred = inferFabricEventLambdaParam(eventOwner, eventField, paramIdx, isYarnMode)
                                 if (inferred != null) return inferred
                             }
@@ -1665,6 +1717,7 @@ internal class Fabric2612AstResolver(
         )
 
         val YARN_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraft.server.network.ServerPlayNetworkHandler" to "player") to "net.minecraft.server.network.ServerPlayerEntity",
             ("net.minecraft.client.MinecraftClient" to "player") to "net.minecraft.client.network.ClientPlayerEntity",
             ("net.minecraft.client.MinecraftClient" to "world") to "net.minecraft.client.world.ClientWorld",
             ("net.minecraft.client.MinecraftClient" to "inGameHud") to "net.minecraft.client.gui.hud.InGameHud",
@@ -1800,6 +1853,7 @@ internal class Fabric2612AstResolver(
         )
 
         val OFFICIAL_FIELD_TYPES: Map<Pair<String, String>, String> = mapOf(
+            ("net.minecraft.server.network.ServerGamePacketListenerImpl" to "player") to "net.minecraft.server.level.ServerPlayer",
             ("net.minecraft.client.Minecraft" to "player") to "net.minecraft.client.player.LocalPlayer",
             ("net.minecraft.client.Minecraft" to "level") to "net.minecraft.client.multiplayer.ClientLevel",
             ("net.minecraft.client.Minecraft" to "gui") to "net.minecraft.client.gui.Gui",

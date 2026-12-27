@@ -14,6 +14,238 @@ class Fabric2612MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
+    @Test
+    fun `biome modifications bind the last callback argument only on the Fabric factory`() {
+        val root = tempDir.resolve("spawn-settings")
+        val rel = "demo/Spawn.java"
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to """
+            package demo;
+            import net.fabricmc.fabric.api.biome.v1.BiomeModifications;
+            import net.fabricmc.fabric.api.biome.v1.BiomeModificationContext;
+            class Spawn {
+                void run(BiomeModificationContext direct, Custom custom) {
+                    direct.getSpawnSettings();
+                    BiomeModifications.create(id).add(phase, filter,
+                        (ctx -> ctx.getSpawnSettings().removeSpawnsOfEntityType(type)));
+                    BiomeModifications.create(id).add(phase, filter, (selection, edit) -> {
+                        selection.getSpawnSettings();
+                        edit.getSpawnSettings();
+                    });
+                    Custom.create(id).add(phase, filter, other -> other.getSpawnSettings());
+                    custom.getSpawnSettings();
+                    direct.getSpawnSettings(42);
+                }
+            }
+            class Custom {}
+        """.trimIndent()))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = root.resolve("src/main/java/$rel").readText()
+        for (name in listOf("direct", "ctx", "edit")) assertTrue(out.contains("$name.getMobSpawnSettings()"), out)
+        for (name in listOf("selection", "other", "custom")) assertTrue(out.contains("$name.getSpawnSettings()"), out)
+        assertTrue(out.contains("direct.getSpawnSettings(42)"), out)
+    }
+
+    @Test
+    fun `moves wildcard key binding dependency and atomically rejects bounds and collisions`() {
+        val old = "fabric-key-binding-api-v1"
+        val target = "fabric-key-mapping-api-v1"
+        val dependencies = listOf(""""$old":"*"""", """"$old":">=1"""", """"$old":"*","$target":"*"""")
+        for ((i, dep) in dependencies.withIndex()) {
+            val root = tempDir.resolve("key-module-$i")
+            writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+            val meta = root.resolve("src/main/resources/fabric.mod.json")
+            val original = """{"schemaVersion":1,"id":"demo","version":"1","depends":{$dep},"description":"$old"}"""
+            meta.writeText(original)
+            val props = root.resolve("gradle.properties")
+            val before = props.readText()
+            val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+            if (i == 0) {
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                val out = meta.readText().replace(": ", ":")
+                assertTrue(out.contains(""""$target":"*""""), out)
+                assertFalse(out.contains(""""$old":"""), out)
+                assertTrue(out.contains(""""description":"$old""""), out)
+            } else {
+                assertTrue(result.refusals.any { it.ruleId == "fabric.h2.fabric-mod-json" && old in it.reason })
+                assertEquals(original, meta.readText())
+                assertEquals(before, props.readText())
+            }
+        }
+    }
+
+    @Test
+    fun `connection event player retains both server message arguments without rewriting custom handlers`() {
+        val root = tempDir.resolve("server-join")
+        val rel = "demo/Events.java"
+        writeProject(root, "mappings \"net.fabricmc:yarn:1.21.1+build.3:v2\"", mapOf(rel to """
+            package demo;
+            import net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents;
+            import net.minecraft.text.Text;
+            class Events {
+                void register(Custom other, Text message, boolean overlay) {
+                    ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+                        handler.player.sendMessage(message, overlay);
+                        other.player.sendMessage(message, overlay);
+                        other.player.displayClientMessage(message, false);
+                    });
+                }
+            }
+            class Custom {
+                Custom player;
+                void sendMessage(Text message, boolean overlay) {}
+                void displayClientMessage(Text message, boolean overlay) {}
+            }
+        """.trimIndent()))
+        val ctx = Fabric2612SdkContext(null)
+        assertEquals(0, Fabric2612YarnToOfficialPass(ctx).apply(root).errorCount)
+        assertEquals(0, Fabric2612VanillaAndFabricApiPass(ctx).apply(root).errorCount)
+        val out = root.resolve("src/main/java/$rel").readText()
+        assertTrue(out.contains("handler.player.sendSystemMessage(message, overlay)"), out)
+        assertTrue(out.contains("other.player.sendMessage(message, overlay)"), out)
+        assertTrue(out.contains("other.player.displayClientMessage(message, false)"), out)
+    }
+
+    @Test
+    fun `pins literal Minecraft minor ranges containing the source patch and preserves unrelated ranges`() {
+        for ((i, range) in listOf(">=1.21 <1.22", ">=1.21.1 <1.22.0", ">=1.21.2 <1.22", ">=1.21 <1.23").withIndex()) {
+            val root = tempDir.resolve("minor-$i")
+            writeProject(root, "mappings loom.officialMojangMappings()", emptyMap())
+            val meta = root.resolve("src/main/resources/fabric.mod.json")
+            meta.writeText("""{"schemaVersion":1,"id":"demo","version":"1","depends":{"minecraft":"$range","custom":"$range"}}""")
+            val result = Fabric2612GradleAndResourcePass(Fabric2612SdkContext(null)).apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val out = meta.readText().replace(": ", ":")
+            val expected = if (i < 2) "26.1.2" else range
+            assertTrue(out.contains(""""minecraft":"$expected""""), out)
+            assertTrue(out.contains(""""custom":"$range""""), out)
+        }
+    }
+
+    @Test
+    fun `maps only zero argument biome temperature on proven Yarn registry values`() {
+        val root = tempDir.resolve("biome")
+        writeProject(root, "mappings \"net.fabricmc:yarn:1.21.1+build.3:v2\"", mapOf("demo/Climate.java" to """
+            package demo;
+            import net.minecraft.client.MinecraftClient;
+            import net.minecraft.util.math.BlockPos;
+            class Climate {
+                void sample(MinecraftClient client, BlockPos pos, Custom custom) {
+                    var world = client.world;
+                    float base = world.getBiome(pos).value().getTemperature();
+                    float unrelated = custom.getBiome(pos).value().getTemperature();
+                    float overload = world.getBiome(pos).value().getTemperature(pos);
+                }
+            }
+            interface Custom {
+                Custom getBiome(BlockPos pos);
+                Custom value();
+                float getTemperature();
+            }
+        """.trimIndent()))
+        val result = Fabric2612YarnToOfficialPass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val out = root.resolve("src/main/java/demo/Climate.java").readText()
+        assertTrue(out.contains("world.getBiome(pos).value().getBaseTemperature()"), out)
+        assertTrue(out.contains("custom.getBiome(pos).value().getTemperature()"), out)
+        assertTrue(out.contains("world.getBiome(pos).value().getTemperature(pos)"), out)
+    }
+
+    @Test
+    fun `refuses removed loading screen selection and indexed sprite hooks atomically`() {
+        val root = tempDir.resolve("obsolete-hooks")
+        val rel = "demo/Hooks.java"
+        val source = """
+            package demo;
+            import net.minecraft.client.gui.screens.ReceivingLevelScreen;
+            import net.minecraft.client.gui.components.AbstractSelectionList;
+            import net.minecraft.client.gui.Gui;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.ModifyArgs;
+            @Mixin(ReceivingLevelScreen.class) class Loading {}
+            @Mixin(AbstractSelectionList.class) class Selection {
+                @Inject(method = "renderSelection", at = @At("HEAD")) void oldSelection() {}
+            }
+            @Mixin(Gui.class) class Sprites {
+                @ModifyArgs(method = "renderArmor", at = @At(value = "INVOKE",
+                    target = "Lnet/minecraft/client/gui/GuiGraphics;blitSprite(Lnet/minecraft/resources/ResourceLocation;IIII)V"))
+                void change() {}
+            }
+        """.trimIndent()
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf(rel to source))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        val errors = result.refusals.filter { it.ruleId == "fabric.h2.removed-mc-mixin-targets" }
+        assertEquals(3, errors.size, errors.toString())
+        for (term in listOf("ReceivingLevelScreen", "renderSelection", "RenderPipeline")) {
+            assertTrue(errors.any { term in it.reason }, errors.toString())
+        }
+        assertEquals(source, root.resolve("src/main/java/$rel").readText())
+    }
+
+    @Test
+    fun `leaves other selection owners and current sprite descriptors alone`() {
+        val root = tempDir.resolve("valid-hooks")
+        val source = """
+            package demo;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.ModifyArgs;
+            class ReceivingLevelScreen {}
+            @Mixin(ReceivingLevelScreen.class) class Hooks {
+                @Inject(method = "renderSelection", at = @At("HEAD")) void custom() {}
+                @ModifyArgs(method = "draw", at = @At(value = "INVOKE",
+                    target = "Lnet/minecraft/client/gui/GuiGraphicsExtractor;blitSprite(Lcom/mojang/blaze3d/pipeline/RenderPipeline;Lnet/minecraft/resources/Identifier;IIII)V"))
+                void current() {}
+            }
+        """.trimIndent()
+        writeProject(root, "mappings loom.officialMojangMappings()", mapOf("demo/Hooks.java" to source))
+        val result = Fabric2612VanillaAndFabricApiPass(Fabric2612SdkContext(null)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(source, root.resolve("src/main/java/demo/Hooks.java").readText())
+    }
+
+    @Test
+    fun `implicit callback parameters shadow inherited and mixin fields even inside nested callbacks`() {
+        for (shadow in listOf(false, true)) {
+            val root = tempDir.resolve("callback-$shadow")
+            val rel = "demo/Hook.java"
+            writeProject(root, "mappings \"net.fabricmc:yarn:1.21.1+build.3:v2\"", mapOf(rel to """
+                package demo;
+                import net.minecraft.client.MinecraftClient;
+                import net.minecraft.client.gui.screen.Screen;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.Shadow;
+                import java.util.function.Consumer;
+                import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+                @Mixin(Screen.class)
+                abstract class Hook {
+                    ${if (shadow) "@Shadow protected MinecraftClient client;" else ""}
+                    void accept(Object value) {}
+                    void test() {
+                        Consumer<Object> outer = client -> {
+                            Runnable inner = () -> accept(client);
+                            accept(this.client);
+                        };
+                        ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> {
+                            Runnable nested = () -> accept(client.inGameHud);
+                        });
+                        accept(client);
+                    }
+                }
+            """.trimIndent()))
+            val result = Fabric2612YarnToOfficialPass(Fabric2612SdkContext(null)).apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val out = root.resolve("src/main/java/$rel").readText()
+            assertTrue(out.contains("() -> accept(client)"), out)
+            assertTrue(out.contains("() -> accept(client.gui)"), out)
+            assertTrue(out.contains("accept(this.minecraft)"), out)
+            assertTrue(out.contains("accept(minecraft)"), out)
+        }
+    }
+
     private fun writeProject(root: Path, mappings: String, javaFiles: Map<String, String>) {
         Files.createDirectories(root.resolve("src/main/resources"))
         Files.createDirectories(root.resolve("gradle/wrapper"))

@@ -64,6 +64,7 @@ internal class Fabric2612VanillaAndFabricApiPass(
         "fabric.h2.game-rules",
         "fabric.h2.payload-type-registry",
         "fabric.h2.creative-tab-api",
+        "fabric.h2.biome-spawn-settings",
         "fabric.h2.screen-extract-api",
         "fabric.h2.sprite-source-registry",
         "fabric.h2.gui-and-debug-mixins",
@@ -191,6 +192,8 @@ internal class Fabric2612VanillaAndFabricApiPass(
         val validModId = info.modId?.takeIf { it.matches(Regex("[a-z0-9_.-]+")) }
 
         val knownOfficialTypes = setOf(
+            "net.fabricmc.fabric.api.biome.v1.BiomeModifications",
+            "net.fabricmc.fabric.api.biome.v1.BiomeModificationContext",
             "net.minecraft.resources.ResourceLocation",
             "net.minecraft.resources.Identifier",
             "net.minecraft.world.ItemInteractionResult",
@@ -385,6 +388,14 @@ internal class Fabric2612VanillaAndFabricApiPass(
         for ((file, cu) in parsed) {
             val r = resolverFor(cu)
             val hitRules = linkedSetOf<String>()
+
+            for (call in cu.findAll(MethodCallExpr::class.java)) {
+                if (call.nameAsString != "getSpawnSettings" || call.arguments.isNotEmpty()) continue
+                val receiver = call.scope.orElse(null) ?: continue
+                if (r.resolveExprType(receiver) != "net.fabricmc.fabric.api.biome.v1.BiomeModificationContext") continue
+                call.setName("getMobSpawnSettings")
+                hitRules.add("fabric.h2.biome-spawn-settings")
+            }
 
             // Check which Official 1.21.1 classes are imported in this file (used for target-import safety only)
             val hasAtlasRegistryImport = cu.imports.any { !it.isStatic && it.nameAsString == "net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry" }
@@ -3569,6 +3580,41 @@ public final class GuiTintState {
             fun annotationOwner(ann: AnnotationExpr): String? =
                 if ('.' in ann.nameAsString) ann.nameAsString else r.resolveUnqualifiedType(ann.nameAsString, ann)
             val isMixin = td.annotations.any { annotationOwner(it) == "org.spongepowered.asm.mixin.Mixin" }
+            if (isMixin && "net.minecraft.client.gui.screens.ReceivingLevelScreen" in mixinTargets) {
+                refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, td.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] ReceivingLevelScreen was removed in MC 26.1.2. " +
+                        "LevelLoadingScreen covers additional loading states and is not an equivalent mixin target."))
+            }
+            if (isMixin && "net.minecraft.client.gui.components.AbstractSelectionList" in mixinTargets) {
+                removedMixinTargets.add(Triple(
+                    "renderSelection", "AbstractSelectionList.renderSelection(...)",
+                    "AbstractSelectionList.renderSelection(...) was replaced by extractSelection(GuiGraphicsExtractor, Entry, int) " +
+                        "in MC 26.1.2. The old coordinates and colors are no longer supplied.",
+                ))
+            }
+            if (isMixin) {
+                // A successful Java compile cannot validate the invocation descriptor
+                // or the positional Args indices used by an injector.
+                val oldSprites = setOf(
+                    "Lnet/minecraft/client/gui/GuiGraphics;blitSprite(Lnet/minecraft/resources/ResourceLocation;IIII)V",
+                    "Lnet/minecraft/client/gui/GuiGraphicsExtractor;blitSprite(Lnet/minecraft/resources/Identifier;IIII)V",
+                )
+                for (md in td.members.filterIsInstance<MethodDeclaration>()) {
+                    for (ann in md.annotations.filterIsInstance<NormalAnnotationExpr>()) {
+                        if (annotationOwner(ann) !in setOf("org.spongepowered.asm.mixin.injection.ModifyArgs",
+                                "org.spongepowered.asm.mixin.injection.ModifyArg")) continue
+                        val legacy = ann.pairs.filter { it.nameAsString == "at" }
+                            .flatMap { it.value.findAll(NormalAnnotationExpr::class.java) }
+                            .any { at -> annotationOwner(at) == "org.spongepowered.asm.mixin.injection.At" &&
+                                at.pairs.any { it.nameAsString == "target" && (it.value as? StringLiteralExpr)?.value in oldSprites } }
+                        if (legacy) {
+                            refusals.add(RuleRefusal("fabric.h2.removed-mc-mixin-targets", file, md.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] GuiGraphicsExtractor.blitSprite gained a leading RenderPipeline in MC 26.1.2. " +
+                                    "Cannot preserve the original argument indices in '${md.nameAsString}'."))
+                        }
+                    }
+                }
+            }
             // The relative teleport overload now takes PositionMoveRotation and Set<Relative>.
             // Mixin permits a callback-only handler when no original arguments are used.
             if (isMixin && "net.minecraft.server.network.ServerGamePacketListenerImpl" in mixinTargets) {
@@ -3694,7 +3740,7 @@ public final class GuiTintState {
                             .flatMap { it.value.findAll(StringLiteralExpr::class.java) }
                             .map { it.value }
                         for ((targetName, _, msg) in removedMixinTargets) {
-                            if (targetName in setOf("renderItemActivationAnimation", "levelEvent") &&
+                            if (targetName in setOf("renderItemActivationAnimation", "levelEvent", "renderSelection") &&
                                 annotationOwner(ann)?.substringBeforeLast('.') !in setOf(
                                     "org.spongepowered.asm.mixin.injection", "com.llamalad7.mixinextras.injector",
                                     "com.llamalad7.mixinextras.injector.v2", "com.llamalad7.mixinextras.injector.wrapoperation",
