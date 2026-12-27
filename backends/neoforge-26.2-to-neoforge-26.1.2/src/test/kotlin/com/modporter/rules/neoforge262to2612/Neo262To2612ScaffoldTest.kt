@@ -140,6 +140,68 @@ class Neo262To2612ScaffoldTest {
     }
 
     @Test
+    fun buildPassPinsOnlyDirectJeiDependenciesAndPreservesSharedProperties(@TempDir dir: Path) {
+        val props = dir.resolve("gradle.properties")
+        val script = dir.resolve("build.gradle")
+        props.writeText("minecraft_version=26.2\njei_version=30.48.0.244\n")
+        val coordinate = "mezz.jei:jei-\${minecraft_version}-neoforge:\${jei_version}"
+        script.writeText(
+            """
+            // localRuntime "$coordinate"
+            buildscript { dependencies { runtimeOnly "$coordinate" } }
+            dependencies {
+                localRuntime "$coordinate" // client
+                compileOnly "mezz.jei:jei-26.2-neoforge-api:30.48.0.242"
+                compileOnly 'mezz.jei:jei-26.2-common-api:30.48.0.242'
+                implementation "other:library:${'$'}{jei_version}"
+                runtimeOnly "mezz.jei:jei-26.1.2-neoforge:29.5.0.28"
+                runtimeOnly "mezz.jei:jei-26.2-fabric:30.48.0.242"
+            }
+            """.trimIndent() + "\n"
+        )
+        val pass = Neo262To2612BuildPass(context())
+        val before = script.readText()
+        assertEquals(0, pass.analyze(dir).errorCount)
+        assertEquals(before, script.readText())
+        val result = pass.apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals("minecraft_version=26.1.2\njei_version=30.48.0.244\n", props.readText())
+        assertEquals(
+            before.replace(
+                "localRuntime \"$coordinate\" // client",
+                """localRuntime ("mezz.jei:jei-26.1.2-neoforge:29.53.0.115") { exclude(group: "net.mezzdev.config", module: "mezz_config-26.1.2-neoforge") } // client""",
+            ).replace("26.2-neoforge-api:30.48.0.242", "26.1.2-neoforge-api:29.53.0.115")
+                .replace("'mezz.jei:jei-26.2-common-api:30.48.0.242'", "\"mezz.jei:jei-26.1.2-common-api:29.53.0.115\""),
+            script.readText(),
+        )
+        assertTrue(pass.apply(dir).changes.isEmpty())
+    }
+
+    @Test
+    fun buildPassJeiKotlinDslAndAtomicRefusalForAmbiguousVersions(@TempDir dir: Path) {
+        val pass = Neo262To2612BuildPass(context())
+        val script = dir.resolve("build.gradle.kts")
+        val props = dir.resolve("gradle.properties")
+        val before = "dependencies { runtimeOnly(\"mezz.jei:jei-\${mc_version}-neoforge:\${jei_version}\") }\n"
+        for (source in listOf("", "jei_version=30.+\n", "jei_version=30.1.0.1\njei_version=30.2.0.2\n")) {
+            props.writeText("mc_version=26.2\n$source")
+            script.writeText(before)
+            assertEquals(Neo262To2612BuildPass.RULE_JEI_REFUSED, pass.apply(dir).refusals.single().ruleId)
+            assertEquals(before, script.readText())
+            assertEquals("mc_version=26.2\n$source", props.readText())
+        }
+        props.writeText("mc_version=26.2\njei_version=30.48.0.244\n")
+        script.writeText("val jei_version = \"30.20.1.1\"\n$before")
+        assertEquals(Neo262To2612BuildPass.RULE_JEI_REFUSED, pass.apply(dir).refusals.single().ruleId)
+        script.writeText(before)
+        assertEquals(0, pass.apply(dir).errorCount)
+        assertEquals(
+            """dependencies { runtimeOnly("mezz.jei:jei-26.1.2-neoforge:29.53.0.115") { exclude(group = "net.mezzdev.config", module = "mezz_config-26.1.2-neoforge") } }""" + "\n",
+            script.readText(),
+        )
+    }
+
+    @Test
     fun buildPassRefusesGradle8Wrapper(@TempDir dir: Path) {
         dir.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' version '2.0.151' }\n")
         dir.resolve("gradle/wrapper").createDirectories().resolve("gradle-wrapper.properties").writeText(
@@ -503,7 +565,7 @@ class Neo262To2612ScaffoldTest {
                     return new Object[] {
                         Attributes.NAME_TAG_DISTANCE,
                         TreeConfiguration.defaultPlaceBelowTreeTrunkProvider(null),
-                        Blocks.WOOL.asList()
+                        Blocks.WOOL.map(b -> b)
                     };
                 }
             }
@@ -787,14 +849,13 @@ class Neo262To2612ScaffoldTest {
         assertTrue(varOut.contains("mc.getToastManager()"), varOut)
         assertTrue(varOut.contains("fake.gui.toastManager()"), varOut)
 
-        // Negative control: dynamic DyeColor argument to pick(...) MUST still be refused!
+        // Negative control: pick(null) & map(...) MUST still be refused!
         val dynFile = pkg.resolve("DynamicPick.java")
         val dynSrc = """
             package example;
-            import net.minecraft.world.item.DyeColor;
             import net.minecraft.world.item.Items;
             public class DynamicPick {
-                public Object pick(DyeColor color) { return Items.STAINED_GLASS.pick(color); }
+                public Object pickNull() { return Items.STAINED_GLASS.pick(null); }
             }
         """.trimIndent() + "\n"
         dynFile.writeText(dynSrc)
@@ -887,7 +948,7 @@ class Neo262To2612ScaffoldTest {
             package example;
             import net.minecraft.world.level.block.*;
             public class WildcardColl {
-                public Object list() { return Blocks.WOOL.asList(); }
+                public Object mapped() { return Blocks.WOOL.map(b -> b); }
             }
         """.trimIndent() + "\n"
         wildcardColl.writeText(wildcardCollSrc)
@@ -1584,6 +1645,76 @@ class Neo262To2612ScaffoldTest {
     }
 
     @Test
+    fun rendererLightMovesOnlyTheOwnerAndPreservesEvaluationOrder(@TempDir dir: Path) {
+        val src = dir.resolve("src/main/java/example").createDirectories().resolve("View.java")
+        val source = """
+            package example;
+            import net.minecraft.util.LightCoordsUtil;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            class View implements BlockEntityRenderer {
+                static class LevelRenderer {}
+                int draw(Bin be) {
+                    int a = LightCoordsUtil.getLightCoords(be.getLevel(), be.getBlockPos().above());
+                    int b = net.minecraft.util.LightCoordsUtil.getLightCoords(nextWorld(), nextPos());
+                    return LightCoordsUtil.pack(a, b);
+                }
+            }
+        """.trimIndent()
+        src.writeText(source)
+        val pass = Neo262To2612ApiPass(context())
+        val preview = pass.analyze(dir)
+        assertEquals(2, preview.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_RENDER_LIGHT })
+        assertEquals(source, src.readText())
+        val result = pass.apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val out = src.readText()
+        val target = "net.minecraft.client.renderer.LevelRenderer.getLightCoords"
+        assertTrue(out.contains("$target(be.getLevel(), be.getBlockPos().above())"), out)
+        assertTrue(out.contains("$target(nextWorld(), nextPos())"), out)
+        assertTrue(out.contains("LightCoordsUtil.pack(a, b)"), out)
+        assertEquals(0, pass.apply(dir).changes.size)
+        assertEquals(out, src.readText())
+    }
+
+    @Test
+    fun rendererLightLeavesCustomOwnersAndShadowedReceiversUntouched(@TempDir dir: Path) {
+        val root = dir.resolve("src/main/java/example").createDirectories()
+        val examples = listOf(
+            "import demo.LightCoordsUtil; class View { int read() { return LightCoordsUtil.getLightCoords(a,b); } }",
+            "import net.minecraft.util.LightCoordsUtil; class View { int read(Custom LightCoordsUtil) { return LightCoordsUtil.getLightCoords(a,b); } }",
+            "import net.minecraft.util.LightCoordsUtil; class View { static class LightCoordsUtil {} int read() { return LightCoordsUtil.getLightCoords(a,b); } }",
+            "class View { int read(Custom net) { return net.minecraft.util.LightCoordsUtil.getLightCoords(a,b); } }",
+        )
+        examples.forEachIndexed { i, text -> root.resolve("Case$i.java").writeText(text) }
+        val result = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue(result.changes.isEmpty())
+        examples.forEachIndexed { i, text -> assertEquals(text, root.resolve("Case$i.java").readText()) }
+    }
+
+    @Test
+    fun rendererLightRefusesUnprovenSideAndUnsupportedOverloadAtomically(@TempDir dir: Path) {
+        val src = dir.resolve("src/main/java/example").createDirectories().resolve("Read.java")
+        val source = """
+            package example;
+            import net.minecraft.util.LightCoordsUtil;
+            import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
+            class Read implements BlockEntityRenderer {
+                int safe() { return LightCoordsUtil.getLightCoords(level, pos); }
+                int custom() { return LightCoordsUtil.getLightCoords(getter, level, state, pos); }
+                static class Common {
+                    int unsafe() { return LightCoordsUtil.getLightCoords(level, pos); }
+                }
+            }
+        """.trimIndent()
+        src.writeText(source)
+        val result = Neo262To2612ApiPass(context()).apply(dir)
+        assertEquals(1, result.changes.count { it.ruleId == Neo262To2612ApiPass.RULE_RENDER_LIGHT })
+        assertEquals(2, result.refusals.count { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_RENDER_LIGHT })
+        assertEquals(source, src.readText())
+    }
+
+    @Test
     fun apiPassBackportsGameRendererGameRenderStateAndIgnoresShadowed(@TempDir dir: Path) {
         val pos = dir.resolve("src/main/java/example/RenderClient.java")
         pos.parent.createDirectories()
@@ -1795,5 +1926,268 @@ class Neo262To2612ScaffoldTest {
         )
         val negRes = Neo262To2612ApiPass(context()).apply(negDir)
         assertEquals(0, negRes.errorCount, "Unexpected refusals on shadowed interface: ${negRes.refusals}")
+    }
+
+    @Test
+    fun apiPassBackportsLoadEntityRecursiveEntitySpawnRequestAndRefusesIgnoreChecksTrue(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pos = posDir.resolve("src/main/java/example/LoadSpawn.java")
+        pos.parent.createDirectories()
+        pos.writeText(
+            """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EntitySpawnReason;
+            import net.minecraft.world.entity.EntitySpawnRequest;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.level.Level;
+            public class LoadSpawn {
+                public Entity load(CompoundTag tag, Level level) {
+                    return EntityType.loadEntityRecursive(tag, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, false), e -> e);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val posRes = Neo262To2612ApiPass(context()).apply(posDir)
+        assertEquals(0, posRes.errorCount, "Unexpected refusals: ${posRes.refusals}")
+        val out = pos.readText()
+        assertFalse(out.contains("EntitySpawnRequest"), out)
+        assertTrue(out.contains("EntityType.loadEntityRecursive(tag, level, EntitySpawnReason.COMMAND, e -> e)"), out)
+
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/LoadSpawnIgnore.java")
+        neg.parent.createDirectories()
+        val before = """
+            package example;
+            import net.minecraft.nbt.CompoundTag;
+            import net.minecraft.world.entity.Entity;
+            import net.minecraft.world.entity.EntitySpawnReason;
+            import net.minecraft.world.entity.EntitySpawnRequest;
+            import net.minecraft.world.entity.EntityType;
+            import net.minecraft.world.level.Level;
+            public class LoadSpawnIgnore {
+                public Entity load(CompoundTag tag, Level level) {
+                    return EntityType.loadEntityRecursive(tag, level, new EntitySpawnRequest(EntitySpawnReason.COMMAND, true), e -> e);
+                }
+            }
+            """.trimIndent() + "\n"
+        neg.writeText(before)
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertTrue(negRes.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_ENTITY_SPAWN_REQUEST })
+        assertEquals(before, neg.readText())
+    }
+
+    @Test
+    fun apiPassBackportsDynamicColorCollectionPickAndCollectionAsListForEach(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pos = posDir.resolve("src/main/java/example/CollectionOps.java")
+        pos.parent.createDirectories()
+        pos.writeText(
+            """
+            package example;
+            import java.util.List;
+            import java.util.function.Consumer;
+            import net.minecraft.world.item.DyeColor;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.item.Items;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.Blocks;
+            public class CollectionOps {
+                public Block pickBed(DyeColor color) {
+                    return Blocks.BED.pick(color);
+                }
+                public List<Block> shulkers() {
+                    return Blocks.DYED_SHULKER_BOX.asList();
+                }
+                public void visitCopper(Consumer<Block> c) {
+                    Blocks.COPPER_BLOCK.forEach(c);
+                }
+                public List<Item> dyes() {
+                    return Items.DYE.asList();
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val posRes = Neo262To2612ApiPass(context()).apply(posDir)
+        assertEquals(0, posRes.errorCount, "Unexpected refusals: ${posRes.refusals}")
+        val out = pos.readText()
+        val flat = out.replace(Regex("\\s+"), " ")
+        assertTrue(flat.contains("switch(color)") || flat.contains("switch (color)"), out)
+        assertTrue(flat.contains("case WHITE -> Blocks.WHITE_BED;"), out)
+        assertTrue(flat.contains("case BLACK -> Blocks.BLACK_BED;"), out)
+        assertTrue(flat.contains("java.util.List.of(Blocks.WHITE_SHULKER_BOX, Blocks.ORANGE_SHULKER_BOX"), out)
+        assertTrue(flat.contains("Blocks.BLACK_SHULKER_BOX)"), out)
+        assertTrue(flat.contains("java.util.List.of(Blocks.COPPER_BLOCK, Blocks.EXPOSED_COPPER, Blocks.WEATHERED_COPPER, Blocks.OXIDIZED_COPPER, Blocks.WAXED_COPPER_BLOCK, Blocks.WAXED_EXPOSED_COPPER, Blocks.WAXED_WEATHERED_COPPER, Blocks.WAXED_OXIDIZED_COPPER).forEach(c)"), out)
+        assertTrue(flat.contains("java.util.List.of(Items.WHITE_DYE, Items.ORANGE_DYE"), out)
+
+        // Negative control: locally shadowed Blocks class must remain untouched!
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/ShadowedBlocks.java")
+        neg.parent.createDirectories()
+        val negBefore = """
+            package example;
+            public class ShadowedBlocks {
+                static class Blocks {
+                    static class Coll { Object pick(Object x) { return x; } Object asList() { return null; } }
+                    static final Coll BED = new Coll();
+                }
+                public Object run(Object x) { return Blocks.BED.pick(x); }
+            }
+            """.trimIndent() + "\n"
+        neg.writeText(negBefore)
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertEquals(0, negRes.errorCount, "Unexpected refusals: ${negRes.refusals}")
+        assertEquals(negBefore, neg.readText())
+    }
+
+    @Test
+    fun apiPassRefuses262OnlyTagKeyFieldsAndIgnoresShadowedAnd2612Tags(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pos = posDir.resolve("src/main/java/example/NewTags.java")
+        pos.parent.createDirectories()
+        val before = """
+            package example;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.ItemTags;
+            import net.minecraft.tags.EntityTypeTags;
+            public class NewTags {
+                Object a = BlockTags.SNOW_GOLEM_IMMUNE_TO;
+                Object b = ItemTags.SULFUR_CUBE_FOOD;
+                Object c = EntityTypeTags.NOT_AFFECTED_BY_GEYSERS;
+            }
+            """.trimIndent() + "\n"
+        pos.writeText(before)
+        val posRes = Neo262To2612ApiPass(context()).apply(posDir)
+        assertEquals(3, posRes.refusals.size, "Expected 3 tag refusals: ${posRes.refusals}")
+        assertTrue(posRes.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VANILLA_262_CONTENT })
+        assertEquals(before, pos.readText())
+
+        // Negative control: surviving 26.1.2 tags & shadowed BlockTags must not be refused
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/SurvivingTags.java")
+        neg.parent.createDirectories()
+        neg.writeText(
+            """
+            package example;
+            import net.minecraft.tags.BlockTags;
+            public class SurvivingTags {
+                Object a = BlockTags.LOGS;
+            }
+            """.trimIndent() + "\n"
+        )
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertEquals(0, negRes.errorCount, "Unexpected refusals on surviving 26.1.2 tags: ${negRes.refusals}")
+    }
+
+    @Test
+    fun apiPassRefusesBlockItemIdMenuTabBarGameTestMockServerPlayerAndSubmitMovingBlock3Arg(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pkg = posDir.resolve("src/main/java/example").createDirectories()
+
+        val f1 = pkg.resolve("Refs.java")
+        val s1 = """
+            package example;
+            import net.minecraft.references.BlockItemId;
+            import net.minecraft.client.gui.components.tabs.MenuTabBar;
+            public class Refs {
+                BlockItemId id;
+                MenuTabBar bar;
+            }
+            """.trimIndent() + "\n"
+        f1.writeText(s1)
+
+        val f2 = pkg.resolve("GameTestUse.java")
+        val s2 = """
+            package example;
+            import net.minecraft.gametest.framework.GameTestHelper;
+            import net.minecraft.world.level.GameType;
+            public class GameTestUse {
+                void run(GameTestHelper helper) { helper.makeMockServerPlayer(GameType.SURVIVAL); }
+            }
+            """.trimIndent() + "\n"
+        f2.writeText(s2)
+
+        val f3 = pkg.resolve("MovingBlockUse.java")
+        val s3 = """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.SubmitNodeCollector;
+            import net.minecraft.client.renderer.block.MovingBlockRenderState;
+            public class MovingBlockUse {
+                void run(SubmitNodeCollector collector, PoseStack stack, MovingBlockRenderState state, int outline) {
+                    collector.submitMovingBlock(stack, state, outline);
+                }
+            }
+            """.trimIndent() + "\n"
+        f3.writeText(s3)
+
+        val res = Neo262To2612ApiPass(context()).apply(posDir)
+        assertTrue(res.refusals.any { it.ruleId == "neoforge-26.2-to-neoforge-26.1.2.refuse.block-item-id" && it.file == f1 })
+        assertTrue(res.refusals.any { it.ruleId == "neoforge-26.2-to-neoforge-26.1.2.refuse.menu-tab-bar" && it.file == f1 })
+        assertTrue(res.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_GAMETEST_MOCK_SERVER_PLAYER && it.file == f2 })
+        assertTrue(res.refusals.any { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_SUBMIT_MOVING_BLOCK_OUTLINE && it.file == f3 })
+        assertEquals(s1, f1.readText())
+        assertEquals(s2, f2.readText())
+        assertEquals(s3, f3.readText())
+
+        // Negative control: 2-arg submitMovingBlock and shadowed helpers must not be refused
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/OkCalls.java")
+        neg.parent.createDirectories()
+        neg.writeText(
+            """
+            package example;
+            import com.mojang.blaze3d.vertex.PoseStack;
+            import net.minecraft.client.renderer.SubmitNodeCollector;
+            import net.minecraft.client.renderer.block.MovingBlockRenderState;
+            public class OkCalls {
+                static class GameTestHelper { void makeMockServerPlayer(Object g) {} }
+                void ok(SubmitNodeCollector collector, PoseStack stack, MovingBlockRenderState state, GameTestHelper h) {
+                    collector.submitMovingBlock(stack, state);
+                    h.makeMockServerPlayer(null);
+                }
+            }
+            """.trimIndent() + "\n"
+        )
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertEquals(0, negRes.errorCount, "Unexpected refusals on 2-arg submitMovingBlock / shadowed GameTestHelper: ${negRes.refusals}")
+    }
+
+    @Test
+    fun apiPassRefusesVillagerDataFinalizedAndIgnoresShadowedVillager(@TempDir dir: Path) {
+        val posDir = dir.resolve("pos")
+        val pos = posDir.resolve("src/main/java/example/CustomVillager.java")
+        pos.parent.createDirectories()
+        val before = """
+            package example;
+            import net.minecraft.world.entity.npc.villager.Villager;
+            public class CustomVillager extends Villager {
+                void init(Villager other) {
+                    this.setVillagerDataFinalized(true);
+                    other.getVillagerDataFinalized();
+                }
+            }
+            """.trimIndent() + "\n"
+        pos.writeText(before)
+        val posRes = Neo262To2612ApiPass(context()).apply(posDir)
+        assertEquals(2, posRes.refusals.size, "Expected 2 villager refusals: ${posRes.refusals}")
+        assertTrue(posRes.refusals.all { it.ruleId == Neo262To2612ApiPass.RULE_REFUSE_VILLAGER_DATA_FINALIZED })
+        assertEquals(before, pos.readText())
+
+        val negDir = dir.resolve("neg")
+        val neg = negDir.resolve("src/main/java/example/ShadowedVillager.java")
+        neg.parent.createDirectories()
+        neg.writeText(
+            """
+            package example;
+            public class ShadowedVillager {
+                static class Villager { void setVillagerDataFinalized(boolean b) {} }
+                void ok(Villager v) { v.setVillagerDataFinalized(true); }
+            }
+            """.trimIndent() + "\n"
+        )
+        val negRes = Neo262To2612ApiPass(context()).apply(negDir)
+        assertEquals(0, negRes.errorCount, "Unexpected refusals on shadowed Villager: ${negRes.refusals}")
     }
 }

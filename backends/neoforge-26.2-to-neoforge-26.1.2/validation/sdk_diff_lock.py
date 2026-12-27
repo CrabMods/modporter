@@ -257,6 +257,15 @@ def verify_catalog(
             errors.append(f"method source still exists in 26.1.2 SDK: {owner}#{name}")
         if t_owner not in c_dst or not any(mn == t_name for (mn, _d, _st) in c_dst[t_owner][1]):
             errors.append(f"method target missing in 26.1.2 SDK: {t_owner}#{t_name}")
+        if (owner, name) == ("net.minecraft.util.LightCoordsUtil", "getLightCoords"):
+            params = ["net.minecraft.world.level.BlockAndLightGetter", "net.minecraft.core.BlockPos"]
+            desc = "(" + "".join("L" + p.replace(".", "/") + ";" for p in params) + ")I"
+            if (entry["parameters"] != params or t_owner != "net.minecraft.client.renderer.LevelRenderer"
+                    or t_name != name):
+                errors.append("unexpected getLightCoords mapping for block entity rendering")
+            for side, classes, cls in (("26.2", c_src, owner), ("26.1.2", c_dst, t_owner)):
+                if cls in classes and (name, desc, True) not in classes[cls][1]:
+                    errors.append(f"missing public static {cls}#{name}{desc} in {side} SDK")
 
     for entry in data.get("refusedTypes", []):
         fqn = entry["fqn"]
@@ -371,6 +380,24 @@ def verify_catalog(
         errors.append(
             f"removedItemsFields mismatch: actual={len(actual_rem_i_fields)} vs expected={len(expected_rem_i_fields)}"
         )
+
+    for key, owner in (
+        ("removedBlockTagsFields", "net.minecraft.tags.BlockTags"),
+        ("removedItemTagsFields", "net.minecraft.tags.ItemTags"),
+        ("removedEntityTypeTagsFields", "net.minecraft.tags.EntityTypeTags"),
+    ):
+        t_src = {
+            fn for (fn, fd, st) in c_src.get(owner, (set(), set()))[0]
+            if st and fd == "Lnet/minecraft/tags/TagKey;"
+        }
+        t_dst = {
+            fn for (fn, fd, st) in c_dst.get(owner, (set(), set()))[0]
+            if st and fd == "Lnet/minecraft/tags/TagKey;"
+        }
+        expected_rem = sorted(t_src - t_dst)
+        actual_rem = sorted(data.get(key, []))
+        if actual_rem != expected_rem:
+            errors.append(f"{key} mismatch: actual={len(actual_rem)} vs expected={len(expected_rem)}")
 
     return errors
 

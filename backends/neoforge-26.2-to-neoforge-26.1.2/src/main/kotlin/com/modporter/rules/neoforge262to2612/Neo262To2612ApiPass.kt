@@ -6,6 +6,7 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -22,12 +23,15 @@ import com.github.javaparser.ast.expr.MarkerAnnotationExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.ast.type.TypeParameter
 import com.modporter.core.pipeline.*
 import com.modporter.routes.MigrationContext
 import kotlinx.serialization.Serializable
@@ -124,6 +128,9 @@ internal data class Neo262To2612ApiCatalog(
     val removedVanillaItemIds: List<String> = emptyList(),
     val removedBlocksFields: List<String> = emptyList(),
     val removedItemsFields: List<String> = emptyList(),
+    val removedBlockTagsFields: List<String> = emptyList(),
+    val removedItemTagsFields: List<String> = emptyList(),
+    val removedEntityTypeTagsFields: List<String> = emptyList(),
 )
 
 private data class NestedTargetRename(
@@ -153,6 +160,10 @@ class Neo262To2612ApiPass internal constructor(
     override val order = 1
 
     internal val catalog: Neo262To2612ApiCatalog = loadCatalog()
+    private val renderLight = catalog.methods.single {
+        it.owner == "net.minecraft.util.LightCoordsUtil" && it.name == "getLightCoords" &&
+            it.parameters == listOf("net.minecraft.world.level.BlockAndLightGetter", "net.minecraft.core.BlockPos")
+    }
 
     private val typeRenamesByFqn: Map<String, Neo262To2612TypeDelta> =
         catalog.types.associateBy { it.from.replace('$', '.') }
@@ -181,12 +192,17 @@ class Neo262To2612ApiPass internal constructor(
         .associate { (it.name to it.accessor) to it.owner }
     private val removedBlocksFields: Set<String> = catalog.removedBlocksFields.toSet()
     private val removedItemsFields: Set<String> = catalog.removedItemsFields.toSet()
+    private val removedBlockTagsFields: Set<String> = catalog.removedBlockTagsFields.toSet()
+    private val removedItemTagsFields: Set<String> = catalog.removedItemTagsFields.toSet()
+    private val removedEntityTypeTagsFields: Set<String> = catalog.removedEntityTypeTagsFields.toSet()
 
     override val registeredRuleIds: Set<String> = buildSet {
         add(RULE_TYPE_RENAME)
         add(RULE_REMOVED_WILDCARD_IMPORT)
         add(RULE_MOVED_REGISTRY_FIELD)
         add(RULE_OBJECT_COLLECTION_FIELD)
+        add(RULE_OBJECT_COLLECTION_PICK_SWITCH)
+        add(RULE_OBJECT_COLLECTION_LIST)
         add(RULE_BLOCK_ITEM_TAGS)
         add(RULE_GUI_SCREEN)
         add(RULE_GUI_HUD)
@@ -194,6 +210,8 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_HUD_IS_HIDDEN)
         add(RULE_GAME_RENDERER_MAIN_CAMERA)
         add(RULE_GAME_RENDERER_STATE)
+        add(RULE_RENDER_LIGHT)
+        add(RULE_REFUSE_RENDER_LIGHT)
         add(RULE_MINECRAFT_MAIN_RENDER_TARGET)
         add(RULE_LEVEL_EXTRACTOR)
         add(RULE_MOB_EFFECT_INSTANTANEOUS)
@@ -228,6 +246,9 @@ class Neo262To2612ApiPass internal constructor(
         add(RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER)
         add(RULE_REFUSE_VULKAN_BACKEND)
         add(RULE_REFUSE_VANILLA_262_CONTENT)
+        add(RULE_REFUSE_GAMETEST_MOCK_SERVER_PLAYER)
+        add(RULE_REFUSE_SUBMIT_MOVING_BLOCK_OUTLINE)
+        add(RULE_REFUSE_VILLAGER_DATA_FINALIZED)
         add(RULE_REFUSE_MIXIN_MISSING_TARGET)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
@@ -331,6 +352,16 @@ class Neo262To2612ApiPass internal constructor(
         val hasDyeColorImport = hasTypeInScope("DyeColor", "net.minecraft.world.item")
         val hasBlockItemTagsImport = hasTypeInScope("BlockItemTags", "net.minecraft.tags")
         val hasBlockTagsImport = hasTypeInScope("BlockTags", "net.minecraft.tags")
+        val hasItemTagsImport = hasTypeInScope("ItemTags", "net.minecraft.tags")
+        val hasEntityTypeTagsImport = hasTypeInScope("EntityTypeTags", "net.minecraft.tags")
+        val hasGameTestHelperImport = hasTypeInScope("GameTestHelper", "net.minecraft.gametest.framework")
+        val hasVillagerImport = hasTypeInScope("Villager", "net.minecraft.world.entity.npc.villager")
+        val hasSubmitNodeCollectorImport = hasTypeInScope("SubmitNodeCollector", "net.minecraft.client.renderer") ||
+            hasTypeInScope("OrderedSubmitNodeCollector", "net.minecraft.client.renderer") ||
+            hasTypeInScope("SubmitNodeStorage", "net.minecraft.client.renderer")
+        val hasEntityTypeLoadStaticImport = cu.imports.any {
+            it.isStatic && (it.nameAsString == "$ENTITY_TYPE_FQN.loadEntityRecursive" || (it.isAsterisk && it.nameAsString == ENTITY_TYPE_FQN))
+        }
         val hasMobEffectImport = hasTypeInScope("MobEffect", "net.minecraft.world.effect")
         val hasInstantMobEffectImport = hasTypeInScope("InstantaneousMobEffect", "net.minecraft.world.effect") ||
             hasTypeInScope("InstantenousMobEffect", "net.minecraft.world.effect")
@@ -368,6 +399,13 @@ class Neo262To2612ApiPass internal constructor(
         for (imp in cu.imports) {
             if (imp.isAsterisk) continue
             val fqn = imp.nameAsString
+            if (imp.isStatic && fqn == "${renderLight.owner}.${renderLight.name}") {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_RENDER_LIGHT, file, imp.begin.map { it.line }.orElse(1),
+                    "[AMBIGUOUS_TARGET] A static getLightCoords import does not establish a client renderer call site.",
+                )
+                continue
+            }
             if (imp.isStatic && fqn == "$ATTRIBUTES_FQN.NAME_TAG_DISTANCE") {
                 refusals += RuleRefusal(
                     RULE_REFUSE_VANILLA_NAMETAG_DISTANCE,
@@ -397,6 +435,42 @@ class Neo262To2612ApiPass internal constructor(
                         file,
                         imp.begin.map { it.line }.orElse(1),
                         "[MISSING_TARGET_SDK] Vanilla Items.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                    continue
+                }
+            }
+            if (imp.isStatic && fqn.startsWith("$BLOCK_TAGS_FQN.")) {
+                val field = fqn.removePrefix("$BLOCK_TAGS_FQN.")
+                if (field in removedBlockTagsFields) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VANILLA_262_CONTENT,
+                        file,
+                        imp.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Vanilla BlockTags.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                    continue
+                }
+            }
+            if (imp.isStatic && fqn.startsWith("$ITEM_TAGS_FQN.")) {
+                val field = fqn.removePrefix("$ITEM_TAGS_FQN.")
+                if (field in removedItemTagsFields) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VANILLA_262_CONTENT,
+                        file,
+                        imp.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Vanilla ItemTags.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                    continue
+                }
+            }
+            if (imp.isStatic && fqn.startsWith("$ENTITY_TYPE_TAGS_FQN.")) {
+                val field = fqn.removePrefix("$ENTITY_TYPE_TAGS_FQN.")
+                if (field in removedEntityTypeTagsFields) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VANILLA_262_CONTENT,
+                        file,
+                        imp.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Vanilla EntityTypeTags.$field was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
                     )
                     continue
                 }
@@ -723,9 +797,94 @@ class Neo262To2612ApiPass internal constructor(
         val fieldTypes = collectFieldTypes(cu)
         for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (call.parentNode.isEmpty) continue
-            val scope = call.scope.orElse(null) ?: continue
             val name = call.nameAsString
+            val scope = call.scope.orElse(null)
+            if (scope == null) {
+                if (name == "loadEntityRecursive" && call.arguments.size == 4 && hasEntityTypeLoadStaticImport) {
+                    val esrArg = call.getArgument(2)
+                    if (esrArg is ObjectCreationExpr && esrArg.arguments.size == 2) {
+                        val ctorType = esrArg.type.nameWithScope
+                        val isEsr = ctorType == ENTITY_SPAWN_REQUEST_FQN ||
+                            (ctorType == "EntitySpawnRequest" && hasEntitySpawnRequestImport && "EntitySpawnRequest" !in locallyDeclared)
+                        if (isEsr) {
+                            val ignoreArg = esrArg.getArgument(1)
+                            if (ignoreArg is BooleanLiteralExpr && !ignoreArg.value) {
+                                val before = esrArg.toString()
+                                val reasonExpr = esrArg.getArgument(0).clone()
+                                call.setArgument(2, reasonExpr)
+                                changed = true
+                                changes += Change(
+                                    file, call.begin.map { it.line }.orElse(1),
+                                    "Backport EntityType.loadEntityRecursive(..., new EntitySpawnRequest(reason, false), ...) to EntitySpawnReason for 26.1.2",
+                                    before, reasonExpr.toString(),
+                                    Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
+                                )
+                            } else {
+                                refusals += RuleRefusal(
+                                    RULE_REFUSE_ENTITY_SPAWN_REQUEST,
+                                    file,
+                                    esrArg.begin.map { it.line }.orElse(1),
+                                    "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.loadEntityRecursive always enforces spawn checks).",
+                                )
+                            }
+                        }
+                    }
+                } else if (name == "makeMockServerPlayer" && call.arguments.size == 1 &&
+                    isGameTestHelperExpr(null, call, fieldTypes, hasGameTestHelperImport, locallyDeclared)
+                ) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_GAMETEST_MOCK_SERVER_PLAYER,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] GameTestHelper#makeMockServerPlayer(GameType) was introduced in Minecraft 26.2 and has no equivalent in 26.1.2.",
+                    )
+                } else if (((name == "setVillagerDataFinalized" && call.arguments.size == 1) ||
+                        (name == "getVillagerDataFinalized" && call.arguments.isEmpty())) &&
+                    isVillagerExpr(null, call, fieldTypes, hasVillagerImport, locallyDeclared)
+                ) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_VILLAGER_DATA_FINALIZED,
+                        file,
+                        call.begin.map { it.line }.orElse(1),
+                        "[MISSING_TARGET_SDK] Villager#$name was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                    )
+                }
+                continue
+            }
             val scopeStr = scope.toString()
+
+            // The target owner is client-only. Move only an explicitly bound, two-argument
+            // call in a block entity renderer, retaining both expressions in evaluation order.
+            if (name == renderLight.name && (scopeStr == renderLight.owner ||
+                    (scopeStr == "LightCoordsUtil" && imports[scopeStr]?.nameAsString == renderLight.owner))) {
+                if (shadowsLightQualifier(cu, scopeStr.substringBefore('.'), locallyDeclared)) continue
+                val renderer = call.findAncestor(TypeDeclaration::class.java).orElse(null)
+                val client = renderer is ClassOrInterfaceDeclaration && renderer.extendedTypes.isEmpty() &&
+                    renderer.implementedTypes.any { type ->
+                        type.nameWithScope == BLOCK_ENTITY_RENDERER_FQN ||
+                            (type.nameWithScope == "BlockEntityRenderer" &&
+                                imports["BlockEntityRenderer"]?.nameAsString == BLOCK_ENTITY_RENDERER_FQN &&
+                                "BlockEntityRenderer" !in locallyDeclared)
+                    }
+                if (!client || call.arguments.size != renderLight.parameters.size ||
+                    shadowsLightQualifier(cu, "net", locallyDeclared)) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_RENDER_LIGHT, file, call.begin.map { it.line }.orElse(1),
+                        "[AMBIGUOUS_TARGET] LevelRenderer.getLightCoords requires an unambiguous client block entity " +
+                            "renderer and the (BlockAndLightGetter, BlockPos) overload.",
+                    )
+                    continue
+                }
+                call.setScope(parser.parseExpression<Expression>(renderLight.targetOwner).result.get())
+                changed = true
+                changes += Change(
+                    file, call.begin.map { it.line }.orElse(1),
+                    "Use the target renderer's packed light for the same world and block position",
+                    "$scopeStr.$name", "${renderLight.targetOwner}.${renderLight.targetName}",
+                    Confidence.HIGH, RULE_RENDER_LIGHT,
+                )
+                continue
+            }
 
             // 4.1 Reverse ColorCollection concrete accessor: Blocks.<COLL>.<color>() / Items.<COLL>.<color>()
             if (call.arguments.isEmpty() && name in DYE_METHOD_TO_PREFIX && scope is FieldAccessExpr) {
@@ -753,6 +912,8 @@ class Neo262To2612ApiPass internal constructor(
             }
 
             // 4.1b Reverse ColorCollection.pick(DyeColor.<CONST>) -> Blocks/Items.<COLOR>_<SUFFIX>
+            // 4.1c Reverse ColorCollection.pick(<non-null DyeColor expr>) -> exhaustive Java 25 switch expression
+            // Bytecode-verified in mc-26.2-client.jar: ColorCollection#pick compiles to an exhaustive 16-branch switch over DyeColor.
             if (name == "pick" && call.arguments.size == 1 && scope is FieldAccessExpr) {
                 val ownerStr = scope.scope.toString()
                 val collField = scope.nameAsString
@@ -764,16 +925,29 @@ class Neo262To2612ApiPass internal constructor(
                     else -> null
                 }
                 if (suffix != null) {
-                    val colorConst = extractConstantDyeColor(call.getArgument(0), hasDyeColorImport, locallyDeclared)
+                    val argExpr = call.getArgument(0)
+                    val colorConst = extractConstantDyeColor(argExpr, hasDyeColorImport, locallyDeclared)
                     if (colorConst != null) {
                         val replacement = "$ownerStr.${colorConst}_$suffix"
                         call.replace(parser.parseExpression<Expression>(replacement).result.get())
                         changed = true
                         changes += Change(
                             file, call.begin.map { it.line }.orElse(1),
-                            "Backport $scopeStr.pick(${call.getArgument(0)}) to $replacement",
-                            "$scopeStr.pick(${call.getArgument(0)})", replacement,
+                            "Backport $scopeStr.pick($argExpr) to $replacement",
+                            "$scopeStr.pick($argExpr)", replacement,
                             Confidence.HIGH, RULE_OBJECT_COLLECTION_FIELD,
+                        )
+                        continue
+                    }
+                    if (argExpr !is NullLiteralExpr) {
+                        val switchExprText = buildColorPickSwitchExprText(ownerStr, suffix, argExpr)
+                        call.replace(parser.parseExpression<Expression>(switchExprText).result.get())
+                        changed = true
+                        changes += Change(
+                            file, call.begin.map { it.line }.orElse(1),
+                            "Backport $scopeStr.pick($argExpr) to exhaustive DyeColor switch expression",
+                            "$scopeStr.pick($argExpr)", switchExprText,
+                            Confidence.HIGH, RULE_OBJECT_COLLECTION_PICK_SWITCH,
                         )
                         continue
                     }
@@ -808,6 +982,42 @@ class Neo262To2612ApiPass internal constructor(
                         )
                         continue
                     }
+                }
+            }
+
+            // 4.2b Reverse ColorCollection / WeatheringCopperCollection #asList() and #forEach(Consumer)
+            // Bytecode-verified in mc-26.2-client.jar: asList() builds an immutable List<T> in exact DyeColor/WeatherState order;
+            // forEach(Consumer<T>) visits the exact same ordered fields.
+            if (((name == "asList" && call.arguments.isEmpty()) || (name == "forEach" && call.arguments.size == 1)) &&
+                scope is FieldAccessExpr
+            ) {
+                val ownerStr = scope.scope.toString()
+                val collField = scope.nameAsString
+                val isBlocksOwner = (ownerStr == "Blocks" && hasBlocksImport && "Blocks" !in locallyDeclared) || ownerStr == BLOCKS_FQN
+                val isItemsOwner = (ownerStr == "Items" && hasItemsImport && "Items" !in locallyDeclared) || ownerStr == ITEMS_FQN
+                val elemExprs: List<String>? = when {
+                    isBlocksOwner && collField in blocksColorSuffixByCollection ->
+                        colorCollectionElementExprs(ownerStr, blocksColorSuffixByCollection.getValue(collField))
+                    isItemsOwner && collField in itemsColorSuffixByCollection ->
+                        colorCollectionElementExprs(ownerStr, itemsColorSuffixByCollection.getValue(collField))
+                    isBlocksOwner && collField in blocksCopperByCollection ->
+                        copperCollectionElementExprs(ownerStr, blocksCopperByCollection.getValue(collField))
+                    isItemsOwner && collField in itemsCopperByCollection ->
+                        copperCollectionElementExprs(ownerStr, itemsCopperByCollection.getValue(collField))
+                    else -> null
+                }
+                if (elemExprs != null) {
+                    val listExpr = "java.util.List.of(${elemExprs.joinToString(", ")})"
+                    val replacement = if (name == "asList") listExpr else "$listExpr.forEach(${call.getArgument(0)})"
+                    val before = call.toString()
+                    call.replace(parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Backport $scopeStr.$name(...) to immutable java.util.List.of(...) for 26.1.2",
+                        before, replacement, Confidence.HIGH, RULE_OBJECT_COLLECTION_LIST,
+                    )
+                    continue
                 }
             }
 
@@ -1174,25 +1384,35 @@ class Neo262To2612ApiPass internal constructor(
             }
 
             // 4.13d EntityType.create(..., new EntitySpawnRequest(reason, false)) -> EntityType.create(..., reason)
-            // Bytecode-verified in mc-26.2-client.jar: EntityType#create(Level, EntitySpawnReason) literally delegates
-            // to create(level, new EntitySpawnRequest(reason, false)). Only ignoreChecks == false is lossless.
-            if (name == "create" && (call.arguments.size == 2 || call.arguments.size == 3)) {
-                val lastIdx = call.arguments.size - 1
-                val lastArg = call.getArgument(lastIdx)
-                if (lastArg is ObjectCreationExpr && lastArg.arguments.size == 2) {
-                    val ctorType = lastArg.type.nameWithScope
+            // and EntityType.loadEntityRecursive(tagOrInput, level, new EntitySpawnRequest(reason, false), processor)
+            //   -> EntityType.loadEntityRecursive(tagOrInput, level, reason, processor)
+            // Bytecode-verified in mc-26.2-client.jar vs mc-26.1.2-client.jar: only ignoreChecks == false is lossless.
+            val esrArgIdx = when {
+                name == "create" && (call.arguments.size == 2 || call.arguments.size == 3) -> call.arguments.size - 1
+                name == "loadEntityRecursive" && call.arguments.size == 4 &&
+                    (
+                        scopeStr == ENTITY_TYPE_FQN ||
+                            (scopeStr == "EntityType" && hasEntityTypeImport && "EntityType" !in locallyDeclared &&
+                                resolveScopedVarType("EntityType", call, fieldTypes) == null)
+                        ) -> 2
+                else -> -1
+            }
+            if (esrArgIdx >= 0) {
+                val esrArg = call.getArgument(esrArgIdx)
+                if (esrArg is ObjectCreationExpr && esrArg.arguments.size == 2) {
+                    val ctorType = esrArg.type.nameWithScope
                     val isEsr = ctorType == ENTITY_SPAWN_REQUEST_FQN ||
                         (ctorType == "EntitySpawnRequest" && hasEntitySpawnRequestImport && "EntitySpawnRequest" !in locallyDeclared)
                     if (isEsr) {
-                        val ignoreArg = lastArg.getArgument(1)
+                        val ignoreArg = esrArg.getArgument(1)
                         if (ignoreArg is BooleanLiteralExpr && !ignoreArg.value) {
-                            val before = lastArg.toString()
-                            val reasonExpr = lastArg.getArgument(0).clone()
-                            call.setArgument(lastIdx, reasonExpr)
+                            val before = esrArg.toString()
+                            val reasonExpr = esrArg.getArgument(0).clone()
+                            call.setArgument(esrArgIdx, reasonExpr)
                             changed = true
                             changes += Change(
                                 file, call.begin.map { it.line }.orElse(1),
-                                "Backport EntityType.create(..., new EntitySpawnRequest(reason, false)) to EntitySpawnReason for 26.1.2",
+                                "Backport EntityType.$name(..., new EntitySpawnRequest(reason, false)) to EntitySpawnReason for 26.1.2",
                                 before, reasonExpr.toString(),
                                 Confidence.HIGH, RULE_ENTITY_SPAWN_REQUEST_UNWRAP,
                             )
@@ -1201,13 +1421,54 @@ class Neo262To2612ApiPass internal constructor(
                             refusals += RuleRefusal(
                                 RULE_REFUSE_ENTITY_SPAWN_REQUEST,
                                 file,
-                                lastArg.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.create always enforces spawn checks).",
+                                esrArg.begin.map { it.line }.orElse(1),
+                                "[NON_LOSSLESS_FEATURE] EntitySpawnRequest with ignoreChecks=$ignoreArg has no 26.1.2 equivalent (26.1.2 EntityType.$name always enforces spawn checks).",
                             )
                             continue
                         }
                     }
                 }
+            }
+
+            // 4.13g Explicit refusal: GameTestHelper#makeMockServerPlayer(GameType) (26.2 only)
+            if (name == "makeMockServerPlayer" && call.arguments.size == 1 &&
+                isGameTestHelperExpr(scope, call, fieldTypes, hasGameTestHelperImport, locallyDeclared)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_GAMETEST_MOCK_SERVER_PLAYER,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] GameTestHelper#makeMockServerPlayer(GameType) was introduced in Minecraft 26.2 and has no equivalent in 26.1.2.",
+                )
+                continue
+            }
+
+            // 4.13h Explicit refusal: OrderedSubmitNodeCollector#submitMovingBlock(PoseStack, MovingBlockRenderState, int outlineColor)
+            // 26.1.2 only provides 2-arg submitMovingBlock(PoseStack, MovingBlockRenderState) without an outline color parameter.
+            if (name == "submitMovingBlock" && call.arguments.size == 3 &&
+                isSubmitNodeCollectorExpr(scope, call, fieldTypes, hasSubmitNodeCollectorImport, locallyDeclared)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_SUBMIT_MOVING_BLOCK_OUTLINE,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[NON_LOSSLESS_FEATURE] 26.2 OrderedSubmitNodeCollector#submitMovingBlock(PoseStack, MovingBlockRenderState, int outlineColor) has no 26.1.2 3-arg equivalent.",
+                )
+                continue
+            }
+
+            // 4.13i Explicit refusal: Villager#setVillagerDataFinalized(boolean) / getVillagerDataFinalized() (26.2 only)
+            if (((name == "setVillagerDataFinalized" && call.arguments.size == 1) ||
+                    (name == "getVillagerDataFinalized" && call.arguments.isEmpty())) &&
+                isVillagerExpr(scope, call, fieldTypes, hasVillagerImport, locallyDeclared)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VILLAGER_DATA_FINALIZED,
+                    file,
+                    call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Villager#$name was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
             }
 
             // 4.13e MutableComponent#withColor(TextColor) (26.2 only) -> MutableComponent#withStyle(mpStyle -> mpStyle.withColor(tc))
@@ -1450,6 +1711,45 @@ class Neo262To2612ApiPass internal constructor(
                     file,
                     fa.begin.map { it.line }.orElse(1),
                     "[MISSING_TARGET_SDK] Vanilla Items.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+            if (fieldName in removedBlockTagsFields &&
+                ((scopeStr == "BlockTags" && hasBlockTagsImport && "BlockTags" !in locallyDeclared &&
+                    resolveScopedVarType("BlockTags", fa, fieldTypes) == null) ||
+                    scopeStr == BLOCK_TAGS_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_CONTENT,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vanilla BlockTags.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+            if (fieldName in removedItemTagsFields &&
+                ((scopeStr == "ItemTags" && hasItemTagsImport && "ItemTags" !in locallyDeclared &&
+                    resolveScopedVarType("ItemTags", fa, fieldTypes) == null) ||
+                    scopeStr == ITEM_TAGS_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_CONTENT,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vanilla ItemTags.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
+                )
+                continue
+            }
+            if (fieldName in removedEntityTypeTagsFields &&
+                ((scopeStr == "EntityTypeTags" && hasEntityTypeTagsImport && "EntityTypeTags" !in locallyDeclared &&
+                    resolveScopedVarType("EntityTypeTags", fa, fieldTypes) == null) ||
+                    scopeStr == ENTITY_TYPE_TAGS_FQN)
+            ) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_VANILLA_262_CONTENT,
+                    file,
+                    fa.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Vanilla EntityTypeTags.$fieldName was introduced in Minecraft 26.2 and does not exist in 26.1.2.",
                 )
                 continue
             }
@@ -1875,6 +2175,89 @@ class Neo262To2612ApiPass internal constructor(
         }
     }
 
+    private fun colorCollectionElementExprs(ownerStr: String, suffix: String): List<String> =
+        DYE_COLOR_ORDERED.map { color -> "$ownerStr.${color}_$suffix" }
+
+    private fun copperCollectionElementExprs(ownerStr: String, copper: Neo262To2612CopperCollection): List<String> =
+        listOf(false, true).flatMap { waxed ->
+            COPPER_STAGE_ORDERED.map { stage -> "$ownerStr.${resolveCopperFieldName(copper, waxed, stage)}" }
+        }
+
+    private fun buildColorPickSwitchExprText(ownerStr: String, suffix: String, argExpr: Expression): String {
+        val arms = DYE_COLOR_ORDERED.joinToString(" ") { color ->
+            "case $color -> $ownerStr.${color}_$suffix;"
+        }
+        return "(switch ($argExpr) { $arms })"
+    }
+
+    private fun isGameTestHelperExpr(
+        scope: Expression?,
+        call: MethodCallExpr,
+        fieldTypes: Map<String, String>,
+        hasGameTestHelperImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (!hasGameTestHelperImport && scope == null) return false
+        val recvType = when (scope) {
+            null, is ThisExpr -> {
+                val cls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                cls?.extendedTypes?.firstOrNull()?.nameWithScope
+            }
+            is NameExpr -> resolveScopedVarType(scope.nameAsString, call, fieldTypes)
+            is FieldAccessExpr -> if (scope.scope is ThisExpr) fieldTypes[scope.nameAsString] else null
+            is CastExpr -> scope.type.asString()
+            is EnclosedExpr -> return isGameTestHelperExpr(scope.inner, call, fieldTypes, hasGameTestHelperImport, locallyDeclared)
+            else -> null
+        } ?: return false
+        return matchesType(recvType, "GameTestHelper", GAME_TEST_HELPER_FQN, hasGameTestHelperImport, locallyDeclared)
+    }
+
+    private fun isVillagerExpr(
+        scope: Expression?,
+        call: MethodCallExpr,
+        fieldTypes: Map<String, String>,
+        hasVillagerImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        val recvType = when (scope) {
+            null, is ThisExpr, is SuperExpr -> {
+                val cls = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                cls?.extendedTypes?.firstOrNull()?.nameWithScope
+            }
+            is NameExpr -> resolveScopedVarType(scope.nameAsString, call, fieldTypes)
+            is FieldAccessExpr -> if (scope.scope is ThisExpr) fieldTypes[scope.nameAsString] else null
+            is CastExpr -> scope.type.asString()
+            is EnclosedExpr -> return isVillagerExpr(scope.inner, call, fieldTypes, hasVillagerImport, locallyDeclared)
+            else -> null
+        } ?: return false
+        return matchesType(recvType, "Villager", VILLAGER_FQN, hasVillagerImport, locallyDeclared)
+    }
+
+    private fun isSubmitNodeCollectorExpr(
+        scope: Expression?,
+        call: MethodCallExpr,
+        fieldTypes: Map<String, String>,
+        hasSubmitNodeCollectorImport: Boolean,
+        locallyDeclared: Set<String>,
+    ): Boolean {
+        if (scope == null) return false
+        if (scope is EnclosedExpr) {
+            return isSubmitNodeCollectorExpr(scope.inner, call, fieldTypes, hasSubmitNodeCollectorImport, locallyDeclared)
+        }
+        if (scope is MethodCallExpr && scope.nameAsString == "order" && scope.arguments.size == 1) {
+            return isSubmitNodeCollectorExpr(scope.scope.orElse(null), call, fieldTypes, hasSubmitNodeCollectorImport, locallyDeclared)
+        }
+        val recvType = when (scope) {
+            is NameExpr -> resolveScopedVarType(scope.nameAsString, call, fieldTypes)
+            is FieldAccessExpr -> if (scope.scope is ThisExpr) fieldTypes[scope.nameAsString] else null
+            is CastExpr -> scope.type.asString()
+            else -> null
+        } ?: return false
+        return SUBMIT_NODE_COLLECTOR_TYPES.any { (simple, fqn) ->
+            matchesType(recvType, simple, fqn, hasSubmitNodeCollectorImport, locallyDeclared)
+        }
+    }
+
     private fun unwrapBuiltInRegistryHolderKey(expr: Expression): Expression? {
         if (expr !is MethodCallExpr) return null
         // 1. <x>.builtInRegistryHolder().key() or <x>.builtInRegistryHolder().getKey() (NeoForge IHolderExtension#getKey)
@@ -2162,6 +2545,14 @@ class Neo262To2612ApiPass internal constructor(
         }
         return fieldTypes[varName]
     }
+
+    private fun shadowsLightQualifier(cu: CompilationUnit, name: String, localTypes: Set<String>): Boolean =
+        name in localTypes ||
+            cu.imports.any { !it.isAsterisk && (it.isStatic || name == "net") && it.nameAsString.substringAfterLast('.') == name } ||
+            cu.findAll(VariableDeclarator::class.java).any { it.nameAsString == name } ||
+            cu.findAll(Parameter::class.java).any { it.nameAsString == name } ||
+            cu.findAll(TypePatternExpr::class.java).any { it.nameAsString == name } ||
+            cu.findAll(TypeParameter::class.java).any { it.nameAsString == name }
 
     private fun inferVarInitializerType(init: Expression?): String? = when (init) {
         is ObjectCreationExpr -> init.type.nameWithScope
@@ -2964,6 +3355,8 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REMOVED_WILDCARD_IMPORT = "neoforge-26.2-to-neoforge-26.1.2.api.removed-wildcard-import"
         const val RULE_MOVED_REGISTRY_FIELD = "neoforge-26.2-to-neoforge-26.1.2.api.moved-registry-field"
         const val RULE_OBJECT_COLLECTION_FIELD = "neoforge-26.2-to-neoforge-26.1.2.api.object-collection-field"
+        const val RULE_OBJECT_COLLECTION_PICK_SWITCH = "neoforge-26.2-to-neoforge-26.1.2.api.object-collection-pick-switch"
+        const val RULE_OBJECT_COLLECTION_LIST = "neoforge-26.2-to-neoforge-26.1.2.api.object-collection-list"
         const val RULE_BLOCK_ITEM_TAGS = "neoforge-26.2-to-neoforge-26.1.2.api.block-item-tags"
         const val RULE_GUI_SCREEN = "neoforge-26.2-to-neoforge-26.1.2.api.gui-screen"
         const val RULE_GUI_HUD = "neoforge-26.2-to-neoforge-26.1.2.api.gui-hud"
@@ -2971,6 +3364,8 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_HUD_IS_HIDDEN = "neoforge-26.2-to-neoforge-26.1.2.api.hud-is-hidden"
         const val RULE_GAME_RENDERER_MAIN_CAMERA = "neoforge-26.2-to-neoforge-26.1.2.api.game-renderer-main-camera"
         const val RULE_GAME_RENDERER_STATE = "neoforge-26.2-to-neoforge-26.1.2.api.game-renderer-state"
+        const val RULE_RENDER_LIGHT = "neoforge-26.2-to-neoforge-26.1.2.api.block-entity-render-light"
+        const val RULE_REFUSE_RENDER_LIGHT = "neoforge-26.2-to-neoforge-26.1.2.refuse.block-entity-render-light"
         const val RULE_MINECRAFT_MAIN_RENDER_TARGET = "neoforge-26.2-to-neoforge-26.1.2.api.minecraft-main-render-target"
         const val RULE_LEVEL_EXTRACTOR = "neoforge-26.2-to-neoforge-26.1.2.api.level-extractor-to-renderer"
         const val RULE_MOB_EFFECT_INSTANTANEOUS = "neoforge-26.2-to-neoforge-26.1.2.api.mob-effect-instantaneous-rename"
@@ -3006,6 +3401,9 @@ class Neo262To2612ApiPass internal constructor(
         const val RULE_REFUSE_CUSTOM_BLOCK_OUTLINE_RENDERER = "neoforge-26.2-to-neoforge-26.1.2.refuse.custom-block-outline-renderer"
         const val RULE_REFUSE_VULKAN_BACKEND = "neoforge-26.2-to-neoforge-26.1.2.refuse.vulkan-backend"
         const val RULE_REFUSE_VANILLA_262_CONTENT = "neoforge-26.2-to-neoforge-26.1.2.refuse.vanilla-262-content"
+        const val RULE_REFUSE_GAMETEST_MOCK_SERVER_PLAYER = "neoforge-26.2-to-neoforge-26.1.2.refuse.gametest-mock-server-player"
+        const val RULE_REFUSE_SUBMIT_MOVING_BLOCK_OUTLINE = "neoforge-26.2-to-neoforge-26.1.2.refuse.submit-moving-block-outline"
+        const val RULE_REFUSE_VILLAGER_DATA_FINALIZED = "neoforge-26.2-to-neoforge-26.1.2.refuse.villager-data-finalized"
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.2-to-neoforge-26.1.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neoforge-26.2-to-neoforge-26.1.2.refuse.java25-parse-error"
 
@@ -3041,10 +3439,15 @@ class Neo262To2612ApiPass internal constructor(
         private const val ITEMS_FQN = "net.minecraft.world.item.Items"
         private const val DYE_COLOR_FQN = "net.minecraft.world.item.DyeColor"
         private const val BLOCK_TAGS_FQN = "net.minecraft.tags.BlockTags"
+        private const val ITEM_TAGS_FQN = "net.minecraft.tags.ItemTags"
+        private const val ENTITY_TYPE_TAGS_FQN = "net.minecraft.tags.EntityTypeTags"
         private const val BLOCK_ITEM_TAGS_FQN = "net.minecraft.tags.BlockItemTags"
+        private const val GAME_TEST_HELPER_FQN = "net.minecraft.gametest.framework.GameTestHelper"
+        private const val VILLAGER_FQN = "net.minecraft.world.entity.npc.villager.Villager"
         private const val RUINED_PORTAL_PIECE_FQN = "net.minecraft.world.level.levelgen.structure.structures.RuinedPortalPiece"
         private const val MINECRAFT_FQN = "net.minecraft.client.Minecraft"
         private const val GAME_RENDERER_FQN = "net.minecraft.client.renderer.GameRenderer"
+        private const val BLOCK_ENTITY_RENDERER_FQN = "net.minecraft.client.renderer.blockentity.BlockEntityRenderer"
         private const val LEVEL_EXTRACTOR_FQN = "net.minecraft.client.renderer.extract.LevelExtractor"
         private const val ATTRIBUTES_FQN = "net.minecraft.world.entity.ai.attributes.Attributes"
         private const val TREE_CONFIG_FQN = "net.minecraft.world.level.levelgen.feature.configurations.TreeConfiguration"
@@ -3190,14 +3593,21 @@ class Neo262To2612ApiPass internal constructor(
             "tick",
         )
         private val HUD_TO_GUI_FIELDS = setOf("leftHeight", "rightHeight")
-        private val DYE_COLOR_CONSTANTS = setOf(
+        private val DYE_COLOR_ORDERED = listOf(
             "WHITE", "ORANGE", "MAGENTA", "LIGHT_BLUE", "YELLOW", "LIME", "PINK", "GRAY",
             "LIGHT_GRAY", "CYAN", "PURPLE", "BLUE", "BROWN", "GREEN", "RED", "BLACK",
         )
+        private val DYE_COLOR_CONSTANTS = DYE_COLOR_ORDERED.toSet()
         private val NON_LOSSLESS_COLLECTION_METHODS = setOf(
             "asList", "forEach", "map", "apply", "zipUnwaxedWaxed", "pick",
         )
-        private val COPPER_STAGE_METHODS = setOf("unaffected", "exposed", "weathered", "oxidized")
+        private val COPPER_STAGE_ORDERED = listOf("unaffected", "exposed", "weathered", "oxidized")
+        private val COPPER_STAGE_METHODS = COPPER_STAGE_ORDERED.toSet()
+        private val SUBMIT_NODE_COLLECTOR_TYPES = listOf(
+            "SubmitNodeCollector" to "net.minecraft.client.renderer.SubmitNodeCollector",
+            "OrderedSubmitNodeCollector" to "net.minecraft.client.renderer.OrderedSubmitNodeCollector",
+            "SubmitNodeStorage" to "net.minecraft.client.renderer.SubmitNodeStorage",
+        )
         private val DYE_METHOD_TO_PREFIX = mapOf(
             "white" to "WHITE",
             "orange" to "ORANGE",

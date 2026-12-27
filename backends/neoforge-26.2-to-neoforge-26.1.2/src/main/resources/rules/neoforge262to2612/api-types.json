@@ -606,6 +606,16 @@
   ],
   "methods": [
     {
+      "owner": "net.minecraft.util.LightCoordsUtil",
+      "name": "getLightCoords",
+      "parameters": [
+        "net.minecraft.world.level.BlockAndLightGetter",
+        "net.minecraft.core.BlockPos"
+      ],
+      "targetOwner": "net.minecraft.client.renderer.LevelRenderer",
+      "targetName": "getLightCoords"
+    },
+    {
       "owner": "net.minecraft.client.renderer.GameRenderer",
       "name": "mainRenderTarget",
       "parameters": [],
@@ -1959,6 +1969,16 @@
       "reason": "[MISSING_TARGET_SDK] net.minecraft.client.renderer.extract.LevelExtractor was introduced in Minecraft 26.2 and does not exist in 26.1.2."
     },
     {
+      "fqn": "net.minecraft.client.gui.components.tabs.MenuTabBar",
+      "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.menu-tab-bar",
+      "reason": "[MISSING_TARGET_SDK] net.minecraft.client.gui.components.tabs.MenuTabBar was introduced in Minecraft 26.2 and does not exist in 26.1.2."
+    },
+    {
+      "fqn": "net.minecraft.references.BlockItemId",
+      "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.block-item-id",
+      "reason": "[NON_LOSSLESS_FEATURE] Direct BlockItemId references hold paired block+item ResourceKeys with no single 26.1.2 equivalent."
+    },
+    {
       "fqn": "net.minecraft.tags.BlockItemTagId",
       "ruleId": "neoforge-26.2-to-neoforge-26.1.2.refuse.block-item-tag-id",
       "reason": "[NON_LOSSLESS_FEATURE] Direct BlockItemTagId references hold paired block+item tags with no single 26.1.2 TagKey equivalent."
@@ -2564,5 +2584,47 @@
     "SULFUR_SPIKE",
     "SULFUR_STAIRS",
     "SULFUR_WALL"
+  ],
+  "removedBlockTagsFields": [
+    "CAUSES_CONTINUOUS_GEYSER_ERUPTIONS",
+    "CAUSES_PERIODIC_GEYSER_ERUPTIONS",
+    "CONCRETE",
+    "CONCRETE_POWDERS",
+    "DEFAULT_IMMUNE_TO",
+    "FOX_IMMUNE_TO",
+    "GLAZED_TERRACOTTA",
+    "POLAR_BEAR_IMMUNE_TO",
+    "SHEARS_EXTREME_BREAKING_SPEED",
+    "SHEARS_MAJOR_BREAKING_SPEED",
+    "SHEARS_MINOR_BREAKING_SPEED",
+    "SNOW_GOLEM_IMMUNE_TO",
+    "SPELEOTHEMS",
+    "STRAY_IMMUNE_TO",
+    "SULFUR_SPIKE_REPLACEABLE",
+    "SUPPRESSES_BOUNCE",
+    "WITHER_IMMUNE_TO",
+    "WITHER_SKELETON_IMMUNE_TO"
+  ],
+  "removedItemTagsFields": [
+    "CONCRETE",
+    "CONCRETE_POWDERS",
+    "GLAZED_TERRACOTTA",
+    "SULFUR_CUBE_ARCHETYPE_BOUNCY",
+    "SULFUR_CUBE_ARCHETYPE_EXPLOSIVE",
+    "SULFUR_CUBE_ARCHETYPE_FAST_FLAT",
+    "SULFUR_CUBE_ARCHETYPE_FAST_SLIDING",
+    "SULFUR_CUBE_ARCHETYPE_HIGH_RESISTANCE",
+    "SULFUR_CUBE_ARCHETYPE_HOT",
+    "SULFUR_CUBE_ARCHETYPE_LIGHT",
+    "SULFUR_CUBE_ARCHETYPE_REGULAR",
+    "SULFUR_CUBE_ARCHETYPE_SLOW_BOUNCY",
+    "SULFUR_CUBE_ARCHETYPE_SLOW_FLAT",
+    "SULFUR_CUBE_ARCHETYPE_SLOW_SLIDING",
+    "SULFUR_CUBE_ARCHETYPE_STICKY",
+    "SULFUR_CUBE_FOOD",
+    "SULFUR_CUBE_SWALLOWABLE"
+  ],
+  "removedEntityTypeTagsFields": [
+    "NOT_AFFECTED_BY_GEYSERS"
   ]
 }
