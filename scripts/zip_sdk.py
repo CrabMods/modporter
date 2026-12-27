@@ -113,6 +113,15 @@ def prepare(route, work):
     return Path(prepare_sdks(work, work / "dep-cache", homes[17])["sdkLock"])
 
 
+# Mapping tables are not libraries. The SDK pair format only lists JARs,
+# so retain each pinned non-JAR input alongside its source classpath.
+def mapping_files(route):
+    if route not in {"fabric-1.21.1-to-neoforge-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"}:
+        return {}
+    recipe = module(ROOT / "backends" / route / "validation" / "prepare_sdk.py")
+    return {Path("jars/mojang-client-mappings-1.21.1.txt"): recipe.MOJANG_MAPPINGS_1211_SHA256}
+
+
 def validate(lock, route):
     require(lock.is_file() and not lock.is_symlink(), f"Missing or linked SDK metadata in {lock.parent}")
     data = json.loads(lock.read_bytes())
@@ -131,6 +140,11 @@ def validate(lock, route):
             require(actual.is_file() and zipfile.is_zipfile(actual), f"Invalid SDK JAR: {path}")
             files[path] = digest(actual)
         require(files[path] == entry["sha256"], f"SDK checksum mismatch: {path}")
+    for path, expected in mapping_files(route).items():
+        actual = base / path
+        require(actual.is_file() and actual.resolve() == actual and digest(actual) == expected,
+                f"Missing or damaged SDK mapping for {route}: {path}")
+        files[path] = expected
     return files
 
 

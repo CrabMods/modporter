@@ -10,19 +10,21 @@ Use `modporter` to run deterministic, rule-based migrations of Minecraft mod sou
 ## Supported Routes
 
 <!-- modporter:auto:skill-routes:start -->
+[Search tested mods by name](https://crabmods.com/tools/modporter/mods)
+
 | From | To | Status | Target Stack | CLI Flags |
 | --- | --- | --- | --- | --- |
-| `forge@1.7.10` | `forge@1.8.9` | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.8.9` | `forge@1.12.2` | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.12.2` | `forge@1.16.5` | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.16.5` | `forge@1.18.2` | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.18.2` | `forge@1.19.2` | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.19.2` | `forge@1.20.1` | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.20.1` | `fabric@1.21.1` | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.20.1` | `forge@1.19.2` | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `forge@1.7.10` | `forge@1.8.9` | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental` · SDK setup required |
+| `forge@1.8.9` | `forge@1.12.2` | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental` · SDK setup required |
+| `forge@1.12.2` | `forge@1.16.5` | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required |
+| `forge@1.16.5` | `forge@1.18.2` | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required |
+| `forge@1.18.2` | `forge@1.19.2` | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required |
+| `forge@1.19.2` | `forge@1.20.1` | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required |
+| `fabric@1.20.1` | `fabric@1.21.1` | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental` · SDK setup required |
+| `forge@1.20.1` | `forge@1.19.2` | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` · SDK setup required |
 | `forge@1.20.1` | `neoforge@1.21.1` | Available | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | *(default)* |
-| `fabric@1.21.1` | `neoforge@1.21.1` | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.21.1` | `fabric@26.1.2` | Experimental | Fabric `0.19.5`, Java `25`, unobfuscated, Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `fabric@1.21.1` | `neoforge@1.21.1` | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` · SDK setup required |
+| `fabric@1.21.1` | `fabric@26.1.2` | Experimental | Fabric `0.19.5`, Java `25`, unobfuscated, Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | `--experimental` · SDK setup required |
 | `neoforge@1.21.1` | `forge@1.20.1` | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` |
@@ -69,17 +71,17 @@ Keep the bundled components together. Use `routes` to check the installed pipeli
 ## 2. Prepare JDK Toolchains
 
 - **Running ModPorter CLI**: Java 17+.
-- **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/legacy-world-validation.md)).
-- **`forge@1.8.9` -> `forge@1.12.2`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1122-world-validation.md)).
-- **`forge@1.12.2` -> `forge@1.16.5`**: Java 8 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1165-world-validation.md)).
-- **`forge@1.16.5` -> `forge@1.18.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1182-world-validation.md)).
-- **`forge@1.18.2` -> `forge@1.19.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1192-world-validation.md)).
-- **`forge@1.19.2` -> `forge@1.20.1`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1201-world-validation.md)).
-- **`fabric@1.20.1` -> `fabric@1.21.1`**: Java 21 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/fabric-world-validation.md)).
-- **`forge@1.20.1` -> `forge@1.19.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1192-world-validation.md)).
+- **`forge@1.7.10` -> `forge@1.8.9`**: Java 8 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/legacy-world-validation.md)).
+- **`forge@1.8.9` -> `forge@1.12.2`**: Java 8 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1122-world-validation.md)).
+- **`forge@1.12.2` -> `forge@1.16.5`**: Java 8 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1165-world-validation.md)).
+- **`forge@1.16.5` -> `forge@1.18.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1182-world-validation.md)).
+- **`forge@1.18.2` -> `forge@1.19.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1192-world-validation.md)).
+- **`forge@1.19.2` -> `forge@1.20.1`**: Java 17 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1201-world-validation.md)).
+- **`fabric@1.20.1` -> `fabric@1.21.1`**: Java 21 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/README.md#quick-start)).
+- **`forge@1.20.1` -> `forge@1.19.2`**: Java 17 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/forge1192-world-validation.md)).
 - **`forge@1.20.1` -> `neoforge@1.21.1`**: Java 21 (`MODPORTER_JAVA_21_HOME` if not active `JAVA_HOME`) to resolve SDKs and build the generated project.
-- **`fabric@1.21.1` -> `neoforge@1.21.1`**: Java 21 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/README.md#quick-start)).
-- **`fabric@1.21.1` -> `fabric@26.1.2`**: Java 25 to compile/test the generated legacy Gradle project; prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide](https://github.com/CrabMods/modporter/blob/main/docs/fabric-world-validation.md)).
+- **`fabric@1.21.1` -> `neoforge@1.21.1`**: Java 21 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/README.md#quick-start)).
+- **`fabric@1.21.1` -> `fabric@26.1.2`**: Java 25 to compile/test the generated legacy Gradle project; prepare matching source and target SDKs ([SDK guide](https://github.com/CrabMods/modporter/blob/main/README.md#quick-start)).
 - **`neoforge@1.21.1` -> `forge@1.20.1`**: Set `MODPORTER_JAVA_21_HOME` (source Java 21 classpath resolution and target Java 17 / Gradle 8.8 compile gate).
 - **`neoforge@1.21.1` -> `neoforge@26.1.2`**: Set `MODPORTER_JAVA_21_HOME` and `MODPORTER_JAVA_25_HOME` (source Java 21 classpath resolution and target Java 25 / Gradle 9.2.1 compile gate).
 - **`neoforge@26.1.2` -> `neoforge@1.21.1`**: Set `MODPORTER_JAVA_25_HOME` (source Java 25 classpath resolution and target Java 21 / Gradle 8.14.4 compile gate).
@@ -117,122 +119,12 @@ Keep the bundled components together. Use `routes` to check the installed pipeli
 3. **Run migration into a fresh output directory** (never overwrite the original source tree):
 
 ```sh
-# Route: Forge 1.7.10 -> Forge 1.8.9 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.8.9 \
-  --from forge@1.7.10 \
-  --to forge@1.8.9 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.8.9 -> Forge 1.12.2 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.12.2 \
-  --from forge@1.8.9 \
-  --to forge@1.12.2 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.12.2 -> Forge 1.16.5 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.16.5 \
-  --from forge@1.12.2 \
-  --to forge@1.16.5 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.16.5 -> Forge 1.18.2 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.18.2 \
-  --from forge@1.16.5 \
-  --to forge@1.18.2 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.18.2 -> Forge 1.19.2 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.19.2 \
-  --from forge@1.18.2 \
-  --to forge@1.19.2 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.19.2 -> Forge 1.20.1 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.20.1 \
-  --from forge@1.19.2 \
-  --to forge@1.20.1 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Fabric 1.20.1 -> Fabric 1.21.1 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-fabric-1.21.1 \
-  --from fabric@1.20.1 \
-  --to fabric@1.21.1 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Forge 1.20.1 -> Forge 1.19.2 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-forge-1.19.2 \
-  --from forge@1.20.1 \
-  --to forge@1.19.2 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
 # Route: Forge 1.20.1 -> NeoForge 1.21.1
 ./modporter-cli/modporter port \
   --src ./input-mod \
   --out ./out-neoforge-1.21.1 \
   --from forge@1.20.1 \
   --to neoforge@1.21.1
-
-# Route: Fabric 1.21.1 -> NeoForge 1.21.1 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-neoforge-1.21.1 \
-  --from fabric@1.21.1 \
-  --to neoforge@1.21.1 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
-
-# Route: Fabric 1.21.1 -> Fabric 26.1.2 (Experimental)
-./modporter-cli/modporter port \
-  --src ./input-mod \
-  --out ./out-fabric-26.1.2 \
-  --from fabric@1.21.1 \
-  --to fabric@26.1.2 \
-  --experimental \
-  --offline \
-  --sdk-lock ./sdk.json \
-  --rule-report ./rules.json
 
 # Route: NeoForge 1.21.1 -> Forge 1.20.1 (Experimental)
 ./modporter-cli/modporter port \

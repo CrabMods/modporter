@@ -100,3 +100,40 @@ class PublicSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "setup failed"):
                 sdk.cached_pair(next(iter(sdk.JDKS)), False, cache, "first")
             self.assertEqual(list(cache.iterdir()), [])
+
+
+    def test_fabric_mapping_survives_publication_and_is_verified_on_reuse(self):
+        from hashlib import sha256
+        content = b"mock mappings"
+        relative = Path("jars/mojang-client-mappings-1.21.1.txt")
+        for route in ["fabric-1.21.1-to-neoforge-1.21.1","fabric-1.21.1-to-fabric-26.1.2"]:
+            files = sdk.mapping_files(route)
+            self.assertEqual(files[relative],"140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec")
+
+            def prepare(key, work):
+                lock = self.example(key, work)
+                (work / relative.parent).mkdir()
+                (work / relative).write_bytes(content)
+                return lock
+
+            for change in ("missing", "changed"):
+                with tempfile.TemporaryDirectory() as temp, patch.object(sdk,"prepare",side_effect=prepare) as build, \
+                        patch.object(sdk,"mapping_files",return_value={relative:sha256(content).hexdigest()}):
+                    cache = Path(temp).resolve()
+                    lock = sdk.cached_pair(route,False,cache,"test")
+                    target = lock.parent / relative
+                    self.assertEqual(target.read_bytes(),content)
+                    self.assertEqual(sdk.cached_pair(route,True,cache,"test"),lock)
+                    if change == "missing":
+                        target.unlink()
+                    else:
+                        target.write_bytes(b"wrong")
+                    with self.assertRaisesRegex(ValueError,"SDK mapping"):
+                        sdk.cached_pair(route,True,cache,"test")
+                    self.assertEqual(build.call_count,1)
+    def test_missing_fabric_mapping_never_commits_an_incomplete_cache(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(sdk, "prepare", side_effect=self.example):
+            cache = Path(d).resolve()
+            with self.assertRaisesRegex(ValueError, "SDK mapping"):
+                sdk.cached_pair("fabric-1.21.1-to-neoforge-1.21.1",False,cache,"test")
+            self.assertEqual(list(cache.iterdir()), [])

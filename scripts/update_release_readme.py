@@ -12,6 +12,11 @@ The generated docs/{migrations,profiles,packs}.json files supply the public webs
 
 from __future__ import annotations
 
+try:
+    from . import release_coverage
+except ImportError:
+    import release_coverage
+
 import argparse
 import hashlib
 import zipfile
@@ -64,6 +69,7 @@ class SyncContext:
     route_directories: dict[str, str] | None = None
 
     published_routes: frozenset[str] | None = None
+    coverage: dict | None = None
     public_reports: dict[tuple[str, str], tuple[str, str, int]] | None = None
     world_observations: dict[tuple[str, str], tuple[int, int]] | None = None
 
@@ -508,6 +514,11 @@ def format_breakdown(stats: dict[str, int]) -> str:
 
 def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: str = "") -> str:
     key = (route["from"], route["to"])
+    if ctx.coverage is not None:
+        row = ctx.coverage["routes"].get(route["id"])
+        if not row:
+            return "Outside this release"
+        return release_coverage.summarize_route(row, "" if link_prefix else "docs/")
     stats = route_catalog_stats(route, ctx.catalog, ctx.profiles)
     strict = ctx.strict_by_route.get(key)
     total = stats["total"]
@@ -667,12 +678,13 @@ def _chained_mods_summary(ctx: SyncContext) -> tuple[list[str], list[str] | None
 
 
 def render_header_links(ctx: SyncContext) -> str:
-    total_mods = len(ctx.catalog.get("mods") or [])
+    total_mods = ctx.coverage["projectCount"] if ctx.coverage is not None else len(ctx.catalog.get("mods") or [])
     return "\n".join([
         f"**[Component ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive})** ·",
         f"**[Download {ctx.tag}]({DEFAULT_REPO_URL}/releases/tag/{ctx.tag})** ·",
         f"**[Interactive Showcase]({DEFAULT_SHOWCASE_URL})** ·",
-        f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·",
+        ("**[Tested mods](#tested-mods)** ·" if ctx.coverage is not None else
+         f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·"),
         "**[Architecture](docs/ARCHITECTURE.md)** ·",
         f"**[Report Issue]({DEFAULT_REPO_URL}/issues)**",
     ])
@@ -692,8 +704,9 @@ def bundled_routes(ctx: SyncContext) -> list[dict]:
 
 
 def render_routes_section(ctx: SyncContext) -> str:
-    lines = [
-        "| Route | Status | Target Stack | CLI Flags | Strict Result |",
+    lines = [release_coverage.release_summary(ctx.coverage), ""] if ctx.coverage is not None else []
+    lines += [
+        "| Route | Status | Target Stack | CLI Flags | Test reports |",
         "| --- | --- | --- | --- | --- |",
     ]
     for route in display_routes(ctx):
@@ -851,6 +864,8 @@ def render_quickstart_section(ctx: SyncContext) -> str:
 
 
 def render_benchmarks_section(ctx: SyncContext) -> str:
+    if ctx.coverage is not None:
+        return release_coverage.project_table(ctx.coverage, bundled_routes(ctx), ctx.catalog)
     mods = ordered_mods(ctx.catalog)
     lines = [
         "Thank you to the authors and contributors of the projects listed below.",
@@ -942,6 +957,12 @@ def render_arch_routes(ctx: SyncContext) -> str:
 
 
 def render_arch_validation(ctx: SyncContext) -> str:
+    if ctx.coverage is not None:
+        lines = [release_coverage.release_summary(ctx.coverage), ""]
+        for route in bundled_routes(ctx):
+            checks = format_route_coverage_cell(route, ctx, link_prefix="../")
+            lines.append(f"- {route['from']} → {route['to']} · {checks}")
+        return "\n".join(lines)
     total_mods = len(ctx.catalog.get("mods") or [])
     milestone = ctx.catalog.get("milestone") or ctx.version
     lines = [
@@ -1036,6 +1057,8 @@ def render_skill_routes(ctx: SyncContext) -> str:
             "For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially "
             "and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.",
         ])
+    if ctx.coverage is not None:
+        lines[:0] = [release_coverage.release_summary(ctx.coverage, compact=True), ""]
     return "\n".join(lines)
 
 
@@ -1353,8 +1376,9 @@ def sync_repository_docs(
     if record:
         if record["tag"] != effective_tag or record["archive"] != ctx.archive:
             raise ValueError(f"Supply --published-zip for {effective_tag} to advance the published pipelines")
-        ctx = replace(ctx, published_routes=frozenset(record["pipelines"]))
-        if published_zip and _write_if_changed(record_path, json.dumps(record, indent=2) + "\n", "\n", check):
+        record["coverage"] = release_coverage.build(root / "docs", record, ctx.routes, ctx.catalog)
+        ctx = replace(ctx, published_routes=frozenset(record["pipelines"]), coverage=record["coverage"])
+        if _write_if_changed(record_path, json.dumps(record, indent=2) + "\n", "\n", check):
             changed.append(record_path)
 
     # Publish the component registry and the README in the same docs update.
