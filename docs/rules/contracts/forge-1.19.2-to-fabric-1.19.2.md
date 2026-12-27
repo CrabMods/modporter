@@ -22,6 +22,7 @@ a narrow subset of the Forge MDK and of Mojang to Yarn mappings.
 | Surface | Reviewed forward relationship | Examples that refuse the entire project |
 | --- | --- | --- |
 | Build | ForgeGradle 6.0 with official mappings, validated group, version, game and Forge properties, Gradle 8.8 wrapper. Emit Loom 1.8.13, Yarn 1.19.2+build.28, Loader 0.16.10, Fabric API 0.77.0+1.19.2 and checksummed Gradle 8.10.2. | Unknown DSL, extra modules, plugins, dependencies, scripts or properties, MixinGradle, access transformers and conflicting versions. |
+| Resources | Inspect JSON under both main data and asset trees and recheck the original text before staging. Keep vanilla loot predicates and advancement criteria in their own contexts. | Duplicate keys, malformed JSON, Forge conditional recipes, unproved `conditions`, loader condition keys such as `fabric:load_conditions` and loader predicates. |
 | Metadata | One literal javafml 43 descriptor. Bind its ID and version to the build. Carry license, name, description and author text into JSON. Require Minecraft and Forge dependencies with reviewed ranges, mandatory on both sides and no ordering. | Additional dependencies, duplicate or unknown keys, template values, mixin configs, coremods, access transformers, competing descriptors and occupied output. |
 | Entrypoints | A single public concrete `@Mod` class becomes the first main initializer. Explicitly bound top-level subscribers become separate initializers. Only `Dist.CLIENT` subscribers become client entrypoints. | Foreign namespace, ambiguous bus, subscriber instance initialization, priorities, cancellation policy or client references in common code. |
 | Registry | One private item or block deferred register, unique literal keys, direct vanilla factories and one proven mod-bus binding. Emit ordered `net.minecraft.util.registry.Registry.register` calls with `Registry.ITEM` or `Registry.BLOCK`. Map `Item.Properties` to `Item.Settings` and retain explicit `Material` in `AbstractBlock.Settings.of`. | Custom registries, settings or factories, dynamic IDs, side-effecting qualifiers, duplicate bindings, unreviewed material and handles escaping direct `.get()` reads. |
@@ -31,13 +32,21 @@ a narrow subset of the Forge MDK and of Mojang to Yarn mappings.
 
 ## Ownership and publication
 
+The shared `GradleDslParser` reads both Groovy scripts. The backend checks
+the ordered statements, unconditional blocks and exact argument tokens in
+each scope. It parses the rendered Loom scripts again and verifies the
+project name, plugin choice, properties, toolchain, repositories and dependencies.
+
 A full JDK attributes all sources in memory, first against the locked source
 classpath and then against the locked target classpath. Both tasks disable
 processors and stop before code generation. Compiler symbols establish the
 event parameter, registry, bus and handle identities. Only bound ranges
-change. Helper methods may reuse local names. A removed declaration cannot
-silently rebind in another file. Unsupported ownership, wildcard or static
-imports, nested classes, generated-name capture and overlapping declarations
+change. Helper methods may reuse local names. Before introducing a main or
+client initializer, reject an existing method of that name callable with zero
+arguments, including a single varargs parameter. This check includes source
+subclasses. A removed declaration cannot silently rebind in another file.
+Unsupported ownership, wildcard or static imports, nested classes,
+generated-name capture and overlapping declarations
 refuse the project. Comments outside edits stay in place. Reject ambiguous
 comment delimiters inside retired ranges and comments that the accepted
 build or TOML grammar cannot carry.
@@ -47,9 +56,29 @@ A refusal returns no changes or accepted matches and performs no filesystem
 writes. The pass rechecks its inputs before staging. Publication requires
 same-directory atomic moves and hard-link support for exclusive creation of
 the Fabric descriptor. Only the parsed `META-INF/mods.toml` is retired, last.
-I/O failures trigger reverse-order restoration and propagate as errors.
+Before retirement, I/O failures trigger reverse-order restoration. Cleanup
+errors remain suppressed on the original publication error. After retirement,
+failure to unlink the staging name leaves the committed changes intact and
+produces a separate Markdown note identifying the remaining link.
 Multiple files cannot be committed atomically across a process crash. The
 CLI may independently create the requested output copy and reports.
+
+## Rule evidence
+
+All 14 IDs use the `forge1192-fabric1192.` prefix. Reports use project-relative
+slash paths. Compiler diagnostics identify the source location and diagnostic
+code without embedding SDK paths. The report counts a match per initializer,
+registry handle and event handler. It attributes moved bodies to the original
+constructor or handler line. The entrypoint rule owns the annotation, interface
+and initializer shell. Remaining imports and type edits belong to the scope
+rule. An enclosing edit consumes its inner rewrites once.
+
+The [fixture expectations](../../../backends/forge-1.19.2-to-fabric-1.19.2/src/test/resources/forge1192-outcomes.json)
+bind each rule to its match count and ordered source locations per file.
+JUnit checks the pass output. Packaged smoke compares the schema v1 JSON
+totals and the Markdown locations, retaining duplicate edits on the same line.
+Run the report controls independently with
+`python -B -m unittest discover -s backends/forge-1.19.2-to-fabric-1.19.2/validation -p test_smoke_runner.py`.
 
 ## Verification still required
 

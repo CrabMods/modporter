@@ -3,3 +3,7 @@
 tasks.withType<JavaCompile>().configureEach {
     options.release.set(17)
 }
+
+dependencies {
+    add("implementation", "com.google.code.gson:gson:2.10.1")
+}

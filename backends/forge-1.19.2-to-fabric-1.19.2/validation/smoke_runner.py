@@ -1,9 +1,11 @@
 """Standalone component gate. Requires a prepared route-specific private SDK lock."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tomllib
@@ -18,24 +20,39 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_rules(path):
+EXPECTED = json.loads((BACKEND / "src/test/resources/forge1192-outcomes.json").read_bytes())
+EDIT = re.compile(r"^- \*\*([^*\r\n]+):([1-9][0-9]*)\*\* - Convert \[([a-z0-9.-]+)]$", re.MULTILINE)
+
+
+def check_rules(path, markdown):
     report = json.loads(path.read_bytes())
     if report["route"] != ROUTE or report["schemaVersion"] != 1 or report["dryRun"] is not False:
         raise ValueError("Expected an applied 1.19.2 cross-loader report")
     step, = report["passes"]
-    if step["status"] != "ran" or any(step[k] for k in ("errors", "refusals", "skipped", "fallbacks")):
+    if step["status"] != "ran" or any(step[k] != [] for k in ("errors", "refusals", "skipped", "fallbacks")):
         raise ValueError("Missing or unclean project pass")
-    matched = set()
+    seen = set()
+    expected_edits = Counter()
     for rule in step["rules"]:
-        if not rule["registered"] or rule["hiddenChanges"] or rule["refused"] or rule["fallbacks"]:
-            raise ValueError("Unverified outcome for " + rule["ruleId"])
-        if rule["accepted"] > 0:
-            matched.add(rule["ruleId"])
-    required = {"gradle", "metadata", "entrypoint", "registry", "lifecycle", "tick", "command",
-                "interaction", "keybinding", "render", "tooltip"}
-    missing = {"forge2fabric." + key for key in required} - matched
-    if missing:
-        raise ValueError(f"Missing fixture matches: {sorted(missing)}")
+        key = rule["ruleId"]
+        if key in seen or key not in EXPECTED or rule["registered"] is not True:
+            raise ValueError(f"Duplicate, foreign or unregistered rule: {key}")
+        seen.add(key)
+        expected = EXPECTED[key]
+        edits = [(key, file, line) for file, lines in expected["edits"].items() for line in lines]
+        expected_edits.update(edits)
+        counts = dict(accepted=expected["accepted"], changes=len(edits), hiddenChanges=0, refused=0, fallbacks=0)
+        if any(type(rule[name]) is not int or rule[name] != count for name, count in counts.items()):
+            raise ValueError(f"Wrong fixture outcome for {key}")
+    if seen != EXPECTED.keys():
+        raise ValueError(f"Missing fixture rules: {sorted(EXPECTED.keys() - seen)}")
+
+    # Schema v1 exposes totals in JSON and individual Change locations only in Markdown.
+    text = markdown.read_text(encoding="utf-8")
+    actual = Counter((key, file, int(line)) for file, line, key in EDIT.findall(text))
+    if (actual != expected_edits or f"**Total changes**: {expected_edits.total()}" not in text.splitlines()
+            or "**Mode**: APPLIED" not in text.splitlines()):
+        raise ValueError("Wrong fixture edits by rule, file or source line")
 
 
 def main():
@@ -70,7 +87,7 @@ def main():
                     "--from", "forge@1.19.2", "--to", "fabric@1.19.2", "--offline",
                     "--sdk-lock", lock, "--report", report, "--rule-report", rules],
                    env=env, cwd=work, check=True, timeout=900)
-    check_rules(rules)
+    check_rules(rules, report)
     if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
         raise RuntimeError("Incomplete migration or empty report")
     subprocess.run([java, "-cp", out / wrapper, "org.gradle.wrapper.GradleWrapperMain",

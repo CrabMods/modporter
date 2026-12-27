@@ -8,6 +8,7 @@
     "ForgeToFabric1192RulePackProvider.kt",
     "ForgeGradlePass.kt",
     "ForgeMetadataPass.kt",
+    "ResourceConditions.kt",
     "JavaMigration.java",
     "RegistryPass.java",
     "SubscriberPass.java"

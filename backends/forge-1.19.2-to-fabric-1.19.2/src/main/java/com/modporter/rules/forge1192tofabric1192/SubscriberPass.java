@@ -12,9 +12,13 @@ import static com.modporter.rules.forge1192tofabric1192.JavaMigration.*;
 
 /** Converts class-subscribed static handlers only. Method names never establish event ownership. */
 final class SubscriberPass {
-    static final String LIFECYCLE = "forge2fabric.lifecycle", TICK = "forge2fabric.tick";
-    static final String INTERACTION = "forge2fabric.interaction", COMMAND = "forge2fabric.command";
-    static final String KEY = "forge2fabric.keybinding", RENDER = "forge2fabric.render", TOOLTIP = "forge2fabric.tooltip";
+    static final String LIFECYCLE = "forge1192-fabric1192.lifecycle";
+    static final String TICK = "forge1192-fabric1192.tick";
+    static final String INTERACTION = "forge1192-fabric1192.interaction";
+    static final String COMMAND = "forge1192-fabric1192.command";
+    static final String KEY = "forge1192-fabric1192.keybinding";
+    static final String RENDER = "forge1192-fabric1192.render";
+    static final String TOOLTIP = "forge1192-fabric1192.tooltip";
     private static final String EVENT = "net.minecraftforge.event.";
     private static final String CLIENT = "net.minecraftforge.client.event.";
     private static final String SERVER = EVENT + "server.";
@@ -45,8 +49,8 @@ final class SubscriberPass {
         this.migration = migration;
     }
 
-    String convert() {
-        var output = new StringBuilder();
+    void convert() {
+        int handlers = 0;
         for (Tree member : unit.type.getMembers()) {
             unit.require(!(member instanceof BlockTree block && !block.isStatic()) &&
                     !(member instanceof VariableTree field && !field.getModifiers().getFlags().contains(Modifier.STATIC)),
@@ -73,17 +77,20 @@ final class SubscriberPass {
                     event.equals(TICKS + "ClientTickEvent");
             unit.require(bus.equals(modBus ? "MOD" : "FORGE") && client == clientEvent, API, method,
                     "Wrong distribution or event bus for " + event);
-            output.append("        ").append(handler(event, unit.symbol(parameter), method.getBody())).append('\n');
+            var handler = handler(event, unit.symbol(parameter), method.getBody());
+            unit.moveToInitializer(method, "        " + handler.code() + "\n", handler.rule());
+            migration.matches.add(handler.rule());
+            handlers++;
             migration.retired.add(unit.symbol(method));
             unit.consumed.add(annotations.get(0));
             unit.consumed.add(parameter);
-            unit.replace(method, "");
         }
-        unit.require(!output.isEmpty(), API, unit.type, "Subscriber has no supported methods");
-        return output.toString();
+        unit.require(handlers > 0, API, unit.type, "Subscriber has no supported methods");
     }
 
-    private String handler(String event, Element parameter, BlockTree body) {
+    private record Handler(String rule, String code) {}
+
+    private Handler handler(String event, Element parameter, BlockTree body) {
         String rule, callback, args;
         String phase = "";
         String direct = null;
@@ -97,8 +104,7 @@ final class SubscriberPass {
                     call.getMethodSelect() instanceof IdentifierTree && call.getArguments().isEmpty() &&
                     unit.symbol(call.getMethodSelect()).getEnclosingElement().equals(unit.symbol(unit.type)) &&
                     migration.events.add(event), LIFECYCLE, body, "Expected one local static setup call");
-            migration.matches.add(LIFECYCLE);
-            return unit.render(body);
+            return new Handler(LIFECYCLE, unit.render(body));
         } else if (event.startsWith(SERVER)) {
             rule = LIFECYCLE;
             callback = "event.lifecycle.v1.ServerLifecycleEvents." + switch (event) {
@@ -175,8 +181,7 @@ final class SubscriberPass {
                 body.getStatements().stream().allMatch(s -> s instanceof ExpressionStatementTree)),
                 rule, body, "Expected only direct event registrations");
         String code = unit.render(body);
-        migration.matches.add(rule);
-        if (direct != null) return code;
+        if (direct != null) return new Handler(rule, code);
         if (event.equals(ITEM) && scanner.stackRead != null) {
             // The stack is both observed and returned. Only lift a sole, direct static-field assignment:
             // no other receiver or argument may be evaluated before the source hand read.
@@ -191,7 +196,7 @@ final class SubscriberPass {
             suffix = "return net.minecraft.util.TypedActionResult.pass(_mpStack);";
         }
         if (!suffix.isEmpty()) code = code.substring(0, code.length() - 1) + "\n            " + suffix + "\n        }";
-        return API_ROOT + callback + ".register((" + args + ") -> " + code + ");";
+        return new Handler(rule, API_ROOT + callback + ".register((" + args + ") -> " + code + ");");
     }
 
     private final class EventUses extends TreePathScanner<Void, Void> {
@@ -239,7 +244,7 @@ final class SubscriberPass {
                     // Replace only the selector. Every argument stays at its original evaluation site,
                     // in source order, including side effects and target-typed method references.
                     unit.consumed.add(sel);
-                    unit.replace(sel, target);
+                    unit.replace(sel, target, rule);
                     registrations++;
                     scan(node.getArguments(), p);
                 } else {
@@ -247,7 +252,7 @@ final class SubscriberPass {
                             "Unmapped or cancellable event API " + name);
                     if (name.equals("getItemStack")) stackRead = node;
                     unit.consumed.add(node);
-                    unit.replace(node, getters.get(name));
+                    unit.replace(node, getters.get(name), rule);
                 }
                 return null;
             }

@@ -31,7 +31,7 @@ final class RegistryPass {
         this.migration = migration;
     }
 
-    String convert() {
+    void convert() {
         MethodTree constructor = null;
         for (var member : unit.type.getMembers()) {
             if (member instanceof VariableTree field && field.getType() instanceof ParameterizedTypeTree generic) {
@@ -56,12 +56,11 @@ final class RegistryPass {
         }
         if (constructor == null) {
             require(registry == null, unit.type, "Missing registry bus binding");
-            return "";
+            return;
         }
         // A plain no-arg constructor already runs once when Loader creates the initializer.
         // Do not move its locals, initializer side effects or final-field assignments into a method.
-        if (registry == null) return "";
-        StringBuilder init = new StringBuilder();
+        if (registry == null) return;
         Element bus = null;
         boolean bound = false;
         for (var statement : constructor.getBody().getStatements()) {
@@ -82,14 +81,11 @@ final class RegistryPass {
                                 bus.equals(unit.symbol(call.getArguments().get(0)))),
                         statement, "Unproven or repeated registry bus registration");
                 bound = true;
-                init.append(registrations);
-                migration.matches.add(REGISTRY);
             }
         }
         require(bound, constructor, "Missing registry bus registration");
         unit.consumed.add(constructor);
-        unit.replace(constructor, "");
-        return init.toString();
+        unit.moveToInitializer(constructor, registrations.toString(), REGISTRY);
     }
 
     private boolean isModBus(ExpressionTree value) {
@@ -118,7 +114,7 @@ final class RegistryPass {
         sourceType = type;
         kind = key.getIdentifier().contentEquals("ITEMS") ? "ITEM" : "BLOCK";
         targetType = kind.equals("ITEM") ? "net.minecraft.item.Item" : "net.minecraft.block.Block";
-        unit.replace(field, "");
+        unit.replace(field, "", REGISTRY);
     }
 
     private void register(VariableTree field, String type, MethodInvocationTree call) {
@@ -161,7 +157,8 @@ final class RegistryPass {
         unit.consumed.add(field);
         unit.replace(field, "private static " + targetType + " " + slot + ";\n    " + visibility +
                 "static final java.util.function.Supplier<" + targetType + "> " + field.getName() +
-                " = () -> java.util.Objects.requireNonNull(" + slot + ");");
+                " = () -> java.util.Objects.requireNonNull(" + slot + ");", REGISTRY);
+        migration.matches.add(REGISTRY);
         registrations.append("        ").append(slot).append(" = net.minecraft.util.registry.Registry.register(")
                 .append("net.minecraft.util.registry.Registry.").append(kind)
                 .append(", new net.minecraft.util.Identifier(\"").append(id).append("\", \"")

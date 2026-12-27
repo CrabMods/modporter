@@ -1,14 +1,18 @@
 package com.modporter.rules.forge1192tofabric1192
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationRoutes
 import com.modporter.routes.RouteStatus
 import com.modporter.rules.RulePacks
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -16,12 +20,14 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.Base64
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -95,7 +101,7 @@ class ForgeToFabric1192Test {
         val res = pipeline.apply(path)
         assertEquals(0, res.errorCount, res.refusals.toString())
         assertEquals(preview.changes, res.changes)
-        assertEquals(JavaMigration.RULES - JavaMigration.SCOPE + setOf(GRADLE, METADATA), res.acceptedMatches.toSet())
+        assertEquals(JavaMigration.RULES + setOf(GRADLE, METADATA), res.acceptedMatches.toSet())
         assertTrue(res.fallbacks.isEmpty())
         assertFalse(Files.exists(path.resolve(TOML)))
         fun contains(file: String, vararg fragments: String) {
@@ -492,5 +498,279 @@ class ForgeToFabric1192Test {
             }
         """.trimIndent())
         refused(path, JavaMigration.SCOPE)
+    }
+
+    @Test fun constructorCannotBeCapturedByInitializer(@TempDir root: Path) {
+        val path = project(root)
+        Files.writeString(path.resolve(lamp), """
+            package org.example;
+            @net.minecraftforge.fml.common.Mod(Lamp.ID)
+            public class Lamp {
+                public static final String ID = "signal_lamp";
+                static int calls;
+                static void onInitialize(Object... args) { calls++; }
+                public Lamp() { onInitialize(); }
+            }
+        """.trimIndent())
+        refused(path, JavaMigration.API)
+        path.edit(lamp, "Object... args", "Object arg")
+        path.edit(lamp, "onInitialize();", "onInitialize(this);")
+        val helper = java + "Child.java"
+        Files.writeString(path.resolve(helper), """
+            package org.example;
+            public class Child extends Lamp {
+                static void onInitialize(Object... args) {}
+                void test() { onInitialize(); }
+            }
+        """.trimIndent())
+        refused(path, JavaMigration.API)
+        path.edit(helper, "Child extends Lamp", "Child")
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("onInitialize(this);" in Files.readString(path.resolve(lamp)))
+    }
+
+    @Test fun setupCannotRecurseThroughVarargs(@TempDir root: Path) {
+        for (client in listOf(false, true)) {
+            val path = project(root)
+            val name = if (client) "onInitializeClient" else "onInitialize"
+            val event = if (client) "FMLClientSetupEvent" else "FMLCommonSetupEvent"
+            val side = if (client) ", value = net.minecraftforge.api.distmarker.Dist.CLIENT" else ""
+            Files.writeString(path.resolve(java + "Setup.java"), """
+                package org.example;
+                import net.minecraftforge.fml.common.Mod;
+                import net.minecraftforge.fml.event.lifecycle.$event;
+                import net.minecraftforge.eventbus.api.SubscribeEvent;
+                @Mod.EventBusSubscriber(modid = Lamp.ID, bus = Mod.EventBusSubscriber.Bus.MOD$side)
+                public class Setup {
+                    private static int calls;
+                    private static void $name(Object... args) { calls++; }
+                    @SubscribeEvent public static void setup($event e) { $name(); }
+                }
+            """.trimIndent())
+            refused(path, JavaMigration.API)
+        }
+    }
+
+    @Test fun scopedGroovyRejectsHiddenOrConditionalStatements(@TempDir root: Path) {
+        for ((file, from, to) in listOf(
+            Triple("settings.gradle", "pluginManagement {", "if (false)\npluginManagement {"),
+            Triple("settings.gradle", "repositories {", "repositories { ignored ->"),
+            Triple("build.gradle", "minecraft {", "if (false)\nminecraft {"),
+            Triple("build.gradle", "dependencies {", "dependencies { extra()\n"),
+            Triple("build.gradle", "id 'java-library'", "id\n'java-library'"),
+            Triple("build.gradle", "mappings channel", "mappings /* hidden */ channel"),
+            Triple("build.gradle", "of(17)", "of(17))"),
+            Triple("build.gradle", "mappings channel", "other { mappings channel")
+        )) {
+            val path = project(root)
+            path.edit(file, from, to)
+            refused(path, GRADLE)
+        }
+        val path = project(root)
+        path.edit("build.gradle", "id 'java-library'", "id 'java'")
+        path.edit("build.gradle", "version = mod_version", "version = project.mod_version")
+        path.edit("settings.gradle", "gradlePluginPortal()", "mavenCentral()\ngradlePluginPortal()")
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertFalse("java-library" in Files.readString(path.resolve("build.gradle")))
+    }
+
+    @Test fun reportsAreIndependentOfProjectAndSdkRoots(@TempDir root: Path) {
+        fun reports(result: PassResult, dryRun: Boolean): Pair<String, String> {
+            val pipeline = PipelineResult(listOf(result), dryRun, migrationContext = context)
+            val markdown = root.resolve("report.md")
+            val json = root.resolve("rules.json")
+            ReportGenerator().apply {
+                generate(pipeline, markdown)
+                generateRuleReport(pipeline, json)
+            }
+            val texts = Files.readString(markdown) to Files.readString(json)
+            for (text in texts.toList()) {
+                for (host in listOf(root, sdk.source.parent, sdk.target.parent)) {
+                    for (prefix in setOf(host.toString(), host.joinToString("/"), host.toString().replace("\\", "\\\\"))) {
+                        assertFalse(prefix in text, text)
+                    }
+                }
+            }
+            return texts
+        }
+        fun exercise(path: Path): List<Pair<String, String>> {
+            val worker = pass()
+            val preview = worker.analyze(path)
+            assertEquals(0, preview.errorCount, preview.refusals.toString())
+            val proposed = reports(preview, true)
+            val applied = reports(worker.apply(path), false)
+            assertTrue("**$hooks:22**" in applied.first)
+            val bad = project(path.parent)
+            bad.edit(hooks, "e.phase ==", "e.phase !=")
+            val rejected = reports(worker.apply(bad), false)
+            assertTrue("$hooks:" in rejected.first && "\"file\": \"$hooks\"" in rejected.second)
+            val unreadable = worker.analyze(path.parent.resolve("absent"))
+            assertEquals("Could not read project input", unreadable.refusals.single().reason)
+            val broken = FixtureSdks.create(path.parent.resolve("broken-sdk"), context)
+            Files.writeString(broken.source, "invalid archive")
+            val failed = pass(broken).analyze(project(path.parent))
+            assertEquals(JavaMigration.SCOPE, failed.refusals.single().ruleId)
+            return listOf(proposed, applied, rejected, reports(unreadable, true), reports(failed, true))
+        }
+        assertEquals(exercise(project(Files.createDirectory(root.resolve("left")))),
+            exercise(project(Files.createDirectory(root.resolve("right")))))
+    }
+
+    @Test fun perRuleEditsPreserveRepeatedHandlersAndRegistryMatches(@TempDir root: Path) {
+        val path = project(root)
+        path.edit(hooks, "    private static int ticks;", """
+            private static int ticks;
+            @SubscribeEvent public static void early(TickEvent.ServerTickEvent e) {
+                if (e.phase == TickEvent.Phase.START) { ticks++; }
+            }
+        """.trimIndent())
+        path.edit(lamp, "    public Lamp() {", """
+            public static final RegistryObject<Item> SECOND = ITEMS.register("second", () -> new Item(new Item.Properties()));
+            public Lamp() {
+        """.trimIndent())
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val ticks = result.changes.filter { it.ruleId == SubscriberPass.TICK }
+        assertEquals(3, result.acceptedMatches.count { it == SubscriberPass.TICK })
+        assertEquals(listOf(display, hooks, hooks), ticks.map { it.file.toString() })
+        assertTrue(ticks.all { it.line > 1 && "@SubscribeEvent" in it.before && "TickEvents." in it.after })
+        assertTrue("START_SERVER_TICK" in ticks[1].after && "END_SERVER_TICK" in ticks[2].after)
+        val registry = result.changes.filter { it.ruleId == JavaMigration.REGISTRY }
+        assertEquals(2, result.acceptedMatches.count { it == JavaMigration.REGISTRY })
+        assertEquals(4, registry.size)
+        assertTrue(registry.all { it.file.toString() == lamp && it.line > 1 })
+        assertTrue("Registry.register(" in registry.last().after)
+        assertTrue(result.changes.filter { it.file.toString().endsWith(".java") }
+            .groupBy { it.file }.values.all { edits -> edits.zipWithNext().all { (a, b) -> a.line <= b.line } })
+    }
+
+    @Test fun conditionalOrAmbiguousResourcesRefuseBeforePublication(@TempDir root: Path) {
+        val recipe = "src/main/resources/data/example/recipes/conditional.json"
+        for (text in listOf(
+            """{"conditions":[{"type":"forge:mod_loaded","modid":"library"}]}""",
+            """{"fabric:load_conditions":[{"condition":"fabric:all_mods_loaded"}]}""",
+            """{"recipes":[{"\u0063onditions":[]}]}""",
+            """{"type":"forge:conditional","recipes":[]}""",
+            """{"child":{"fabric:load_conditions":[]},"child":{}}""",
+            """{"ingredient":{},"ingredient":{}}""",
+            """{"conditions":""",
+            """{"type":true} {}"""
+        )) {
+            val path = project(root)
+            val file = path.resolve(recipe)
+            Files.createDirectories(file.parent)
+            Files.writeString(file, text)
+            refused(path, LAYOUT)
+            assertEquals(recipe, pass().analyze(path).refusals.single().file.toString())
+        }
+        for ((name, content) in mapOf(
+            "data/example/loot_tables/drop.json" to
+                """{"pools":[{"conditions":[{"type":"forge:mod_loaded"}]}]}""",
+            "data/example/advancements/start.json" to """{"other":{"conditions":[]}}""",
+            "assets/example/models/test.json" to """{"fabric:load_conditions":[]}"""
+        )) {
+            val path = project(root)
+            val resource = path.resolve("src/main/resources").resolve(name)
+            Files.createDirectories(resource.parent)
+            Files.writeString(resource, content)
+            refused(path, LAYOUT)
+        }
+        val path = project(root)
+        val resources = mapOf(
+            "data/example/recipes/conditional.json" to """{"type":"minecraft:crafting_shapeless","group":"fabric:load_conditions"}""",
+            "data/example/loot_tables/drop.json" to
+                """{"pools":[{"conditions":[{"condition":"minecraft:survives_explosion"}]}]}""",
+            "data/example/advancements/start.json" to """{"criteria":{"start":{"conditions":{}}}}""",
+            "assets/example/lang/en_us.json" to """{"conditions":"conditions"}"""
+        )
+        val files = resources.mapKeys { (key, _) -> path.resolve("src/main/resources").resolve(key) }
+        files.forEach { (file, text) ->
+            Files.createDirectories(file.parent)
+            Files.writeString(file, text)
+        }
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        files.forEach { (file, text) -> assertEquals(text, Files.readString(file)) }
+    }
+
+    @Test fun expandedRuleIdsAreDisjointFrom1201() {
+        val names = listOf("layout", "sdk", "gradle", "metadata", "scope", "entrypoint", "registry",
+            "lifecycle", "tick", "interaction", "command", "keybinding", "render", "tooltip")
+        val older = names.map { "forge2fabric.$it" }.toSet()
+        val registered = pass().registeredRuleIds
+        assertEquals(names.map { "forge1192-fabric1192.$it" }.toSet(), registered)
+        assertEquals(28, (older + registered).size)
+    }
+
+    @Test fun failedStagingUnlinkKeepsCommittedEdits(@TempDir root: Path) {
+        val path = project(root)
+        val control = project(root)
+        val expected = pass().apply(control)
+        lateinit var leftover: Path
+        val worker = ForgeToFabricPass(context, sdk) { file ->
+            if (file == path.resolve(TOML)) Files.delete(file)
+            else {
+                leftover = file
+                throw IOException("locked staging link $file")
+            }
+        }
+        val result = worker.apply(path)
+        assertEquals(0, result.errorCount)
+        assertTrue(result.changes.isNotEmpty())
+        assertEquals(expected.changes, result.changes)
+        assertEquals(expected.acceptedMatches, result.acceptedMatches)
+        assertFalse(Files.exists(path.resolve(TOML)))
+        assertTrue(Files.isSameFile(path.resolve(JSON), leftover))
+        assertEquals(snapshot(control).mapValues { it.value.third },
+            snapshot(path).filterKeys { it != path.relativize(leftover) }.mapValues { it.value.third })
+        assertTrue("onInitialize()" in Files.readString(path.resolve(lamp)))
+        val note = result.notes.single()
+        assertEquals("Publication cleanup", note.section)
+        assertTrue(leftover.fileName.toString() in note.text && path.toString() !in note.text)
+    }
+
+    @Test fun cleanupCannotMaskRetirementFailure(@TempDir root: Path) {
+        val path = project(root)
+        val before = snapshot(path)
+        val worker = ForgeToFabricPass(context, sdk) { file ->
+            throw IOException(if (file == path.resolve(TOML)) "retirement failed" else "cleanup failed")
+        }
+        val failure = assertFailsWith<IOException> { worker.apply(path) }
+        assertEquals("retirement failed", failure.cause?.message)
+        assertEquals("cleanup failed", failure.suppressed.single().message)
+        assertFalse(Files.exists(path.resolve(JSON)))
+        val after = snapshot(path)
+        before.forEach { (file, details) -> assertEquals(details.third, after.getValue(file).third, file.toString()) }
+    }
+
+    private fun verifyFixtureOutcomes(result: PassResult) {
+        val expected = requireNotNull(javaClass.getResourceAsStream("/forge1192-outcomes.json")).use {
+            Json.parseToJsonElement(it.bufferedReader().readText()).jsonObject
+        }
+        assertEquals(expected.keys, result.registeredRuleIds)
+        for (outcome in result.ruleOutcomes()) {
+            val spec = expected.getValue(outcome.ruleId).jsonObject
+            val edits = spec.getValue("edits").jsonObject.mapValues { (_, lines) ->
+                lines.jsonArray.map { it.jsonPrimitive.int }
+            }
+            assertEquals(spec.getValue("accepted").jsonPrimitive.int, outcome.accepted, outcome.ruleId)
+            assertEquals(edits.values.sumOf { it.size }, outcome.changes, outcome.ruleId)
+            assertEquals(edits, result.changes.filter { it.ruleId == outcome.ruleId }
+                .groupBy({ it.file.toString() }, { it.line }), outcome.ruleId)
+        }
+    }
+
+    @Test fun smokeRequiresEditsEvenWithPositiveMatches(@TempDir root: Path) {
+        val result = pass().apply(project(root))
+        verifyFixtureOutcomes(result)
+        val missing = result.copy(changes = result.changes.filterNot { it.ruleId == SubscriberPass.TICK })
+        assertTrue(SubscriberPass.TICK in missing.acceptedMatches)
+        assertFailsWith<AssertionError> { verifyFixtureOutcomes(missing) }
+        val wrongFile = result.copy(changes = result.changes.map {
+            if (it.ruleId == SubscriberPass.TICK) it.copy(file = Path.of(lamp)) else it
+        })
+        assertFailsWith<AssertionError> { verifyFixtureOutcomes(wrongFile) }
     }
 }

@@ -1,0 +1,73 @@
+{
+  "forge1192-fabric1192.layout": {"accepted": 0, "edits": {}},
+  "forge1192-fabric1192.sdk": {"accepted": 0, "edits": {}},
+  "forge1192-fabric1192.gradle": {
+    "accepted": 1,
+    "edits": {
+      "build.gradle": [1],
+      "settings.gradle": [1],
+      "gradle.properties": [1],
+      "gradle/wrapper/gradle-wrapper.properties": [1]
+    }
+  },
+  "forge1192-fabric1192.metadata": {
+    "accepted": 1,
+    "edits": {
+      "src/main/resources/fabric.mod.json": [1],
+      "src/main/resources/META-INF/mods.toml": [1]
+    }
+  },
+  "forge1192-fabric1192.scope": {
+    "accepted": 30,
+    "edits": {
+      "src/main/java/org/example/Display.java": [3, 4, 5, 6, 7, 8, 9, 10],
+      "src/main/java/org/example/Hooks.java": [3, 4, 5, 6, 7, 8, 9],
+      "src/main/java/org/example/Keys.java": [3, 4, 5, 6, 7, 11, 11],
+      "src/main/java/org/example/Lamp.java": [3, 4, 5, 6, 7, 8, 9, 22]
+    }
+  },
+  "forge1192-fabric1192.entrypoint": {
+    "accepted": 4,
+    "edits": {
+      "src/main/java/org/example/Display.java": [12, 13, 32],
+      "src/main/java/org/example/Hooks.java": [11, 12, 41],
+      "src/main/java/org/example/Keys.java": [9, 10, 17],
+      "src/main/java/org/example/Lamp.java": [11, 12, 25]
+    }
+  },
+  "forge1192-fabric1192.registry": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Lamp.java": [14, 15, 17]}
+  },
+  "forge1192-fabric1192.lifecycle": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Hooks.java": [17]}
+  },
+  "forge1192-fabric1192.tick": {
+    "accepted": 2,
+    "edits": {
+      "src/main/java/org/example/Display.java": [28],
+      "src/main/java/org/example/Hooks.java": [22]
+    }
+  },
+  "forge1192-fabric1192.interaction": {
+    "accepted": 2,
+    "edits": {"src/main/java/org/example/Hooks.java": [27, 32]}
+  },
+  "forge1192-fabric1192.command": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Hooks.java": [37]}
+  },
+  "forge1192-fabric1192.keybinding": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Keys.java": [13]}
+  },
+  "forge1192-fabric1192.render": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Display.java": [17]}
+  },
+  "forge1192-fabric1192.tooltip": {
+    "accepted": 1,
+    "edits": {"src/main/java/org/example/Display.java": [23]}
+  }
+}
