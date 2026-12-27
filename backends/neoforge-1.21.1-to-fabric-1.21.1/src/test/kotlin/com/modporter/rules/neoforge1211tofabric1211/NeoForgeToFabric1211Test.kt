@@ -3335,8 +3335,10 @@ class NeoForgeToFabric1211Test {
         assertTrue(out.contains("event.addAfter(null, item);"), out)
         assertTrue(out.contains("HudRenderCallback.EVENT.register("), out)
         assertTrue(out.contains("PlayerBlockBreakEvents.BEFORE.register("), out)
-        assertTrue(out.contains("return false;"), out)
-        assertTrue(out.contains("return true;"), out)
+        assertTrue(out.contains("_mpCanceled[0] = true;"), out)
+        assertTrue(out.contains("return !_mpCanceled[0];"), out)
+        assertFalse(out.contains("return false;"), out)
+        assertTrue(out.contains("HudRenderCallback.EVENT.register(_mpLayer::render)"), out)
 
         // Negative: RegisterGuiLayersEvent.registerAbove (relative ordering) must fail closed with zero disk mutation!
         val negProj = tempDir.resolve("m9-gui-layer-neg")
@@ -3601,4 +3603,194 @@ class NeoForgeToFabric1211Test {
         assertTrue(refusals.any { it.ruleId == "neo2fabric.res.validate-clean-imports" }, "Expected explicit refusal without JavaParser crash, got: $refusals")
         assertEquals(beforeSnap, snapshotProjectTree(negProj), "Atomic staging must preserve zero disk mutations on wildcard DeferredHolder refusal")
     }
+
+    @Test
+    fun compiledCallbacksPreserveLayerEvaluationAndFinalCancellation() {
+        val project = tempDir.resolve("compiled-events")
+        val demo = "com/example/demo/DemoMod.java"
+        writeNeoForgeProject(project, mapOf(demo to """
+            package com.example.demo;
+            import net.neoforged.bus.api.IEventBus;
+            import net.neoforged.bus.api.SubscribeEvent;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.neoforge.client.event.RegisterGuiLayersEvent;
+            import net.neoforged.neoforge.common.NeoForge;
+            import net.neoforged.neoforge.event.level.BlockEvent;
+            import net.minecraft.client.gui.LayeredDrawer;
+            import net.minecraft.util.Identifier;
+            @Mod("demo_mod")
+            public class DemoMod {
+                public static String trace = "";
+                public static int mode;
+                public DemoMod(IEventBus bus) {
+                    bus.addListener(this::layers);
+                    NeoForge.EVENT_BUS.register(this);
+                }
+                private Identifier id(String name) {
+                    trace += "i";
+                    return mode == 2 ? null : Identifier.of("demo_mod", mode == 1 ? "same" : name);
+                }
+                private LayeredDrawer.Layer create() {
+                    trace += "c";
+                    return (ctx, tick) -> trace += "r";
+                }
+                public void layers(RegisterGuiLayersEvent event) {
+                    event.registerAboveAll(id("object"), create());
+                    event.registerAboveAll(id("lambda"), (ctx, tick) -> trace += "l");
+                    event.registerAboveAll(id("method"), this::draw);
+                }
+                private void draw(Object ctx, Object tick) { trace += "m"; }
+                private boolean shouldCancel() { trace += "s"; return true; }
+                @SubscribeEvent
+                public void onBreak(BlockEvent.BreakEvent event) {
+                    if (event.isCanceled()) throw new AssertionError();
+                    if (event.getLevel() instanceof net.minecraft.world.World world) trace += "w";
+                    if (mode == 0) return;
+                    try {
+                        event.setCanceled(shouldCancel());
+                        if (event.isCanceled()) trace += "x";
+                        if (mode == 1) return;
+                        event.setCanceled(false);
+                    } finally {
+                        trace += "f";
+                        if (mode == 3) event.setCanceled(true);
+                    }
+                    trace += "z";
+                }
+            }
+        """.trimIndent()))
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+        val api = NeoForgeToFabricApiPass(sdk).apply(project)
+        assertTrue(api.refusals.isEmpty(), api.refusals.toString())
+        val res = NeoForgeToFabricResourcePass(sdk).apply(project)
+        assertTrue(res.refusals.isEmpty(), res.refusals.toString())
+        val converted = project.resolve("src/main/java").resolve(demo)
+        // Compile the entire output with narrow signatures, then exercise the registered callbacks.
+        val definitions = mapOf(
+            "net.fabricmc.api.ModInitializer" to "public interface ModInitializer { void onInitialize(); }",
+            "net.fabricmc.api.EnvType" to "public enum EnvType { CLIENT, SERVER }",
+            "net.fabricmc.loader.api.FabricLoader" to """
+                import net.fabricmc.api.EnvType;
+                public class FabricLoader {
+                    public static EnvType side = EnvType.SERVER;
+                    public static FabricLoader getInstance() { return new FabricLoader(); }
+                    public EnvType getEnvironmentType() { return side; }
+                }
+            """,
+            "net.minecraft.world.WorldAccess" to "public interface WorldAccess {}",
+            "net.minecraft.world.World" to "public class World implements WorldAccess {}",
+            "net.minecraft.entity.player.PlayerEntity" to "public class PlayerEntity {}",
+            "net.minecraft.util.math.BlockPos" to "public class BlockPos {}",
+            "net.minecraft.block.BlockState" to "public class BlockState {}",
+            "net.minecraft.block.entity.BlockEntity" to "public class BlockEntity {}",
+            "net.minecraft.util.Identifier" to """
+                public record Identifier(String ns, String path) {
+                    public static Identifier of(String ns, String path) { return new Identifier(ns, path); }
+                }
+            """,
+            "net.minecraft.client.gui.LayeredDrawer" to """
+                public class LayeredDrawer { public interface Layer { void render(Object context, Object counter); } }
+            """,
+            "net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback" to """
+                public interface HudRenderCallback {
+                    void onHudRender(Object context, Object counter);
+                    ListenerList EVENT = new ListenerList();
+                    class ListenerList extends java.util.ArrayList<HudRenderCallback> {
+                        public void register(HudRenderCallback callback) { add(callback); }
+                    }
+                }
+            """,
+            "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents" to """
+                public class PlayerBlockBreakEvents {
+                    public interface Before {
+                        boolean beforeBlockBreak(net.minecraft.world.World w, net.minecraft.entity.player.PlayerEntity p,
+                            net.minecraft.util.math.BlockPos pos, net.minecraft.block.BlockState state, net.minecraft.block.entity.BlockEntity be);
+                    }
+                    public static Before handler;
+                    public static final PlayerBlockBreakEvents BEFORE = new PlayerBlockBreakEvents();
+                    public void register(Before b) { handler = b; }
+                }
+            """,
+            "com.example.demo.Check" to """
+                import static com.example.demo.DemoMod.*;
+                import static net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback.EVENT;
+                import static net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.handler;
+                public class Check {
+                    public static void run() {
+                        DemoMod demo = new DemoMod();
+                        demo.onInitialize();
+                        if (!trace.isEmpty() || !EVENT.isEmpty() || handler == null) throw new AssertionError("server");
+                        net.fabricmc.loader.api.FabricLoader.side = net.fabricmc.api.EnvType.CLIENT;
+                        demo.onInitialize();
+                        if (!trace.equals("icii") || EVENT.size() != 3) throw new AssertionError(trace);
+                        for (int i = 0; i < 2; i++) EVENT.forEach(callback -> callback.onHudRender(null, null));
+                        if (!trace.equals("iciirlmrlm")) throw new AssertionError(trace);
+                        String[] expected = {"w", "wsxf", "wsxfz", "wsxfz"};
+                        for (mode = 0; mode < 4; mode++) {
+                            trace = "";
+                            boolean allow = handler.beforeBlockBreak(new net.minecraft.world.World(), null, null, null, null);
+                            if (allow != (mode == 0 || mode == 2) || !trace.equals(expected[mode])) {
+                                throw new AssertionError(mode + " " + trace + " " + allow);
+                            }
+                        }
+                        mode = 1;
+                        try { demo.layers(); throw new AssertionError("duplicate"); }
+                        catch (IllegalArgumentException expectedDuplicate) {}
+                        mode = 2;
+                        trace = "";
+                        try { demo.layers(); throw new AssertionError("null"); }
+                        catch (NullPointerException expectedNull) {}
+                        if (!trace.equals("ic")) throw new AssertionError(trace);
+                    }
+                }
+            """,
+        )
+        val sources = definitions.map { (name, source) ->
+            val file = tempDir.resolve(name.substringAfterLast('.') + ".java")
+            file.writeText("package " + name.substringBeforeLast('.') + ";\n" + source)
+            file.toString()
+        } + converted.toString()
+        val compiler = javax.tools.ToolProvider.getSystemJavaCompiler()
+        val errors = java.io.ByteArrayOutputStream()
+        val code = compiler.run(null, null, errors, "-proc:none", "-d", tempDir.toString(), *sources.toTypedArray())
+        assertEquals(0, code, "$errors\n" + converted.readText())
+        java.net.URLClassLoader(arrayOf(tempDir.toUri().toURL()), ClassLoader.getPlatformClassLoader()).use {
+            it.loadClass("com.example.demo.Check").getMethod("run").invoke(null)
+        }
+    }
+
+    @Test
+    fun refusesEscapingBreakEventsAndCallbackNameCaptureWithoutWrites() {
+        val native = "net.neoforged.neoforge.event.level.BlockEvent"
+        for ((index, scenario) in listOf(
+            native to "Runnable later = () -> e.setCanceled(true);",
+            native to "boolean _mpCanceled = false; e.setCanceled(_mpCanceled);",
+            native to "System.out.println(e);",
+            "other.library.BlockEvent" to "e.setCanceled(true);",
+        ).withIndex()) {
+            val (owner, statement) = scenario
+            val project = tempDir.resolve("unsupported-break-$index")
+            writeNeoForgeProject(project, mapOf("com/example/demo/DemoMod.java" to """
+                package com.example.demo;
+                import net.neoforged.bus.api.SubscribeEvent;
+                import net.neoforged.fml.common.Mod;
+                import net.neoforged.neoforge.common.NeoForge;
+                import $owner;
+                @Mod("demo_mod")
+                public class DemoMod {
+                    public DemoMod() { NeoForge.EVENT_BUS.register(this); }
+                    @SubscribeEvent
+                    public void handle(BlockEvent.BreakEvent e) { $statement }
+                }
+            """.trimIndent()))
+            val before = snapshotProjectTree(project)
+            val sdk = testSdk(deferFlushToFinalPass = true)
+            assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
+            val refused = NeoForgeToFabricApiPass(sdk).apply(project).refusals
+            assertTrue(refused.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, "$statement: $refused")
+            assertEquals(before, snapshotProjectTree(project))
+        }
+    }
+
 }

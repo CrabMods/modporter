@@ -282,6 +282,7 @@ internal class NeoForgeToFabricApiPass(
         val cu: CompilationUnit,
         var refused: Boolean = false,
         var deletedDatagen: Boolean = false,
+        var guiLayersBound: Boolean = false,
         var changed: Boolean = false,
         val addedImports: MutableSet<String> = linkedSetOf(),
         val migratedNeoImports: MutableSet<String> = linkedSetOf(),
@@ -2625,6 +2626,16 @@ public final class ModPorterServerHolder implements ModInitializer {
         }
     }
 
+    private fun matchesEventOwner(unit: ParsedUnit, type: String, owner: String): Boolean {
+        if (type == owner) return true
+        if (!owner.endsWith(".$type")) return false
+        val root = type.substringBefore('.')
+        if (unit.cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)
+                .any { it.nameAsString == root }) return false
+        val binding = unit.cu.imports.singleOrNull { !it.isAsterisk && it.name.identifier == root }
+        return binding?.nameAsString == owner.removeSuffix(type.removePrefix(root))
+    }
+
     private fun hasRemainingEventRefs(body: BlockStmt, paramName: String): Boolean =
         body.findAll(NameExpr::class.java).any { it.nameAsString == paramName }
 
@@ -3640,7 +3651,7 @@ public final class ModPorterServerHolder implements ModInitializer {
                 initStmts.add("ServerPlayerEvents.AFTER_RESPAWN.register((oldPlayer, newPlayer, alive) -> $callTarget(newPlayer, alive));")
                 true
             }
-            eventType == "RegisterGuiLayersEvent" -> {
+            matchesEventOwner(methodUnit, eventType, "net.neoforged.neoforge.client.event.RegisterGuiLayersEvent") -> {
                 val layerCalls = body.findAll(MethodCallExpr::class.java).filter { mc ->
                     (mc.scope.orElse(null) as? NameExpr)?.nameAsString == pName
                 }
@@ -3655,9 +3666,33 @@ public final class ModPorterServerHolder implements ModInitializer {
                     )
                     return false
                 }
+                // Keep both arguments at registration time, in source order. A lambda or
+                // method reference needs the mapped Layer SAM as its assignment target;
+                // constructing an object from the render callback would repeat its effects.
+                val reserved = setOf("_mpLayerIds", "_mpLayerId", "_mpLayer")
+                if (!method.type.isVoidType || methodUnit.guiLayersBound || activeUnits.any { it.guiLayersBound } ||
+                    method.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier in reserved } ||
+                    layerCalls.any { it.parentNode.orElse(null) !is ExpressionStmt ||
+                        it.findAncestor(LambdaExpr::class.java).filter { lambda -> body.isAncestorOf(lambda) }.isPresent ||
+                        it.findAncestor(CallableDeclaration::class.java).orElse(null) !== method }
+                ) {
+                    refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line,
+                        "[NON_LOSSLESS_FEATURE] GUI layers require one registration handler with standalone calls and unambiguous local names."))
+                    return false
+                }
+                methodUnit.guiLayersBound = true
+                body.statements.add(0, Java21Parser.parseStatement(
+                    "java.util.Set<net.minecraft.util.Identifier> _mpLayerIds = new java.util.HashSet<>();"
+                ))
                 for (mc in layerCalls) {
-                    val layerExpr = mc.arguments[1].toString()
-                    mc.replace(Java21Parser.parseExpression("HudRenderCallback.EVENT.register((_mpDrawCtx, _mpTickCounter) -> ($layerExpr).render(_mpDrawCtx, _mpTickCounter))"))
+                    val stmt = mc.parentNode.get() as ExpressionStmt
+                    stmt.replace(Java21Parser.parseStatement(
+                        "{ final net.minecraft.util.Identifier _mpLayerId = ${mc.arguments[0]}; " +
+                            "final net.minecraft.client.gui.LayeredDrawer.Layer _mpLayer = ${mc.arguments[1]}; " +
+                            "if (!_mpLayerIds.add(java.util.Objects.requireNonNull(_mpLayerId))) " +
+                            "throw new IllegalArgumentException(\"Layer already registered: \" + _mpLayerId); " +
+                            "HudRenderCallback.EVENT.register(_mpLayer::render); }"
+                    ))
                 }
                 if (hasRemainingEventRefs(body, pName)) {
                     refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported RegisterGuiLayersEvent member usage on '$pName' in '$mName'."))
@@ -3667,10 +3702,34 @@ public final class ModPorterServerHolder implements ModInitializer {
                 addedImports.add("net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback")
                 accepted.add("neo2fabric.api.gui-layers")
                 method.setParameters(NodeList())
-                initStmts.add("$callTarget();")
+                // A common @Mod constructor can subscribe to a client-only event.
+                // Never evaluate the layer id, renderer or client classes on a server.
+                initStmts.add(
+                    "if (net.fabricmc.loader.api.FabricLoader.getInstance().getEnvironmentType() == " +
+                        "net.fabricmc.api.EnvType.CLIENT) { $callTarget(); }"
+                )
                 true
             }
-            eventType == "BlockEvent.BreakEvent" || (eventType == "BreakEvent" && methodUnit.cu.imports.any { it.nameAsString == "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent" }) -> {
+            matchesEventOwner(methodUnit, eventType, "net.neoforged.neoforge.event.level.BlockEvent.BreakEvent") -> {
+                // A NeoForge cancellation mutates the event. It does not return from the
+                // handler. Keep its void control flow (including finally) and read the final
+                // cancellation state only after the handler returns to the Fabric callback.
+                val generated = setOf("_mpWorld", "_mpPlayer", "_mpPos", "_mpState", "_mpBlockEntity", "_mpCanceled")
+                if (!method.type.isVoidType ||
+                    method.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier in generated } ||
+                    callerUnit.cu.findAll(CallableDeclaration::class.java).any { existing ->
+                        (existing !is MethodDeclaration || existing.nameAsString in setOf("onInitialize", "onInitializeClient", "onInitializeServer")) &&
+                            existing.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).any { it.identifier in generated }
+                    } ||
+                    body.findAll(NameExpr::class.java).any { ref ->
+                        ref.nameAsString == pName && (ref.findAncestor(CallableDeclaration::class.java).orElse(null) !== method ||
+                            ref.findAncestor(LambdaExpr::class.java).filter { body.isAncestorOf(it) }.isPresent)
+                    }
+                ) {
+                    refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line,
+                        "[UNSUPPORTED_LOADER_API] Break event in '$mName' escapes its handler or conflicts with the generated callback."))
+                    return false
+                }
                 rewriteEventGetters(
                     body,
                     pName,
@@ -3679,56 +3738,50 @@ public final class ModPorterServerHolder implements ModInitializer {
                         "getPlayer" to "_mpPlayer",
                         "getPos" to "_mpPos",
                         "getState" to "_mpState",
+                        "isCanceled" to "_mpCanceled[0]",
                     ),
                 )
                 for (es in body.findAll(ExpressionStmt::class.java).toList()) {
                     val mc = es.expression as? MethodCallExpr ?: continue
                     val sc = mc.scope.orElse(null) as? NameExpr ?: continue
                     if (sc.nameAsString == pName && mc.nameAsString == "setCanceled" && mc.arguments.size == 1) {
-                        val argStr = mc.arguments[0].toString().trim()
-                        if (argStr == "true") {
-                            es.replace(Java21Parser.parseStatement("return false;"))
-                        }
+                        mc.replace(Java21Parser.parseExpression("_mpCanceled[0] = ${mc.arguments[0]}"))
                     }
                 }
                 if (hasRemainingEventRefs(body, pName)) {
                     refusals.add(RuleRefusal("neo2fabric.api.refuse-unmapped-event", javaFile, line, "[UNSUPPORTED_LOADER_API] Unsupported BlockEvent.BreakEvent member or delegation on '$pName' in '$mName'."))
                     return false
                 }
-                for (rs in body.findAll(ReturnStmt::class.java).toList()) {
-                    if (rs.expression.isPresent) continue
-                    val enclosingLambda = rs.findAncestor(LambdaExpr::class.java).orElse(null)
-                    if (enclosingLambda != null && body.isAncestorOf(enclosingLambda)) continue
-                    val enclosingCallable = rs.findAncestor(CallableDeclaration::class.java).orElse(null)
-                    if (enclosingCallable !== method) continue
-                    rs.replace(Java21Parser.parseStatement("return true;"))
-                }
-                if (body.statements.lastOrNull() !is ReturnStmt) {
-                    body.addStatement(Java21Parser.parseStatement("return true;"))
-                }
                 migratedNeoImports.add("net.neoforged.neoforge.event.level.BlockEvent")
                 migratedNeoImports.add("net.neoforged.neoforge.event.level.BlockEvent.BreakEvent")
                 callerUnit.addedImports.add("net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents")
                 addedImports.addAll(
                     listOf(
-                        "net.minecraft.world.World",
+                        "net.minecraft.world.WorldAccess",
                         "net.minecraft.entity.player.PlayerEntity",
                         "net.minecraft.util.math.BlockPos",
                         "net.minecraft.block.BlockState",
                         "net.minecraft.block.entity.BlockEntity",
                     )
                 )
-                method.setType(com.github.javaparser.ast.type.PrimitiveType.booleanType())
                 method.setParameters(
                     NodeList(
-                        Parameter(Java21Parser.parseClassOrInterfaceType("World"), "_mpWorld"),
+                        // BlockEvent#getLevel is LevelAccessor. Keep that static type so
+                        // instanceof World world pattern variables remain legal in Java.
+                        Parameter(Java21Parser.parseClassOrInterfaceType("WorldAccess"), "_mpWorld"),
                         Parameter(Java21Parser.parseClassOrInterfaceType("PlayerEntity"), "_mpPlayer"),
                         Parameter(Java21Parser.parseClassOrInterfaceType("BlockPos"), "_mpPos"),
                         Parameter(Java21Parser.parseClassOrInterfaceType("BlockState"), "_mpState"),
                         Parameter(Java21Parser.parseClassOrInterfaceType("BlockEntity"), "_mpBlockEntity"),
+                        Parameter(com.github.javaparser.ast.type.ArrayType(com.github.javaparser.ast.type.PrimitiveType.booleanType()), "_mpCanceled"),
                     )
                 )
-                initStmts.add("PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, blockEntity) -> $callTarget(world, player, pos, state, blockEntity));")
+                initStmts.add(
+                    "PlayerBlockBreakEvents.BEFORE.register((_mpWorld, _mpPlayer, _mpPos, _mpState, _mpBlockEntity) -> { " +
+                        "boolean[] _mpCanceled = new boolean[1]; " +
+                        "$callTarget(_mpWorld, _mpPlayer, _mpPos, _mpState, _mpBlockEntity, _mpCanceled); " +
+                        "return !_mpCanceled[0]; });"
+                )
                 true
             }
             eventType == "BuildCreativeModeTabContentsEvent" -> {
