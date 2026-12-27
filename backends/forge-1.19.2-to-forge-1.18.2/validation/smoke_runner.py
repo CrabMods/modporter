@@ -6,6 +6,8 @@ import argparse
 import hashlib
 import json
 import os
+import re
+import tomllib
 from pathlib import Path
 import shutil
 import subprocess
@@ -176,6 +178,50 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
     ]
 
 
+def _fixture_identity(source: Path) -> tuple[str, str, str, str]:
+    # Bind the archive to the original synthetic fixture, never the converted descriptor.
+    java, = (source / "src/main/java").rglob("*.java")
+    code = java.read_text(encoding="utf-8")
+    package, = re.findall(r"(?m)^package ([\w.]+);", code)
+    mod_id, = re.findall(r'@Mod\("(\w+)"\)', code)
+    metadata = tomllib.loads((source / "src/main/resources/META-INF/mods.toml").read_text(encoding="utf-8"))
+    mod, = metadata["mods"]
+    if mod["modId"] != mod_id:
+        raise RuntimeError("Fixture annotation and loader identity disagree")
+    build = (source / "build.gradle").read_text(encoding="utf-8")
+    base, = re.findall(r"(?m)^archivesBaseName = '([^']+)'", build)
+    version = mod["version"]
+    return f"{base}-{version}.jar", package.replace(".", "/") + "/" + java.stem + ".class", mod_id, version
+
+
+def _verify_payload(archive: zipfile.ZipFile, identity: tuple[str, str, str, str]) -> None:
+    name, entry, mod_id, version = identity
+    if not archive.filename or Path(archive.filename).name != name:
+        raise RuntimeError("Unexpected production archive identity")
+    names = archive.namelist()
+    stale = {"fabric.mod.json", "quilt.mod.json", "meta-inf/neoforge.mods.toml", "mcmod.info"}
+    if len(set(names)) != len(names) or archive.testzip() is not None:
+        raise RuntimeError("Duplicate or damaged production archive entry")
+    if stale.intersection(n.lower().replace("\\", "/") for n in names):
+        raise RuntimeError("Stale loader descriptor in production archive")
+    if "META-INF/mods.toml" not in names or entry not in names:
+        raise RuntimeError("Missing Forge loader descriptor or fixture entrypoint")
+    payload = archive.read(entry)
+    required = (entry[:-6].encode(), b"Lnet/minecraftforge/fml/common/Mod;", mod_id.encode())
+    if not payload.startswith(b"\xca\xfe\xba\xbe") or any(token not in payload for token in required):
+        raise RuntimeError("Fixture entrypoint lacks the expected class or Forge annotation")
+    doc = tomllib.loads(archive.read("META-INF/mods.toml").decode("utf-8"))
+    mods = doc.get("mods", [])
+    if (doc.get("modLoader") != "javafml" or doc.get("loaderVersion") != "[40,)" or len(mods) != 1
+            or mods[0].get("modId") != mod_id or mods[0].get("version") != version):
+        raise RuntimeError("Wrong Forge loader, mod identity or version")
+    dependencies = doc.get("dependencies", {}).get(mod_id, [])
+    expected = {"forge": "[40,)", "minecraft": "[1.18.2,1.19)"}
+    if (len(dependencies) != len(expected) or any(row.get("mandatory") is not True for row in dependencies)
+            or {row.get("modId"): row.get("versionRange") for row in dependencies} != expected):
+        raise RuntimeError("Incorrect target dependency descriptors")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--jar", type=Path, required=True)
@@ -244,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     report_path = work / "report.md"
 
     _write_smoke_fixture(input_dir, repo_root)
+    identity = _fixture_identity(input_dir)
 
     subprocess.run([
         cli_java, "-jar", str(jar_path), "port",
@@ -257,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     ], check=True)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
-        raise RuntimeError(f"Port report recorded errors in {report_path}")
+        raise RuntimeError("Port report recorded errors or skipped shapes")
 
     env = os.environ.copy()
     env["JAVA_HOME"] = str(jdk17_home)
@@ -271,17 +318,17 @@ def main(argv: list[str] | None = None) -> int:
     ], cwd=str(ported_dir), env=env, check=True)
 
     built_jars = _find_built_jars(ported_dir)
-    if not built_jars:
-        raise RuntimeError(f"No built production JAR produced in {ported_dir / 'build' / 'libs'}")
-    for built in built_jars:
-        if not zipfile.is_zipfile(built):
-            raise RuntimeError(f"Built artifact is not a valid ZIP archive: {built}")
+    if len(built_jars) != 1:
+        raise RuntimeError("Expected exactly one production archive")
+    with zipfile.ZipFile(built_jars[0]) as archive:
+        _verify_payload(archive, identity)
 
     result_payload = {
         "passed": True,
         "sdkMode": sdk_mode,
         "sdkLock": _sha256(sdk_lock),
         "producer": producer_sha,
+        "targetSha256": _sha256(built_jars[0]),
         "report": report_path.relative_to(work).as_posix(),
         "project": ported_dir.relative_to(work).as_posix(),
         "built": [p.relative_to(work).as_posix() for p in built_jars],

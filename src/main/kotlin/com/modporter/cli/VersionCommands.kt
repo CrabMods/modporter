@@ -19,7 +19,12 @@ internal fun <T> migrationUsage(block: () -> T): T = try { block() } catch (erro
 internal data class MigrationRequest(val context: MigrationContext, val legacy: Boolean, val sourceRoot: Path)
 
 internal fun resolveMigrationRequest(src: Path, from: String?, to: String?, pipeline: String?, allowExperimental: Boolean = false): MigrationRequest = migrationUsage {
-    val inspection = ProjectInspector.inspectMigrationSource(src)
+    val guarded = to != null && MigrationRoutes.all.any { route ->
+        route.to == to && (from == null || from == "auto" || route.from == from) &&
+            route.rulePacks.any { com.modporter.rules.RulePacks.descriptor(it).transactionalProject }
+    }
+    if (guarded) com.modporter.core.pipeline.OwnedPaths.validateInputs(src)
+    val inspection = ProjectInspector.inspectMigrationSource(src, guarded)
     if (to != null || from != null) {
         require(pipeline == null) { "Use --from/--to or the deprecated --pipeline option, not both" }
         require(to != null) { "--to is required with --from" }

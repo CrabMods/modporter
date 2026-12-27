@@ -17,7 +17,8 @@ data class RulePackDescriptor(
     val validationPatterns: List<String> = emptyList(),
     val detectionPatterns: List<String> = emptyList(),
     val previewOnProjectCopy: Boolean = false,
-    val requiresSdkPair: Boolean = false
+    val requiresSdkPair: Boolean = false,
+    val transactionalProject: Boolean = false
 )
 
 /** Descriptors select applicability; Kotlin factories implement semantic transformations. */

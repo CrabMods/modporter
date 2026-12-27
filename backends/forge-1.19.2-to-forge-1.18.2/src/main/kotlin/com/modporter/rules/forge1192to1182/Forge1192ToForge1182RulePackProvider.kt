@@ -10,7 +10,12 @@ class Forge1192ToForge1182RulePackProvider : RulePackProvider {
     override val id = "forge1192-forge1182"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        val sdkContext = Forge1192BackportSdkContext(options.sdkPair, options.portCandidates)
+        val sourceForge = requireNotNull(context.source.loaderVersion) { "Missing source Forge profile" }
+        val targetForge = requireNotNull(context.target.loaderVersion) { "Missing target Forge profile" }
+        require(targetForge == Forge1192ToForge1182GradleBuildPass.TARGET_FORGE_VERSION) {
+            "Conflicting Forge build and runtime targets"
+        }
+        val sdkContext = Forge1192BackportSdkContext(options.sdkPair, options.portCandidates, sourceForge, targetForge)
         return listOf(
             Forge1192ToForge1182GradleBuildPass(sdkContext),
             Forge1192ToForge1182ResourcePass(sdkContext),

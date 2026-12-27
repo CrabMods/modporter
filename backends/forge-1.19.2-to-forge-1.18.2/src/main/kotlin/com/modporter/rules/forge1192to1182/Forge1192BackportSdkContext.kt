@@ -21,6 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
 internal class Forge1192BackportSdkContext(
     val sdkPair: SdkPair? = null,
     val portCandidates: PortCandidateCatalog = PortCandidateCatalog.EMPTY,
+    val sourceForge: String = "43.5.0",
+    val targetForge: String = Forge1192ToForge1182GradleBuildPass.TARGET_FORGE_VERSION,
 ) {
     val verifiedCandidates: List<PinnedPortCandidate> =
         portCandidates.verifyFor(PlatformCoordinate("forge", "1.18.2"))
@@ -68,7 +70,7 @@ internal class Forge1192BackportSdkContext(
             .setCharacterEncoding(UTF_8)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
         for (rel in Forge1192BackportJavaLayout.sourceRoots(project, includeTests = false, resources = false)) {
-            val dir = project.resolve(rel)
+            val dir = com.modporter.core.pipeline.OwnedPaths.resolve(project, rel)
             if (Files.isDirectory(dir)) {
                 solver.add(JavaParserTypeSolver(dir, cfg))
             }
@@ -77,11 +79,8 @@ internal class Forge1192BackportSdkContext(
             solver.add(JavaParserTypeSolver(dir, cfg))
         }
         fun addJar(jar: Path) {
-            if (!Files.isRegularFile(jar)) return
-            runCatching {
-                val jts = Files.newInputStream(jar).use { JarTypeSolver(it) }
-                solver.add(jts)
-            }
+            require(Files.isRegularFile(jar)) { "Missing verified source solver input" }
+            solver.add(JarTypeSolver(jar))
         }
         addJar(pair.source)
         for (lib in pair.sourceClasspath) addJar(lib)

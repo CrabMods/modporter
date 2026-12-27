@@ -31,6 +31,7 @@ import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
 import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.report.ReportPaths
 import java.nio.file.Path
 
 /**
@@ -54,9 +55,9 @@ internal object Forge1192BackportNameResolution {
         detail: String,
     ): RuleRefusal = RuleRefusal(
         ruleId = ruleId,
-        file = file,
+        file = Path.of(ReportPaths.file(file)),
         line = node?.let(::lineOf) ?: 1,
-        reason = "[$category] $detail",
+        reason = "[$category] " + ReportPaths.safe(detail),
     )
 
     fun refusalAtLine(
@@ -67,9 +68,9 @@ internal object Forge1192BackportNameResolution {
         detail: String,
     ): RuleRefusal = RuleRefusal(
         ruleId = ruleId,
-        file = file,
+        file = Path.of(ReportPaths.file(file)),
         line = line,
-        reason = "[$category] $detail",
+        reason = "[$category] " + ReportPaths.safe(detail),
     )
 
     fun explicitImports(cu: CompilationUnit): Map<String, String> =

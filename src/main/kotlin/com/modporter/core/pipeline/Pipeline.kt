@@ -22,7 +22,28 @@ class Pipeline(
      * Run all applicable passes on the project.
      */
     fun run(projectDir: Path): PipelineResult =
-        recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+        if (passes.any { it is TransactionalProjectPass }) runTransaction(projectDir, projectDir)
+        else recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+
+    internal fun runTransaction(source: Path, output: Path): PipelineResult {
+        val guard = passes.filterIsInstance<TransactionalProjectPass>().single()
+        val transaction = ProjectTransaction(source, output, dryRun)
+        return try {
+            transaction.execute(guard::preflight) { stage ->
+                // Preview must exercise the same writes and final validation, exclusively in the stage.
+                val pipeline = Pipeline(passes, minConfidence, false, pipelineName, migrationContext)
+                recordTiming("pipeline", pipelineName) { pipeline.runPasses(stage) }.copy(dryRun = dryRun)
+            }
+        } catch (failure: Exception) {
+            if (failure is RecoveryRequired) throw failure
+            val reason = when (failure) {
+                is ProjectRefusal -> failure.message ?: "Project preflight refused"
+                else -> "Project transaction failed (${failure.javaClass.simpleName})"
+            }
+            PipelineResult(listOf(PassResult("Project transaction", emptyList(), errors = listOf(reason))),
+                dryRun, pipelineName, migrationContext, publicationVetoed = true)
+        }
+    }
 
     enum class ObservedPhase { MODULE, BUILD_ROOT }
 
@@ -185,7 +206,8 @@ data class PipelineResult(
     val dryRun: Boolean,
     val pipelineName: String = "ModPorter",
     val migrationContext: com.modporter.routes.MigrationContext? = null,
-    val unrunPasses: List<UnrunPass> = emptyList()
+    val unrunPasses: List<UnrunPass> = emptyList(),
+    val publicationVetoed: Boolean = false
 ) {
     val totalChanges get() = passResults.sumOf { it.changeCount }
     val totalErrors get() = passResults.sumOf { it.errorCount }
@@ -200,6 +222,7 @@ data class PipelineResult(
             appendLine("  ${result.passName}: ${result.changeCount} changes$skippedText")
         }
         appendLine("───────────────────────────────────────────")
+        if (publicationVetoed) appendLine("  Vetoed: 0 applied")
         appendLine("  Total changes: $totalChanges")
         appendLine("  Total skipped: $totalSkipped")
         appendLine("  Total errors: $totalErrors")

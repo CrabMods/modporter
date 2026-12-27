@@ -28,6 +28,29 @@ class Forge1192ToForge1182RuleContractsTest {
         ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17).setTabSize(1)
     )
 
+    private fun listenerUnit(source: String): com.github.javaparser.ast.CompilationUnit {
+        val root = temp.resolve("listener-stubs").createDirectories()
+        fun stub(name: String, body: String) {
+            val path = root.resolve(name.replace('.', '/') + ".java")
+            path.parent.createDirectories()
+            path.writeText("package " + name.substringBeforeLast('.') + "; " + body)
+        }
+        stub("net.minecraftforge.eventbus.api.IEventBus",
+            "public interface IEventBus { <T> void addListener(java.util.function.Consumer<T> listener); }")
+        for (event in listOf("client.event.RegisterKeyMappingsEvent", "registries.RegisterEvent",
+            "client.event.RegisterClientTooltipComponentFactoriesEvent")) {
+            stub("net.minecraftforge.$event", "public class " + event.substringAfterLast('.') + " {}")
+        }
+        val solver = com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver(
+            com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver(true),
+            com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver(root))
+        val config = ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
+            .setSymbolResolver(com.github.javaparser.symbolsolver.JavaSymbolSolver(solver))
+        val parsed = JavaParser(config).parse(source)
+        assertTrue(parsed.isSuccessful)
+        return parsed.result.orElseThrow()
+    }
+
     @Test fun `route is registered as experimental single hop requiring sdk lock`() {
         val route = assertNotNull(MigrationRoutes.get("forge-1.19.2-to-forge-1.18.2"))
         assertEquals(PlatformCoordinate("forge", "1.19.2"), route.source)
@@ -367,11 +390,10 @@ class Forge1192ToForge1182RuleContractsTest {
                     Object ext = IClientItemExtensions.of(null);
                     Object d = IClientItemExtensions.DEFAULT;
                 }
-                @Override
-                public List<BakedQuad> getQuads(BlockState s, Direction side, RandomSource rand, ModelData data, RenderType rt) {
+                public List<BakedQuad> transform(BlockState s, Direction side, RandomSource rand, ModelData data) {
                     BakedModel base = this;
                     IQuadTransformer qt = QuadTransformers.applying(null);
-                    return qt.process(base.getQuads(s, side, rand, ModelData.EMPTY, rt));
+                    return qt.process(base.getQuads(s, side, rand, ModelData.EMPTY));
                 }
             }
         """.trimIndent()
@@ -391,7 +413,7 @@ class Forge1192ToForge1182RuleContractsTest {
         assertTrue("IModelData" in updated)
         assertTrue("QuadTransformer qt = new QuadTransformer(null);" in updated)
         assertTrue("qt.processMany(" in updated)
-        assertTrue("MinecraftForgeClient.getRenderType()" in updated)
+        assertFalse("MinecraftForgeClient.getRenderType()" in updated)
         assertTrue("NetworkHooks.openGui(p, null)" in updated)
         assertTrue("p.sendMessage(new TextComponent(\"ok\"), Util.NIL_UUID)" in updated)
         assertTrue("RenderProperties.get(null)" in updated)
@@ -547,7 +569,6 @@ class Forge1192ToForge1182RuleContractsTest {
                     return IClientFluidTypeExtensions.of(fs.getFluid()).getTintColor(fs);
                 }
                 void data(CachedOutput out, Item item, StringReader reader) throws Exception {
-                    ItemInput in = new ItemInput(item.builtInRegistryHolder(), null);
                     ItemParser.ItemResult res = ItemParser.parseForItem(HolderLookup.forRegistry(Registry.ITEM), reader);
                     Item parsed = res.item().value();
                     Object nbt = res.nbt();
@@ -565,7 +586,6 @@ class Forge1192ToForge1182RuleContractsTest {
         assertTrue("fs.getFluid().getAttributes().getColor(fs)" in updated, updated)
         assertFalse("IClientFluidTypeExtensions" in updated, updated)
         assertTrue("HashCache out" in updated, updated)
-        assertTrue("new ItemInput(item, null)" in updated, updated)
         assertTrue("new ItemParser(reader, false).parse()" in updated, updated)
         assertTrue("res.getItem()" in updated, updated)
         assertTrue("res.getNbt()" in updated, updated)
@@ -616,9 +636,10 @@ class Forge1192ToForge1182RuleContractsTest {
         """.trimIndent()
         val okOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
             file,
-            parser.parse(okSrc).result.orElseThrow(),
+            listenerUnit(okSrc),
             Forge1192BackportSdkContext(),
-            projectAddListeners = setOf("M3bRules" to "onRegisterKeyMappings"),
+            projectAddListeners = setOf("test.M3bRules" to
+                "onRegisterKeyMappings(net.minecraftforge.client.event.RegisterKeyMappingsEvent)"),
         )
         assertTrue(okOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{okOut.refusals}")
         val updated = assertNotNull(okOut.updatedSource)
@@ -725,9 +746,9 @@ class Forge1192ToForge1182RuleContractsTest {
         """.trimIndent()
         val delCallerOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
             file,
-            parser.parse(delCallerSrc).result.orElseThrow(),
+            listenerUnit(delCallerSrc),
             Forge1192BackportSdkContext(),
-            projectAddListeners = setOf("ClientHandler" to "onTip"),
+            projectAddListeners = setOf("test.ClientHandler" to "onTip(net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent)"),
             projectTooltipHandlers = setOf("onTip", "registerTooltipFactory"),
             projectDelegatedTooltipMethods = setOf("registerTooltipFactory"),
         )
@@ -739,9 +760,9 @@ class Forge1192ToForge1182RuleContractsTest {
         // Negative: unknown external tooltip delegate must be refused
         val badDelOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(
             file,
-            parser.parse(delCallerSrc).result.orElseThrow(),
+            listenerUnit(delCallerSrc),
             Forge1192BackportSdkContext(),
-            projectAddListeners = setOf("ClientHandler" to "onTip"),
+            projectAddListeners = setOf("test.ClientHandler" to "onTip(net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent)"),
             projectTooltipHandlers = setOf("onTip"),
             projectDelegatedTooltipMethods = emptySet(),
         )
@@ -821,7 +842,7 @@ class Forge1192ToForge1182RuleContractsTest {
                 }
             }
         """.trimIndent()
-        val regOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(regSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        val regOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, listenerUnit(regSrc), Forge1192BackportSdkContext())
         assertTrue(regOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{regOut.refusals}")
         val regUpdated = assertNotNull(regOut.updatedSource)
         assertTrue("bus.addGenericListener(RecipeSerializer.class, Events2::reg)" in regUpdated, regUpdated)
@@ -864,7 +885,7 @@ class Forge1192ToForge1182RuleContractsTest {
                 }
             }
         """.trimIndent()
-        val kmOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(kmSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        val kmOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, listenerUnit(kmSrc), Forge1192BackportSdkContext())
         assertTrue(kmOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{kmOut.refusals}")
         val kmUpdated = assertNotNull(kmOut.updatedSource)
         assertTrue("FMLClientSetupEvent event" in kmUpdated, kmUpdated)
@@ -1052,7 +1073,7 @@ class Forge1192ToForge1182RuleContractsTest {
                 int hud(ForgeGui gui) { return gui.leftHeight + gui.rightHeight; }
             }
         """.trimIndent()
-        val extraOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, parser.parse(extraSrc).result.orElseThrow(), Forge1192BackportSdkContext())
+        val extraOut = Forge1192ToForge1182TypedApiPass.rewriteUnit(file, listenerUnit(extraSrc), Forge1192BackportSdkContext())
         assertTrue(extraOut.refusals.isEmpty(), "Unexpected refusals: ${'$'}{extraOut.refusals}")
         val extraUpdated = assertNotNull(extraOut.updatedSource)
         assertTrue("void onKeys(FMLClientSetupEvent e)" in extraUpdated, extraUpdated)

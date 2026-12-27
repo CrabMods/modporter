@@ -70,11 +70,18 @@ object ProjectInspector {
     }
 
     /** An explicitly selected loader module still needs its declared Gradle root, siblings, and wrapper. */
-    fun inspectMigrationSource(source: Path): ProjectInspection {
+    fun inspectMigrationSource(source: Path, guarded: Boolean = false): ProjectInspection {
         val leaf = source.toAbsolutePath().normalize()
         if (!leaf.resolve("settings.gradle").isRegularFile() && !leaf.resolve("settings.gradle.kts").isRegularFile()) {
             val parent = generateSequence(leaf.parent) { it.parent }.take(2).firstOrNull { root ->
-                leaf in includedModules(root) && GradleModLayout.modModule(root) == leaf
+                if (guarded) {
+                    for (name in listOf("settings.gradle", "settings.gradle.kts")) {
+                        com.modporter.core.pipeline.OwnedPaths.check(root.resolve(name))
+                    }
+                }
+                if (leaf !in includedModules(root)) return@firstOrNull false
+                if (guarded) com.modporter.core.pipeline.OwnedPaths.validateInputs(root)
+                GradleModLayout.modModule(root) == leaf
             }
             if (parent != null) return ProjectInspection(parent, listOf(inspectModule(parent, leaf)))
         }

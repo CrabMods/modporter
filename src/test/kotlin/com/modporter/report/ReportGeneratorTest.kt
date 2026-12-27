@@ -58,6 +58,28 @@ class ReportGeneratorTest {
         assertTrue(row.getValue("refusals").jsonArray.isEmpty())
     }
 
+    @Test
+    fun bothReportFormatsRedactUnixWindowsAndPreviewRoots() {
+        val paths = listOf("/home/private-user/a project/Foo.java", "D:\\Users\\private-user\\a project\\Foo.java",
+            "\\\\host\\share\\private-user\\Foo.java", "/tmp/modporter-preview-private-user/project/Foo.java")
+        val change = Change(tempDir.resolve("Foo.java"), 1, paths[0], paths[1], paths[2], Confidence.LOW, "private")
+        val result = PipelineResult(listOf(PassResult("Paths", listOf(change),
+            errors = paths.map { "Read failed: $it" }, skipped = paths, notes = listOf(ReportNote("File", paths[0])),
+            refusals = paths.map { RuleRefusal("private", tempDir.resolve("Foo.java"), 9, "Refused $it") },
+            fallbacks = paths.map { RuleFallback("private", Path.of("src/Foo.java"), 10, "Unable to read $it") }
+        )), true)
+        val md = tempDir.resolve("private.md")
+        val json = tempDir.resolve("private.json")
+        ReportGenerator().generate(result, md)
+        ReportGenerator().generateRuleReport(result, json)
+        Json.parseToJsonElement(json.readText())
+        for (report in listOf(md.readText(), json.readText())) {
+            assertTrue("private-user" !in report && tempDir.fileName.toString() !in report)
+            assertTrue("D:" !in report && "/home/" !in report && "modporter-preview-" !in report)
+            assertTrue("Foo.java" in report && "Refused" in report)
+        }
+    }
+
     private fun sampleResult(dryRun: Boolean = false): PipelineResult {
         val highChange = Change(
             file = Path.of("src/Mod.java"), line = 10,

@@ -139,7 +139,11 @@ class PortCommand : CliktCommand(
 
         val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
             src.toAbsolutePath().normalize() == sourceRoot
-        if (!dryRun && stage == null && !inPlace) {
+        val transactional = context.route.rulePacks.any { com.modporter.rules.RulePacks.descriptor(it).transactionalProject }
+        if (transactional && !dryRun && !inPlace && projectDir.toAbsolutePath().normalize() == sourceRoot) {
+            throw UsageError("Select the build root explicitly for in-place migration")
+        }
+        if (!dryRun && stage == null && !inPlace && !transactional) {
             val sourcePath = sourceRoot.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
@@ -168,7 +172,9 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = if (stage == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = if (stage == null && transactional) {
+            MigrationEngine.run(sourceRoot, context, options, dryRun, confidence, output = targetDir)
+        } else if (stage == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 

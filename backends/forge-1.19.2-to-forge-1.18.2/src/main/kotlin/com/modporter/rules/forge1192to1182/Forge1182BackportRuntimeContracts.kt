@@ -11,10 +11,11 @@ import java.nio.file.Path
 
 /** Enforces Forge 1.18.2 build, metadata, and datapack structural contracts after migration. */
 internal class Forge1182BackportRuntimeContracts(
-    @Suppress("unused") private val sdkContext: Forge1192BackportSdkContext,
+    private val sdkContext: Forge1192BackportSdkContext,
 ) : ProjectScopedPass {
     override val name = "Forge 1.18.2 runtime metadata & build contracts"
     override val order = 41
+    override val migratesBuildRoot = true
     override val registeredRuleIds = setOf(
         RULE_GRADLE_TARGET,
         RULE_MODS_TOML_CONTRACT,
@@ -32,6 +33,7 @@ internal class Forge1182BackportRuntimeContracts(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun check(project: Path): PassResult {
+        com.modporter.core.pipeline.OwnedPaths.validateInputs(project)
         val errors = mutableListOf<String>()
         val accepted = mutableListOf<String>()
 
@@ -45,26 +47,28 @@ internal class Forge1182BackportRuntimeContracts(
             val text = Files.readString(buildGradle, UTF_8)
             val has1182 = "1.18.2-" in text || "'1.18.2'" in text || "\"1.18.2\"" in text || "1.18.2" in combinedPropsText
             val hasFloatingFg = Regex("""net\.minecraftforge\.gradle['"]\s+version\s+['"]\[6\.0,6\.2\)""").containsMatchIn(text)
-            if (has1182 && !hasFloatingFg) {
+            val coordinates = Regex("""net\.minecraftforge:forge:1\.18\.2-([0-9.]+)""").findAll(text)
+                .map { it.groupValues[1] }.toSet()
+            val versions = Regex("""(?im)^[ \t]*forge_?version[ \t]*=[ \t]*(?:1\.18\.2-)?([0-9.]+)[ \t]*$""")
+                .findAll(combinedPropsText).map { it.groupValues[1] }.toSet()
+            val consistent = (coordinates + versions) == setOf(sdkContext.targetForge)
+            if (has1182 && !hasFloatingFg && consistent) {
                 accepted += RULE_GRADLE_TARGET
             } else {
+                if (!consistent) errors += "Missing or conflicting target Forge version evidence"
                 if (!has1182) errors += "${modRoot.relativize(buildGradle)}: missing Forge 1.18.2 coordinate after Gradle migration"
                 if (hasFloatingFg) errors += "${modRoot.relativize(buildGradle)}: expected pinned ForgeGradle 6.0.54 instead of [6.0,6.2)"
             }
         }
 
-        val modsToml = Forge1192BackportJavaLayout.resourceRoots(project)
-            .map { it.resolve("META-INF/mods.toml") }
-            .firstOrNull { Files.isRegularFile(it) }
-        if (modsToml != null) {
-            val toml = Files.readString(modsToml, UTF_8)
-            val loaderMatch = Regex("""(?m)^[ \t]*loaderVersion[ \t]*=[ \t]*["']([^"'\r\n]+)["']""").find(toml)
-            val loaderVal = loaderMatch?.groupValues?.get(1)?.trim()
-            val okLoader = loaderVal != null && acceptsForge1182LoaderRange(loaderVal, combinedPropsText)
-            if (okLoader) {
+        val descriptors = Forge1192BackportJavaLayout.resourceRoots(project)
+            .map { it.resolve("META-INF/mods.toml") }.filter { Files.isRegularFile(it) }
+        for (descriptor in descriptors) {
+            try {
+                Forge1192Metadata.process(Files.readString(descriptor, UTF_8), combinedPropsText, migrate = false, sdk = sdkContext)
                 accepted += RULE_MODS_TOML_CONTRACT
-            } else {
-                errors += "${project.relativize(modsToml)}: expected Forge 1.18.2 FML loaderVersion [40,) (found ${loaderVal ?: "missing"})"
+            } catch (failure: com.modporter.core.pipeline.ProjectRefusal) {
+                errors += "${project.relativize(descriptor)}: ${failure.message}"
             }
         }
 
@@ -101,24 +105,5 @@ internal class Forge1182BackportRuntimeContracts(
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
         )
-    }
-
-    private fun acceptsForge1182LoaderRange(rawRange: String, combinedPropsText: String): Boolean {
-        val resolved = Regex("""\$\{([A-Za-z0-9_.-]+)\}""").replace(rawRange) { m ->
-            val key = m.groupValues[1]
-            val propLine = Regex("""(?m)^[ \t]*${Regex.escape(key)}[ \t]*=[ \t]*(.*)$""").find(combinedPropsText)
-            propLine?.groupValues?.get(1)?.trim() ?: m.value
-        }.trim()
-        if (resolved == "*") return true
-        if ("\${" in resolved) return true
-        val rangeMatch = Regex("""^([\[(])\s*(\d*)(?:\.\d+)*\s*,\s*(\d*)(?:\.\d+)*\s*([\])])$""").matchEntire(resolved)
-        if (rangeMatch != null) {
-            val (openBr, minStr, maxStr, closeBr) = rangeMatch.destructured
-            val minOk = minStr.isEmpty() || (minStr.toIntOrNull()?.let { if (openBr == "[") it <= 40 else it < 40 } == true)
-            val maxOk = maxStr.isEmpty() || (maxStr.toIntOrNull()?.let { if (closeBr == "]") it >= 40 else it > 40 } == true)
-            return minOk && maxOk
-        }
-        val exactMajor = Regex("""^(\d+)(?:\.\d+)*$""").matchEntire(resolved)?.groupValues?.get(1)?.toIntOrNull()
-        return exactMajor == 40
     }
 }

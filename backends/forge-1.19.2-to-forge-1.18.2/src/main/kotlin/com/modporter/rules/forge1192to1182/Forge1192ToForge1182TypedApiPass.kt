@@ -122,7 +122,8 @@ internal class Forge1192ToForge1182TypedApiPass(
             file: Path,
             cu: CompilationUnit,
             sdkContext: Forge1192BackportSdkContext,
-            projectAddListeners: Set<Pair<String, String>> = emptySet(),
+            projectAddListeners: Set<Pair<String, String>> = cu.findAll(MethodCallExpr::class.java)
+                .mapNotNull(Forge1192Listeners::registration).toSet(),
             projectTooltipHandlers: Set<String> = emptySet(),
             projectDelegatedTooltipMethods: Set<String> = emptySet(),
         ): FileOutcome {
@@ -548,6 +549,7 @@ internal class Forge1192ToForge1182TypedApiPass(
                 registeredRuleIds = registeredRuleIds,
             )
         }
+        com.modporter.core.pipeline.OwnedPaths.validateInputs(project)
         val javaFiles = Forge1192BackportJavaLayout.javaFiles(project, includeTests = false)
         if (javaFiles.isEmpty()) {
             return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)
@@ -573,18 +575,21 @@ internal class Forge1192ToForge1182TypedApiPass(
             val projectAddListeners = linkedSetOf<Pair<String, String>>()
             val projectTooltipHandlers = linkedSetOf<String>()
             val projectDelegatedTooltipMethods = linkedSetOf<String>()
-            val addListenerRegex = Regex("""\.addListener\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)(?:\.this)?::([A-Za-z_][A-Za-z0-9_]*)\s*\)""")
             for (file in javaFiles) {
-                val raw = Forge1192BackportJavaLayout.readUtf8(file)
-                for (m in addListenerRegex.findAll(raw)) {
-                    projectAddListeners += (m.groupValues[1] to m.groupValues[2])
-                }
-                val cu = runCatching { parser.parse(raw).result.orElse(null) }.getOrNull()
-                if (cu == null) {
+                val parsed = parser.parse(Forge1192BackportJavaLayout.readUtf8(file))
+                if (!parsed.isSuccessful || parsed.problems.isNotEmpty() || parsed.result.isEmpty) {
                     allErrors += "Failed to parse Java file: ${project.relativize(file)}"
                     continue
                 }
-                parsedUnits += (file to cu)
+                parsedUnits += (file to parsed.result.get())
+            }
+            if (allErrors.isNotEmpty()) {
+                return@use PassResult(name, emptyList(), errors = allErrors, registeredRuleIds = registeredRuleIds)
+            }
+            for ((_, cu) in parsedUnits) {
+                for (call in cu.findAll(MethodCallExpr::class.java)) {
+                    Forge1192Listeners.registration(call)?.let { projectAddListeners.add(it) }
+                }
             }
             for ((_, cu) in parsedUnits) {
                 for (md in cu.findAll(com.github.javaparser.ast.body.MethodDeclaration::class.java)) {
@@ -605,16 +610,20 @@ internal class Forge1192ToForge1182TypedApiPass(
                     }
                 }
             }
+            val pending = linkedMapOf<Path, String>()
             for ((file, cu) in parsedUnits) {
-                val outcome = rewriteUnit(file, cu, sdkContext, projectAddListeners, projectTooltipHandlers, projectDelegatedTooltipMethods)
+                val outcome = rewriteUnit(project.relativize(file), cu, sdkContext, projectAddListeners, projectTooltipHandlers, projectDelegatedTooltipMethods)
                 allChanges += outcome.changes
                 allRefusals += outcome.refusals
                 if (apply && outcome.refusals.isEmpty() && outcome.updatedSource != null) {
-                    Files.writeString(file, outcome.updatedSource, UTF_8)
+                    pending[file] = outcome.updatedSource
                 }
             }
             if (allErrors.isEmpty() && allRefusals.isEmpty()) {
+                pending.forEach { (file, text) -> Files.writeString(file, text, UTF_8) }
                 accepted += RULE_UNSUPPORTED_119_FEATURE
+            } else {
+                allChanges.clear()
             }
             PassResult(name, allChanges, allErrors, refusals = allRefusals, acceptedMatches = accepted, registeredRuleIds = registeredRuleIds)
         }

@@ -3,7 +3,9 @@ package com.modporter.rules.forge1192to1182
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
-import com.modporter.core.pipeline.ProjectScopedPass
+import com.modporter.core.pipeline.TransactionalProjectPass
+import com.modporter.core.pipeline.ProjectRefusal
+import com.modporter.core.pipeline.OwnedPaths
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -16,7 +18,7 @@ import java.nio.file.StandardCopyOption
  */
 internal class Forge1192ToForge1182GradleBuildPass(
     private val sdkContext: Forge1192BackportSdkContext,
-) : ProjectScopedPass {
+) : TransactionalProjectPass {
     override val name = "Forge 1.19.2 -> 1.18.2 Gradle, FML & AT build migration"
     override val order = 10
     override val migratesBuildRoot = true
@@ -60,6 +62,28 @@ internal class Forge1192ToForge1182GradleBuildPass(
     override fun apply(projectDir: Path) = run(projectDir, true)
     override fun finishProject(projectDir: Path) = Unit
 
+    override fun preflight(project: Path) {
+        val layout = Forge1192BackportJavaLayout
+        val settings = OwnedPaths.resolve(project, "settings.gradle")
+        if (Files.isRegularFile(settings)) {
+            Forge1192BuildSyntax(Files.readString(settings)).accessTransformers(project)
+        }
+        val roots = listOf(project) + layout.settingsSubprojects(project).map { layout.subprojectDir(project, it) }
+        for (dir in roots.distinct()) {
+            if (Files.isRegularFile(OwnedPaths.resolve(dir, "build.gradle.kts"))) {
+                throw ProjectRefusal("Kotlin DSL build paths cannot be verified by the Groovy backport")
+            }
+            val build = OwnedPaths.resolve(dir, "build.gradle")
+            if (Files.isRegularFile(build)) {
+                for (path in Forge1192BuildSyntax(Files.readString(build)).accessTransformers(dir)) {
+                    if (!Files.isRegularFile(path)) throw ProjectRefusal("Declared access transformer is missing")
+                }
+            }
+        }
+        layout.sourceRoots(project, includeTests = true)
+        layout.resourceRoots(project)
+    }
+
     private fun run(project: Path, apply: Boolean): PassResult {
         if (sdkContext.sdkPair == null) {
             return PassResult(
@@ -69,26 +93,19 @@ internal class Forge1192ToForge1182GradleBuildPass(
                 registeredRuleIds = registeredRuleIds,
             )
         }
+        OwnedPaths.validateInputs(project)
+        preflight(project)
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
-
-        if (Files.isRegularFile(project.resolve("build.gradle.kts")) &&
-            !Files.isRegularFile(project.resolve("build.gradle"))
-        ) {
-            return PassResult(
-                name,
-                emptyList(),
-                errors = listOf("Kotlin DSL build.gradle.kts is not yet supported on Forge 1.18.2 backport"),
-                registeredRuleIds = registeredRuleIds,
-            )
-        }
 
         val forgeRoot = Forge1192BackportJavaLayout.forgeModuleRoot(project)
         val isMultiModule = forgeRoot != project
         val commonRoots = if (isMultiModule) Forge1192BackportJavaLayout.commonModuleRoots(project) else emptyList()
         val prunedPlatforms = if (isMultiModule) Forge1192BackportJavaLayout.nonForgePlatformSubprojects(project) else emptyList()
         val resourceRoots = Forge1192BackportJavaLayout.resourceRoots(project)
-        val atPaths = discoverAccessTransformers(forgeRoot, resourceRoots)
+        val atPaths = (listOf(project, forgeRoot) + commonRoots).distinct().flatMap { dir ->
+            discoverAccessTransformers(dir, if (dir == forgeRoot) resourceRoots else emptyList())
+        }.distinct()
 
         if (isMultiModule) {
             for (sp in Forge1192BackportJavaLayout.settingsSubprojects(project)) {
@@ -97,7 +114,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
                 val subBuild = dir.resolve("build.gradle")
                 if (!Files.isRegularFile(subBuild)) continue
                 val subBefore = Files.readString(subBuild, UTF_8)
-                val subAfter = rewritePropertiesAndCoords(subBefore)
+                val subAfter = Forge1192BuildSyntax(subBefore).rewrite(::rewritePropertiesAndCoords)
                 if (subAfter != subBefore) {
                     changes += Change(
                         project.relativize(subBuild), 1,
@@ -141,7 +158,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
         val settingsKtsFile = project.resolve("settings.gradle.kts")
         if (Files.isRegularFile(settingsFile)) {
             val before = Files.readString(settingsFile, UTF_8)
-            val after = rewriteSettingsGradle(before, prunedPlatforms)
+            val after = Forge1192BuildSyntax(before).rewrite { rewriteSettingsGradle(it, prunedPlatforms) }
             if (after != before) {
                 changes += Change(
                     Path.of("settings.gradle"), 1,
@@ -161,6 +178,8 @@ internal class Forge1192ToForge1182GradleBuildPass(
         }
 
         val propDirs = listOf(project, forgeRoot).distinct()
+        val originalProperties = propDirs.map { it.resolve("gradle.properties") }.filter { Files.isRegularFile(it) }
+            .joinToString("\n") { Files.readString(it, UTF_8) }
         for (dir in propDirs) {
             for (propsName in listOf("gradle.properties", "build.properties")) {
                 val propsFile = dir.resolve(propsName)
@@ -186,7 +205,7 @@ internal class Forge1192ToForge1182GradleBuildPass(
             val modsToml = root.resolve("META-INF/mods.toml")
             if (Files.isRegularFile(modsToml)) {
                 val before = Files.readString(modsToml, UTF_8)
-                val after = rewriteModsToml(before)
+                val after = rewriteModsToml(before, originalProperties)
                 if (after != before) {
                     changes += Change(
                         project.relativize(modsToml), 1,
@@ -247,10 +266,9 @@ internal class Forge1192ToForge1182GradleBuildPass(
         }
         val buildFile = project.resolve("build.gradle")
         if (Files.isRegularFile(buildFile)) {
-            val m = Regex("""accessTransformer\s*=\s*file\s*\(\s*['"]([^'"]+)['"]\s*\)""").find(Files.readString(buildFile, UTF_8))
-            if (m != null) {
-                val p = project.resolve(m.groupValues[1]).normalize()
-                if (Files.isRegularFile(p)) found.add(p)
+            for (path in Forge1192BuildSyntax(Files.readString(buildFile, UTF_8)).accessTransformers(project)) {
+                if (!Files.isRegularFile(path)) throw ProjectRefusal("Declared access transformer is missing")
+                found.add(path)
             }
         }
         return found.toList()
@@ -271,7 +289,10 @@ internal class Forge1192ToForge1182GradleBuildPass(
         return text
     }
 
-    internal fun rewriteBuildGradle(source: String): String {
+    internal fun rewriteBuildGradle(source: String): String =
+        Forge1192BuildSyntax(source).rewrite(::rewriteBuildCode)
+
+    private fun rewriteBuildCode(source: String): String {
         var text = rewritePropertiesAndCoords(source)
         text = text.replace(
             Regex("""classpath(?:\s*\(\s*|\s+)(?:group\s*:\s*['"]net\.minecraftforge\.gradle['"]\s*,\s*name\s*:\s*['"]ForgeGradle['"]\s*,\s*version\s*:\s*['"][^'"]+['"](?:\s*,\s*changing\s*:\s*(?:true|false))?|['"]net\.minecraftforge\.gradle:ForgeGradle:[^'"]+['"](?:\s*,\s*changing\s*:\s*(?:true|false))?)[ \t]*\)?"""),
@@ -300,12 +321,8 @@ internal class Forge1192ToForge1182GradleBuildPass(
             text = text.replace(Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"][^'"\r\n]*(?:curseforge|modrinth)\.gradle['"][^\r\n]*\r?\n?"""), "")
             text = text.replace(Regex("""(?m)^[ \t]*classpath\s+['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur):[^'"]+['"][^\r\n]*\r?\n?"""), "")
             text = text.replace(Regex("""(?m)^[ \t]*classpath\s+[^\r\n]*\bgroup\s*:\s*['"](?:gradle\.plugin\.com\.matthewprenger|net\.darkhax\.curseforgegradle|com\.modrinth\.minotaur)['"][^\r\n]*\r?\n?"""), "")
-            text = stripTopLevelBlock(text, "modrinth")
-            text = stripTopLevelBlock(text, "curseforge")
-            text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth)\b[^\r\n]*\r?\n?"""), "")
         }
         text = text.replace(Regex("""(?m)^[ \t]*jcenter\(\)[ \t]*\r?\n?"""), "")
-        text = stripTopLevelBlock(text, "uploadArchives")
         text = text.replace(
             Regex("""(?m)^([ \t]*)classifier(?:\s*=\s*|\s+)(['"][^'"\r\n]*['"])[ \t]*(?=\r?$)"""),
             "${'$'}1archiveClassifier.set(${'$'}2)",
@@ -426,52 +443,6 @@ internal class Forge1192ToForge1182GradleBuildPass(
         return text
     }
 
-    private fun stripTopLevelBlock(source: String, blockName: String): String {
-        var text = source
-        val headerRegex = Regex("""(?m)^[ \t]*${Regex.escape(blockName)}[ \t]*\{""")
-        while (true) {
-            val m = headerRegex.find(text) ?: break
-            val startIdx = m.range.first
-            var depth = 0
-            var pos = m.range.last
-            var inSingle = false
-            var inDouble = false
-            var inLineComment = false
-            var inBlockComment = false
-            while (pos < text.length) {
-                val c = text[pos]
-                val next = text.getOrNull(pos + 1)
-                when {
-                    inLineComment -> if (c == '\n') inLineComment = false
-                    inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; pos++ }
-                    inSingle -> if (c == '\\') pos++ else if (c == '\'') inSingle = false
-                    inDouble -> if (c == '\\') pos++ else if (c == '"') inDouble = false
-                    c == '/' && next == '/' -> { inLineComment = true; pos++ }
-                    c == '/' && next == '*' -> { inBlockComment = true; pos++ }
-                    c == '\'' -> inSingle = true
-                    c == '"' -> inDouble = true
-                    c == '{' -> depth++
-                    c == '}' -> {
-                        depth--
-                        if (depth == 0) {
-                            pos++
-                            break
-                        }
-                    }
-                }
-                pos++
-            }
-            if (depth != 0) break
-            while (pos < text.length && (text[pos] == ' ' || text[pos] == '\t' || text[pos] == '\r' || text[pos] == '\n')) {
-                val wasNl = text[pos] == '\n'
-                pos++
-                if (wasNl) break
-            }
-            text = text.substring(0, startIdx) + text.substring(pos)
-        }
-        return text
-    }
-
     private fun rewriteSettingsGradle(source: String, prunedPlatforms: List<String>): String {
         val nl = if ("\r\n" in source) "\r\n" else "\n"
         var text = source.replace(
@@ -584,29 +555,14 @@ internal class Forge1192ToForge1182GradleBuildPass(
             if (apply) {
                 Files.createDirectories(wrapperJar.parent)
                 val stream = javaClass.getResourceAsStream(WRAPPER_PAYLOAD_RESOURCE)
-                    ?: Path.of("gradle/wrapper/gradle-wrapper.jar").takeIf { Files.isRegularFile(it) }?.let { Files.newInputStream(it) }
                     ?: error("Missing embedded Gradle wrapper resource $WRAPPER_PAYLOAD_RESOURCE")
                 stream.use { Files.copy(it, wrapperJar, StandardCopyOption.REPLACE_EXISTING) }
             }
         }
     }
 
-    internal fun rewriteModsToml(source: String): String {
-        var text = source
-        text = text.replace(
-            Regex("""(?m)^([ \t]*loaderVersion[ \t]*=[ \t]*["'])\[4[1-3][^"'\r\n]*(["'])"""),
-            "${'$'}1[40,)${'$'}2",
-        )
-        text = text.replace(
-            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[1\.19(?:\.[0-9]+)?(?:\s*,\s*[^"'\r\n]*|\])(["'])"""),
-            "${'$'}1[1.18.2,1.19)${'$'}2",
-        )
-        text = text.replace(
-            Regex("""(?m)^([ \t]*versionRange[ \t]*=[ \t]*["'])\[4[1-3][^"'\r\n]*(["'])"""),
-            "${'$'}1[40,)${'$'}2",
-        )
-        return text
-    }
+    internal fun rewriteModsToml(source: String, properties: String = ""): String =
+        Forge1192Metadata.process(source, properties, migrate = true, sdk = sdkContext)
 
     private fun rewriteMixinConfig(source: String): String {
         var text = source

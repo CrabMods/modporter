@@ -1,6 +1,8 @@
 package com.modporter.rules.forge1192to1182
 
 import com.modporter.platforms.SourceMask
+import com.modporter.core.pipeline.OwnedPaths
+import com.modporter.core.pipeline.ProjectRefusal
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
@@ -22,22 +24,20 @@ internal object Forge1192BackportJavaLayout {
         collectFiles(project, sourceRoots(project, includeTests, resources = false), ".java")
 
     fun resourceRoots(project: Path): List<Path> {
-        val realProject = project.toRealPath()
         return sourceRoots(project, includeTests = false, resources = true).mapNotNull { name ->
-            val rel = Path.of(name)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) return@mapNotNull null
-            val path = project.resolve(rel)
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().startsWith(realProject)) path else null
+            OwnedPaths.resolve(project, name).takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
         }
     }
 
     fun settingsSubprojects(project: Path): List<String> {
-        val settingsFile = project.resolve("settings.gradle")
+        val settingsFile = OwnedPaths.resolve(project, "settings.gradle")
         if (!Files.isRegularFile(settingsFile)) return emptyList()
         val raw = Files.readString(settingsFile)
         val masked = SourceMask.mask(raw, literals = false)
+        val executable = SourceMask.mask(raw).lines()
         val out = linkedSetOf<String>()
-        for (line in masked.lineSequence()) {
+        for ((index, line) in masked.lineSequence().withIndex()) {
+            if (!executable[index].trimStart().startsWith("include")) continue
             val trimmed = line.trim()
             if (!trimmed.startsWith("include ") && !trimmed.startsWith("include(")) continue
             val rest = trimmed.removePrefix("include").trim().removeSurrounding("(", ")")
@@ -52,34 +52,35 @@ internal object Forge1192BackportJavaLayout {
     }
 
     fun subprojectDir(project: Path, gradlePath: String): Path {
-        val parts = gradlePath.trimStart(':').split(':').filter { it.isNotEmpty() }
-        var cur = project
-        for (p in parts) cur = cur.resolve(p)
-        return cur
+        val parts = gradlePath.removePrefix(":").split(':')
+        if (parts.any { !it.matches(Regex("""[A-Za-z0-9_][A-Za-z0-9_.-]*""")) }) {
+            throw ProjectRefusal("Invalid Gradle module path")
+        }
+        return OwnedPaths.resolve(project, parts.joinToString("/"))
     }
 
     fun isForgeModule(dir: Path): Boolean {
         if (!Files.isDirectory(dir)) return false
-        val build = dir.resolve("build.gradle")
+        val build = OwnedPaths.resolve(dir, "build.gradle")
         if (Files.isRegularFile(build)) {
             val text = Files.readString(build)
             if ("net.minecraftforge.gradle" in text || "ForgeGradle" in text) return true
         }
-        return Files.isRegularFile(dir.resolve("src/main/resources/META-INF/mods.toml"))
+        return Files.isRegularFile(OwnedPaths.resolve(dir, "src/main/resources/META-INF/mods.toml"))
     }
 
     fun isNonForgePlatformModule(dir: Path): Boolean {
         if (!Files.isDirectory(dir) || isForgeModule(dir)) return false
-        val build = dir.resolve("build.gradle")
+        val build = OwnedPaths.resolve(dir, "build.gradle")
         if (Files.isRegularFile(build)) {
             val lower = Files.readString(build).lowercase()
             if (listOf("fabric-loom", "loom", "org.quiltmc", "spigot", "bukkit", "paperweight", "sponge").any { it in lower }) {
                 return true
             }
         }
-        val resDir = dir.resolve("src/main/resources")
+        val resDir = OwnedPaths.resolve(dir, "src/main/resources")
         return listOf("fabric.mod.json", "quilt.mod.json", "plugin.yml", "bungee.yml", "velocity-plugin.json")
-            .any { Files.isRegularFile(resDir.resolve(it)) }
+            .any { Files.isRegularFile(OwnedPaths.resolve(resDir, it)) }
     }
 
     fun forgeModuleRoot(project: Path): Path {
@@ -108,13 +109,13 @@ internal object Forge1192BackportJavaLayout {
 
     fun sharedJavaRoots(project: Path): List<Path> =
         commonModuleRoots(project).mapNotNull { dir ->
-            dir.resolve("src/main/java").takeIf { Files.isDirectory(it) }
+            OwnedPaths.resolve(dir, "src/main/java").takeIf { Files.isDirectory(it) }
         }
 
     fun sourceRoots(project: Path, includeTests: Boolean = false, resources: Boolean = false): List<String> {
         val forgeRoot = forgeModuleRoot(project)
         val prefix = if (forgeRoot == project) "" else project.relativize(forgeRoot).toString().replace('\\', '/').trimEnd('/') + "/"
-        val build = forgeRoot.resolve("build.gradle")
+        val build = OwnedPaths.resolve(forgeRoot, "build.gradle")
         val buildText = if (Files.isRegularFile(build)) Files.readString(build) else ""
         val mainDefaults = if (resources) listOf("src/main/resources", "resources") else listOf("src/main/java", "java", "src")
         val configured = linkedSetOf<String>()
@@ -140,7 +141,8 @@ internal object Forge1192BackportJavaLayout {
             val isPlusEq = rawArgs.startsWith("+=")
             val replaced = method == "setSrcDirs" || (rawArgs.startsWith("=") && !isPlusEq)
             val values = rawArgs.removePrefix("+=").removePrefix("=").trim().removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
-            val paths = sourceNames(values) ?: continue
+            val paths = sourceNames(values) ?: throw ProjectRefusal("Unproved source directory declaration")
+            paths.forEach { OwnedPaths.resolve(forgeRoot, it) }
             val target = if (isTest) test else configured
             if (replaced) {
                 target.clear()
@@ -151,7 +153,7 @@ internal object Forge1192BackportJavaLayout {
 
         if (!replacedMain) {
             val defaultMain = mainDefaults.first()
-            if (Files.isDirectory(forgeRoot.resolve(defaultMain)) && defaultMain !in configured) {
+            if (Files.isDirectory(OwnedPaths.resolve(forgeRoot, defaultMain)) && defaultMain !in configured) {
                 val combined = linkedSetOf(defaultMain)
                 combined.addAll(configured)
                 configured.clear()
@@ -159,15 +161,15 @@ internal object Forge1192BackportJavaLayout {
             }
         }
         if (configured.isEmpty()) {
-            val primary = if (Files.isDirectory(forgeRoot.resolve(mainDefaults.first()))) {
+            val primary = if (Files.isDirectory(OwnedPaths.resolve(forgeRoot, mainDefaults.first()))) {
                 listOf(mainDefaults.first())
             } else {
-                mainDefaults.filter { Files.isDirectory(forgeRoot.resolve(it)) }
+                mainDefaults.filter { Files.isDirectory(OwnedPaths.resolve(forgeRoot, it)) }
             }
             configured.addAll(primary.ifEmpty { listOf(mainDefaults.first()) })
         }
         if (!resources) {
-            listOf("src/api/java", "api").filter { Files.isDirectory(forgeRoot.resolve(it)) }.forEach { api ->
+            listOf("src/api/java", "api").filter { Files.isDirectory(OwnedPaths.resolve(forgeRoot, it)) }.forEach { api ->
                 if (api !in configured && configured.none { Path.of(api).startsWith(Path.of(it)) }) {
                     extra.add(api)
                 }
@@ -201,17 +203,15 @@ internal object Forge1192BackportJavaLayout {
         bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
 
     private fun collectFiles(project: Path, roots: List<String>, extension: String): List<Path> {
-        val realProject = project.toRealPath()
         val files = linkedSetOf<Path>()
         for (name in roots) {
-            val relative = Path.of(name)
-            if (relative.isAbsolute || relative.any { it.toString() == ".." }) continue
-            val path = project.resolve(relative)
+            val path = OwnedPaths.resolve(project, name)
             if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) continue
-            if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) || !path.toRealPath().startsWith(realProject)) continue
+            require(Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) { "Invalid source directory" }
             Files.walk(path).use { tree ->
-                tree.filter { it.fileName.toString().endsWith(extension) }.forEach { file ->
-                    if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && file.toRealPath().startsWith(realProject)) {
+                tree.forEach { file ->
+                    OwnedPaths.check(file)
+                    if (file.fileName.toString().endsWith(extension) && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                         files.add(file)
                     }
                 }
@@ -240,6 +240,6 @@ internal object Forge1192BackportJavaLayout {
                 ?.replace(rootDirPrefix, "")
                 ?.takeIf { it.isNotEmpty() && '$' !in it && ':' !in it }
         }
-        return parsed.takeIf { it.isNotEmpty() }
+        return parsed.takeIf { it.isNotEmpty() && it.size == arguments.split(',').size }
     }
 }

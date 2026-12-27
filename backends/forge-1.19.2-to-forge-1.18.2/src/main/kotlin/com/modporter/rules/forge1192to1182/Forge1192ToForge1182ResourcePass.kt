@@ -84,6 +84,7 @@ internal class Forge1192ToForge1182ResourcePass(
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val accepted = mutableListOf<String>()
+        com.modporter.core.pipeline.OwnedPaths.validateInputs(project)
         val roots = Forge1192BackportJavaLayout.resourceRoots(project)
         val genData = project.resolve("src/generated/resources")
         val allRoots = (roots + listOfNotNull(genData.takeIf { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) })).distinct()
@@ -117,7 +118,7 @@ internal class Forge1192ToForge1182ResourcePass(
         }
         return PassResult(
             passName = name,
-            changes = changes,
+            changes = changes.map { it.copy(file = project.relativize(it.file)) },
             errors = errors,
             acceptedMatches = accepted,
             registeredRuleIds = registeredRuleIds,
@@ -131,7 +132,7 @@ internal class Forge1192ToForge1182ResourcePass(
         accepted: MutableList<String>,
         errors: MutableList<String>,
     ) {
-        val mcmeta = root.resolve("pack.mcmeta")
+        val mcmeta = com.modporter.core.pipeline.OwnedPaths.resolve(root, "pack.mcmeta")
         if (!Files.isRegularFile(mcmeta)) return
         val before = Files.readString(mcmeta, UTF_8)
         val parsed = runCatching { prettyJson.parseToJsonElement(before) as? JsonObject }.getOrNull() ?: run {

@@ -11,13 +11,10 @@ import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
-import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
-import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
-import com.github.javaparser.ast.stmt.IfStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
@@ -100,6 +97,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         projectTooltipHandlers: Set<String> = emptySet(),
         projectDelegatedTooltipMethods: Set<String> = emptySet(),
     ) {
+        Forge1192Constructors.check(file, cu, sdkContext, explicitImports, wildcardPackages, refusals)
         rewriteModelData(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes)
         rewriteQuadTransformer(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, removableImports, changes, refusals)
         rewriteBakedModelAndAppearance(file, cu, sdkContext, explicitImports, wildcardPackages, neededImports, changes, refusals)
@@ -337,29 +335,15 @@ internal object Forge1192ClientAndGameplayRewriters {
                         )
                         continue
                     }
-                    // 5-param getQuads(state, side, rand, data, renderType) -> 4-param + MinecraftForgeClient.getRenderType()
                     if (md.nameAsString == "getQuads" && md.parameters.size == 5) {
-                        val p4Type = md.parameters[4].typeAsString.substringBefore('<').substringAfterLast('.')
-                        if (p4Type == "RenderType") {
-                            val before = md.declarationAsString
-                            val rtParamName = md.parameters[4].nameAsString
-                            md.parameters.removeAt(4)
-                            md.body.ifPresent { body ->
-                                val usedInBody = body.findAll(NameExpr::class.java).any { it.nameAsString == rtParamName }
-                                if (usedInBody) {
-                                    val mfcRef = targetTypeRef(cu, "net.minecraftforge.client.MinecraftForgeClient", neededImports)
-                                    val rtRef = targetTypeRef(cu, "net.minecraft.client.renderer.RenderType", neededImports)
-                                    body.statements.addFirst(StaticJavaParser.parseStatement("$rtRef $rtParamName = $mfcRef.getRenderType();"))
-                                }
-                            }
-                            changes += Change(file, lineOf(md), "Lower 5-arg BakedModel#getQuads to 4-arg with MinecraftForgeClient.getRenderType()", before, md.declarationAsString, Confidence.HIGH, RULE_BAKED_MODEL)
-                        }
+                        refusals += refusal(RULE_BAKED_MODEL, file, md, CAT_NON_LOSSLESS_FEATURE,
+                            "Explicit getQuads render layer cannot be reconstructed from ambient render state")
                     }
                 }
             }
         }
 
-        // 5-arg model.getQuads(state, side, rand, data, rt) -> 4-arg + explicit call-site refusal for BakedModel#getRenderTypes + ItemBlockRenderTypes.getRenderLayers(s).contains(rt)
+        // Even a side-effect-free explicit layer can differ from the ambient layer.
         for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
             if (mc.nameAsString == "getRenderTypes" && mc.arguments.size == 3) {
                 val sc = mc.scope.orElse(null) ?: continue
@@ -372,12 +356,18 @@ internal object Forge1192ClientAndGameplayRewriters {
                     continue
                 }
             } else if (mc.nameAsString == "getQuads" && mc.arguments.size == 5) {
-                val sc = mc.scope.orElse(null) ?: continue
-                val scFqn = resolveExprTypeFqn(sc, cu, explicitImports, wildcardPackages, sdkContext)
-                if (isSubtypeOf(scFqn, "net.minecraft.client.resources.model.BakedModel", sdkContext)) {
-                    val before = mc.toString()
-                    mc.arguments.removeAt(4)
-                    changes += Change(file, lineOf(mc), "Drop 5th RenderType argument from BakedModel#getQuads", before, mc.toString(), Confidence.HIGH, RULE_BAKED_MODEL)
+                val receiver = mc.scope.orElse(null)
+                val owner = receiver?.let { resolveExprTypeFqn(it, cu, explicitImports, wildcardPackages, sdkContext) }
+                val model = "net.minecraft.client.resources.model.BakedModel"
+                val enclosingModel = mc.findAncestor(ClassOrInterfaceDeclaration::class.java).map {
+                    isClassExtendingSdk(it, model, cu, explicitImports, wildcardPackages, sdkContext)
+                }.orElse(false)
+                if (isSubtypeOf(owner, model, sdkContext) ||
+                    owner == "net.minecraftforge.client.extensions.IForgeBakedModel" ||
+                    (enclosingModel && (owner == null || receiver is com.github.javaparser.ast.expr.ThisExpr)) ||
+                    (owner == null && model in explicitImports.values)) {
+                    refusals += refusal(RULE_BAKED_MODEL, file, mc, CAT_NON_LOSSLESS_FEATURE,
+                        "Cannot discard getQuads argument 5 or prove equality with the ambient layer")
                 }
             } else if (mc.nameAsString == "contains" && mc.arguments.size == 1) {
                 val scCall = mc.scope.orElse(null) as? MethodCallExpr ?: continue
@@ -535,16 +525,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         var allOk = true
         for (md in handlers) {
             val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
-            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
-            val hasAddListener = !hasSub && (
-                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
-                    cu.findAll(MethodCallExpr::class.java).any { call ->
-                        call.nameAsString == "addListener" && call.arguments.any { arg ->
-                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
-                        }
-                    }
-                )
+            val hasAddListener = Forge1192Listeners.matches(md, projectAddListeners)
             val body = md.body.orElse(null)
             if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
                 refusals += refusal(RULE_KEY_MAPPINGS, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterKeyMappingsEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
@@ -620,17 +601,8 @@ internal object Forge1192ClientAndGameplayRewriters {
         var allOk = true
         for (md in handlers) {
             val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
-            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
-            val hasAddListener = !hasSub && (
-                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
-                    md.nameAsString in projectDelegatedTooltipMethods ||
-                    cu.findAll(MethodCallExpr::class.java).any { call ->
-                        call.nameAsString == "addListener" && call.arguments.any { arg ->
-                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
-                        }
-                    }
-                )
+            val hasAddListener = Forge1192Listeners.matches(md, projectAddListeners) ||
+                md.nameAsString in projectDelegatedTooltipMethods
             val body = md.body.orElse(null)
             if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
                 refusals += refusal(RULE_TOOLTIP_FACTORIES, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterClientTooltipComponentFactoriesEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
@@ -738,16 +710,7 @@ internal object Forge1192ClientAndGameplayRewriters {
         var rewroteVgo = false
         for (md in handlers) {
             val hasSub = md.annotations.any { it.nameAsString.substringAfterLast('.') == "SubscribeEvent" }
-            val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
-            val hasAddListener = !hasSub && (
-                (ownerName != null && (ownerName to md.nameAsString) in projectAddListeners) ||
-                    cu.findAll(MethodCallExpr::class.java).any { call ->
-                        call.nameAsString == "addListener" && call.arguments.any { arg ->
-                            arg is MethodReferenceExpr && arg.identifier == md.nameAsString &&
-                                (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
-                        }
-                    }
-                )
+            val hasAddListener = Forge1192Listeners.matches(md, projectAddListeners)
             val body = md.body.orElse(null)
             if ((!hasSub && !hasAddListener) || md.parameters.size != 1 || body == null || body.statements.isEmpty()) {
                 refusals += refusal(RULE_GUI_OVERLAYS, file, md, CAT_NON_LOSSLESS_FEATURE, "RegisterGuiOverlaysEvent handler '${md.nameAsString}' is not a single-parameter @SubscribeEvent or addListener method")
@@ -1154,26 +1117,21 @@ internal object Forge1192ClientAndGameplayRewriters {
                 }
             }
 
-            // DataGenerator#addProvider(boolean, provider) -> addProvider(provider) / if (cond) addProvider(provider)
+            // Only a literal true can disappear without changing eager evaluation or registration.
             if (mName == "addProvider" && mc.arguments.size == 2 && scope != null) {
-                val scFqn = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
-                if (scFqn == "net.minecraft.data.DataGenerator") {
-                    val cond = mc.arguments[0]
-                    val provider = mc.arguments[1].clone()
-                    val before = mc.toString()
-                    if (cond is BooleanLiteralExpr && cond.value) {
-                        mc.setArguments(NodeList(provider))
-                        changes += Change(file, lineOf(mc), "Rewrite DataGenerator#addProvider(true, provider) to addProvider(provider)", before, mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
+                val owner = resolveExprTypeFqn(scope, cu, explicitImports, wildcardPackages, sdkContext)
+                val generator = "net.minecraft.data.DataGenerator"
+                if (owner == generator || (owner == null && generator in explicitImports.values)) {
+                    val flag = mc.arguments[0]
+                    if (owner == generator && flag is BooleanLiteralExpr && flag.value &&
+                        mc.parentNode.orElse(null) is ExpressionStmt) {
+                        val before = mc.toString()
+                        mc.arguments.removeAt(0)
+                        changes += Change(file, lineOf(mc), "Lower enabled DataGenerator provider", before,
+                            mc.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
                     } else {
-                        val stmt = mc.parentNode.orElse(null) as? ExpressionStmt
-                        if (stmt != null) {
-                            val newCall = MethodCallExpr(scope.clone(), "addProvider", NodeList(provider))
-                            val ifStmt = IfStmt(cond.clone(), ExpressionStmt(newCall), null)
-                            stmt.replace(ifStmt)
-                            changes += Change(file, lineOf(ifStmt), "Guard DataGenerator#addProvider(cond, provider) with if (cond)", before, ifStmt.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
-                        } else {
-                            refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_NON_LOSSLESS_FEATURE, "Non-statement DataGenerator#addProvider(cond, provider) cannot be lowered cleanly")
-                        }
+                        refusals += refusal(RULE_GAMEPLAY_APIS, file, mc, CAT_EVALUATION_ORDER_UNSAFE,
+                            "Conditional DataGenerator.addProvider requires eager receiver, flag and provider evaluation")
                     }
                     continue
                 }
@@ -1311,21 +1269,6 @@ internal object Forge1192ClientAndGameplayRewriters {
                     }
                 }
             }
-            // AbstractTickableSoundInstance / AbstractSoundInstance 3-arg super(sound, source, rand) -> 2-arg
-            val isSoundSub = cls.extendedTypes.any {
-                val n = it.nameWithScope.substringBefore('<').substringAfterLast('.')
-                n == "AbstractTickableSoundInstance" || n == "AbstractSoundInstance"
-            }
-            if (isSoundSub) {
-                for (ctor in cls.constructors) {
-                    val sup = ctor.findAll(ExplicitConstructorInvocationStmt::class.java)
-                        .firstOrNull { !it.isThis && it.arguments.size == 3 } ?: continue
-                    val before = sup.toString()
-                    sup.arguments.removeAt(2)
-                    changes += Change(file, lineOf(sup), "Drop 3rd RandomSource arg from sound instance super(...)", before, sup.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
-                }
-            }
-
             // Slot#initialize(ItemStack) was introduced in 1.19 (defaulting to set(ItemStack)); strip @Override when lossless
             val isSlotSub = isClassExtendingSdk(cls, "net.minecraft.world.inventory.Slot", cu, explicitImports, wildcardPackages, sdkContext)
             if (isSlotSub) {
@@ -1350,27 +1293,6 @@ internal object Forge1192ClientAndGameplayRewriters {
                     } else {
                         refusals += refusal(RULE_GAMEPLAY_APIS, file, initMethod, CAT_NON_LOSSLESS_FEATURE, "Slot#initialize(ItemStack) override diverges from Slot#set(ItemStack) and has no 1.18.2 hook")
                     }
-                }
-            }
-        }
-
-        // Constructor rewrites: ItemInHandLayer(parent, renderer) -> (parent), AbstractSoundInstance 3-arg -> 2-arg, ItemInput(item.builtInRegistryHolder(), nbt) -> ItemInput(item, nbt)
-        for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
-            val simple = oce.type.nameWithScope.substringBefore('<').substringAfterLast('.')
-            if (simple == "ItemInHandLayer" && oce.arguments.size == 2) {
-                val before = oce.toString()
-                oce.arguments.removeAt(1)
-                changes += Change(file, lineOf(oce), "Drop 2nd ItemInHandRenderer arg from ItemInHandLayer constructor", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
-            } else if ((simple == "AbstractTickableSoundInstance" || simple == "AbstractSoundInstance") && oce.arguments.size == 3) {
-                val before = oce.toString()
-                oce.arguments.removeAt(2)
-                changes += Change(file, lineOf(oce), "Drop 3rd RandomSource arg from $simple constructor", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
-            } else if (simple == "ItemInput" && oce.arguments.size == 2) {
-                val arg0 = oce.arguments[0] as? MethodCallExpr
-                if (arg0 != null && arg0.nameAsString == "builtInRegistryHolder" && arg0.arguments.isEmpty() && arg0.scope.isPresent) {
-                    val before = oce.toString()
-                    oce.arguments[0] = arg0.scope.get().clone()
-                    changes += Change(file, lineOf(oce), "Unwrap Item#builtInRegistryHolder() in 1.18.2 ItemInput(Item, CompoundTag)", before, oce.toString(), Confidence.HIGH, RULE_GAMEPLAY_APIS)
                 }
             }
         }

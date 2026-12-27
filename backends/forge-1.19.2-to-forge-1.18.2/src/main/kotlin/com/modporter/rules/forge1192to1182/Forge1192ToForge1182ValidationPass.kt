@@ -104,7 +104,13 @@ internal class Forge1192ToForge1182ValidationPass(
         var anyForbidden = false
         for (file in Forge1192BackportJavaLayout.javaFiles(project, includeTests = false)) {
             val text = Forge1192BackportJavaLayout.readUtf8(file)
-            val cu = runCatching { parser.parse(text).result.orElse(null) }.getOrNull() ?: continue
+            val parsed = parser.parse(text)
+            if (!parsed.isSuccessful || parsed.problems.isNotEmpty() || parsed.result.isEmpty) {
+                errors += "Invalid migrated Java source: ${project.relativize(file)}"
+                anyForbidden = true
+                continue
+            }
+            val cu = parsed.result.get()
             for (imp in cu.imports) {
                 val name = imp.nameAsString
                 val line = imp.begin.map { it.line }.orElse(1)

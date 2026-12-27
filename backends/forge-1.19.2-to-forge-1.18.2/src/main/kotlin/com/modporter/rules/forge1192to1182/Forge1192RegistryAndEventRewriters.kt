@@ -10,7 +10,6 @@ import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
-import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -1397,13 +1396,9 @@ internal object Forge1192RegistryAndEventRewriters {
     }
 
     private fun findAddListenerCallsForMethod(cu: CompilationUnit, md: MethodDeclaration): List<MethodCallExpr> {
-        val targetName = md.nameAsString
-        val ownerName = md.findAncestor(ClassOrInterfaceDeclaration::class.java).map { it.nameAsString }.orElse(null)
         return cu.findAll(MethodCallExpr::class.java).filter { call ->
-            call.nameAsString == "addListener" && call.arguments.any { arg ->
-                arg is MethodReferenceExpr && arg.identifier == targetName &&
-                    (arg.scope.toString() == "this" || arg.scope.toString() == ownerName || arg.scope.toString() == "$ownerName.this")
-            }
+            val registration = Forge1192Listeners.registration(call) ?: return@filter false
+            Forge1192Listeners.matches(md, setOf(registration))
         }
     }
 

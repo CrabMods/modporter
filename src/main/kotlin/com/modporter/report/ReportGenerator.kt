@@ -12,6 +12,8 @@ import kotlin.io.path.writeText
  * Generates detailed migration reports in Markdown format.
  */
 class ReportGenerator {
+    private fun safe(text: String) = ReportPaths.safe(text)
+    private fun file(path: Path) = ReportPaths.file(path)
 
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
@@ -19,12 +21,13 @@ class ReportGenerator {
             route = result.migrationContext?.route?.id,
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
+            applied = if (result.dryRun || result.publicationVetoed) 0 else result.totalChanges,
             passes = result.passResults.map { pass ->
-                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                RulePassReport(safe(pass.passName), "ran", pass.ruleOutcomes(), pass.errors.map(::safe),
+                    pass.skipped.map(::safe), pass.refusals.map { RuleDecisionReport(it.ruleId, file(it.file), it.line, safe(it.reason)) },
+                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, file(it.file), it.line, safe(it.reason)) })
             } + result.unrunPasses.map { pass ->
-                RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
+                RulePassReport(safe(pass.passName), pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
                 })
             }
@@ -37,7 +40,12 @@ class ReportGenerator {
         val report = buildString {
             appendLine("# ${result.pipelineName} Migration Report")
             appendLine()
-            appendLine("**Mode**: ${if (result.dryRun) "DRY RUN (no changes applied)" else "APPLIED"}")
+            val mode = when {
+                result.publicationVetoed -> "VETOED (0 applied)"
+                result.dryRun -> "DRY RUN (no changes applied)"
+                else -> "APPLIED"
+            }
+            appendLine("**Mode**: $mode")
             appendLine("**Total changes**: ${result.totalChanges}")
             appendLine("**Total skipped**: ${result.totalSkipped}")
             appendLine("**Total errors**: ${result.totalErrors}")
@@ -96,7 +104,7 @@ class ReportGenerator {
                 appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
                 appendLine()
                 for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                    appendLine("- **${file(fallback.file)}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
                 }
                 appendLine()
             }
@@ -119,7 +127,7 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${file(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -134,7 +142,7 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${file(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -171,7 +179,7 @@ class ReportGenerator {
                             appendLine("- $error")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${file(refusal.file)}:${refusal.line} [${refusal.ruleId}] ${refusal.reason}")
                         }
                         appendLine()
                     }
@@ -199,7 +207,7 @@ class ReportGenerator {
             }
         }
 
-        outputPath.writeText(report)
+        outputPath.writeText(safe(report))
     }
 }
 
@@ -209,6 +217,7 @@ private data class RuleReport(
     val route: String?,
     val requiredWorldGates: List<String>,
     val dryRun: Boolean,
+    val applied: Int,
     val passes: List<RulePassReport>
 )
 
@@ -225,3 +234,14 @@ private data class RulePassReport(
 
 @Serializable
 private data class RuleDecisionReport(val ruleId: String, val file: String, val line: Int, val reason: String)
+
+object ReportPaths {
+    // A report may be generated on a different OS than its evidence. Redact before JSON escaping.
+    private val hostPath = Regex("""(?i)(?:file:/+|[a-z]:[\\/](?!/)|(?<![\w./:-])//|(?<![\w./-])(?:/(?!/)|\\)(?=[^ \t\r\n]))[^\r\n]*""")
+    fun safe(text: String) = hostPath.replace(text, "<host-path>")
+    fun file(path: Path): String {
+        val raw = path.toString().replace('\\', '/')
+        return if (path.isAbsolute || raw.startsWith('/') || Regex("^[A-Za-z]:").containsMatchIn(raw) ||
+            ".." in raw.split('/')) raw.substringAfterLast('/').ifBlank { "<file>" } else raw
+    }
+}
