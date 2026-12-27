@@ -7,6 +7,8 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.routes.MigrationContext
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
@@ -199,6 +201,21 @@ internal class NeoForgeToFabricGradleBuildPass(
                 )
             )
         }
+        val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+        // Only a provably absent path may be created. Never follow a link or
+        // treat an inaccessible file or a conflicting directory as absent.
+        val conflict = listOf(wrapperProps.parent.parent, wrapperProps.parent, wrapperProps).firstOrNull { path ->
+            !Files.notExists(path, NOFOLLOW_LINKS) &&
+                !(if (path == wrapperProps) Files.isRegularFile(path, NOFOLLOW_LINKS) else Files.isDirectory(path, NOFOLLOW_LINKS))
+        }
+        if (conflict != null) {
+            refusals.add(
+                RuleRefusal(
+                    "neo2fabric.gradle.unsupported-build", conflict, 1,
+                    "Cannot safely stage target Gradle wrapper metadata at ${root.relativize(conflict)}."
+                )
+            )
+        }
         if (refusals.isNotEmpty() || modId.isNullOrBlank() || modVersion.isNullOrBlank() || modGroup.isNullOrBlank() ||
             targetYarn == null || targetLoader == null || targetFabricApi == null
         ) {
@@ -215,8 +232,28 @@ internal class NeoForgeToFabricGradleBuildPass(
         val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: modId
 
         // 1. gradle-wrapper.properties
-        val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
-        if (wrapperProps.isRegularFile()) {
+        if (Files.notExists(wrapperProps, NOFOLLOW_LINKS)) {
+            // This is the target Loom toolchain pin, independent of which
+            // Gradle distribution (if any) the source project checked in.
+            val targetWrapper = """
+                distributionBase=GRADLE_USER_HOME
+                distributionPath=wrapper/dists
+                distributionUrl=https\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip
+                distributionSha256Sum=$TARGET_GRADLE_SHA256
+                validateDistributionUrl=true
+                zipStoreBase=GRADLE_USER_HOME
+                zipStorePath=wrapper/dists
+            """.trimIndent() + "\n"
+            changes.add(
+                Change(
+                    wrapperProps, 1, "Generate pinned Fabric Loom wrapper properties",
+                    "(absent)", "gradle-$TARGET_GRADLE_VERSION-bin.zip ($TARGET_GRADLE_SHA256)",
+                    Confidence.HIGH, "neo2fabric.gradle.wrapper",
+                )
+            )
+            accepted.add("neo2fabric.gradle.wrapper")
+            sdk.stageWrite(root, wrapperProps, targetWrapper)
+        } else {
             val orig = wrapperProps.readText()
             var updated = orig
             val distRx = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")

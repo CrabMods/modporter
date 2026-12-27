@@ -144,6 +144,71 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    private fun projectWithoutWrapper(name: String): Path {
+        val root = tempDir.resolve(name)
+        writeNeoForgeProject(root, emptyMap())
+        Files.delete(root.resolve("gradle/wrapper/gradle-wrapper.properties"))
+        Files.delete(root.resolve("gradle/wrapper"))
+        Files.delete(root.resolve("gradle"))
+        return root
+    }
+
+    @Test
+    fun `stages missing target wrapper properties with the exact Loom distribution and checksum`() {
+        val proj = projectWithoutWrapper("no-wrapper")
+        val wrapper = proj.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val before = snapshotProjectTree(proj)
+        val pass = NeoForgeToFabricGradleBuildPass(testSdk())
+        assertTrue(pass.analyze(proj).refusals.isEmpty())
+        assertEquals(before, snapshotProjectTree(proj))
+        assertFalse(Files.exists(proj.resolve("gradle")))
+
+        val result = pass.apply(proj)
+        assertTrue(result.refusals.isEmpty())
+        assertEquals(1, result.acceptedMatches.count { it == "neo2fabric.gradle.wrapper" })
+        val properties = java.util.Properties()
+        wrapper.toFile().reader().use { properties.load(it) }
+        assertEquals("https://services.gradle.org/distributions/gradle-9.7.0-bin.zip", properties.getProperty("distributionUrl"))
+        assertEquals(NeoForgeToFabricGradleBuildPass.TARGET_GRADLE_SHA256, properties.getProperty("distributionSha256Sum"))
+        assertEquals("true", properties.getProperty("validateDistributionUrl"))
+        assertFalse(Files.exists(wrapper.resolveSibling("gradle-wrapper.jar")))
+    }
+
+    @Test
+    fun `refuses conflicting wrapper paths before writing any target files`() {
+        for ((i, path) in listOf("gradle", "gradle/wrapper", "gradle/wrapper/gradle-wrapper.properties").withIndex()) {
+            val proj = projectWithoutWrapper("wrapper-conflict-$i")
+            val target = proj.resolve(path)
+            Files.createDirectories(target.parent)
+            if (i == 2) Files.createDirectory(target) else target.writeText("owned")
+            val before = snapshotProjectTree(proj)
+            val result = NeoForgeToFabricGradleBuildPass(testSdk()).apply(proj)
+            assertTrue(result.refusals.any { it.ruleId == "neo2fabric.gradle.unsupported-build" })
+            assertEquals(before, snapshotProjectTree(proj))
+        }
+    }
+
+    @Test
+    fun `later refusal discards generated wrapper and does not create parent directories`() {
+        val proj = projectWithoutWrapper("wrapper-rollback")
+        val file = proj.resolve("src/main/java/demo/Demo.java")
+        Files.createDirectories(file.parent)
+        file.writeText("""
+            package demo;
+            import net.neoforged.fml.common.Mod;
+            import net.neoforged.bus.api.ICancellableEvent;
+            @Mod("demo_mod") public class Demo implements ICancellableEvent {}
+        """.trimIndent())
+        val before = snapshotProjectTree(proj)
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(proj).refusals.isEmpty())
+        val result = NeoForgeToFabricApiPass(sdk).apply(proj)
+        assertTrue(result.refusals.any { it.ruleId == "neo2fabric.api.refuse-custom-event" })
+        NeoForgeToFabricResourcePass(sdk).apply(proj)
+        assertEquals(before, snapshotProjectTree(proj))
+        assertFalse(Files.exists(proj.resolve("gradle")))
+    }
+
     @Test
     fun `converts ModDevGradle build, neoforge mods toml, @Mod entrypoint, DeferredRegister, and loader checks`() {
         val proj = tempDir.resolve("positive-mod")
