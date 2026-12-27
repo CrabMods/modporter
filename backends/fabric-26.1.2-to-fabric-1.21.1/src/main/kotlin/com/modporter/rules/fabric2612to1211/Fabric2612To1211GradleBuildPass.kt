@@ -17,7 +17,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
+import com.modporter.core.pipeline.ProjectFiles
+import com.modporter.core.pipeline.TransactionalPass
 
 /**
  * Backports unobfuscated Fabric 26.1.2 Gradle/Loom/resources to Yarn-mapped Fabric 1.21.1
@@ -27,7 +28,7 @@ import kotlin.io.path.writeText
  */
 internal class Fabric2612To1211GradleBuildPass(
     private val sdk: Fabric2612To1211SdkContext,
-) : ProjectScopedPass {
+) : ProjectScopedPass, TransactionalPass {
     override val name = "Fabric 26.1.2 -> 1.21.1 Gradle & Resources"
     override val order = 10
     override val migratesBuildRoot = true
@@ -60,7 +61,6 @@ internal class Fabric2612To1211GradleBuildPass(
         const val TARGET_LOOM_PLUGIN = "net.fabricmc.fabric-loom-remap"
         const val TARGET_LOOM_VERSION = "1.18.2"
         const val TARGET_JAVA = 21
-        const val DEFAULT_YARN_VERSION = "1.21.1+build.3"
 
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
@@ -169,7 +169,19 @@ internal class Fabric2612To1211GradleBuildPass(
         val changes = mutableListOf<Change>()
         val pending = linkedMapOf<Path, String>()
         val execution = RuleExecution()
-        val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
+        val targetYarn = sdk.targetYarnVersion
+        if (targetYarn == null) {
+            execution.match("fabric.b2612.mappings-restore", root.resolve("build.gradle"), 1)
+                .refuse("[MISSING_TARGET_SDK] Require one verified target Yarn v2 mapping artifact.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+        }
+        try {
+            sdk.validateSdk()
+        } catch (_: IllegalArgumentException) {
+            execution.match("fabric.b2612.dependency-coord", root.resolve("build.gradle"), 1)
+                .refuse("[MISSING_TARGET_SDK] Unverified or ambiguous Fabric SDK identities.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+        }
 
         // Fail closed on non-unobfuscated / custom-mapped 26.1.2 inputs (e.g. fabric-loom-remap + modern-yarn)
         if (info.sourceMappingMode == Fabric2612To1211ProjectLayout.SourceMappingMode.NON_UNOBFUSCATED_CUSTOM_MAPPINGS) {
@@ -204,19 +216,13 @@ internal class Fabric2612To1211GradleBuildPass(
         // 2. gradle.properties -> minecraft_version=1.21.1, yarn_mappings, loom_version, target loader/fabric_api/mod versions
         val buildFile = info.buildGradlePath
         val origBuildText = info.buildGradleText ?: ""
-        val dynamicDepModByProp = linkedMapOf<String, String>()
-        dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
-        if (origBuildText.isNotEmpty()) {
-            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
-                val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{?(?:project\.)?([A-Za-z0-9_.-]+)\}?['"]""")
-                for (pm in propRx.findAll(origBuildText)) {
-                    dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modPair.first)
-                }
-            }
-            val fapiModRx = Regex("""fabricApi\.module\s*\([^,]+,\s*(?:project\.)?([A-Za-z0-9_.-]+)\s*\)""")
-            for (fm in fapiModRx.findAll(origBuildText)) {
-                dynamicDepModByProp.putIfAbsent(fm.groupValues[1], "fabric-api")
-            }
+        val dynamicDepModByProp = try {
+            com.modporter.core.pipeline.DependencyProperties.bind(root, info.buildGradlePath,
+                DEP_MOD_BY_COORD.associate { it.first to it.second.first }, DEP_MOD_BY_PROP, info.properties)
+        } catch (_: IllegalArgumentException) {
+            execution.match("fabric.b2612.gradle-properties", root.resolve("gradle.properties"), 1)
+                .refuse("[AMBIGUOUS_TARGET] Conflicting, missing or opaque dependency property consumers.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
         }
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
@@ -255,11 +261,9 @@ internal class Fabric2612To1211GradleBuildPass(
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
                             sdk.targetModsById[modId]?.version ?: run {
-                                if (sdk.sdkPair != null) {
-                                    execution.match("fabric.b2612.gradle-properties", propsFile, idx + 1).refuse(
-                                        "[MISSING_TARGET_SDK] Missing target 1.21.1 SDK JAR for property '$key' (mod id '$modId')."
-                                    )
-                                }
+                                execution.match("fabric.b2612.gradle-properties", propsFile, idx + 1).refuse(
+                                    "[MISSING_TARGET_SDK] Missing target 1.21.1 SDK JAR for property '$key' (mod id '$modId')."
+                                )
                                 null
                             }
                         } else null
@@ -421,11 +425,9 @@ internal class Fabric2612To1211GradleBuildPass(
                     }
                     val tgt = sdk.targetModsById[modId]
                     if (tgt == null) {
-                        if (sdk.sdkPair != null) {
-                            execution.match("fabric.b2612.dependency-coord", buildFile, 1).refuse(
-                                "[MISSING_TARGET_SDK] Missing target 1.21.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
-                            )
-                        }
+                        execution.match("fabric.b2612.dependency-coord", buildFile, 1).refuse(
+                            "[MISSING_TARGET_SDK] Missing target 1.21.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
+                        )
                         continue
                     }
                     val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
@@ -438,7 +440,7 @@ internal class Fabric2612To1211GradleBuildPass(
             }
 
             // Refuse opaque 26.1.2 maven.modrinth:* coordinates when SDK lock is active (cannot safely keep 26.1.2 JARs on 1.21.1)
-            if (sdk.sdkPair != null) {
+            if (sdk.targetModsById.isNotEmpty()) {
                 val modrinthDepRx = Regex("""(?m)^[ \t]*(?:modImplementation|modApi|modCompileOnly|modRuntimeOnly|implementation|api|compileOnly|runtimeOnly)\s*(?:\(\s*)?['"](maven\.modrinth:[^'"]+)['"]""")
                 for (m in modrinthDepRx.findAll(updated)) {
                     execution.match("fabric.b2612.dependency-coord", buildFile, 1).refuse(
@@ -451,7 +453,7 @@ internal class Fabric2612To1211GradleBuildPass(
             if (info.mixinDeclarations.isNotEmpty() && !updated.contains("useLegacyMixinAp")) {
                 val archiveBase = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() }
                     ?: info.modId?.takeIf { it.isNotBlank() }
-                if (archiveBase == null) {
+                if (archiveBase == null || !Regex("""[A-Za-z0-9_.-]+""").matches(archiveBase)) {
                     execution.match("fabric.b2612.mixin-legacy-ap", buildFile, 1).refuse(
                         "[NON_LOSSLESS_FEATURE] Mixins are declared but neither 'archives_base_name' in gradle.properties nor a valid 'id' in fabric.mod.json is present; refusing to guess defaultRefmapName."
                     )
@@ -510,39 +512,42 @@ internal class Fabric2612To1211GradleBuildPass(
             val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (deps != null) {
                 var fmjChanged = false
-                if (deps.containsKey("fabricloader")) {
-                    val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.18.4"
-                    val newRange = ">=$targetLoader"
-                    if (deps["fabricloader"]?.jsonPrimitive?.content != newRange) {
-                        deps["fabricloader"] = JsonPrimitive(newRange)
-                        fmjChanged = true
+                for ((id, sourceVersion, targetVersion) in listOf(
+                    Triple("minecraft", "26.1.2", "1.21.1"),
+                    Triple("java", "25", TARGET_JAVA.toString()),
+                    Triple("fabricloader", "0.19.5", sdk.targetModsById.getValue("fabricloader").version),
+                )) {
+                    val predicate = deps[id] ?: continue
+                    val raw = (predicate as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    val match = raw?.let { Regex("""(>=|=|~)?(\d+(?:\.\d+)*)""").matchEntire(it) }
+                    val operator = match?.groupValues?.get(1)
+                    val version = match?.groupValues?.get(2)
+                    val mapped = when {
+                        raw == "*" -> raw
+                        version == targetVersion -> raw
+                        version == sourceVersion -> "$operator$targetVersion"
+                        id == "fabricloader" && operator == ">=" && version != null &&
+                            version.matches(Regex("""\d+\.\d+\.\d+""")) -> {
+                            val requested = version.split('.').map { it.toIntOrNull() ?: Int.MAX_VALUE }
+                            fun meets(pin: String): Boolean {
+                                val actual = pin.split('.').map { it.toInt() }
+                                val diff = actual.indices.firstOrNull { actual[it] != requested[it] }
+                                return diff == null || actual[diff] > requested[diff]
+                            }
+                            when {
+                                meets(targetVersion) -> raw
+                                meets(sourceVersion) && version in listOfNotNull(info.properties["loader_version"],
+                                    info.properties["loaderVersion"]) -> ">=$targetVersion"
+                                else -> null
+                            }
+                        }
+                        else -> null
                     }
-                }
-                val mcEl = deps["minecraft"]
-                if (mcEl is JsonPrimitive && mcEl.isString) {
-                    val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?26\.1(?:\.(?:[0-9]+|[xX]))?$""").matchEntire(oldMc)
-                    val newMc = when {
-                        mcMatch != null -> "${mcMatch.groupValues[1]}1.21.1"
-                        Regex("""\b26\.1(?:\.[0-9xX]+)?\b""").containsMatchIn(oldMc) -> "~1.21.1"
-                        else -> oldMc
-                    }
-                    if (newMc != oldMc) {
-                        deps["minecraft"] = JsonPrimitive(newMc)
-                        fmjChanged = true
-                    }
-                } else if (mcEl is JsonArray) {
-                    val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
-                    if (elems.isNotEmpty() && elems.any { it.startsWith("26.1") }) {
-                        deps["minecraft"] = JsonPrimitive("~1.21.1")
-                        fmjChanged = true
-                    }
-                }
-                val javaEl = deps["java"]
-                if (javaEl is JsonPrimitive && javaEl.isString) {
-                    val oldJava = javaEl.content.trim()
-                    if (oldJava == ">=25") {
-                        deps["java"] = JsonPrimitive(">=$TARGET_JAVA")
+                    if (mapped == null) {
+                        execution.match("fabric.b2612.fabric-mod-json", fmj, 1)
+                            .refuse("[NON_LOSSLESS_FEATURE] Cannot preserve the $id version predicate.")
+                    } else if (mapped != raw) {
+                        deps[id] = JsonPrimitive(mapped)
                         fmjChanged = true
                     }
                 }
@@ -579,17 +584,17 @@ internal class Fabric2612To1211GradleBuildPass(
             if (!metadata.isRegularFile()) continue
             val document = try {
                 Json.parseToJsonElement(metadata.readText()).jsonObject
-            } catch (ex: Exception) {
-                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: ${ex.message}")
+            } catch (_: Exception) {
+                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: invalid input")
                 continue
             }
             if ("overlays" in document) {
-                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays require separately backported format contracts: $metadata")
+                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays require separately backported format contracts")
                 continue
             }
             val pack = document["pack"] as? JsonObject
             if (pack == null) {
-                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta: $metadata")
+                execution.match("fabric.b2612.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta")
                 continue
             }
             val basePack = pack.filterKeys { it !in setOf("pack_format", "supported_formats", "min_format", "max_format") }
@@ -641,13 +646,13 @@ internal class Fabric2612To1211GradleBuildPass(
             for (jf in jsonFiles) {
                 val relParts = dataDir.relativize(jf).map { it.toString() }
                 if (relParts.size < 3 || relParts[1] !in ATTRIBUTE_DATAPACK_DIRS) continue
-                backportDatapackAttributeIds(jf, pending, changes, execution)
+                backportDatapackAttributeIds(jf, relParts[1], pending, changes, execution)
             }
         }
 
         val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
-        if (write) pending.forEach { (path, text) -> path.writeText(text) }
+        if (write) ProjectFiles.replace(root, pending.mapValues { it.value.toByteArray() })
         return result
     }
 
@@ -662,13 +667,16 @@ internal class Fabric2612To1211GradleBuildPass(
         val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
         val lines = orig.split(Regex("""\r?\n"""))
         val headerIdx = lines.indexOfFirst { it.isNotBlank() && !it.trimStart().startsWith("#") }
-        if (headerIdx < 0) return
-        val headerTokens = lines[headerIdx].trim().split(Regex("""\s+"""))
-        if (headerTokens.size < 3) return
+        val headerTokens = lines.getOrNull(headerIdx)?.substringBefore('#')?.trim()?.split(Regex("""\s+""")).orEmpty()
+        if (headerTokens.size != 3 || headerTokens[0] !in setOf("accessWidener", "classTweaker") ||
+            headerTokens[1] !in (if (headerTokens[0] == "classTweaker") setOf("v1") else setOf("v1", "v2"))) {
+            execution.match("fabric.b2612.access-widener-remap", awFile, maxOf(1, headerIdx + 1))
+                .refuse("[NON_LOSSLESS_FEATURE] Malformed or unsupported widener header.")
+            return
+        }
         val formatKind = headerTokens[0]
         val formatVer = headerTokens[1]
         val ns = headerTokens[2]
-        if (formatKind != "classTweaker" && formatKind != "accessWidener") return
         if (ns == "named" || ns == "intermediary") return
         if (ns != "official") {
             execution.match("fabric.b2612.access-widener-remap", awFile, headerIdx + 1).refuse(
@@ -718,6 +726,12 @@ internal class Fabric2612To1211GradleBuildPass(
                 else -> ownerDot
             }
             val mappedOwnerInternal = table.toJvmInternalName(mappedOwnerDot, ownerInternal)
+            if (mappedOwnerDot !in table.targetClasses || tok.size != (if (kind == "class") 3 else 5)) {
+                execution.match("fabric.b2612.access-widener-remap", awFile, i + 1)
+                    .refuse("[MISSING_TARGET_SDK] Invalid widener entry or missing target owner.")
+                failed = true
+                continue
+            }
             when (kind) {
                 "class" -> {
                     outLines[i] = "$access\tclass\t$mappedOwnerInternal"
@@ -753,6 +767,12 @@ internal class Fabric2612To1211GradleBuildPass(
                         }
                     }
                     val mappedDesc = table.remapDescriptorString(fieldDesc)
+                    if (Triple(mappedOwnerInternal, mappedField, mappedDesc) !in table.targetMembers) {
+                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1)
+                            .refuse("[MISSING_TARGET_SDK] Missing exact target field descriptor.")
+                        failed = true
+                        continue
+                    }
                     outLines[i] = "$access\tfield\t$mappedOwnerInternal\t$mappedField\t$mappedDesc"
                 }
                 "method" -> {
@@ -765,37 +785,16 @@ internal class Fabric2612To1211GradleBuildPass(
                     }
                     val methodName = tok[3]
                     val methodDesc = tok[4]
-                    val mappedMethod = if (methodName == "<init>") {
-                        "<init>"
-                    } else {
-                        val exact = table.lookupExactMethod(ownerDot, methodName, methodDesc)
-                        if (exact != null) {
-                            exact
-                        } else {
-                            val arity = countDescriptorParams(methodDesc)
-                            when (val res = table.lookupMethod(ownerDot, methodName, arity)) {
-                                is Fabric2612To1211MappingTable.MemberLookup.Renamed -> res.yarnName
-                                is Fabric2612To1211MappingTable.MemberLookup.Unchanged -> methodName
-                                is Fabric2612To1211MappingTable.MemberLookup.Ambiguous -> {
-                                    execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
-                                        "[AMBIGUOUS_TARGET] Ambiguous Yarn method mapping for '$ownerDot.$methodName$methodDesc' in ${awFile.fileName}:${i + 1}."
-                                    )
-                                    failed = true
-                                    continue
-                                }
-                                is Fabric2612To1211MappingTable.MemberLookup.NotFound -> {
-                                    if (ownerDot.startsWith("net.minecraft.") || ownerDot.startsWith("com.mojang.blaze3d.")) {
-                                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1).refuse(
-                                            "[MISSING_TARGET_SDK] No Yarn 1.21.1 method mapping found for '$ownerDot.$methodName$methodDesc' in ${awFile.fileName}:${i + 1}."
-                                        )
-                                        failed = true
-                                        continue
-                                    } else methodName
-                                }
-                            }
-                        }
-                    }
+                    val mappedMethod = if (methodName == "<init>") methodName
+                        else table.mojMethodExactDesc[Triple(ownerDot, methodName, methodDesc)]
                     val mappedDesc = table.remapDescriptorString(methodDesc)
+                    if (!methodDescriptor.matches(methodDesc) || mappedMethod == null ||
+                        Triple(mappedOwnerInternal, mappedMethod, mappedDesc) !in table.targetMembers) {
+                        execution.match("fabric.b2612.access-widener-remap", awFile, i + 1)
+                            .refuse("[MISSING_TARGET_SDK] Missing exact widener method mapping or target descriptor.")
+                        failed = true
+                        continue
+                    }
                     outLines[i] = "$access\tmethod\t$mappedOwnerInternal\t$mappedMethod\t$mappedDesc"
                 }
                 else -> {
@@ -824,29 +823,12 @@ internal class Fabric2612To1211GradleBuildPass(
         }
     }
 
-    private fun countDescriptorParams(desc: String): Int {
-        val open = desc.indexOf('(')
-        val close = desc.indexOf(')')
-        if (open != 0 || close <= open) return 0
-        var count = 0
-        var i = 1
-        while (i < close) {
-            while (i < close && desc[i] == '[') i++
-            if (i >= close) break
-            if (desc[i] == 'L') {
-                val semi = desc.indexOf(';', i + 1)
-                if (semi < 0 || semi > close) break
-                i = semi + 1
-            } else {
-                i++
-            }
-            count++
-        }
-        return count
-    }
+    private val fieldDescriptor = """\[{0,255}(?:[BCDFIJSZ]|L[^.;\[/\s]+(?:/[^.;\[/\s]+)*;)"""
+    private val methodDescriptor = Regex("""\((?:$fieldDescriptor)*\)(?:V|$fieldDescriptor)""")
 
     private fun backportDatapackAttributeIds(
         jsonFile: Path,
+        codec: String,
         pending: MutableMap<Path, String>,
         changes: MutableList<Change>,
         execution: RuleExecution,
@@ -863,40 +845,37 @@ internal class Fabric2612To1211GradleBuildPass(
         val rewrites = mutableListOf<Pair<String, String>>()
         val unsupported = mutableListOf<String>()
 
-        fun transform(el: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement = when (el) {
-            is JsonArray -> JsonArray(el.map { transform(it) })
-            is JsonObject -> {
-                val mapped = linkedMapOf<String, kotlinx.serialization.json.JsonElement>()
-                for ((k, v) in el) {
-                    if (k == "attribute" && v is JsonPrimitive && v.isString) {
-                        val raw = v.content
-                        val hasMcPrefix = raw.startsWith("minecraft:")
-                        val bare = when {
-                            hasMcPrefix -> raw.removePrefix("minecraft:")
-                            ':' !in raw -> raw
-                            else -> null
-                        }
-                        if (bare != null && bare in UNSUPPORTED_2612_ATTRIBUTES) {
-                            unsupported.add(raw)
-                            mapped[k] = v
-                        } else if (bare != null && bare in VANILLA_ATTRIBUTE_2612_TO_1211) {
-                            val tgtBare = VANILLA_ATTRIBUTE_2612_TO_1211[bare]!!
-                            val tgtVal = if (hasMcPrefix) "minecraft:$tgtBare" else tgtBare
-                            rewrites.add(raw to tgtVal)
-                            mapped[k] = JsonPrimitive(tgtVal)
-                        } else {
-                            mapped[k] = v
-                        }
-                    } else {
-                        mapped[k] = transform(v)
-                    }
-                }
-                JsonObject(mapped)
-            }
-            else -> el
+        // Only the enchantment attribute-effect codec owns this field. Never descend into custom JSON.
+        if (codec != "enchantment") return
+        val document = parsed as? JsonObject
+        val effects = document?.get("effects") as? JsonObject
+        val key = effects?.keys?.singleOrNull { it == "minecraft:attributes" || it == "attributes" }
+        if (document == null || "attribute" in document || "effects" in document && effects == null ||
+            effects != null && key == null && effects.keys.any { it in setOf("attributes", "minecraft:attributes") }) {
+            execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1)
+                .refuse("[NON_LOSSLESS_FEATURE] Ambiguous enchantment attribute codec.")
+            return
         }
-
-        val updated = transform(parsed)
+        if (effects == null || key == null) return
+        val entries = effects[key] as? JsonArray
+        if (entries == null || entries.any { ((it as? JsonObject)?.get("attribute") as? JsonPrimitive)?.isString != true }) {
+            execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1)
+                .refuse("[NON_LOSSLESS_FEATURE] Invalid enchantment attribute effect.")
+            return
+        }
+        val converted = JsonArray(entries.map { entry ->
+            val effect = entry.jsonObject
+            val raw = effect.getValue("attribute").jsonPrimitive.content
+            val bare = raw.removePrefix("minecraft:")
+            val mapped = VANILLA_ATTRIBUTE_2612_TO_1211[bare]
+            if (bare in UNSUPPORTED_2612_ATTRIBUTES) unsupported.add(raw)
+            if (mapped == null) effect else {
+                val target = if (raw.startsWith("minecraft:")) "minecraft:$mapped" else mapped
+                rewrites.add(raw to target)
+                JsonObject(effect + ("attribute" to JsonPrimitive(target)))
+            }
+        })
+        val updated = JsonObject(document + ("effects" to JsonObject(effects + (key to converted))))
         if (unsupported.isNotEmpty()) {
             for (u in unsupported.distinct()) {
                 execution.match("fabric.b2612.datapack-attribute-ids", jsonFile, 1).refuse(

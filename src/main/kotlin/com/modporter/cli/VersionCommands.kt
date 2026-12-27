@@ -19,6 +19,9 @@ internal fun <T> migrationUsage(block: () -> T): T = try { block() } catch (erro
 internal data class MigrationRequest(val context: MigrationContext, val legacy: Boolean, val sourceRoot: Path)
 
 internal fun resolveMigrationRequest(src: Path, from: String?, to: String?, pipeline: String?, allowExperimental: Boolean = false): MigrationRequest = migrationUsage {
+    if (allowExperimental && to?.startsWith("fabric@", ignoreCase = true) == true) {
+        com.modporter.core.pipeline.ProjectFiles.verifyTree(src)
+    }
     val inspection = ProjectInspector.inspectMigrationSource(src)
     if (to != null || from != null) {
         require(pipeline == null) { "Use --from/--to or the deprecated --pipeline option, not both" }

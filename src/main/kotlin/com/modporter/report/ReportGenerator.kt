@@ -3,6 +3,8 @@ package com.modporter.report
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.RuleOutcome
+import com.modporter.core.pipeline.ReportText.clean
+import com.modporter.core.pipeline.ReportText.display
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.nio.file.Path
@@ -12,7 +14,6 @@ import kotlin.io.path.writeText
  * Generates detailed migration reports in Markdown format.
  */
 class ReportGenerator {
-
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
             schemaVersion = 1,
@@ -20,9 +21,9 @@ class ReportGenerator {
             requiredWorldGates = result.migrationContext?.route?.requiredWorldGates.orEmpty(),
             dryRun = result.dryRun,
             passes = result.passResults.map { pass ->
-                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors,
-                    pass.skipped, pass.refusals.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) },
-                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, it.file.toString(), it.line, it.reason) })
+                RulePassReport(pass.passName, "ran", pass.ruleOutcomes(), pass.errors.map(::clean),
+                    pass.skipped.map(::clean), pass.refusals.map { RuleDecisionReport(it.ruleId, display(it.file), it.line, clean(it.reason)) },
+                    pass.fallbacks.map { RuleDecisionReport(it.ruleId, display(it.file), it.line, clean(it.reason)) })
             } + result.unrunPasses.map { pass ->
                 RulePassReport(pass.passName, pass.reason.name, pass.registeredRuleIds.sorted().map {
                     RuleOutcome(it, registered = true, changes = 0, hiddenChanges = 0, accepted = 0, refused = 0)
@@ -96,7 +97,7 @@ class ReportGenerator {
                 appendLine(if (result.dryRun) "## Selected Fallbacks" else "## Applied Fallbacks")
                 appendLine()
                 for (fallback in fallbacks) {
-                    appendLine("- **${fallback.file}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
+                    appendLine("- **${display(fallback.file)}:${fallback.line}** `${fallback.ruleId}` — ${fallback.reason}")
                 }
                 appendLine()
             }
@@ -119,7 +120,7 @@ class ReportGenerator {
                 if (mediumChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in mediumChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${display(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -134,7 +135,7 @@ class ReportGenerator {
                 if (lowChanges.isNotEmpty()) {
                     appendLine("#### ${passResult.passName}")
                     for (change in lowChanges) {
-                        appendLine("- **${change.file}:${change.line}** - ${change.description}")
+                        appendLine("- **${display(change.file)}:${change.line}** - ${change.description}")
                         appendLine("  - Before: `${change.before}`")
                         appendLine("  - After: `${change.after}`")
                     }
@@ -171,7 +172,7 @@ class ReportGenerator {
                             appendLine("- $error")
                         }
                         for (refusal in passResult.refusals) {
-                            appendLine("- $refusal")
+                            appendLine("- ${display(refusal.file)}:${refusal.line} [${refusal.ruleId}] ${clean(refusal.reason)}")
                         }
                         appendLine()
                     }
@@ -199,7 +200,7 @@ class ReportGenerator {
             }
         }
 
-        outputPath.writeText(report)
+        outputPath.writeText(clean(report))
     }
 }
 

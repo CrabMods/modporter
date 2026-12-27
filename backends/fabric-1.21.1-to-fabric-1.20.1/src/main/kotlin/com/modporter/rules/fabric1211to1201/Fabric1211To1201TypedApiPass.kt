@@ -4,7 +4,6 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.StaticJavaParser
 import com.github.javaparser.ast.CompilationUnit
-import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -26,27 +25,27 @@ import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
+import com.modporter.core.pipeline.ProjectFiles
+import com.modporter.core.pipeline.TransactionalPass
 
 /**
  * Pure JavaParser AST + symbol-ownership pass backporting Yarn Fabric 1.21.1 -> Yarn Fabric 1.20.1:
  *   1. Explicit refusals (`[NON_LOSSLESS_FEATURE]`, `[AMBIGUOUS_TARGET]`) for 1.21.1/Java 21-only
  *      APIs and language syntax with no provable lossless 1.20.1/Java 17 equivalent.
  *   2. Exact reversible API inverses (Identifier.of/ofVanilla -> new Identifier, PlainTextContent.EMPTY,
- *      TooltipType/TooltipData, FoodComponent/FOOD checks, DebugHud, StatusEffect RegistryEntry,
+ *      TooltipType/TooltipData, FoodComponent accessors, DebugHud, StatusEffect RegistryEntry,
  *      unused ConnectedClientData / Item.TooltipContext mixin params).
  *   3. Full SDK-backed Yarn 1.21.1 -> Intermediary -> Yarn 1.20.1 class, field, method, override,
  *      and Mixin descriptor normalization.
  */
 internal class Fabric1211To1201TypedApiPass(
     private val sdk: Fabric1211To1201SdkContext,
-) : Pass {
+) : TransactionalPass {
     override val name = "Fabric 1.21.1 -> 1.20.1 Typed Java API"
     override val order = 20
 
@@ -117,6 +116,7 @@ internal class Fabric1211To1201TypedApiPass(
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val refusedFiles = mutableSetOf<Path>()
+        val pending = linkedMapOf<Path, String>()
 
         if (info.mappingMode != Fabric1211To1201ProjectLayout.MappingMode.YARN) {
             return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
@@ -165,6 +165,8 @@ internal class Fabric1211To1201TypedApiPass(
             addAll(alwaysUnsupported1211Types)
             addAll(table.sourceMinecraftClasses)
             add("net.minecraft.component.DataComponentTypes")
+            add("net.minecraft.item.Item.TooltipContext")
+            add("net.minecraft.component.type.FoodComponent.StatusEffectEntry")
             add("net.minecraft.server.network.ConnectedClientData")
             add("net.minecraft.util.Identifier")
             add("net.minecraft.text.PlainTextContent")
@@ -245,47 +247,58 @@ internal class Fabric1211To1201TypedApiPass(
             // === PHASE B: Reversible Mixin parameter backports (ConnectedClientData & Item.TooltipContext) ===
             var removedConnectedClientData = false
             for (md in cu.findAll(MethodDeclaration::class.java).toList()) {
-                val inject = md.annotations.firstOrNull { it.nameAsString.substringAfterLast('.') == "Inject" } ?: continue
-                val methodAttr = getAnnotationAttr(inject, "method") as? StringLiteralExpr ?: continue
-
-                // 1. PlayerManager.onPlayerConnect(ClientConnection, ServerPlayerEntity, ConnectedClientData, CallbackInfo)
-                if (methodAttr.value == "onPlayerConnect" && md.parameters.size == 4) {
-                    val p0 = r.resolveTypeFqn(md.parameters[0].type)?.replace('$', '.')
-                    val p2 = r.resolveTypeFqn(md.parameters[2].type)?.replace('$', '.')
-                    if (p0 == "net.minecraft.network.ClientConnection" && p2 == "net.minecraft.server.network.ConnectedClientData") {
-                        val cdName = md.parameters[2].nameAsString
-                        val bodyNames = md.body.map { b -> b.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() }.orElse(emptySet())
-                        if (cdName in bodyNames) {
-                            refuse(
-                                "fabric.b1211.refuse-unsupported-1211-feature",
-                                md.begin.map { it.line }.orElse(1),
-                                "[NON_LOSSLESS_FEATURE] onPlayerConnect mixin body uses 1.21.1 ConnectedClientData parameter '$cdName'; no lossless 1.20.1 equivalent.",
-                            )
-                        } else {
-                            md.parameters.removeAt(2)
-                            removedConnectedClientData = true
-                            hitRules.add("fabric.b1211.player-connect-mixin")
-                        }
-                    }
-                }
-
-                // 2. ItemStack.getTooltip(Item.TooltipContext, PlayerEntity, TooltipType) -> getTooltip(PlayerEntity, TooltipContext)
-                if (methodAttr.value == "getTooltip(Lnet/minecraft/item/Item\$TooltipContext;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/item/tooltip/TooltipType;)Ljava/util/List;" &&
-                    md.parameters.size == 4
+                val sponge = "org.spongepowered.asm.mixin"
+                fun owner(ann: AnnotationExpr): String? = if ('.' in ann.nameAsString) ann.nameAsString
+                    else r.resolveTypeName(ann.nameAsString, ann)
+                val inject = md.annotations.firstOrNull { it.name.identifier == "Inject" } ?: continue
+                val annotation = owner(inject)
+                if (annotation != null && annotation != "$sponge.injection.Inject") continue
+                val attr = getAnnotationAttr(inject, "method") ?: continue
+                val tooltip = "getTooltip(Lnet/minecraft/item/Item\$TooltipContext;Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/item/tooltip/TooltipType;)Ljava/util/List;"
+                val selector = (attr as? StringLiteralExpr)?.value
+                val connect = selector == "onPlayerConnect"
+                if (selector != tooltip && !connect && !(selector == "getTooltip" && md.parameters.size == 4) && !attr.toString().contains("Item\$TooltipContext") &&
+                    !attr.toString().contains("onPlayerConnect")) continue
+                val target = if (connect) "net.minecraft.server.PlayerManager" else "net.minecraft.item.ItemStack"
+                val expected = if (connect) listOf(
+                    "net.minecraft.network.ClientConnection", "net.minecraft.server.network.ServerPlayerEntity",
+                    "net.minecraft.server.network.ConnectedClientData", "$sponge.injection.callback.CallbackInfo",
+                ) else listOf(
+                    "net.minecraft.item.Item.TooltipContext", "net.minecraft.entity.player.PlayerEntity",
+                    "net.minecraft.item.tooltip.TooltipType", "$sponge.injection.callback.CallbackInfoReturnable",
+                )
+                val type = md.parentNode.orElse(null) as? TypeDeclaration<*>
+                val mixin = type?.annotations?.singleOrNull { owner(it) == "$sponge.Mixin" }
+                val literal = mixin?.let { getAnnotationAttr(it, "value") } as? com.github.javaparser.ast.expr.ClassExpr
+                val at = getAnnotationAttr(inject, "at") as? AnnotationExpr
+                val point = at?.let { getAnnotationAttr(it, "value") } as? StringLiteralExpr
+                val line = md.begin.map { it.line }.orElse(1)
+                if (annotation == null || selector != tooltip && !connect || literal == null ||
+                    r.resolveTypeFqn(literal.type) != target || mixin !is SingleMemberAnnotationExpr ||
+                    at !is SingleMemberAnnotationExpr || owner(at) != "$sponge.injection.At" ||
+                    point?.value !in setOf("HEAD", "TAIL", "RETURN") ||
+                    md.parameters.map { r.resolveTypeFqn(it.type)?.replace('$', '.') } != expected ||
+                    md.parameters.any { it.isVarArgs } || !md.type.isVoidType || md.isStatic || !md.body.isPresent ||
+                    inject !is NormalAnnotationExpr || inject.pairs.map { it.nameAsString }.sorted() != listOf("at", "method")
                 ) {
-                    val ctxName = md.parameters[0].nameAsString
-                    val bodyNames = md.body.map { b -> b.findAll(NameExpr::class.java).map { it.nameAsString }.toSet() }.orElse(emptySet())
-                    if (ctxName in bodyNames) {
-                        refuse(
-                            "fabric.b1211.refuse-unsupported-1211-feature",
-                            md.begin.map { it.line }.orElse(1),
-                            "[NON_LOSSLESS_FEATURE] ItemStack.getTooltip mixin body uses 1.21.1 Item.TooltipContext parameter '$ctxName'; no lossless 1.20.1 equivalent.",
-                        )
-                    } else {
-                        methodAttr.setString("getTooltip(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/client/item/TooltipContext;)Ljava/util/List;")
-                        md.parameters.removeAt(0)
-                        hitRules.add("fabric.b1211.item-get-tooltip-mixin")
-                    }
+                    refuse("fabric.b1211.refuse-unsupported-1211-feature", line,
+                        "[AMBIGUOUS_TARGET] Unproven Mixin target, injection point, or callback signature.")
+                    continue
+                }
+                val index = if (connect) 2 else 0
+                val unused = md.parameters[index].nameAsString
+                if (md.body.get().findAll(NameExpr::class.java).any { it.nameAsString == unused }) {
+                    refuse("fabric.b1211.refuse-unsupported-1211-feature", line,
+                        "[NON_LOSSLESS_FEATURE] Mixin uses ${expected[index]} parameter '$unused'.")
+                    continue
+                }
+                md.parameters.removeAt(index)
+                if (connect) {
+                    removedConnectedClientData = true
+                    hitRules.add("fabric.b1211.player-connect-mixin")
+                } else {
+                    (attr as StringLiteralExpr).setString("getTooltip(Lnet/minecraft/entity/player/PlayerEntity;Lnet/minecraft/client/item/TooltipContext;)Ljava/util/List;")
+                    hitRules.add("fabric.b1211.item-get-tooltip-mixin")
                 }
             }
             // Refuse any remaining ConnectedClientData reference that was not removed above
@@ -306,44 +319,17 @@ internal class Fabric1211To1201TypedApiPass(
                 )
             }
 
-            // === PHASE C: Reversible DataComponentTypes.FOOD vs non-FOOD refusal ===
-            val reversibleFoodComponentNodes = mutableSetOf<Node>()
-            for (mc in cu.findAll(MethodCallExpr::class.java).toList()) {
-                if ((mc.nameAsString == "contains" || mc.nameAsString == "get") && mc.arguments.size == 1) {
-                    val arg = mc.getArgument(0) as? FieldAccessExpr ?: continue
-                    if (arg.nameAsString != "FOOD") continue
-                    if (r.resolveStaticTypeExpr(arg.scope)?.replace('$', '.') != "net.minecraft.component.DataComponentTypes") continue
-                    val scope = mc.scope.orElse(null) ?: continue
-                    val scopeFqn = r.resolveExprType(scope)?.replace('$', '.') ?: continue
-                    if (!r.isSubtypeOrEqual(scopeFqn, setOf("net.minecraft.item.ItemStack"))) continue
-                    reversibleFoodComponentNodes.add(arg)
-                    val itemCall = MethodCallExpr(scope.clone(), "getItem")
-                    val repl = if (mc.nameAsString == "contains") {
-                        MethodCallExpr(itemCall, "isFood")
-                    } else {
-                        MethodCallExpr(itemCall, "getFoodComponent")
-                    }
-                    mc.replace(repl)
-                    hitRules.add("fabric.b1211.food-component")
-                }
-            }
-            // Refuse ANY non-reversible DataComponentTypes usage (only FOOD contains/get is lossless on 1.20.1!)
+            // Component state belongs to each stack. Absence of a local setter proves nothing about the caller.
+            val components = "net.minecraft.component.DataComponentTypes"
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
-                if (fa in reversibleFoodComponentNodes) continue
-                if (r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') == "net.minecraft.component.DataComponentTypes") {
-                    refuse(
-                        "fabric.b1211.refuse-unsupported-1211-feature",
-                        fa.begin.map { it.line }.orElse(1),
-                        "[NON_LOSSLESS_FEATURE] DataComponentTypes.${fa.nameAsString} has no provable lossless equivalent on Fabric 1.20.1 (NBT-based ItemStack).",
-                    )
+                if (r.resolveStaticTypeExpr(fa.scope) == components || fa.scope.toString() == components) {
+                    refuse("fabric.b1211.refuse-unsupported-1211-feature", fa.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] DataComponentTypes.${fa.nameAsString} cannot be inferred from item defaults.")
                 }
             }
-            if (reversibleFoodComponentNodes.isEmpty() && cu.imports.any { !it.isStatic && it.nameAsString == "net.minecraft.component.DataComponentTypes" }) {
-                refuse(
-                    "fabric.b1211.refuse-unsupported-1211-feature",
-                    1,
-                    "[NON_LOSSLESS_FEATURE] DataComponentTypes import is used outside reversible FOOD check/lookup; no lossless 1.20.1 equivalent.",
-                )
+            if (cu.imports.any { it.nameAsString == components || it.nameAsString.startsWith("$components.") }) {
+                refuse("fabric.b1211.refuse-unsupported-1211-feature", 1,
+                    "[NON_LOSSLESS_FEATURE] DataComponentTypes has no stack-preserving 1.20.1 equivalent.")
             }
 
             // === PHASE D: Reversible 1.21.1 -> 1.20.1 API rewrites ===
@@ -402,7 +388,23 @@ internal class Fabric1211To1201TypedApiPass(
                 if (inner.nameAsString != "getEffectType" || inner.arguments.isNotEmpty()) continue
                 val recv = inner.scope.orElse(null) ?: continue
                 val recvFqn = r.resolveExprType(recv)?.replace('$', '.')
-                if (recvFqn != null && recvFqn != "net.minecraft.entity.effect.StatusEffectInstance") continue
+                val expected = "net.minecraft.entity.effect.StatusEffectInstance"
+                if (recvFqn != expected) continue
+                val holder = "net.minecraft.registry.entry.RegistryEntry"
+                val bound = if (sourceSolver == null) {
+                    r.resolveExprType(inner) == holder && expected !in allTypes
+                } else runCatching {
+                    val get = inner.resolve()
+                    val value = mc.resolve()
+                    get.declaringType().qualifiedName == expected && get.numberOfParams == 0 &&
+                        get.returnType.asReferenceType().qualifiedName == holder &&
+                        value.declaringType().qualifiedName == holder && value.numberOfParams == 0
+                }.getOrDefault(false)
+                if (!bound) {
+                    refuse("fabric.b1211.status-effect-registry-entry", mc.begin.map { it.line }.orElse(1),
+                        "[AMBIGUOUS_TARGET] Cannot bind StatusEffectInstance.getEffectType and RegistryEntry.value.")
+                    continue
+                }
                 mc.replace(inner.clone())
                 hitRules.add("fabric.b1211.status-effect-registry-entry")
             }
@@ -414,9 +416,16 @@ internal class Fabric1211To1201TypedApiPass(
                 val recvFqn = r.resolveExprType(recv)?.replace('$', '.') ?: continue
                 if (!r.isSubtypeOrEqual(recvFqn, setOf("net.minecraft.text.MutableText"))) continue
                 val colorArg = mc.getArgument(0).clone()
+                if (!colorArg.isIntegerLiteralExpr || recvFqn != "net.minecraft.text.MutableText") {
+                    refuse("fabric.b1211.mutable-text-with-color", mc.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] withColor requires an eager, capture-free integer literal.")
+                    continue
+                }
+                val names = cu.findAll(com.github.javaparser.ast.expr.SimpleName::class.java).map { it.identifier }.toSet()
+                val parameter = generateSequence("style") { it + "_" }.first { it !in names }
                 val lambda = com.github.javaparser.ast.expr.LambdaExpr(
-                    com.github.javaparser.ast.body.Parameter(com.github.javaparser.ast.type.UnknownType(), "style"),
-                    MethodCallExpr(NameExpr("style"), "withColor", NodeList(colorArg)),
+                    com.github.javaparser.ast.body.Parameter(com.github.javaparser.ast.type.UnknownType(), parameter),
+                    MethodCallExpr(NameExpr(parameter), "withColor", NodeList(colorArg)),
                 )
                 mc.setName("styled")
                 mc.setArguments(NodeList<Expression>(lambda))
@@ -536,7 +545,10 @@ internal class Fabric1211To1201TypedApiPass(
             for (td in cu.findAll(TypeDeclaration::class.java)) {
                 if (r.resolveMixinTargets(td).isEmpty()) continue
                 for (ann in td.findAll(AnnotationExpr::class.java)) {
-                    if (ann.nameAsString.substringAfterLast('.') !in mixinAnnotationNames) continue
+                    if (ann.name.identifier !in mixinAnnotationNames) continue
+                    val owner = if ('.' in ann.nameAsString) ann.nameAsString else r.resolveTypeName(ann.nameAsString, ann)
+                    if (owner == null || !owner.startsWith("org.spongepowered.asm.mixin.") &&
+                        !owner.startsWith("com.llamalad7.mixinextras.")) continue
                     for (lit in ann.findAll(StringLiteralExpr::class.java)) {
                         val remapped = table.remapDescriptorString(lit.value, curatedTypeRenames)
                         if (remapped != lit.value) {
@@ -561,14 +573,6 @@ internal class Fabric1211To1201TypedApiPass(
             for (imp in cu.imports.toList()) {
                 if (imp.isStatic || imp.isAsterisk) continue
                 val fqn = imp.nameAsString
-                if (fqn == "net.minecraft.component.DataComponentTypes" && reversibleFoodComponentNodes.isNotEmpty() &&
-                    cu.findAll(FieldAccessExpr::class.java).none {
-                        it !in reversibleFoodComponentNodes && r.resolveStaticTypeExpr(it.scope)?.replace('$', '.') == "net.minecraft.component.DataComponentTypes"
-                    }
-                ) {
-                    imp.remove()
-                    continue
-                }
                 if (fqn == "net.minecraft.server.network.ConnectedClientData" && removedConnectedClientData &&
                     cu.findAll(ClassOrInterfaceType::class.java).none { r.resolveTypeFqn(it)?.replace('$', '.') == "net.minecraft.server.network.ConnectedClientData" }
                 ) {
@@ -603,12 +607,13 @@ internal class Fabric1211To1201TypedApiPass(
                     changes.add(Change(file, 1, "Backport Yarn 1.21.1 -> 1.20.1 rule $ruleId", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
                     execution.match(ruleId, file, 1).accept()
                 }
-                if (write && file !in refusedFiles) {
-                    file.writeText(cu.toString())
-                }
+                if (file !in refusedFiles) pending[file] = cu.toString()
             }
         }
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
+        if (write) ProjectFiles.replace(root, pending.mapValues { it.value.toByteArray() })
+        return result
     }
 
     private fun getAnnotationAttr(ann: AnnotationExpr, key: String): Expression? = when (ann) {

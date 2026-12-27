@@ -204,7 +204,8 @@ internal class Fabric1211To1201AstResolver(
     fun resolveMixinTargets(td: TypeDeclaration<*>): Set<String> {
         val result = linkedSetOf<String>()
         for (ann in td.annotations) {
-            if (ann.nameAsString != "Mixin" && ann.nameAsString != "org.spongepowered.asm.mixin.Mixin") continue
+            if (ann.nameAsString != "org.spongepowered.asm.mixin.Mixin" &&
+                (ann.nameAsString != "Mixin" || resolveTypeName("Mixin", ann) != "org.spongepowered.asm.mixin.Mixin")) continue
             when (ann) {
                 is SingleMemberAnnotationExpr -> extractClassOrTarget(ann.memberValue, result, isTargets = false)
                 is NormalAnnotationExpr -> {

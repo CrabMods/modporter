@@ -141,3 +141,14 @@ pins or cross-branch bindings. Any executable change still requires the
 Keep results for native source, previous-hop output and round trips distinct.
 
 [Design rationale and rollout boundaries in Chinese](../RFC_BIDIRECTIONAL_RULES.zh-CN.md)
+
+### Fabric backport integration status
+
+Both experimental Fabric backports still use route-local Gradle recognition.
+The branch point `e98de8eb9` and the reviewed tip `d24ed75d1` contain no
+`GradleDslParser` in production sources. The shared-parser requirement remains
+open for both routes. The lexical masks and property checks do not satisfy it.
+After integrating the parser, migrate build and settings edits, remove local
+scanners and rerun the protocol checker with both routes classified as shared.
+Keep quoted examples, conditional dependencies, conflicting property consumers
+and duplicate datagen tasks in the negative controls.

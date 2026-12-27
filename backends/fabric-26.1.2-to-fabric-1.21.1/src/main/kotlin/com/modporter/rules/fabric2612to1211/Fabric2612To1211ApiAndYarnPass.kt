@@ -29,13 +29,13 @@ import com.github.javaparser.ast.type.UnknownType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
+import com.modporter.core.pipeline.ProjectFiles
+import com.modporter.core.pipeline.TransactionalPass
 
 /**
  * Pure JavaParser AST + symbol-ownership pass performing:
@@ -49,7 +49,7 @@ import kotlin.io.path.writeText
  */
 internal class Fabric2612To1211ApiAndYarnPass(
     private val sdk: Fabric2612To1211SdkContext,
-) : Pass {
+) : TransactionalPass {
     override val name = "Fabric 26.1.2 -> 1.21.1 API & Official->Yarn"
     override val order = 20
 
@@ -331,6 +331,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val refusedFiles = mutableSetOf<Path>()
+        val pending = linkedMapOf<Path, String>()
 
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -810,7 +811,7 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 }
             }
 
-            // 4. GameRules.NATURAL_HEALTH_REGENERATION -> GameRules.NATURAL_REGENERATION + unwrap ServerLevel guard
+            // 4. GameRules.NATURAL_HEALTH_REGENERATION -> GameRules.NATURAL_REGENERATION without removing the ServerLevel guard
             for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
                 val scopeFqn = r.resolveStaticTypeExpr(fa.scope)?.replace('$', '.')
                 if (fa.nameAsString == "NATURAL_HEALTH_REGENERATION" &&
@@ -828,12 +829,20 @@ internal class Fabric2612To1211ApiAndYarnPass(
                 if (thenCall.nameAsString != "get" || thenCall.arguments.size != 1) continue
                 val grCall = thenCall.scope.orElse(null) as? MethodCallExpr ?: continue
                 if (grCall.nameAsString != "getGameRules" || grCall.arguments.isNotEmpty()) continue
-                if (exprTextNoComments(ce.elseExpr) != "true") continue
-                val levelExpr = cond.expression.clone()
-                val argExpr = thenCall.getArgument(0).clone()
-                val unwrapped = MethodCallExpr(MethodCallExpr(levelExpr, "getGameRules"), "getBoolean", NodeList<Expression>(argExpr))
-                val targetNode: Node = (ce.parentNode.orElse(null) as? EnclosedExpr) ?: ce
-                targetNode.replace(unwrapped)
+                val receiver = grCall.scope.orElse(null) as? NameExpr
+                val binding = cond.pattern.orElse(null) as? com.github.javaparser.ast.expr.TypePatternExpr
+                val key = thenCall.getArgument(0) as? FieldAccessExpr
+                if (binding == null || receiver?.nameAsString != binding.nameAsString ||
+                    key == null || key.nameAsString !in setOf("NATURAL_REGENERATION", "NATURAL_HEALTH_REGENERATION") ||
+                    r.resolveStaticTypeExpr(key.scope) !in setOf(
+                        "net.minecraft.world.level.gamerules.GameRules", "net.minecraft.world.level.GameRules")
+                ) {
+                    refuse("fabric.b2612.game-rules", ce.begin.map { it.line }.orElse(1),
+                        "[NON_LOSSLESS_FEATURE] Cannot prove guarded ServerLevel receiver and boolean game-rule key.")
+                    continue
+                }
+                // Only rename the terminal call. The condition, binding, receiver, key and fallback stay in place.
+                thenCall.setName("getBoolean")
                 hitRules.add("fabric.b2612.game-rules")
             }
 
@@ -1370,12 +1379,13 @@ internal class Fabric2612To1211ApiAndYarnPass(
                     changes.add(Change(file, 1, "Backport 26.1.2 -> 1.21.1 Yarn rule $ruleId", file.fileName.toString(), ruleId, Confidence.HIGH, ruleId))
                     execution.match(ruleId, file, 1).accept()
                 }
-                if (write && file !in refusedFiles) {
-                    file.writeText(cu.toString())
-                }
+                if (file !in refusedFiles) pending[file] = cu.toString()
             }
         }
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
+        if (write) ProjectFiles.replace(root, pending.mapValues { it.value.toByteArray() })
+        return result
     }
 
     private fun extractConstantIdentifierKey(expr: Expression, r: Fabric2612To1211AstResolver): String? {

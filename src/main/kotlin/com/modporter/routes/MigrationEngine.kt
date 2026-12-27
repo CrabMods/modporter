@@ -26,16 +26,19 @@ object MigrationEngine {
     }
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
-            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+            dryRun: Boolean = false, confidence: Confidence = Confidence.LOW, output: Path? = null): PipelineResult {
         requireRegisteredRoute(context)
         options.portCandidates.verifyFor(context.target.coordinate)
         val rulePacks = context.route.rulePacks
         val passes = rulePacks.flatMap { RulePacks.create(it, context, options) }
         val name = "${context.source.platform} → ${context.target.platform}"
+        if (passes.any { it is com.modporter.core.pipeline.TransactionalPass }) {
+            return Pipeline(passes, confidence, dryRun, name, context).runTo(project, output)
+        }
         if (dryRun && rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
             return previewOnCopy(project, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
         }
-        return Pipeline(passes, confidence, dryRun, name, context).run(project)
+        return Pipeline(passes, confidence, dryRun, name, context).runTo(project, output)
     }
 
     private fun previewOnCopy(project: Path, pipeline: Pipeline, confidence: Confidence): PipelineResult {

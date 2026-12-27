@@ -30,13 +30,13 @@ class RuleExecution {
         fun refuse(reason: String) {
             check(!accepted && this.reason == null) { "Rule match already resolved at $file:$line [$ruleId]" }
             require(reason.isNotBlank())
-            this.reason = reason
+            this.reason = ReportText.clean(reason)
         }
 
         fun acceptFallback(reason: String) {
             require(reason.isNotBlank())
             accept()
-            fallbackReason = reason
+            fallbackReason = ReportText.clean(reason)
         }
 
         internal fun fallback() = fallbackReason?.let { RuleFallback(ruleId, file, line, it) }

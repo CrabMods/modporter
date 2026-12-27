@@ -30,13 +30,24 @@ data class Change(
 /** A report entry under a named section, for decisions that are not themselves file changes. */
 data class ReportNote(val section: String, val text: String)
 
+/** Remove workstation-specific paths before diagnostics cross the reporting boundary. */
+object ReportText {
+    private val absolute = Regex("""(?i)(?:\b[a-z]:[\\/]|\\\\|file:/+|(?<![a-z0-9_./])/(?!/))[^\r\n`"<>|]*""")
+    fun clean(value: String): String = absolute.replace(value, "<path>")
+    fun display(path: Path): String {
+        val portable = path.toString().replace('\\', '/')
+        return if (path.isAbsolute || ':' in portable || portable.startsWith('/'))
+            portable.substringAfterLast('/').ifBlank { "<project>" } else portable
+    }
+}
+
 /** A rule matched a source construct but could not preserve its contract. */
 data class RuleRefusal(val ruleId: String, val file: Path, val line: Int, val reason: String) {
     init {
         require(ruleId.isNotBlank() && reason.isNotBlank())
     }
 
-    override fun toString() = "$file:$line [$ruleId] $reason"
+    override fun toString() = "${ReportText.display(file)}:$line [$ruleId] ${ReportText.clean(reason)}"
 }
 
 /** The rule emitted an explicit default when the source did not establish an exact mapping. */

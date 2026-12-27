@@ -25,37 +25,78 @@ import kotlin.io.path.isRegularFile
 internal class Fabric1211To1201SdkContext(
     val sdkPair: SdkPair? = null,
     private val targetModsOverride: Map<String, ModInfo>? = null,
+    private val yarnFixture: String? = null,
+    private val artifactPins: Map<String, String> = approvedPins,
 ) {
-    data class ModInfo(val id: String, val version: String, val jar: Path)
+    private companion object {
+        // Same artifact identities as validation/prepare_sdk.py. A renamed JAR cannot select a version.
+        val approvedPins = mapOf(
+            "fabric-loader-0.18.4.jar" to "ea300b841949a290641db8c137e3da205462a089a7472d8f1657179fd23bcf4a",
+            "yarn-1.21.1+build.3-v2.jar" to "4ec570889585cb958b7d3c9dd94ce4064b16ab797dffec152bc8486c59a4010b",
+            "intermediary-1.21.1-v2.jar" to "e8bd6a4c39e235ee2dc73063558610775c72a2572fa0c6b32915b149074012a6",
+            "fabric-loader-0.16.10.jar" to "23557a7d6da3db971a6f9620cb62e7b6e6d1509f5138ebb87529877d2400e568",
+            "yarn-1.20.1+build.10-v2.jar" to "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea",
+            "intermediary-1.20.1-v2.jar" to "26b60a7dac40e19609cdf095f7124a79ea426d8a84344bc8883c7210f0294799",
+        )
+    }
 
-    internal val enforceSdkDependencies: Boolean
-        get() = sdkPair != null || targetModsOverride != null
+    data class ModInfo(val id: String, val version: String, val jar: Path)
 
     val mappingTable: Fabric1211To1201MappingTable by lazy {
         Fabric1211To1201MappingTable.load(sdkPair)
     }
 
-    val targetModsById: Map<String, ModInfo> by lazy {
-        if (targetModsOverride != null) return@lazy targetModsOverride
-        val pair = sdkPair ?: return@lazy emptyMap()
-        val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
-            val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+    private fun verifiedArtifact(paths: List<Path>, prefix: String, version: String): Path? {
+        val candidate = paths.singleOrNull { it.fileName.toString().startsWith(prefix) } ?: return null
+        val name = candidate.fileName.toString()
+        if (!name.startsWith(prefix + version) || name !in artifactPins) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        java.security.DigestInputStream(Files.newInputStream(candidate), digest).use {
+            it.transferTo(java.io.OutputStream.nullOutputStream())
         }
-        map
+        return candidate.takeIf { java.util.HexFormat.of().formatHex(digest.digest()) == artifactPins[name] }
     }
 
+    private fun yarn(paths: List<Path>, version: String): String? =
+        verifiedArtifact(paths, "yarn-", "$version+build.")?.fileName?.toString()
+            ?.removePrefix("yarn-")?.removeSuffix("-v2.jar")
+
+    val sourceYarnVersion: String? by lazy {
+        sdkPair?.let { yarn(it.sourceClasspath, "1.21.1") }
+    }
     val targetYarnVersion: String? by lazy {
-        val pair = sdkPair ?: return@lazy null
-        val yarnJar = pair.targetClasspath.firstOrNull {
-            it.fileName.toString().startsWith("yarn-1.20.1")
-        } ?: return@lazy null
-        val raw = yarnJar.fileName.toString()
-            .removePrefix("yarn-")
-            .removeSuffix(".jar")
-            .removeSuffix("-v2")
-        raw.takeIf { it.startsWith("1.20.1+") }
+        if (sdkPair == null) yarnFixture else yarn(sdkPair.targetClasspath, "1.20.1")
+    }
+
+    private fun providers(paths: List<Path>): Map<String, ModInfo> {
+        val providers = paths.mapNotNull(::readFabricModInfo)
+        require(providers.distinctBy { it.id }.size == providers.size) { "Duplicate Fabric SDK mod provider" }
+        return providers.associateBy { it.id }
+    }
+
+    val targetModsById: Map<String, ModInfo> by lazy {
+        targetModsOverride ?: sdkPair?.let { providers(it.targetClasspath) }.orEmpty()
+    }
+
+    fun validateSdk() {
+        val pair = sdkPair
+        if (pair != null && targetModsOverride == null) {
+            val source = providers(pair.sourceClasspath)
+            require(source["fabricloader"]?.version == "0.18.4" &&
+                targetModsById["fabricloader"]?.version == "0.16.10") { "Loader pair disagrees with route" }
+            for ((mods, paths) in listOf(source to pair.sourceClasspath, targetModsById to pair.targetClasspath)) {
+                val loader = requireNotNull(mods["fabricloader"]) { "Missing Fabric Loader provider" }
+                require(verifiedArtifact(paths, "fabric-loader-", loader.version + ".jar") == loader.jar) {
+                    "Unverified Fabric Loader identity"
+                }
+            }
+            require(verifiedArtifact(pair.targetClasspath, "intermediary-", "1.20.1-v2.jar") != null) {
+                "Missing or ambiguous target intermediary mappings"
+            }
+            require(verifiedArtifact(pair.sourceClasspath, "intermediary-", "1.21.1-v2.jar") != null &&
+                sourceYarnVersion != null) { "Missing or ambiguous source mappings" }
+        }
+        require(targetModsById["fabricloader"] != null) { "Missing Fabric Loader provider" }
     }
 
     fun createSourceSolver(info: Fabric1211To1201ProjectLayout.ProjectInfo): CombinedTypeSolver? {
@@ -107,16 +148,14 @@ internal class Fabric1211To1201SdkContext(
     }
 
     private fun readFabricModInfo(jar: Path): ModInfo? {
-        if (!jar.isRegularFile()) return null
-        return runCatching {
-            JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
-                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
-                val obj = Json.parseToJsonElement(text).jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return null
-                val version = obj["version"]?.jsonPrimitive?.content ?: return null
-                ModInfo(id, version, jar)
-            }
-        }.getOrNull()
+        return JarFile(jar.toFile()).use { jf ->
+            val entry = jf.getJarEntry("fabric.mod.json") ?: return null
+            val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+            val obj = Json.parseToJsonElement(text).jsonObject
+            val id = requireNotNull(obj["id"]?.jsonPrimitive?.content) { "Missing Fabric SDK mod ID" }
+            val version = requireNotNull(obj["version"]?.jsonPrimitive?.content) { "Missing Fabric SDK mod version" }
+            require(id.isNotBlank() && version.isNotBlank()) { "Invalid SDK mod identity" }
+            ModInfo(id, version, jar)
+        }
     }
 }

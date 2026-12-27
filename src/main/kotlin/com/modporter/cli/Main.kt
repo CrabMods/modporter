@@ -143,8 +143,7 @@ class PortCommand : CliktCommand(
             val sourcePath = sourceRoot.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
-            echo("Copying project to $projectDir ...")
-            copyProject(sourceRoot, projectDir)
+            echo("Preparing project output ...")
         }
 
         val targetDir = if (dryRun || stage != null) sourceRoot else projectDir
@@ -168,17 +167,16 @@ class PortCommand : CliktCommand(
         echo("===========================================")
         echo()
 
-        val result = if (stage == null) MigrationEngine.run(targetDir, context, options, dryRun, confidence)
+        val result = if (stage == null) migrationUsage {
+            MigrationEngine.run(sourceRoot, context, options, dryRun, confidence,
+                output = projectDir.takeUnless { dryRun || inPlace })
+        }
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 
         writeMigrationReports(result, report, ruleReport)
 
         failOnBlockingMigrationResult(result)
-    }
-
-    private fun copyProject(src: Path, dest: Path) {
-        migrationUsage { com.modporter.core.pipeline.ProjectCopy.copy(src, dest) }
     }
 
     private fun parseConfidence(value: String): Confidence = when (value.lowercase()) {

@@ -160,17 +160,13 @@ tasks.withType(JavaCompile).configureEach {
     (pkg_dir / "SmokeFabric1211Mod.java").write_text(
         """package com.example.smokefabric1211;
 import net.fabricmc.api.ModInitializer;
-import net.minecraft.component.DataComponentTypes;
 import net.minecraft.component.type.FoodComponent;
-import net.minecraft.item.ItemStack;
 import net.minecraft.text.PlainTextContent;
 import net.minecraft.util.Identifier;
 public class SmokeFabric1211Mod implements ModInitializer {
     public static final Identifier ID = Identifier.of("smokefabric1211", "ping");
     public Object emptyContent() { return PlainTextContent.EMPTY; }
-    public int foodHunger(ItemStack stack) {
-        if (!stack.contains(DataComponentTypes.FOOD)) return 0;
-        FoodComponent food = stack.get(DataComponentTypes.FOOD);
+    public int foodHunger(FoodComponent food) {
         return food != null && food.canAlwaysEat() ? food.nutrition() : 0;
     }
     @Override public void onInitialize() {
@@ -207,6 +203,70 @@ public class UnrelatedSymbolsGuard {
 """,
         encoding="utf-8",
     )
+
+
+def _payload_contract(source: Path) -> dict:
+    descriptor = source / "src/main/resources/fabric.mod.json"
+    if descriptor.is_symlink() or not descriptor.resolve(strict=True).is_relative_to(source.resolve()):
+        raise RuntimeError("Invalid Fabric source descriptor")
+    doc = json.loads(descriptor.read_text(encoding="utf-8"))
+    mod_id = doc["id"]
+    if not isinstance(mod_id, str) or not mod_id or "$" in mod_id:
+        raise RuntimeError("Expected a literal Fabric mod identity")
+    classes = set()
+    entrypoints = doc.get("entrypoints", {})
+    for entries in entrypoints.values():
+        if not isinstance(entries, list):
+            raise RuntimeError("Invalid Fabric entrypoints")
+        for entry in entries:
+            if isinstance(entry, dict):
+                if entry.get("adapter", "default") != "default":
+                    raise RuntimeError("Unsupported entrypoint adapter")
+                entry = entry["value"]
+            name = entry.split("::", 1)[0]
+            if not name or any(not part.replace("$", "_").isidentifier() for part in name.split(".")):
+                raise RuntimeError("Unresolved Fabric entrypoint")
+            classes.add(name.replace(".", "/") + ".class")
+    configs = {}
+    for definition in doc.get("mixins", []):
+        name = definition if isinstance(definition, str) else definition["config"]
+        if name.startswith("/") or "\\" in name or ":" in name or ".." in name.split("/"):
+            raise RuntimeError("Unsafe mixin path")
+        candidates = [source / "src" / scope / "resources" / name for scope in ("main", "client")]
+        matches = [f for f in candidates if f.is_file() and f.resolve().is_relative_to(source.resolve())]
+        if len(matches) != 1:
+            raise RuntimeError("Missing or ambiguous source mixin")
+        config = json.loads(matches[0].read_text(encoding="utf-8"))
+        configs[name] = {k: config.get(k) for k in ("package", "mixins", "client", "server")}
+        for kind in ("mixins", "client", "server"):
+            for member in config.get(kind, []):
+                classes.add((config["package"] + "." + member).replace(".", "/") + ".class")
+    if not classes:
+        raise RuntimeError("No source-bound entrypoint or mixin class to verify")
+    return dict(id=mod_id, entrypoints=entrypoints, classes=sorted(classes), configs=configs,
+                mixins=doc.get("mixins", []), environment=doc.get("environment", "*"))
+
+
+def _verify_payload(jar: Path, contract: dict) -> None:
+    with zipfile.ZipFile(jar) as archive:
+        names = archive.namelist()
+        if len(set(names)) != len(names) or "fabric.mod.json" not in names or archive.testzip() is not None:
+            raise RuntimeError("Missing, duplicate or damaged Fabric payload")
+        if {"META-INF/mods.toml", "META-INF/neoforge.mods.toml", "quilt.mod.json"}.intersection(names):
+            raise RuntimeError("Unexpected loader descriptor")
+        metadata = json.loads(archive.read("fabric.mod.json"))
+        for key, default in (("id", None), ("entrypoints", {}), ("mixins", []), ("environment", "*")):
+            if metadata.get(key, default) != contract[key]:
+                raise RuntimeError(f"Fabric payload changed {key}")
+        for path, expected in contract["configs"].items():
+            if path not in names:
+                raise RuntimeError(f"Missing Fabric mixin config {path}")
+            config = json.loads(archive.read(path))
+            if any(config.get(k) != v for k, v in expected.items()):
+                raise RuntimeError("Fabric mixin payload changed")
+        for path in contract["classes"]:
+            if path not in names or not archive.read(path).startswith(b"\xca\xfe\xba\xbe"):
+                raise RuntimeError(f"Missing or invalid Fabric class {path}")
 
 
 def _find_built_jars(project_dir: Path) -> list[Path]:
@@ -317,6 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             check=True,
         )
 
+    contract = _payload_contract(input_dir)
     subprocess.run(
         [
             _java_exe(jdk21_home), "-jar", str(jar_path), "port",
@@ -356,6 +417,9 @@ def main(argv: list[str] | None = None) -> int:
     built_jars = _find_built_jars(ported_dir)
     if not built_jars:
         raise RuntimeError("No built JAR produced")
+    if len(built_jars) != 1:
+        raise RuntimeError("Ambiguous production archive")
+    _verify_payload(built_jars[0], contract)
     for b in built_jars:
         if not zipfile.is_zipfile(b):
             raise RuntimeError(f"Invalid JAR: {b}")
@@ -375,6 +439,9 @@ def main(argv: list[str] | None = None) -> int:
         json.dumps(
             {
                 "passed": True,
+                "payload": contract,
+                "artifactSha256": _sha256(built_jars[0]),
+                "fixtureOnlyChecks": "skipped (supplied source)" if args.source else "passed",
                 "sdkLock": _sha256(sdk_lock),
                 "producer": producer_sha,
                 "report": report_path.relative_to(work).as_posix(),

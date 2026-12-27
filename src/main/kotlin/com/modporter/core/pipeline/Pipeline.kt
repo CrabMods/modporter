@@ -22,7 +22,30 @@ class Pipeline(
      * Run all applicable passes on the project.
      */
     fun run(projectDir: Path): PipelineResult =
-        recordTiming("pipeline", pipelineName) { runPasses(projectDir) }
+        runTo(projectDir, null)
+
+    fun runTo(projectDir: Path, output: Path?, afterMove: (Int) -> Unit = {}): PipelineResult =
+        recordTiming("pipeline", pipelineName) {
+            if (passes.none { it is TransactionalPass }) {
+                if (output != null) ProjectCopy.copy(projectDir, output)
+                runPasses(output ?: projectDir)
+            } else try {
+                ProjectTransaction.run(projectDir, output, dryRun, afterMove) { scratch ->
+                    Pipeline(passes, minConfidence, false, pipelineName, migrationContext).runPasses(scratch)
+                }
+            } catch (failure: Exception) {
+                if (failure !is IllegalArgumentException && failure !is java.io.IOException) throw failure
+                if (failure.suppressed.isNotEmpty()) throw failure
+                val error = when (failure) {
+                    is java.io.IOException -> "Project I/O failed during staging or publication"
+                    is kotlinx.serialization.SerializationException -> "Malformed project metadata"
+                    else -> ReportText.clean(failure.message ?: "Invalid project input")
+                }
+                logger.warn { error }
+                PipelineResult(listOf(PassResult("Project transaction", emptyList(), errors = listOf(error))),
+                    dryRun, pipelineName, migrationContext)
+            }
+        }
 
     enum class ObservedPhase { MODULE, BUILD_ROOT }
 

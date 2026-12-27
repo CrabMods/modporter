@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric2612to1211
 
+import com.modporter.core.pipeline.ProjectFiles
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -71,7 +72,8 @@ internal object Fabric2612To1211ProjectLayout {
     }
 
     fun inspect(projectDir: Path): ProjectInfo {
-        val root = projectDir.toAbsolutePath().normalize()
+        val root = ProjectFiles.checked(projectDir)
+        ProjectFiles.verifyTree(root)
         val groovyBuild = root.resolve("build.gradle")
         val kotlinBuild = root.resolve("build.gradle.kts")
         val buildFile = when {
@@ -87,17 +89,31 @@ internal object Fabric2612To1211ProjectLayout {
         if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
         if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
         if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
+            val script = com.modporter.platforms.SourceMask.mask(buildText, literals = false)
+            for (line in script.lineSequence()) {
+                val code = line.trim()
+                if (!Regex("""\b(?:srcDirs?|setSrcDirs)\b""").containsMatchIn(code)) continue
+                require(QUOTED.containsMatchIn(code)) { "Computed Gradle source directory" }
+                for (literal in QUOTED.findAll(code)) {
+                    val dir = ProjectFiles.child(root, literal.groupValues[1])
+                    if (Files.isDirectory(dir)) ProjectFiles.verifyTree(dir)
+                }
+            }
+            for (m in SRC_DIR_PLUS_EQ.findAll(script)) {
+                require(QUOTED.replace(m.groupValues[2], "").all { it == ',' || it.isWhitespace() }) {
+                    "Computed Gradle source directory"
+                }
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
                 for (lit in QUOTED.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
+                    val rel = lit.groupValues[1]
+                    ProjectFiles.child(root, rel)
+                    target.add(rel)
                 }
             }
         }
-        val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val javaRoots = javaRels.map { ProjectFiles.child(root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val resRoots = resRels.map { ProjectFiles.child(root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
 
         // Detect non-unobfuscated custom mappings on 26.1.2 inputs (e.g. fabric-loom-remap + modern-yarn)
@@ -109,35 +125,50 @@ internal object Fabric2612To1211ProjectLayout {
             SourceMappingMode.UNOBFUSCATED
         }
 
-        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val descriptors = resRoots.map { ProjectFiles.child(it, "fabric.mod.json") }.filter { it.isRegularFile() }
+        require(descriptors.size <= 1) { "Ambiguous fabric.mod.json ownership" }
+        val fmj = descriptors.singleOrNull()
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
         if (fmj != null) {
-            val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull()
-            modId = obj?.get("id")?.jsonPrimitive?.content
-            val arr = obj?.get("mixins") as? JsonArray
+            val obj = Json.parseToJsonElement(fmj.readText()).jsonObject
+            for (field in listOf("accessWidener", "classTweaker")) {
+                obj[field]?.let { entry -> resRoots.forEach { ProjectFiles.child(it, entry.jsonPrimitive.content) } }
+            }
+            obj["icon"]?.let { icon ->
+                val paths = if (icon is JsonObject) icon.values else listOf(icon)
+                paths.forEach { ProjectFiles.child(root, it.jsonPrimitive.content) }
+            }
+            require("jars" !in obj || obj["jars"] is JsonArray) { "Malformed nested JAR paths" }
+            for (jar in (obj["jars"] as? JsonArray).orEmpty()) {
+                val file = requireNotNull(jar.jsonObject["file"]) { "Missing nested JAR path" }
+                resRoots.forEach { ProjectFiles.child(it, file.jsonPrimitive.content) }
+            }
+            require("mixins" !in obj || obj["mixins"] is JsonArray) { "Malformed mixin declarations" }
+            modId = obj["id"]?.jsonPrimitive?.content
+            val arr = obj["mixins"] as? JsonArray
             if (arr != null) {
                 for (el in arr) {
                     val (cfgName, env) = when (el) {
                         is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
+                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: throw IllegalArgumentException("Missing mixin path")) to
                             (el["environment"]?.jsonPrimitive?.content ?: "*")
-                        else -> continue
+                        else -> throw IllegalArgumentException("Invalid mixin declaration")
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p ->
-                        runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull()
-                    }
+                    val cfgPath = requireNotNull(resRoots.map { ProjectFiles.child(it, cfgName) }
+                        .singleOrNull { it.isRegularFile() }) { "Missing or ambiguous mixin config" }
+                    val cfgObj = Json.parseToJsonElement(cfgPath.readText()).jsonObject
+                    cfgObj["refmap"]?.let { ProjectFiles.child(root, it.jsonPrimitive.content) }
                     mixins.add(
                         MixinDeclaration(
                             configName = cfgName,
                             environment = env,
                             configPath = cfgPath,
-                            packageName = cfgObj?.get("package")?.jsonPrimitive?.content,
-                            required = cfgObj?.get("required")?.jsonPrimitive?.booleanOrNull ?: true,
-                            commonMixins = (cfgObj?.get("mixins") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                            clientMixins = (cfgObj?.get("client") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
-                            serverMixins = (cfgObj?.get("server") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                            packageName = cfgObj["package"]?.jsonPrimitive?.content,
+                            required = cfgObj["required"]?.jsonPrimitive?.booleanOrNull ?: true,
+                            commonMixins = (cfgObj["mixins"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                            clientMixins = (cfgObj["client"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
+                            serverMixins = (cfgObj["server"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content }.orEmpty(),
                         )
                     )
                 }
@@ -147,7 +178,8 @@ internal object Fabric2612To1211ProjectLayout {
     }
 
     fun isFabricProject(projectDir: Path): Boolean {
-        val root = projectDir.toAbsolutePath().normalize()
+        val root = ProjectFiles.checked(projectDir)
+        ProjectFiles.verifyTree(root)
         if (!root.resolve("build.gradle").isRegularFile() && !root.resolve("build.gradle.kts").isRegularFile()) return false
         val info = inspect(root)
         return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)

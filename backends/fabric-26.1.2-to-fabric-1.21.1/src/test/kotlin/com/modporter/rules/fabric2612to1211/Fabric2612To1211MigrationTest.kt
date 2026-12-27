@@ -16,6 +16,16 @@ class Fabric2612To1211MigrationTest {
     @TempDir
     lateinit var tempDir: Path
 
+    private fun fixtureSdk(table: Fabric2612To1211MappingTable? = null) = Fabric2612To1211SdkContext(
+        sdkPair = null,
+        mappingTableOverride = table,
+        targetModsOverride = mapOf(
+            "fabricloader" to Fabric2612To1211SdkContext.ModInfo("fabricloader", "0.18.4", tempDir.resolve("loader.jar")),
+            "fabric-api" to Fabric2612To1211SdkContext.ModInfo("fabric-api", "0.116.7+1.21.1", tempDir.resolve("api.jar")),
+        ),
+        yarnFixture = "1.21.1+build.3",
+    )
+
     private fun writeProject(root: Path, javaFiles: Map<String, String>) {
         Files.createDirectories(root.resolve("src/main/resources"))
         Files.createDirectories(root.resolve("gradle/wrapper"))
@@ -115,7 +125,7 @@ class Fabric2612To1211MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
         val gRes = Fabric2612To1211GradleBuildPass(ctx).apply(proj)
         assertEquals(0, gRes.errorCount, "Unexpected gradle refusals: ${gRes.refusals}")
         val aRes = Fabric2612To1211ApiAndYarnPass(ctx).apply(proj)
@@ -189,7 +199,7 @@ class Fabric2612To1211MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
         assertEquals(0, Fabric2612To1211ApiAndYarnPass(ctx).apply(proj).errorCount)
         assertEquals(0, Fabric2612To1211ValidationPass(ctx).apply(proj).errorCount)
         val out = proj.resolve("src/main/java/com/synth/demo/Guard.java").readText()
@@ -205,7 +215,7 @@ class Fabric2612To1211MigrationTest {
 
     @Test
     fun `explicitly refuses 26_1_2-only and Java 25-only features without lossless 1_21_1 equivalents`() {
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
 
         val consumableProj = tempDir.resolve("refuse-consumable")
         writeProject(
@@ -336,7 +346,7 @@ class Fabric2612To1211MigrationTest {
 
     @Test
     fun `backports pack_mcmeta to 1_21_1 formats and refuses overlays or bad json`() {
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
 
         val both = tempDir.resolve("pack-both")
         writeProject(both, emptyMap())
@@ -379,14 +389,14 @@ class Fabric2612To1211MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
         val vRes = Fabric2612To1211ValidationPass(ctx).apply(proj)
         assertTrue(vRes.refusals.size >= 2, "Expected refusals for leftover Identifier and clientboundPlay: ${vRes.refusals}")
     }
 
     @Test
     fun `reverses proven Util TracingExecutor and unused IntegratedServer init mixins while refusing non-lossless uses`() {
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
 
         // Positive case: reversible @Mixin(Util.class) and unused @Mixin(IntegratedServer.class) <init>
         val okProj = tempDir.resolve("reversible-mixins")
@@ -510,7 +520,7 @@ class Fabric2612To1211MigrationTest {
 
     @Test
     fun `handles split client sourcesets fabricApi module 6-arg text ARGB white and refuses custom-mapped 26_1_2`() {
-        val ctx = Fabric2612To1211SdkContext(null)
+        val ctx = fixtureSdk()
 
         val splitProj = tempDir.resolve("split-client")
         writeProject(splitProj, emptyMap())
@@ -697,12 +707,17 @@ class Fabric2612To1211MigrationTest {
                 """.trimIndent(),
             ),
         )
-        rangeProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\njava_version=25\n")
+        rangeProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\nfabric_version=0.155.5+26.1.2\njava_version=25\n")
         rangeProj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"rangedemo","version":"1.0.0","depends":{"fabricloader":">=0.19.5","minecraft":">=26.1.2 <=26.3","java":">=25"}}"""
         )
-        assertEquals(0, Fabric2612To1211GradleBuildPass(Fabric2612To1211SdkContext(null)).apply(rangeProj).errorCount)
-        assertEquals(0, Fabric2612To1211ApiAndYarnPass(Fabric2612To1211SdkContext(null)).apply(rangeProj).errorCount)
+        val bounded = rangeProj.resolve("src/main/resources/fabric.mod.json")
+        val original = bounded.readText()
+        assertTrue(Fabric2612To1211GradleBuildPass(fixtureSdk()).apply(rangeProj).errorCount > 0)
+        assertEquals(original, bounded.readText())
+        bounded.writeText(original.replace(">=26.1.2 <=26.3", "~26.1.2"))
+        assertEquals(0, Fabric2612To1211GradleBuildPass(fixtureSdk()).apply(rangeProj).errorCount)
+        assertEquals(0, Fabric2612To1211ApiAndYarnPass(fixtureSdk()).apply(rangeProj).errorCount)
         assertTrue(rangeProj.resolve("gradle.properties").readText().contains("java_version=21"))
         assertTrue(rangeProj.resolve("src/main/resources/fabric.mod.json").readText().contains("\"~1.21.1\""))
         val styled = rangeProj.resolve("src/main/java/com/synth/demo/StyleDemo.java").readText()
@@ -748,8 +763,12 @@ class Fabric2612To1211MigrationTest {
             sourceMethodReturnTypes = emptyMap(),
             sourceMinecraftClasses = emptySet(),
             targetClasses = setOf("net.minecraft.resource.ResourcePackManager"),
+            targetMembers = setOf(
+                Triple("net/minecraft/resource/ResourcePackManager", "providePackProfiles", "()Ljava/util/Map;"),
+                Triple("net/minecraft/resource/ResourcePackManager", "profiles", "Ljava/util/Map;"),
+            ),
         )
-        val sdkCtx = Fabric2612To1211SdkContext(null, syntheticTable)
+        val sdkCtx = fixtureSdk(syntheticTable)
 
         val proj = tempDir.resolve("rich-2612-backport")
         writeProject(
@@ -901,11 +920,11 @@ class Fabric2612To1211MigrationTest {
         // Negative refusal test: mixins declared without archives_base_name or fabric.mod.json id -> MUST NOT guess "mod-refmap.json"
         val noIdMixinProj = tempDir.resolve("no-id-mixin-2612")
         writeProject(noIdMixinProj, emptyMap())
-        noIdMixinProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\n")
+        noIdMixinProj.resolve("gradle.properties").writeText("minecraft_version=26.1.2\nloader_version=0.19.5\nfabric_version=0.155.5+26.1.2\n")
         noIdMixinProj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"version":"1.0.0","mixins":["demo.mixins.json"],"depends":{"fabricloader":">=0.19.5","minecraft":"~26.1.2","java":">=25"}}"""
         )
-        val noIdRes = Fabric2612To1211GradleBuildPass(Fabric2612To1211SdkContext(null)).apply(noIdMixinProj)
+        val noIdRes = Fabric2612To1211GradleBuildPass(fixtureSdk()).apply(noIdMixinProj)
         assertTrue(
             noIdRes.refusals.any { it.ruleId == "fabric.b2612.mixin-legacy-ap" && it.reason.contains("NON_LOSSLESS_FEATURE") },
             "Expected fail-closed refusal when archiveBase/modId missing for mixin refmap: ${noIdRes.refusals}",
@@ -927,7 +946,7 @@ class Fabric2612To1211MigrationTest {
                 files.filter { Files.isRegularFile(it) }.toList().associateWith { it.readText() }
             }
             val before = snapshot()
-            val sdk = Fabric2612To1211SdkContext(null)
+            val sdk = fixtureSdk()
             val passes = listOf(
                 Fabric2612To1211GradleBuildPass(sdk), Fabric2612To1211ApiAndYarnPass(sdk), Fabric2612To1211ValidationPass(sdk),
             )
@@ -942,5 +961,273 @@ class Fabric2612To1211MigrationTest {
                 assertEquals(before, snapshot())
             }
         }
+    }
+
+    private fun snapshot(): Map<String, String> = Files.walk(tempDir).use { paths ->
+        paths.toList().associate { path ->
+            tempDir.relativize(path).toString() to when {
+                Files.isSymbolicLink(path) -> "link:" + Files.readSymbolicLink(path)
+                Files.isDirectory(path) -> "directory"
+                else -> java.util.HexFormat.of().formatHex(
+                    java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
+            }
+        }
+    }
+
+    private fun passes(sdk: Fabric2612To1211SdkContext = fixtureSdk()) = listOf(
+        Fabric2612To1211GradleBuildPass(sdk), Fabric2612To1211ApiAndYarnPass(sdk), Fabric2612To1211ValidationPass(sdk),
+    )
+
+    private fun assertRefused(root: Path, expected: String = "", sdk: Fabric2612To1211SdkContext = fixtureSdk()) {
+        val sentinel = tempDir.resolve("outside.json")
+        if (!Files.exists(sentinel)) sentinel.writeText("""{"compatibilityLevel":"JAVA_25"}""")
+        val output = tempDir.resolve("unpublished")
+        val before = snapshot()
+        for ((preview, dest) in listOf(true to null, false to root, false to output)) {
+            val result = Pipeline(passes(sdk), dryRun = preview).runTo(root, dest)
+            assertEquals(before, snapshot(), "preview=$preview separate=${dest == output}")
+            assertTrue(result.totalErrors > 0 && result.totalChanges == 0, result.summary())
+            assertTrue(result.passResults.all { it.acceptedMatches.isEmpty() })
+            if (expected.isNotEmpty()) assertTrue(result.passResults.flatMap { it.refusals }.any {
+                expected in it.ruleId || expected in it.reason
+            }, result.passResults.toString())
+        }
+    }
+
+    private val good = "import net.minecraft.resources.Identifier; class Good { Identifier id; }"
+
+    @Test
+    fun `owned paths reject external metadata source roots and links before preview or apply`() {
+        val external = tempDir.resolve("outside.json")
+        external.writeText("""{"compatibilityLevel":"JAVA_25"}""")
+        val unsafe = listOf(external.toString(), "../../../../outside.json", "C:outside.json", "C:/outside.json",
+            """\\host\share\outside.json""", """/rooted.json""", """..\outside.json""")
+        for ((index, path) in unsafe.withIndex()) {
+            val root = tempDir.resolve("escape-$index")
+            writeProject(root, mapOf("Good.java" to good))
+            val descriptor = root.resolve("src/main/resources/fabric.mod.json")
+            val original = descriptor.readText()
+            val escaped = kotlinx.serialization.json.JsonPrimitive(path)
+            for (field in listOf(""""mixins":[{"config":$escaped}]""", """"accessWidener":$escaped""", """"icon":$escaped""",
+                """"jars":[{"file":$escaped}]""")) {
+                descriptor.writeText("""{"id":"sample",$field}""")
+                assertRefused(root)
+            }
+            descriptor.writeText(original)
+            val build = root.resolve("build.gradle")
+            val script = build.readText()
+            for (kind in listOf("resources", "java")) {
+                build.writeText(script + "sourceSets.main.$kind.srcDirs += ['$path']\n")
+                assertRefused(root)
+            }
+        }
+        val root = tempDir.resolve("links")
+        writeProject(root, mapOf("Good.java" to good))
+        val res = root.resolve("src/main/resources")
+        Files.createSymbolicLink(res.resolve("alias.json"), external)
+        res.resolve("fabric.mod.json").writeText("""{"mixins":["alias.json"]}""")
+        assertRefused(root)
+        Files.delete(res.resolve("alias.json"))
+        Files.createSymbolicLink(root.resolve("linked"), tempDir)
+        res.resolve("fabric.mod.json").writeText("""{"id":"linked"}""")
+        root.resolve("build.gradle").toFile().appendText("sourceSets.main.resources.srcDirs += ['linked']\n")
+        assertRefused(root)
+    }
+
+    @Test
+    fun `both Java orders and final validation refuse without publishing any bytes`() {
+        for (reverse in listOf(false, true)) {
+            val project = tempDir.resolve("two-$reverse")
+            val bad = "import net.minecraft.TracingExecutor; class Bad { TracingExecutor exec; }"
+            writeProject(project, mapOf("A.java" to if (reverse) bad else good, "Z.java" to if (reverse) good else bad))
+            assertRefused(project, "refuse-unsupported")
+        }
+        val project = tempDir.resolve("validation")
+        writeProject(project, mapOf("Good.java" to good))
+        Files.createDirectories(project.resolve("src/main/kotlin")).resolve("Bad.kt").writeText("class Bad")
+        assertRefused(project, "Kotlin")
+    }
+
+    @Test
+    fun `mid publication failure rolls back and successful apply leaves sentinel intact`() {
+        val external = tempDir.resolve("outside.json")
+        external.writeText("""{"compatibilityLevel":"JAVA_25"}""")
+        val project = tempDir.resolve("safe")
+        writeProject(project, mapOf("Good.java" to good))
+        val binary = project.resolve("opaque.bin")
+        Files.write(binary, byteArrayOf(0, 13, 10, -1))
+        val before = snapshot()
+        val preview = Pipeline(passes(), dryRun = true).run(project)
+        assertEquals(0, preview.totalErrors, preview.passResults.toString())
+        assertTrue(preview.totalChanges > 0)
+        assertEquals(before, snapshot())
+        val out = tempDir.resolve("out")
+        for (dest in listOf(project, out)) {
+            var fired = false
+            val result = Pipeline(passes()).runTo(project, dest) { count ->
+                if (count == 1) {
+                    fired = true
+                    throw java.io.IOException("injected failure")
+                }
+            }
+            assertTrue(fired && result.totalErrors == 1, result.passResults.toString())
+            assertEquals(before, snapshot())
+        }
+        Files.createDirectory(out)
+        val existing = snapshot()
+        assertEquals(0, Pipeline(passes()).runTo(project, out).totalErrors)
+        assertEquals(existing.filterKeys { it != "out" }, snapshot().filterKeys { !it.startsWith("out") || it == "outside.json" })
+        assertEquals(0, Pipeline(passes()).run(project).totalErrors)
+        assertEquals(out.resolve("build.gradle").readText(), project.resolve("build.gradle").readText())
+        assertEquals(before["outside.json"], snapshot()["outside.json"])
+        assertTrue(Files.readAllBytes(binary).contentEquals(byteArrayOf(0, 13, 10, -1)))
+    }
+
+    @Test
+    fun `shared or opaque dependency consumers refuse independent of order`() {
+        for ((i, consumer) in listOf("org.other:lib:", "net.fabricmc.fabric-api:fabric-api:").withIndex()) {
+            for (reverse in listOf(false, true)) {
+                val root = tempDir.resolve("shared-$i-$reverse")
+                writeProject(root, emptyMap())
+                val build = root.resolve("build.gradle")
+                val loader = "implementation \"net.fabricmc:fabric-loader:\${project.shared}\""
+                val second = "implementation \"$consumer\${project.shared}\""
+                val lines = listOf(loader, second)
+                build.writeText(build.readText() + "dependencies {\n" +
+                    (if (reverse) lines.reversed() else lines).joinToString("\n") + "\n}\n")
+                root.resolve("gradle.properties").toFile().appendText("shared=0.18.4\n")
+                assertRefused(root, "gradle-properties")
+            }
+        }
+        val opaque = tempDir.resolve("opaque")
+        writeProject(opaque, emptyMap())
+        opaque.resolve("settings.gradle").writeText("println providers.gradleProperty('loader_version').get()\n")
+        assertRefused(opaque, "gradle-properties")
+    }
+
+    @Test
+    fun `metadata cannot discard bounds or alternatives and absence of lock is blocking`() {
+        val root = tempDir.resolve("predicate")
+        writeProject(root, emptyMap())
+        assertRefused(root, "MISSING_TARGET_SDK", Fabric2612To1211SdkContext(null))
+        val metadata = root.resolve("src/main/resources/fabric.mod.json")
+        for (predicate in listOf(""""fabricloader":"<0.16"""", """"minecraft":">=26.1.2 <99"""",
+            """"minecraft":["26.1.2","99"]""", """"java":"<99"""")) {
+            metadata.writeText("""{"id":"example","depends":{$predicate}}""")
+            assertRefused(root, "fabric-mod-json")
+        }
+    }
+
+    @Test
+    fun `Unix and Windows roots are redacted in both reports`() {
+        val generator = com.modporter.report.ReportGenerator()
+        val md = tempDir.resolve("report.md")
+        val json = tempDir.resolve("report.json")
+        for (host in listOf("/private/secret-root", """C:\Users\secret-root""", "D:/secret-root",
+            """\\server\secret-root""")) {
+            val file = Path.of("$host/a.java")
+            val message = "cannot read $host/a.java"
+            val result = com.modporter.core.pipeline.PipelineResult(listOf(com.modporter.core.pipeline.PassResult(
+                "test", listOf(com.modporter.core.pipeline.Change(file, 1, message, host, host,
+                    com.modporter.core.pipeline.Confidence.MEDIUM, "demo")), errors = listOf(message),
+                skipped = listOf(message), notes = listOf(com.modporter.core.pipeline.ReportNote("test", message)),
+                refusals = listOf(com.modporter.core.pipeline.RuleRefusal("demo", file, 1, message)),
+                fallbacks = listOf(com.modporter.core.pipeline.RuleFallback("demo", file, 1, message)),
+            )), true)
+            generator.generate(result, md)
+            generator.generateRuleReport(result, json)
+            kotlinx.serialization.json.Json.parseToJsonElement(json.readText())
+            for (report in listOf(md, json)) {
+                assertFalse("secret-root" in report.readText(), report.readText())
+                assertTrue("a.java" in report.readText())
+            }
+        }
+    }
+
+    @Test
+    fun `a guarded read cannot substitute another receiver or lose branch effects`() {
+        val root = tempDir.resolve("guarded")
+        writeProject(root, mapOf("Guard.java" to """
+            import net.minecraft.server.level.ServerLevel;
+            class Guard {
+                boolean read(Object level) {
+                    return level instanceof ServerLevel ? other().getGameRules().get(key()) : true;
+                }
+            }
+        """.trimIndent()))
+        assertRefused(root, "game-rules")
+    }
+
+    @Test
+    fun `custom codecs and nested UI attributes remain byte identical`() {
+        val root = tempDir.resolve("codec")
+        writeProject(root, emptyMap())
+        val recipe = Files.createDirectories(root.resolve("src/main/resources/data/example/recipe")).resolve("widget.json")
+        val custom = """{"type":"demo:widget","ui":{"attribute":"max_health"}}"""
+        recipe.writeText(custom)
+        val data = Files.createDirectories(root.resolve("src/main/resources/data/example/enchantment")).resolve("widget.json")
+        data.writeText("""{"effects":{"minecraft:attributes":[{"attribute":"max_health","ui":{"attribute":"max_health"}}]}}""")
+        assertEquals(0, Pipeline(passes()).run(root).totalErrors)
+        assertEquals(custom, recipe.readText())
+        assertEquals(1, Regex("generic.max_health").findAll(data.readText()).count())
+        assertTrue(""""attribute": "max_health"""" in data.readText())
+    }
+
+    @Test
+    fun `widener exact misses never retry by arity or trust absent members`() {
+        val table = Fabric2612To1211MappingTable(
+            mojToYarnClass = mapOf("net.minecraft.Example" to "net.minecraft.Mapped"),
+            ambiguousClasses = emptySet(), mojToYarnField = emptyMap(), unchangedFields = emptySet(),
+            ambiguousFields = emptySet(), mojToYarnMethod = mapOf(Triple("net.minecraft.Example", "f", 1) to "g"),
+            unchangedMethods = emptySet(), ambiguousMethods = emptySet(),
+            mojMethodExactDesc = listOf("(I)V", "(J)V").associate { Triple("net.minecraft.Example", "f", it) to "g" },
+            sourceHierarchy = emptyMap(), sourceFieldTypes = emptyMap(), sourceMethodReturnTypes = emptyMap(),
+            sourceMinecraftClasses = emptySet(), targetClasses = setOf("net.minecraft.Mapped"),
+            targetMembers = setOf(Triple("net/minecraft/Mapped", "g", "(I)V")),
+        )
+        val root = tempDir.resolve("widener")
+        writeProject(root, emptyMap())
+        val widener = root.resolve("src/main/resources/demo.accesswidener")
+        val header = "accessWidener v2 official\naccessible method net/minecraft/Example f "
+        for (value in listOf("accessWidener v2", "", "wrong v2 official") +
+            listOf("(Ljava/lang/String;)V", "(I)", "(I)VX", "([)V", "(J)V").map { header + it }) {
+            widener.writeText(value)
+            assertRefused(root, "access-widener", fixtureSdk(table))
+        }
+        widener.writeText(header + "(I)V")
+        assertEquals(0, Pipeline(passes(fixtureSdk(table))).run(root).totalErrors)
+        assertTrue("Mapped\tg\t(I)V" in widener.readText())
+    }
+
+    @Test
+    fun `renamed mappings and duplicate loader providers do not establish an SDK identity`() {
+        fun artifact(name: String, body: String): String {
+            val file = tempDir.resolve(name)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(file)).use {
+                it.putNextEntry(java.util.zip.ZipEntry("fabric.mod.json"))
+                it.write(body.toByteArray())
+                it.closeEntry()
+            }
+            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))
+            return """{"path":"$name","sha256":"${java.util.HexFormat.of().formatHex(hash)}"}"""
+        }
+        val descriptor = """{"id":"fabricloader","version":"0.16.10"}"""
+        val first = artifact("provider.jar", descriptor)
+        val second = artifact("duplicate.jar", descriptor)
+        val renamed = artifact("yarn-1.21.1+build.3-v2.jar", """{"id":"other","version":"1"}""")
+        val source = artifact("source.jar", "source")
+        val target = artifact("target.jar", "target")
+        val route = com.modporter.routes.MigrationRoutes.get("fabric-26.1.2-to-fabric-1.21.1")!!
+        val context = com.modporter.routes.MigrationContext(
+            route, com.modporter.platforms.PlatformProfiles.get(route.source), com.modporter.platforms.PlatformProfiles.get(route.target),
+        )
+        val lock = tempDir.resolve("sdk-lock.json")
+        lock.writeText("""{"schema":"modporter.sdk-pair.v1","route":"${route.id}","source":$source,"target":$target,
+            "sourceClasspath":[],"targetClasspath":[$first,$second,$renamed]}""")
+        val sdk = Fabric2612To1211SdkContext(com.modporter.registry.SdkPair.resolve(lock, context)!!)
+        kotlin.test.assertFailsWith<IllegalArgumentException> { sdk.targetModsById }
+        val root = tempDir.resolve("renamed")
+        writeProject(root, emptyMap())
+        assertRefused(root, "MISSING_TARGET_SDK", sdk)
     }
 }

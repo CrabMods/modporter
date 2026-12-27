@@ -8,14 +8,14 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
+import com.modporter.core.pipeline.ProjectFiles
+import com.modporter.core.pipeline.TransactionalPass
 
 /**
  * Backports Yarn Fabric 1.21.1 Gradle/Loom/resources (Gradle 9.7.0, Loom-remap 1.18.2, Java 21)
@@ -23,7 +23,7 @@ import kotlin.io.path.writeText
  */
 internal class Fabric1211To1201GradleBuildPass(
     private val sdk: Fabric1211To1201SdkContext,
-) : ProjectScopedPass {
+) : ProjectScopedPass, TransactionalPass {
     override val name = "Fabric 1.21.1 -> 1.20.1 Gradle & Resources"
     override val order = 10
     override val migratesBuildRoot = true
@@ -56,7 +56,6 @@ internal class Fabric1211To1201GradleBuildPass(
         const val TARGET_LOOM_PLUGIN = "fabric-loom"
         const val TARGET_LOOM_VERSION = "1.8.13"
         const val TARGET_JAVA = 17
-        const val DEFAULT_YARN_VERSION = "1.20.1+build.10"
 
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
@@ -158,15 +157,10 @@ internal class Fabric1211To1201GradleBuildPass(
         }
         val value = tokens[arg]
         val source = value.value.drop(1).dropLast(1)
-        val pair = sdk.sdkPair ?: return reject("missing SDK pair")
-        fun yarnJar(paths: List<Path>) = paths.map { it.fileName.toString() }.filter { it.startsWith("yarn-") }.singleOrNull()
-        val sourceJar = yarnJar(pair.sourceClasspath)
-        val targetJar = yarnJar(pair.targetClasspath)
-        if (sourceJar == null || !sourceJar.matches(Regex("""yarn-1\.21\.1\+build\.\d+-v2\.jar""")) ||
-            source != "net.fabricmc:yarn:" + sourceJar.removePrefix("yarn-").removeSuffix("-v2.jar") + ":v2" ||
-            targetJar == null || !targetJar.matches(Regex("""yarn-1\.20\.1\+build\.\d+-v2\.jar"""))
-        ) return reject("coordinate and unique source/target Yarn v2 SDK artifacts must agree")
-        val target = "net.fabricmc:yarn:" + targetJar.removePrefix("yarn-").removeSuffix("-v2.jar") + ":v2"
+        val from = sdk.sourceYarnVersion ?: return reject("missing verified source Yarn artifact")
+        val to = sdk.targetYarnVersion ?: return reject("missing verified target Yarn artifact")
+        if (source != "net.fabricmc:yarn:$from:v2") return reject("coordinate disagrees with SDK pair")
+        val target = "net.fabricmc:yarn:$to:v2"
         changes.add(Change(file, line, "Retarget literal Yarn mappings from the SDK pair", source, target, Confidence.HIGH, YARN_RULE))
         execution.match(YARN_RULE, file, line).accept()
         return script.replaceRange(value.range.first + 1, value.range.last, target)
@@ -179,6 +173,19 @@ internal class Fabric1211To1201GradleBuildPass(
         val lexemes = groovyToken.findAll(script).toList()
         val tokens = lexemes.filterNot { it.value.startsWith("//") || it.value.startsWith("/*") }
         fun token(i: Int) = tokens.getOrNull(i)?.value
+        val qualified = tokens.indices.any {
+            token(it) == "fabricApi" && token(it - 1) == "." &&
+                token(it - 2) in setOf("project", "rootProject", "this", "delegate", "owner") &&
+                (token(it + 1) == "{" || token(it + 2) == "configureDataGeneration")
+        }
+        val alias = tokens.indices.any {
+            token(it) == "fabricApi" && token(it - 1) == "=" ||
+                token(it) == "fabricApi" && token(it - 2) == "project" && token(it - 3) == "="
+        }
+        if (qualified || alias) {
+            execution.match(DATAGEN_RULE, file, 1).refuse("[AMBIGUOUS_TARGET] Qualified Fabric datagen invocation.")
+            return null
+        }
         val sites = tokens.indices.filter {
             token(it) == "fabricApi" && token(it - 1) != "." &&
                 (token(it + 1) == "{" || token(it + 1) == "." && token(it + 2) == "configureDataGeneration")
@@ -218,6 +225,11 @@ internal class Fabric1211To1201GradleBuildPass(
         if (outer != null && outer != end + 1) return reject("mixed Fabric API settings")
         if (body.none { it.value == "client" }) return script
         val last = outer ?: end
+        if (tokens.indices.any { i ->
+                i !in start..last && (token(i)?.trim('\'', '"')?.lowercase() in setOf("datagen", "rundatagen") ||
+                    token(i) in setOf("create", "register", "maybeCreate") && token(i - 2) in setOf("tasks", "runs") &&
+                        token(i + 1) == "(" && token(i + 2)?.firstOrNull() !in setOf('\'', '"'))
+            }) return reject("existing or unresolved datagen run/task name")
         val prefix = tokens.take(start)
         val plugins = prefix.indices.singleOrNull { token(it) == "plugins" && token(it + 1) == "{" }
         val pluginsEnd = plugins?.let { closingBrace(it + 1) }
@@ -292,7 +304,19 @@ internal class Fabric1211To1201GradleBuildPass(
         val changes = mutableListOf<Change>()
         val pending = linkedMapOf<Path, String>()
         val execution = RuleExecution()
-        val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
+        val targetYarn = sdk.targetYarnVersion
+        if (targetYarn == null) {
+            execution.match("fabric.b1211.literal-yarn", root.resolve("build.gradle"), 1)
+                .refuse("[MISSING_TARGET_SDK] Require one verified target Yarn v2 mapping artifact.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+        }
+        try {
+            sdk.validateSdk()
+        } catch (_: IllegalArgumentException) {
+            execution.match("fabric.b1211.dependency-coord", root.resolve("build.gradle"), 1)
+                .refuse("[MISSING_TARGET_SDK] Unverified or ambiguous Fabric SDK identities.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+        }
 
         val bf = info.buildGradlePath ?: root.resolve("build.gradle")
         if (info.mappingMode == Fabric1211To1201ProjectLayout.MappingMode.AMBIGUOUS) {
@@ -308,6 +332,11 @@ internal class Fabric1211To1201GradleBuildPass(
             return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
 
+        if (sdk.sdkPair != null && listOfNotNull(info.properties["yarn_mappings"], info.properties["yarnMappings"])
+                .any { it != sdk.sourceYarnVersion }) {
+            execution.match(YARN_RULE, bf, 1).refuse("[AMBIGUOUS_TARGET] Yarn property disagrees with source SDK.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
+        }
         val origBuildText = info.buildGradleText ?: ""
         val datagenBuild = backportDatagen(origBuildText, bf, changes, execution)
             ?: return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
@@ -334,19 +363,13 @@ internal class Fabric1211To1201GradleBuildPass(
         }
 
         // 2. gradle.properties -> minecraft_version=1.20.1, yarn_mappings=1.20.1+build.10, target loader/fabric_api/mod versions
-        val dynamicDepModByProp = linkedMapOf<String, String>()
-        dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
-        if (origBuildText.isNotEmpty()) {
-            for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
-                val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{?(?:project\.)?([A-Za-z0-9_.-]+)\}?['"]""")
-                for (pm in propRx.findAll(origBuildText)) {
-                    dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modPair.first)
-                }
-            }
-            val fapiModRx = Regex("""fabricApi\.module\s*\([^,]+,\s*(?:project\.)?([A-Za-z0-9_.-]+)\s*\)""")
-            for (fm in fapiModRx.findAll(origBuildText)) {
-                dynamicDepModByProp.putIfAbsent(fm.groupValues[1], "fabric-api")
-            }
+        val dynamicDepModByProp = try {
+            com.modporter.core.pipeline.DependencyProperties.bind(root, info.buildGradlePath,
+                DEP_MOD_BY_COORD.associate { it.first to it.second.first }, DEP_MOD_BY_PROP, info.properties)
+        } catch (_: IllegalArgumentException) {
+            execution.match("fabric.b1211.gradle-properties", root.resolve("gradle.properties"), 1)
+                .refuse("[AMBIGUOUS_TARGET] Conflicting, missing or opaque dependency property consumers.")
+            return execution.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
         }
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
@@ -373,11 +396,9 @@ internal class Fabric1211To1201GradleBuildPass(
                         val modId = dynamicDepModByProp[key]
                         if (modId != null) {
                             sdk.targetModsById[modId]?.version ?: run {
-                                if (sdk.enforceSdkDependencies) {
-                                    execution.match("fabric.b1211.gradle-properties", propsFile, idx + 1).refuse(
-                                        "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for property '$key' (mod id '$modId')."
-                                    )
-                                }
+                                execution.match("fabric.b1211.gradle-properties", propsFile, idx + 1).refuse(
+                                    "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for property '$key' (mod id '$modId')."
+                                )
                                 null
                             }
                         } else null
@@ -467,11 +488,9 @@ internal class Fabric1211To1201GradleBuildPass(
                     }
                     val tgt = sdk.targetModsById[modId]
                     if (tgt == null) {
-                        if (sdk.enforceSdkDependencies) {
-                            execution.match("fabric.b1211.dependency-coord", buildFile, 1).refuse(
-                                "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
-                            )
-                        }
+                        execution.match("fabric.b1211.dependency-coord", buildFile, 1).refuse(
+                            "[MISSING_TARGET_SDK] Missing target 1.20.1 SDK JAR for hardcoded dependency '${m.value}' (mod id '$modId')."
+                        )
                         continue
                     }
                     val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
@@ -494,39 +513,42 @@ internal class Fabric1211To1201GradleBuildPass(
             val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (deps != null) {
                 var fmjChanged = false
-                if (deps.containsKey("fabricloader")) {
-                    val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.16.10"
-                    val newRange = ">=$targetLoader"
-                    if (deps["fabricloader"]?.jsonPrimitive?.content != newRange) {
-                        deps["fabricloader"] = JsonPrimitive(newRange)
-                        fmjChanged = true
+                for ((id, sourceVersion, targetVersion) in listOf(
+                    Triple("minecraft", "1.21.1", "1.20.1"),
+                    Triple("java", "21", TARGET_JAVA.toString()),
+                    Triple("fabricloader", "0.18.4", sdk.targetModsById.getValue("fabricloader").version),
+                )) {
+                    val predicate = deps[id] ?: continue
+                    val raw = (predicate as? JsonPrimitive)?.takeIf { it.isString }?.content
+                    val match = raw?.let { Regex("""(>=|=|~)?(\d+(?:\.\d+)*)""").matchEntire(it) }
+                    val operator = match?.groupValues?.get(1)
+                    val version = match?.groupValues?.get(2)
+                    val mapped = when {
+                        raw == "*" -> raw
+                        version == targetVersion -> raw
+                        version == sourceVersion -> "$operator$targetVersion"
+                        id == "fabricloader" && operator == ">=" && version != null &&
+                            version.matches(Regex("""\d+\.\d+\.\d+""")) -> {
+                            val requested = version.split('.').map { it.toIntOrNull() ?: Int.MAX_VALUE }
+                            fun meets(pin: String): Boolean {
+                                val actual = pin.split('.').map { it.toInt() }
+                                val diff = actual.indices.firstOrNull { actual[it] != requested[it] }
+                                return diff == null || actual[diff] > requested[diff]
+                            }
+                            when {
+                                meets(targetVersion) -> raw
+                                meets(sourceVersion) && version in listOfNotNull(info.properties["loader_version"],
+                                    info.properties["loaderVersion"]) -> ">=$targetVersion"
+                                else -> null
+                            }
+                        }
+                        else -> null
                     }
-                }
-                val mcEl = deps["minecraft"]
-                if (mcEl is JsonPrimitive && mcEl.isString) {
-                    val oldMc = mcEl.content.trim()
-                    val mcMatch = Regex("""^(~|\^|>=|=)?1\.21(?:\.(?:[0-9]+|[xX]))?$""").matchEntire(oldMc)
-                    val newMc = when {
-                        mcMatch != null -> "${mcMatch.groupValues[1]}1.20.1"
-                        Regex("""\b1\.21(?:\.[0-9xX]+)?\b""").containsMatchIn(oldMc) -> "~1.20.1"
-                        else -> oldMc
-                    }
-                    if (newMc != oldMc) {
-                        deps["minecraft"] = JsonPrimitive(newMc)
-                        fmjChanged = true
-                    }
-                } else if (mcEl is JsonArray) {
-                    val elems = mcEl.mapNotNull { (it as? JsonPrimitive)?.content }
-                    if (elems.isNotEmpty() && elems.any { it.startsWith("1.21") }) {
-                        deps["minecraft"] = JsonPrimitive("~1.20.1")
-                        fmjChanged = true
-                    }
-                }
-                val javaEl = deps["java"]
-                if (javaEl is JsonPrimitive && javaEl.isString) {
-                    val oldJava = javaEl.content.trim()
-                    if (oldJava == ">=21") {
-                        deps["java"] = JsonPrimitive(">=$TARGET_JAVA")
+                    if (mapped == null) {
+                        execution.match("fabric.b1211.fabric-mod-json", fmj, 1)
+                            .refuse("[NON_LOSSLESS_FEATURE] Cannot preserve the $id version predicate.")
+                    } else if (mapped != raw) {
+                        deps[id] = JsonPrimitive(mapped)
                         fmjChanged = true
                     }
                 }
@@ -561,17 +583,17 @@ internal class Fabric1211To1201GradleBuildPass(
             if (!metadata.isRegularFile()) continue
             val document = try {
                 Json.parseToJsonElement(metadata.readText()).jsonObject
-            } catch (ex: Exception) {
-                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: ${ex.message}")
+            } catch (_: Exception) {
+                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: invalid input")
                 continue
             }
             if ("overlays" in document) {
-                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays have no 1.20.1 equivalent: $metadata")
+                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Pack overlays have no 1.20.1 equivalent")
                 continue
             }
             val pack = document["pack"] as? JsonObject
             if (pack == null) {
-                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta: $metadata")
+                execution.match("fabric.b1211.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Missing 'pack' object in pack.mcmeta")
                 continue
             }
             val basePack = pack.filterKeys { it !in setOf("pack_format", "supported_formats", "min_format", "max_format") }
@@ -586,7 +608,7 @@ internal class Fabric1211To1201GradleBuildPass(
 
         val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
-        if (write) pending.forEach { (path, text) -> path.writeText(text) }
+        if (write) ProjectFiles.replace(root, pending.mapValues { it.value.toByteArray() })
         return result
     }
 }

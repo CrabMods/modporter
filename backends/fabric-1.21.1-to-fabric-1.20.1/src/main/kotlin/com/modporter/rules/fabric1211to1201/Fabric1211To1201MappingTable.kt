@@ -240,8 +240,8 @@ internal class Fabric1211To1201MappingTable(
                 collectJarClassNames(cp, tgtClasses)
             }
 
-            val srcYarnJar = sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-            val tgtYarnJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
+            val srcYarnJar = sourceClasspath.singleOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+            val tgtYarnJar = targetClasspath.singleOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
             val srcTiny = srcYarnJar?.let { parseTinyYarn(it) }
             val tgtTiny = tgtYarnJar?.let { parseTinyYarn(it) }
             if (srcTiny == null || tgtTiny == null) {

@@ -38,6 +38,7 @@ internal class Fabric2612To1211MappingTable(
     val sourceMethodReturnTypes: Map<Pair<String, String>, String>,
     val sourceMinecraftClasses: Set<String>,
     val targetClasses: Set<String>,
+    val targetMembers: Set<Triple<String, String, String>> = emptySet(),
     val functionalSamParams: Map<String, List<String>> = emptyMap(),
     val fabricEventCallbackTypes: Map<Pair<String, String>, String> = emptyMap(),
 ) {
@@ -230,11 +231,11 @@ internal class Fabric2612To1211MappingTable(
             }
 
             // 3. Join ProGuard 1.21.1 + Intermediary 1.21.1 + Yarn 1.21.1
-            val interJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
-            val yarnJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
+            val interJar = targetClasspath.singleOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
+            val yarnJar = targetClasspath.singleOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
             val mojangTxt = targetClasspath.mapNotNull { it.parent }.distinct()
                 .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
-                .firstOrNull { it.isRegularFile() }
+                .singleOrNull { it.isRegularFile() }
             if (interJar == null || yarnJar == null || mojangTxt == null) {
                 return Fabric2612To1211MappingTable(
                     mojToYarnClass = emptyMap(),
@@ -352,6 +353,7 @@ internal class Fabric2612To1211MappingTable(
             val mojToYarnMethod = HashMap<Triple<String, String, Int>, String>(32768)
             val unchangedMethods = HashSet<Triple<String, String, Int>>(32768)
             val ambigMethods = mutableSetOf<Triple<String, String, Int>>()
+            val ambiguousExact = mutableSetOf<Triple<String, String, String>>()
             val mojMethodExact = HashMap<Triple<String, String, String>, String>(32768)
 
             var curObfClass = ""
@@ -431,9 +433,9 @@ internal class Fabric2612To1211MappingTable(
                         append(')')
                         append(proguardTypeToDesc(retPart, emptyMap()))
                     }
-                    if (yarnName != mojName) {
-                        mojMethodExact[Triple(curMojClassDot, mojName, mojDesc)] = yarnName
-                    }
+                    val exact = Triple(curMojClassDot, mojName, mojDesc)
+                    val previous = mojMethodExact.putIfAbsent(exact, yarnName)
+                    if (previous != null && previous != yarnName) ambiguousExact.add(exact)
                     val key = Triple(curMojClassDot, mojName, params.size)
                     if (yarnName == mojName) {
                         if (key in mojToYarnMethod) ambigMethods.add(key) else unchangedMethods.add(key)
@@ -490,7 +492,8 @@ internal class Fabric2612To1211MappingTable(
                 mojToYarnMethod = mojToYarnMethod,
                 unchangedMethods = unchangedMethods,
                 ambiguousMethods = ambigMethods,
-                mojMethodExactDesc = mojMethodExact,
+                mojMethodExactDesc = mojMethodExact - ambiguousExact,
+                targetMembers = indexTargetMembers(target),
                 sourceHierarchy = srcHierarchy,
                 sourceFieldTypes = srcFieldTypes,
                 sourceMethodReturnTypes = srcMethodRets,
@@ -499,6 +502,18 @@ internal class Fabric2612To1211MappingTable(
                 functionalSamParams = samParams,
                 fabricEventCallbackTypes = eventCallbacks,
             )
+        }
+
+        private fun indexTargetMembers(jar: Path): Set<Triple<String, String, String>> = buildSet {
+            JarFile(jar.toFile()).use { archive ->
+                for (entry in archive.entries()) {
+                    if (!entry.name.endsWith(".class")) continue
+                    val type = DataInputStream(BufferedInputStream(archive.getInputStream(entry))).use { ClassFile(it) }
+                    val owner = type.name.replace('.', '/')
+                    type.methods.forEach { add(Triple(owner, it.name, it.descriptor)) }
+                    type.fields.forEach { add(Triple(owner, it.name, it.descriptor)) }
+                }
+            }
         }
 
         private fun proguardTypeToDesc(typeRaw: String, mojToObf: Map<String, String>): String {
