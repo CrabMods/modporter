@@ -310,6 +310,10 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getYaw") to "yaw",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getPitch") to "pitch",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "getRoll") to "roll",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogDensity" to "getDensity") to "density",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "getRed") to "red",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "getGreen") to "green",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "getBlue") to "blue",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "getUsername") to "username",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "getDisplayname") to "displayname",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "getState") to "state",
@@ -369,6 +373,10 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setYaw") to "yaw",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setPitch") to "pitch",
             ("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup" to "setRoll") to "roll",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogDensity" to "setDensity") to "density",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "setRed") to "red",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "setGreen") to "green",
+            ("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors" to "setBlue") to "blue",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat" to "setDisplayname") to "displayname",
             ("net.minecraftforge.event.entity.player.PlayerEvent\$BreakSpeed" to "setNewSpeed") to "newSpeed",
             ("net.minecraftforge.event.world.BlockEvent\$HarvestDropsEvent" to "setDropChance") to "dropChance",
@@ -415,6 +423,14 @@ internal class Forge1122BackportMappings private constructor(
                 "net.minecraft.entity.player.EntityPlayer", "dropItem", 2, "dropPlayerItemWithRandomChoice",
                 "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;",
                 "(Lnet/minecraft/item/ItemStack;Z)Lnet/minecraft/entity/item/EntityItem;",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.client.particle.Particle", "setExpired", 0, "setDead",
+                "()V", "()V",
+            ),
+            MethodRenameEntry(
+                "net.minecraft.client.particle.Particle", "isAlive", 0, "isEntityAlive",
+                "()Z", "()Z",
             ),
         )
 

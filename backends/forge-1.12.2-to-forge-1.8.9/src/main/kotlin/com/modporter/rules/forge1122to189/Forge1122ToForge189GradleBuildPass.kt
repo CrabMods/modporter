@@ -11,6 +11,7 @@ import java.io.StringReader
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
 import java.util.Properties
 import kotlin.streams.toList
 
@@ -118,9 +119,13 @@ internal class Forge1122ToForge189GradleBuildPass(
         val buildFile = project.resolve(buildRel)
         if (Files.isRegularFile(buildFile)) {
             val before = Forge1122BackportJavaLayout.readUtf8(buildFile)
-            inspectBuildAndAppliedScripts(project, buildFile, before, buildRel, refusals, hashSetOf())
+            val scriptState = ScriptInspectionState()
+            inspectBuildAndAppliedScripts(project, buildFile, before, buildRel, refusals, hashSetOf(), scriptState)
+            if (scriptState.hasThirdPartyDependencies) {
+                refusals += scriptState.deferredRootRepoRefusals
+            }
             if (refusals.isEmpty()) {
-                val after = rewriteBuildGradle(before)
+                val after = rewriteBuildGradle(before, stripSdkMaterializedFileTree = scriptState.hasSdkMaterializedLibsTree)
                 if (after != before) {
                     changes += Change(
                         buildRel, 1,
@@ -184,6 +189,33 @@ internal class Forge1122ToForge189GradleBuildPass(
         )
     }
 
+    private class ScriptInspectionState {
+        var hasThirdPartyDependencies: Boolean = false
+        var hasSdkMaterializedLibsTree: Boolean = false
+        val deferredRootRepoRefusals: MutableList<RuleRefusal> = mutableListOf()
+    }
+
+    private val sourceSdkJarSha256s: Set<String> by lazy {
+        val pair = sdkContext.sdkPair ?: return@lazy emptySet()
+        (listOf(pair.source) + pair.sourceClasspath)
+            .filter { Files.isRegularFile(it) }
+            .map { sha256Hex(it) }
+            .toSet()
+    }
+
+    private fun sha256Hex(path: Path): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(path).use { input ->
+            val buf = ByteArray(65536)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
     private fun inspectBuildAndAppliedScripts(
         project: Path,
         scriptFile: Path,
@@ -191,10 +223,11 @@ internal class Forge1122ToForge189GradleBuildPass(
         relPath: Path,
         refusals: MutableList<RuleRefusal>,
         visited: MutableSet<Path>,
+        state: ScriptInspectionState,
     ) {
         val canonical = runCatching { scriptFile.toRealPath() }.getOrElse { scriptFile.toAbsolutePath().normalize() }
         if (!visited.add(canonical)) return
-        inspectUnsupportedDependenciesAndRepos(source, relPath, refusals)
+        inspectUnsupportedDependenciesAndRepos(project, source, relPath, refusals, state)
 
         // Recursively inspect local `apply from: '<relative>.gradle'` scripts inside the project root
         val uncommented = SourceMask.mask(source, literals = false)
@@ -209,14 +242,16 @@ internal class Forge1122ToForge189GradleBuildPass(
             if (!resolvedReal.startsWith(projectReal)) continue
             val childRel = projectReal.relativize(resolvedReal)
             val childSrc = Forge1122BackportJavaLayout.readUtf8(resolvedReal)
-            inspectBuildAndAppliedScripts(project, resolvedReal, childSrc, childRel, refusals, visited)
+            inspectBuildAndAppliedScripts(project, resolvedReal, childSrc, childRel, refusals, visited, state)
         }
     }
 
     private fun inspectUnsupportedDependenciesAndRepos(
+        project: Path,
         source: String,
         buildRel: Path,
         refusals: MutableList<RuleRefusal>,
+        state: ScriptInspectionState,
     ) {
         val uncommented = SourceMask.mask(source, literals = false)
 
@@ -283,6 +318,7 @@ internal class Forge1122ToForge189GradleBuildPass(
 
         // 1. Refuse fg.deobf(...) explicitly (never silently unwrap 1.12.2 coordinates onto 1.8.9)
         for (match in Regex("""\bfg\.deobf\s*\([^)]*\)""").findAll(uncommented)) {
+            state.hasThirdPartyDependencies = true
             val line = source.take(match.range.first).count { it == '\n' } + 1
             refusals += Forge1122BackportNameResolution.refusal(
                 RULE_GRADLE_UNMAPPED_DEP,
@@ -295,6 +331,7 @@ internal class Forge1122ToForge189GradleBuildPass(
 
         // 2. Inspect top-level `dependencies { ... }` block (skip `buildscript { ... }`!)
         val buildscriptSpan = findBlockSpan(uncommented, Regex("""(?m)^[ \t]*buildscript[ \t]*\{"""))
+        val publishingSpan = findBlockSpan(uncommented, Regex("""(?m)^[ \t]*publishing[ \t]*\{"""))
         val depBlockRe = Regex("""(?m)^[ \t]*dependencies[ \t]*\{""")
         for (depMatch in depBlockRe.findAll(uncommented)) {
             if (buildscriptSpan != null && depMatch.range.first in buildscriptSpan) continue
@@ -302,32 +339,67 @@ internal class Forge1122ToForge189GradleBuildPass(
             val blockText = uncommented.substring(depMatch.range.last + 1, span.last)
             val blockStartLine = source.take(depMatch.range.last + 1).count { it == '\n' } + 1
             val depStmtRe = Regex(
-                """(?m)^[ \t]*(compile|implementation|api|compileOnly|runtimeOnly|runtime|provided|deobfCompile|deobfProvided|shadow|embed|testCompile|testImplementation|testRuntime|testRuntimeOnly|testCompileOnly)\b(.*)$"""
+                """(?m)^[ \t]*(compile|implementation|api|compileOnly|runtimeOnly|runtime|provided|deobfCompile|deobfProvided|shadow|shade|embed|testCompile|testImplementation|testRuntime|testRuntimeOnly|testCompileOnly)\b(.*)$"""
             )
             for (stmt in depStmtRe.findAll(blockText)) {
                 val cfg = stmt.groupValues[1]
                 val rhs = stmt.groupValues[2].trim()
                 if (rhs.isEmpty()) continue
-                // Local fileTree / files libs are allowed only if no external Maven coordinate is requested
                 val hasMavenCoord = Regex("""['"][^'":\s]+:[^'":\s]+(?::[^'"]*)?['"]""").containsMatchIn(rhs) ||
                     (Regex("""\bgroup\s*:""").containsMatchIn(rhs) && Regex("""\bname\s*:""").containsMatchIn(rhs))
-                if (hasMavenCoord) {
+                val hasExplicitFiles = Regex("""\bfiles\s*\(""").containsMatchIn(rhs)
+                val hasPopulatedFileTree = if (Regex("""\bfileTree\s*\(""").containsMatchIn(rhs)) {
+                    val dirMatch = Regex("""\bdir\s*:\s*['"]([^'"]+)['"]""").find(rhs)
+                        ?: Regex("""\bfileTree\s*\(\s*['"]([^'"]+)['"]""").find(rhs)
+                    if (dirMatch == null) {
+                        true
+                    } else {
+                        val dirPath = project.resolve(dirMatch.groupValues[1]).normalize()
+                        if (!Files.isDirectory(dirPath)) {
+                            false
+                        } else {
+                            val archives = Files.walk(dirPath).use { stream ->
+                                stream.filter { p ->
+                                    Files.isRegularFile(p) && (p.fileName.toString().endsWith(".jar") || p.fileName.toString().endsWith(".zip"))
+                                }.toList()
+                            }
+                            val nonSdkArchives = archives.filter { sha256Hex(it) !in sourceSdkJarSha256s }
+                            if (archives.isNotEmpty() && nonSdkArchives.isEmpty()) {
+                                state.hasSdkMaterializedLibsTree = true
+                            }
+                            nonSdkArchives.isNotEmpty()
+                        }
+                    }
+                } else {
+                    false
+                }
+                if (hasMavenCoord || hasExplicitFiles || hasPopulatedFileTree) {
+                    state.hasThirdPartyDependencies = true
                     val line = blockStartLine + blockText.take(stmt.range.first).count { it == '\n' }
+                    val detail = if (hasMavenCoord) {
+                        "Unmapped 3rd-party dependency '$cfg $rhs' has no verified Forge 1.8.9 coordinate"
+                    } else {
+                        "Local binary dependency '$cfg $rhs' has no verified Forge 1.8.9 target artifact"
+                    }
                     refusals += Forge1122BackportNameResolution.refusal(
                         RULE_GRADLE_UNMAPPED_DEP,
                         buildRel,
                         line,
                         RefusalCategory.UNSUPPORTED_LOADER_API,
-                        "Unmapped 3rd-party dependency '$cfg $rhs' has no verified Forge 1.8.9 coordinate",
+                        detail,
                     )
                 }
             }
         }
 
         // 3. Inspect top-level `repositories { ... }` for unmapped 3rd-party Maven hosts
+        // (Skip `buildscript { ... }` and `publishing { ... }` publish targets; defer root `build.gradle`
+        //  repos until project dependencies are known so strictly unused 3rd-party repos can be stripped cleanly.)
+        val isRootBuild = buildRel == Path.of("build.gradle")
         val repoBlockRe = Regex("""(?m)^[ \t]*repositories[ \t]*\{""")
         for (repoMatch in repoBlockRe.findAll(uncommented)) {
             if (buildscriptSpan != null && repoMatch.range.first in buildscriptSpan) continue
+            if (publishingSpan != null && repoMatch.range.first in publishingSpan) continue
             val span = findBlockSpanFromOpen(uncommented, repoMatch.range.last) ?: continue
             val blockText = uncommented.substring(repoMatch.range.last + 1, span.last)
             val blockStartLine = source.take(repoMatch.range.last + 1).count { it == '\n' } + 1
@@ -337,13 +409,14 @@ internal class Forge1122ToForge189GradleBuildPass(
                 val host = um.groupValues[2].lowercase()
                 if (host !in ALLOWED_MAVEN_HOSTS) {
                     val line = blockStartLine + blockText.take(um.range.first).count { it == '\n' }
-                    refusals += Forge1122BackportNameResolution.refusal(
+                    val ref = Forge1122BackportNameResolution.refusal(
                         RULE_GRADLE_UNMAPPED_REPO,
                         buildRel,
                         line,
                         RefusalCategory.UNSUPPORTED_LOADER_API,
                         "Unmapped 3rd-party Maven repository '$fullUrl' is not verified for offline Forge 1.8.9 builds",
                     )
+                    if (isRootBuild) state.deferredRootRepoRefusals += ref else refusals += ref
                 }
             }
         }
@@ -387,7 +460,7 @@ internal class Forge1122ToForge189GradleBuildPass(
         return if (depth == 0) openBraceIdx until idx else null
     }
 
-    internal fun rewriteBuildGradle(source: String): String {
+    internal fun rewriteBuildGradle(source: String, stripSdkMaterializedFileTree: Boolean = false): String {
         val nl = if ("\r\n" in source) "\r\n" else "\n"
         var text = source
 
@@ -445,6 +518,8 @@ internal class Forge1122ToForge189GradleBuildPass(
         text = stripTopLevelBlock(text, "curseforge")
         text = stripTopLevelBlock(text, "modrinth")
         text = stripTopLevelBlock(text, "bintray")
+        text = stripTopLevelBlock(text, "publishing")
+        text = stripUnusedThirdPartyMavenRepos(text)
         text = text.replace(Regex("""(?m)^[ \t]*tasks\.(?:curseforge|modrinth|bintray)\b[^\r\n]*\r?\n?"""), "")
         text = deferEagerGitExecTasks(text, nl)
 
@@ -460,11 +535,17 @@ internal class Forge1122ToForge189GradleBuildPass(
         text = Regex("""((?:inputs\.property\s+['"]mcversion['"]\s*,\s*|['"]mcversion['"]\s*:\s*))(['"])1\.12(?:\.2)?\2""")
             .replace(text) { m -> "${m.groupValues[1]}${m.groupValues[2]}1.8.9${m.groupValues[2]}" }
 
-        // 4. Strip ONLY the Forge 1.12.2 SDK dependency line (never guess or unwrap 3rd-party deps)
+        // 4. Strip ONLY the Forge 1.12.2 SDK dependency line (and forward-materialized 1.12.2 SDK fileTree if verified SHA-256 match)
         text = text.replace(
             Regex("""(?m)^[ \t]*minecraft\s*\(?[ \t]*['"]net\.minecraftforge:forge:[^'"]+['"][ \t]*\)?[ \t]*\r?\n?"""),
             "",
         )
+        if (stripSdkMaterializedFileTree) {
+            text = text.replace(
+                Regex("""(?m)^[ \t]*(?:compile|implementation|compileOnly|runtimeOnly|runtime)\s+fileTree\s*\([^\r\n]*\)[ \t]*\r?\n?"""),
+                "",
+            )
+        }
 
         // 5. Remove Gradle 5+/FG3-only DSL statements that Gradle 2.14 cannot parse
         text = text.replace(
@@ -523,6 +604,46 @@ internal class Forge1122ToForge189GradleBuildPass(
             if (end < text.length && text[end] == '\r') end++
             if (end < text.length && text[end] == '\n') end++
             text = text.substring(0, m.range.first) + text.substring(end)
+        }
+        return text
+    }
+
+    /**
+     * Strips strictly unused non-allowlisted `maven { ... }` blocks from top-level `repositories { ... }`
+     * (never inside `buildscript { ... }`). Invoked only after validation confirms zero 3rd-party dependencies.
+     */
+    private fun stripUnusedThirdPartyMavenRepos(source: String): String {
+        var text = source
+        val urlRe = Regex("""url\s*=?\s*['"](https?://([^/'":\s]+)[^'"]*)['"]""")
+        while (true) {
+            val masked = SourceMask.mask(text, literals = false)
+            val buildscriptSpan = findBlockSpan(masked, Regex("""(?m)^[ \t]*buildscript[ \t]*\{"""))
+            val repoBlockRe = Regex("""(?m)^[ \t]*repositories[ \t]*\{""")
+            var removedRange: IntRange? = null
+            for (rm in repoBlockRe.findAll(masked)) {
+                if (buildscriptSpan != null && rm.range.first in buildscriptSpan) continue
+                val repoSpan = findBlockSpanFromOpen(masked, rm.range.last) ?: continue
+                val repoBody = masked.substring(rm.range.last + 1, repoSpan.last)
+                val mavenRe = Regex("""(?m)^[ \t]*maven[ \t]*\{""")
+                for (mm in mavenRe.findAll(repoBody)) {
+                    val absStart = rm.range.last + 1 + mm.range.first
+                    val absOpen = rm.range.last + 1 + mm.range.last
+                    val mSpan = findBlockSpanFromOpen(masked, absOpen) ?: continue
+                    val mText = masked.substring(absOpen + 1, mSpan.last)
+                    val hasUnmapped = urlRe.findAll(mText).any { it.groupValues[2].lowercase() !in ALLOWED_MAVEN_HOSTS }
+                    if (hasUnmapped) {
+                        var end = mSpan.last + 1
+                        while (end < text.length && (text[end] == ' ' || text[end] == '\t')) end++
+                        if (end < text.length && text[end] == '\r') end++
+                        if (end < text.length && text[end] == '\n') end++
+                        removedRange = absStart until end
+                        break
+                    }
+                }
+                if (removedRange != null) break
+            }
+            if (removedRange == null) break
+            text = text.substring(0, removedRange.first) + text.substring(removedRange.last + 1)
         }
         return text
     }

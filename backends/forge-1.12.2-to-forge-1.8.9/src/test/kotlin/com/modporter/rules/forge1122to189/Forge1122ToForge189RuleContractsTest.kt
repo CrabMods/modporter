@@ -9,6 +9,7 @@ import com.modporter.rules.RulePacks
 import javassist.bytecode.AccessFlag
 import javassist.bytecode.ClassFile
 import javassist.bytecode.FieldInfo
+import javassist.bytecode.InnerClassesAttribute
 import javassist.bytecode.MethodInfo
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -28,11 +29,25 @@ import kotlin.test.assertTrue
 class Forge1122ToForge189RuleContractsTest {
 
     private fun writeJar(jarPath: Path, specs: List<ClassSpec>): Path {
+        val nestedByOuter = specs.filter { '$' in it.name }.groupBy { it.name.substringBeforeLast('$') }
         JarOutputStream(Files.newOutputStream(jarPath)).use { jos ->
             for (spec in specs) {
                 val cf = ClassFile(spec.isInterface, spec.name, spec.superName)
                 cf.accessFlags = AccessFlag.PUBLIC or (if (spec.isInterface) AccessFlag.INTERFACE or AccessFlag.ABSTRACT else 0)
                 if (spec.interfaces.isNotEmpty()) cf.interfaces = spec.interfaces.toTypedArray()
+                val nested = nestedByOuter[spec.name].orEmpty()
+                if (nested.isNotEmpty() || '$' in spec.name) {
+                    val ica = InnerClassesAttribute(cf.constPool)
+                    if ('$' in spec.name) {
+                        val outer = spec.name.substringBeforeLast('$')
+                        val innerSimple = spec.name.substringAfterLast('$')
+                        ica.append(spec.name, outer, innerSimple, AccessFlag.PUBLIC or AccessFlag.STATIC)
+                    }
+                    for (child in nested) {
+                        ica.append(child.name, spec.name, child.name.substringAfterLast('$'), AccessFlag.PUBLIC or AccessFlag.STATIC)
+                    }
+                    cf.addAttribute(ica)
+                }
                 for ((fname, fdesc, fflags) in spec.fields) {
                     val fi = FieldInfo(cf.constPool, fname, fdesc)
                     fi.accessFlags = fflags
@@ -99,8 +114,14 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.init.SoundEvents", fields = listOf(
                     Triple("BLOCK_ANVIL_LAND", "Lnet/minecraft/util/SoundEvent;", pubStat),
                 )),
-                ClassSpec("net.minecraft.block.state.IBlockState", isInterface = true),
-                ClassSpec("net.minecraft.block.material.Material", fields = listOf(Triple("ROCK", "Lnet/minecraft/block/material/Material;", pubStat))),
+                ClassSpec("net.minecraft.block.state.IBlockState", isInterface = true, methods = listOf(
+                    Triple("getBlock", "()Lnet/minecraft/block/Block;", pub),
+                    Triple("getMaterial", "()Lnet/minecraft/block/material/Material;", pub),
+                )),
+                ClassSpec("net.minecraft.block.material.Material", fields = listOf(
+                    Triple("ROCK", "Lnet/minecraft/block/material/Material;", pubStat),
+                    Triple("WATER", "Lnet/minecraft/block/material/Material;", pubStat),
+                )),
                 ClassSpec("net.minecraft.block.SoundType", fields = listOf(Triple("STONE", "Lnet/minecraft/block/SoundType;", pubStat))),
                 ClassSpec(
                     "net.minecraft.block.Block",
@@ -242,10 +263,45 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("getMessage", "()Ljava/lang/String;", pub),
                     Triple("getUsername", "()Ljava/lang/String;", pub),
                 )),
-                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", methods = listOf(
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent", methods = listOf(
+                    Triple("getState", "()Lnet/minecraft/block/state/IBlockState;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", methods = listOf(
                     Triple("getYaw", "()F", pub),
                     Triple("setYaw", "(F)V", pub),
                     Triple("setPitch", "(F)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$FogDensity", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", methods = listOf(
+                    Triple("getDensity", "()F", pub),
+                    Triple("setDensity", "(F)V", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", methods = listOf(
+                    Triple("getRed", "()F", pub),
+                    Triple("setRed", "(F)V", pub),
+                )),
+                ClassSpec("net.minecraft.client.renderer.GlStateManager\$FogMode", superName = "java.lang.Enum", fields = listOf(
+                    Triple("LINEAR", "Lnet/minecraft/client/renderer/GlStateManager\$FogMode;", pubStat or AccessFlag.ENUM),
+                    Triple("EXP", "Lnet/minecraft/client/renderer/GlStateManager\$FogMode;", pubStat or AccessFlag.ENUM),
+                    Triple("EXP2", "Lnet/minecraft/client/renderer/GlStateManager\$FogMode;", pubStat or AccessFlag.ENUM),
+                )),
+                ClassSpec("net.minecraft.client.renderer.GlStateManager\$SourceFactor", superName = "java.lang.Enum", fields = listOf(
+                    Triple("ONE", "Lnet/minecraft/client/renderer/GlStateManager\$SourceFactor;", pubStat or AccessFlag.ENUM),
+                    Triple("SRC_ALPHA", "Lnet/minecraft/client/renderer/GlStateManager\$SourceFactor;", pubStat or AccessFlag.ENUM),
+                )),
+                ClassSpec("net.minecraft.client.renderer.GlStateManager\$DestFactor", superName = "java.lang.Enum", fields = listOf(
+                    Triple("ZERO", "Lnet/minecraft/client/renderer/GlStateManager\$DestFactor;", pubStat or AccessFlag.ENUM),
+                    Triple("ONE_MINUS_SRC_ALPHA", "Lnet/minecraft/client/renderer/GlStateManager\$DestFactor;", pubStat or AccessFlag.ENUM),
+                )),
+                ClassSpec("net.minecraft.client.renderer.GlStateManager", methods = listOf(
+                    Triple("setFog", "(Lnet/minecraft/client/renderer/GlStateManager\$FogMode;)V", pubStat),
+                    Triple("blendFunc", "(Lnet/minecraft/client/renderer/GlStateManager\$SourceFactor;Lnet/minecraft/client/renderer/GlStateManager\$DestFactor;)V", pubStat),
+                    Triple("tryBlendFuncSeparate", "(Lnet/minecraft/client/renderer/GlStateManager\$SourceFactor;Lnet/minecraft/client/renderer/GlStateManager\$DestFactor;Lnet/minecraft/client/renderer/GlStateManager\$SourceFactor;Lnet/minecraft/client/renderer/GlStateManager\$DestFactor;)V", pubStat),
+                )),
+                ClassSpec("net.minecraft.client.particle.Particle", fields = listOf(
+                    Triple("prevPosX", "D", AccessFlag.PROTECTED),
+                ), methods = listOf(
+                    Triple("setExpired", "()V", pub),
+                    Triple("isAlive", "()Z", pub),
                 )),
                 ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat", superName = "net.minecraftforge.event.entity.player.PlayerEvent", methods = listOf(
                     Triple("getUsername", "()Ljava/lang/String;", pub),
@@ -455,13 +511,17 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.util.EnumChatFormatting"),
                 ClassSpec("net.minecraft.util.EnumFacing"),
                 ClassSpec("net.minecraft.block.state.IBlockState", isInterface = true),
-                ClassSpec("net.minecraft.block.material.Material", fields = listOf(Triple("rock", "Lnet/minecraft/block/material/Material;", pubStat))),
+                ClassSpec("net.minecraft.block.material.Material", fields = listOf(
+                    Triple("rock", "Lnet/minecraft/block/material/Material;", pubStat),
+                    Triple("water", "Lnet/minecraft/block/material/Material;", pubStat),
+                )),
                 ClassSpec(
                     "net.minecraft.block.Block",
                     fields = listOf(Triple("soundTypePiston", "Lnet/minecraft/block/Block\$SoundType;", pubStat)),
                     methods = listOf(
                         Triple("setStepSound", "(Lnet/minecraft/block/Block\$SoundType;)Lnet/minecraft/block/Block;", pub),
                         Triple("onBlockActivated", "(Lnet/minecraft/world/World;Lnet/minecraft/util/BlockPos;Lnet/minecraft/block/state/IBlockState;Lnet/minecraft/entity/player/EntityPlayer;Lnet/minecraft/util/EnumFacing;FFF)Z", pub),
+                        Triple("getMaterial", "()Lnet/minecraft/block/material/Material;", pub),
                     ),
                 ),
                 ClassSpec("net.minecraft.world.biome.BiomeGenBase", fields = listOf(Triple("plains", "Lnet/minecraft/world/biome/BiomeGenBase;", pubStat))),
@@ -517,10 +577,21 @@ class Forge1122ToForge189RuleContractsTest {
                     ),
                 ),
                 ClassSpec("net.minecraft.command.ICommandSender", isInterface = true, methods = listOf(Triple("addChatMessage", "(Lnet/minecraft/util/IChatComponent;)V", pub))),
-                ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub)), methods = listOf(
+                ClassSpec("net.minecraft.entity.Entity", fields = listOf(
+                    Triple("worldObj", "Lnet/minecraft/world/World;", pub),
+                    Triple("prevPosX", "D", pub),
+                ), methods = listOf(
                     Triple("dropItem", "(Lnet/minecraft/item/Item;I)Lnet/minecraft/entity/item/EntityItem;", pub),
                     Triple("travelToDimension", "(I)V", pub),
                     Triple("getUniqueID", "()Ljava/util/UUID;", pub),
+                    Triple("setDead", "()V", pub),
+                    Triple("isEntityAlive", "()Z", pub),
+                )),
+                ClassSpec("net.minecraft.client.particle.EntityFX", superName = "net.minecraft.entity.Entity"),
+                ClassSpec("net.minecraft.client.renderer.GlStateManager", methods = listOf(
+                    Triple("setFog", "(I)V", pubStat),
+                    Triple("blendFunc", "(II)V", pubStat),
+                    Triple("tryBlendFuncSeparate", "(IIII)V", pubStat),
                 )),
                 ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
                     Triple("doRenderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)Z", pub),
@@ -602,9 +673,18 @@ class Forge1122ToForge189RuleContractsTest {
                     Triple("message", "Ljava/lang/String;", pub),
                     Triple("username", "Ljava/lang/String;", pub),
                 )),
-                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", fields = listOf(
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent", fields = listOf(
+                    Triple("block", "Lnet/minecraft/block/Block;", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$CameraSetup", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", fields = listOf(
                     Triple("yaw", "F", pub),
                     Triple("pitch", "F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$FogDensity", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", fields = listOf(
+                    Triple("density", "F", pub),
+                )),
+                ClassSpec("net.minecraftforge.client.event.EntityViewRenderEvent\$FogColors", superName = "net.minecraftforge.client.event.EntityViewRenderEvent", fields = listOf(
+                    Triple("red", "F", pub),
                 )),
                 ClassSpec("net.minecraftforge.event.entity.player.PlayerEvent\$NameFormat", superName = "net.minecraftforge.event.entity.player.PlayerEvent", fields = listOf(
                     Triple("username", "Ljava/lang/String;", pub),
@@ -2982,5 +3062,238 @@ public class M8Mod {
         )
         valPass.apply(potProj)
         assertEquals(validBuild, Files.readString(potProj.resolve("build.gradle"), UTF_8))
+    }
+
+    @Test
+    fun `m9 EntityViewRenderEvent FogDensity and state, GlStateManager FogMode, Particle lifecycle, unused ConfigManager import, publishing and unused Maven repos, and local files dep guard`(@TempDir tmp: Path) {
+        val sdkDir = tmp.resolve("sdk")
+        Files.createDirectories(sdkDir)
+        val sdkPair = createSyntheticSdkPair(sdkDir)
+        val ctx = Forge1122BackportSdkContext(sdkPair)
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val unusedRepoBuild = """
+            buildscript {
+                repositories { maven { url = 'https://maven.minecraftforge.net' } }
+                dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT' }
+            }
+            apply plugin: 'net.minecraftforge.gradle.forge'
+            repositories {
+                maven { url = 'https://maven.mcmoddev.com' }
+            }
+            minecraft { version = '1.12.2-14.23.5.2860'; mappings = 'snapshot_20171003'; runDir = 'run' }
+            dependencies {
+                compile fileTree(dir: 'libs', include: ['*.jar'])
+            }
+            publishing {
+                repositories {
+                    maven { url "https://maven.saps.dev/minecraft" }
+                }
+            }
+        """.trimIndent() + "\n"
+
+        // 1. Positive: all M9 lossless rules together
+        val okProj = tmp.resolve("m9-positive")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        Files.createDirectories(okPkg)
+        Files.writeString(okProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.writeString(
+            okPkg.resolve("M9Cfg.java"),
+            """package com.example;
+import net.minecraftforge.common.config.Config;
+@Config(modid = "m9demo")
+public class M9Cfg {
+    public static boolean enabled = true;
+}
+""",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("M9Mod.java"),
+            """package com.example;
+import net.minecraft.block.Block;
+import net.minecraft.block.material.Material;
+import net.minecraft.client.particle.Particle;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraftforge.client.event.EntityViewRenderEvent;
+import net.minecraftforge.common.config.ConfigManager;
+import net.minecraftforge.fml.common.Mod;
+
+@Mod(modid = "m9demo", version = "1.0")
+public class M9Mod {
+    public boolean handle(EntityViewRenderEvent.FogDensity fd, EntityViewRenderEvent.FogColors fc, Particle p) {
+        if (M9Cfg.enabled && fd.getState().getMaterial() == Material.WATER) {
+            GlStateManager.setFog(GlStateManager.FogMode.EXP);
+            GlStateManager.blendFunc(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA);
+            GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA, GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA, GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
+            fd.setDensity(fd.getDensity() * 0.5f);
+        }
+        Block b = fd.getState().getBlock();
+        fc.setRed(fc.getRed());
+        if (p.isAlive()) {
+            p.setExpired();
+        }
+        return b != null;
+    }
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(okProj).errorCount)
+        assertEquals(0, resPass.apply(okProj).errorCount)
+        val okTyped = typedPass.apply(okProj)
+        assertTrue(okTyped.refusals.isEmpty(), "Expected 0 typed refusals: ${okTyped.refusals}")
+        val okVal = valPass.apply(okProj)
+        assertTrue(okVal.refusals.isEmpty(), "Expected 0 validation refusals: ${okVal.refusals}")
+
+        val outBuild = Files.readString(okProj.resolve("build.gradle"), UTF_8)
+        assertFalse("maven.mcmoddev.com" in outBuild, "Unused 3rd-party Maven repo must be stripped: $outBuild")
+        assertFalse("maven.saps.dev" in outBuild, "Publishing block must be stripped: $outBuild")
+
+        val outMod = Files.readString(okPkg.resolve("M9Mod.java"), UTF_8)
+        assertFalse("ConfigManager" in outMod, "Unused ConfigManager import must be cleaned up: $outMod")
+        assertTrue("fd.block.getMaterial()" in outMod, outMod)
+        assertTrue("Block b = fd.block;" in outMod, outMod)
+        assertTrue("GlStateManager.setFog(2048)" in outMod, outMod)
+        assertTrue("GlStateManager.blendFunc(770, 771)" in outMod, outMod)
+        assertTrue("GlStateManager.tryBlendFuncSeparate(770, 771, 1, 0)" in outMod, outMod)
+        assertTrue("fd.density = fd.density * 0.5f;" in outMod, outMod)
+        assertTrue("fc.red = fc.red;" in outMod, outMod)
+        assertTrue("EntityFX p" in outMod && "p.isEntityAlive()" in outMod && "p.setDead()" in outMod, outMod)
+
+        // 2. Negative (a): Standalone EntityViewRenderEvent#getState() refuses fail-closed
+        val stateProj = tmp.resolve("m9-evre-state-refuse")
+        val statePkg = stateProj.resolve("src/main/java/com/example")
+        Files.createDirectories(statePkg)
+        Files.writeString(stateProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.writeString(
+            statePkg.resolve("BadState.java"),
+            "package com.example;\nimport net.minecraft.block.state.IBlockState;\nimport net.minecraftforge.client.event.EntityViewRenderEvent;\npublic class BadState { IBlockState f(EntityViewRenderEvent e) { return e.getState(); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(stateProj); resPass.apply(stateProj)
+        val stateOut = typedPass.apply(stateProj)
+        assertTrue(
+            stateOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "getState" in it.reason },
+            "Standalone EntityViewRenderEvent#getState() must refuse: ${stateOut.refusals}",
+        )
+        valPass.apply(stateProj)
+        assertEquals(unusedRepoBuild, Files.readString(stateProj.resolve("build.gradle"), UTF_8))
+
+        // 3. Negative (b): Escaping GlStateManager.FogMode field refuses fail-closed
+        val fogProj = tmp.resolve("m9-fogmode-refuse")
+        val fogPkg = fogProj.resolve("src/main/java/com/example")
+        Files.createDirectories(fogPkg)
+        Files.writeString(fogProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.writeString(
+            fogPkg.resolve("BadFog.java"),
+            "package com.example;\nimport net.minecraft.client.renderer.GlStateManager;\npublic class BadFog { GlStateManager.FogMode mode = GlStateManager.FogMode.EXP; }\n",
+            UTF_8,
+        )
+        buildPass.apply(fogProj); resPass.apply(fogProj); typedPass.apply(fogProj)
+        val fogVal = valPass.apply(fogProj)
+        assertTrue(
+            fogVal.refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_RESIDUAL_1122_IMPORT && "FogMode" in it.reason },
+            "Escaping GlStateManager.FogMode must refuse fail-closed: ${fogVal.refusals}",
+        )
+        assertEquals(unusedRepoBuild, Files.readString(fogProj.resolve("build.gradle"), UTF_8))
+
+        // 4. Negative (c): Local `compile files('libs/SomeMod-1.12.2.jar')` refuses UNSUPPORTED_LOADER_API with zero disk mutation
+        val filesProj = tmp.resolve("m9-files-dep-refuse")
+        Files.createDirectories(filesProj)
+        val badFilesBuild = unusedRepoBuild.replace("compile fileTree(dir: 'libs', include: ['*.jar'])", "compile files('libs/SomeMod-1.12.2.jar')")
+        Files.writeString(filesProj.resolve("build.gradle"), badFilesBuild, UTF_8)
+        val filesOut = buildPass.apply(filesProj)
+        assertTrue(
+            filesOut.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP && "files(" in it.reason },
+            "Local files() dependency must refuse: ${filesOut.refusals}",
+        )
+        assertTrue(
+            filesOut.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_REPO && "maven.mcmoddev.com" in it.reason },
+            "Unmapped repo must STILL refuse when a 3rd-party dependency is present: ${filesOut.refusals}",
+        )
+        valPass.apply(filesProj)
+        assertEquals(badFilesBuild, Files.readString(filesProj.resolve("build.gradle"), UTF_8))
+
+        // 5. Negative (d): Populated `libs/*.jar` with `compile fileTree(dir: 'libs', include: ['*.jar'])` refuses fail-closed
+        val popLibsProj = tmp.resolve("m9-populated-libs-refuse")
+        Files.createDirectories(popLibsProj.resolve("libs"))
+        Files.writeString(popLibsProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.write(popLibsProj.resolve("libs/dep-1.12.2.jar"), byteArrayOf(0x50, 0x4B, 0x05, 0x06))
+        val popOut = buildPass.apply(popLibsProj)
+        assertTrue(
+            popOut.refusals.any { it.ruleId == Forge1122ToForge189GradleBuildPass.RULE_GRADLE_UNMAPPED_DEP && "fileTree(" in it.reason },
+            "Populated libs/ fileTree must refuse fail-closed: ${popOut.refusals}",
+        )
+        valPass.apply(popLibsProj)
+        assertEquals(unusedRepoBuild, Files.readString(popLibsProj.resolve("build.gradle"), UTF_8))
+
+        // 6. Positive (b): Forward-materialized 1.12.2 SDK jar in `libs/` (exact SHA-256 match to sdkPair.source) is allowed and its fileTree stripped cleanly
+        val sdkLibsProj = tmp.resolve("m9-sdk-materialized-libs-ok")
+        Files.createDirectories(sdkLibsProj.resolve("libs"))
+        Files.writeString(sdkLibsProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.copy(sdkPair.source, sdkLibsProj.resolve("libs/001-sdk-copy.jar"))
+        assertEquals(0, buildPass.apply(sdkLibsProj).errorCount)
+        assertEquals(0, resPass.apply(sdkLibsProj).errorCount)
+        assertEquals(0, typedPass.apply(sdkLibsProj).errorCount)
+        assertEquals(0, valPass.apply(sdkLibsProj).errorCount)
+        assertFalse("fileTree(" in Files.readString(sdkLibsProj.resolve("build.gradle"), UTF_8))
+
+        // 7. Positive (c): Redundant 1.12.2-only AT line for a field already public on 1.8.9 (Particle#prevPosX -> EntityFX) is stripped cleanly;
+        //    identical-body colliding override (getName() + getCommandName() returning same literal) drops the redundant duplicate cleanly.
+        val atDupProj = tmp.resolve("m9-at-and-dup-override-ok")
+        val atDupPkg = atDupProj.resolve("src/main/java/com/example")
+        val atDupMeta = atDupProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(atDupPkg)
+        Files.createDirectories(atDupMeta)
+        Files.writeString(atDupProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        Files.writeString(
+            atDupMeta.resolve("particle_at.cfg"),
+            "public net.minecraft.client.particle.Particle field_187123_c # prevPosX\n",
+            UTF_8,
+        )
+        Files.writeString(
+            atDupPkg.resolve("DupCmd.java"),
+            """package com.example;
+import net.minecraft.command.CommandBase;
+import net.minecraft.command.ICommandSender;
+import net.minecraft.server.MinecraftServer;
+public class DupCmd extends CommandBase {
+    public String getCommandName() { return "demo"; }
+    @Override public String getName() { return "demo"; }
+    @Override public String getUsage(ICommandSender s) { return "/demo"; }
+    @Override public void execute(MinecraftServer srv, ICommandSender s, String[] a) {}
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(atDupProj).errorCount)
+        assertEquals(0, resPass.apply(atDupProj).errorCount)
+        assertEquals(0, typedPass.apply(atDupProj).errorCount)
+        assertEquals(0, valPass.apply(atDupProj).errorCount)
+        assertTrue("# modporter: redundant on Forge 1.8.9 (already public)" in Files.readString(atDupMeta.resolve("particle_at.cfg"), UTF_8))
+        val dupOut = Files.readString(atDupPkg.resolve("DupCmd.java"), UTF_8)
+        assertFalse("getName()" in dupOut, dupOut)
+        assertTrue("getCommandName()" in dupOut, dupOut)
+
+        // 8. Negative (e): Unmapped 1.12.2-only AT SRG for a non-public field refuses fail-closed with zero disk mutation
+        val badAtProj = tmp.resolve("m9-bad-at-srg-refuse")
+        val badAtMeta = badAtProj.resolve("src/main/resources/META-INF")
+        Files.createDirectories(badAtMeta)
+        Files.writeString(badAtProj.resolve("build.gradle"), unusedRepoBuild, UTF_8)
+        val badAtText = "public net.minecraft.client.gui.GuiScreen field_999999_z # selectedButton\n"
+        Files.writeString(badAtMeta.resolve("bad_at.cfg"), badAtText, UTF_8)
+        buildPass.apply(badAtProj)
+        val badAtRes = resPass.apply(badAtProj)
+        assertTrue(
+            badAtRes.refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_AT_RELOCATE && "field_999999_z" in it.reason },
+            "Non-1.8.9 AT SRG for non-public field must refuse fail-closed: ${badAtRes.refusals}",
+        )
+        valPass.apply(badAtProj)
+        assertEquals(unusedRepoBuild, Files.readString(badAtProj.resolve("build.gradle"), UTF_8))
+        assertEquals(badAtText, Files.readString(badAtMeta.resolve("bad_at.cfg"), UTF_8))
     }
 }

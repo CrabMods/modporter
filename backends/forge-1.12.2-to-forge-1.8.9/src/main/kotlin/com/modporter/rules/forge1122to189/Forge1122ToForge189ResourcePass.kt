@@ -41,7 +41,11 @@ internal class Forge1122ToForge189ResourcePass(
         const val RULE_REFUSE_JSON_RECIPES = "forge1122-189.resource.json-recipes-refusal"
 
         private val LANG_FILE_RE = Regex("""^([a-z]{2,3})_([a-z]{2})\.lang$""")
-        private val AT_CLASS_RE = Regex("""(?m)^([ \t]*(?:public|protected|private|default)(?:[+-]f)?[ \t]+)([a-zA-Z0-9_.$]+)""")
+        private val AT_ENTRY_RE = Regex(
+            """^([ \t]*(?:public|protected|private|default)(?:[+-]f)?[ \t]+)([a-zA-Z0-9_.$]+)(?:[ \t]+([^\s#]+))?([ \t]*(?:#(.*))?)$"""
+        )
+        private val SRG_FIELD_RE = Regex("""^field_\d+_[a-z]+$""")
+        private val SRG_METHOD_RE = Regex("""^func_\d+_[a-z]+$""")
     }
 
     override fun analyze(projectDir: Path) = run(projectDir)
@@ -157,7 +161,10 @@ internal class Forge1122ToForge189ResourcePass(
                 }
             }
 
-            // 4. Relocate class names in Access Transformer configs (*_at.cfg and accesstransformer.cfg)
+            // 4. Relocate class names and validate 1.8.9 stable_22 SRG entries in Access Transformer configs (*_at.cfg / accesstransformer.cfg)
+            val mappings = sdkContext.mappings
+            val sourceIndex = sdkContext.sourceIndex
+            val targetIndex = sdkContext.targetIndex
             val atDirs = listOf(root, root.resolve("META-INF")).filter { Files.isDirectory(it) }
             for (atDir in atDirs) {
                 Files.list(atDir).use { stream ->
@@ -168,17 +175,75 @@ internal class Forge1122ToForge189ResourcePass(
                         .sorted()
                         .toList()
                 }.forEach { atFile ->
+                    val relAt = project.relativize(atFile)
                     val before = staging.readUtf8(atFile)
-                    val after = AT_CLASS_RE.replace(before) { m ->
-                        val cls = m.groupValues[2]
-                        val mapped = classRenames[cls] ?: cls
-                        m.groupValues[1] + mapped
+                    val nl = if ("\r\n" in before) "\r\n" else "\n"
+                    val hasTrailingNl = before.endsWith("\n")
+                    val lines = before.replace("\r\n", "\n").split("\n").let { if (hasTrailingNl) it.dropLast(1) else it }
+                    val outLines = mutableListOf<String>()
+                    lines.forEachIndexed { idx, rawLine ->
+                        val lineNo = idx + 1
+                        val m = AT_ENTRY_RE.matchEntire(rawLine)
+                        if (m == null) {
+                            outLines += rawLine
+                            return@forEachIndexed
+                        }
+                        val prefix = m.groupValues[1]
+                        val origCls = m.groupValues[2]
+                        val memberToken = m.groupValues[3]
+                        val trailing = m.groupValues[4]
+                        val commentText = m.groupValues[5].trim()
+                        val mappedCls = classRenames[origCls] ?: origCls
+
+                        if (memberToken.isNotEmpty() && SRG_FIELD_RE.matches(memberToken) &&
+                            memberToken !in mappings.srgToMcpFields &&
+                            targetIndex?.findField(mappedCls, memberToken) == null
+                        ) {
+                            val commentMcp = commentText.takeWhile { it.isLetterOrDigit() || it == '_' }
+                            val alreadyPublicOn189 = commentMcp.isNotEmpty() &&
+                                "-f" !in prefix &&
+                                sourceIndex?.findField(origCls, commentMcp) != null &&
+                                targetIndex?.publicField(mappedCls, commentMcp) != null
+                            if (alreadyPublicOn189) {
+                                outLines += "# modporter: redundant on Forge 1.8.9 (already public): $mappedCls $commentMcp"
+                                return@forEachIndexed
+                            }
+                            refusals += Forge1122BackportNameResolution.refusal(
+                                RULE_AT_RELOCATE, relAt, lineNo,
+                                RefusalCategory.MISSING_TARGET_SDK,
+                                "Access Transformer field '$mappedCls $memberToken' does not exist in Forge 1.8.9 stable_22 SRG mappings",
+                            )
+                            outLines += rawLine
+                            return@forEachIndexed
+                        }
+                        if (memberToken.startsWith("func_")) {
+                            val srgMethod = memberToken.substringBefore('(')
+                            if (SRG_METHOD_RE.matches(srgMethod) &&
+                                srgMethod !in mappings.srgToMcpMethods &&
+                                targetIndex?.findMethodsByName(mappedCls, srgMethod).orEmpty().isEmpty()
+                            ) {
+                                refusals += Forge1122BackportNameResolution.refusal(
+                                    RULE_AT_RELOCATE, relAt, lineNo,
+                                    RefusalCategory.MISSING_TARGET_SDK,
+                                    "Access Transformer method '$mappedCls $srgMethod' does not exist in Forge 1.8.9 stable_22 SRG mappings",
+                                )
+                                outLines += rawLine
+                                return@forEachIndexed
+                            }
+                        }
+                        val rebuilt = buildString {
+                            append(prefix).append(mappedCls)
+                            if (memberToken.isNotEmpty()) append(' ').append(memberToken)
+                            append(trailing)
+                        }
+                        outLines += rebuilt
                     }
+                    val after = outLines.joinToString(nl) + (if (hasTrailingNl) nl else "")
                     if (after != before) {
                         changes += Change(
-                            project.relativize(atFile), 1,
-                            "Relocate 1.12.2 class names in Access Transformer to 1.8.9",
-                            "1.12.2 AT classes", "1.8.9 AT classes", Confidence.HIGH, RULE_AT_RELOCATE,
+                            relAt, 1,
+                            "Migrate Access Transformer classes and strip verified redundant 1.12.2-only public field entries for Forge 1.8.9",
+                            "1.12.2 AT", "1.8.9 AT", Confidence.HIGH, RULE_AT_RELOCATE,
                         )
                         pendingWrites[atFile] = after
                     }

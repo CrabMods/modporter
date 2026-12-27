@@ -206,6 +206,7 @@ internal class Forge1122ToForge189ValidationPass(
                     checkName(fa.scope.toString(), line)
                 } else if (fa.scope is NameExpr && !Forge1122BackportNameResolution.isLocalParameterOrField(fa, (fa.scope as NameExpr).nameAsString)) {
                     checkName((fa.scope as NameExpr).nameAsString, line)
+                    checkName(full, line)
                 }
             }
         }

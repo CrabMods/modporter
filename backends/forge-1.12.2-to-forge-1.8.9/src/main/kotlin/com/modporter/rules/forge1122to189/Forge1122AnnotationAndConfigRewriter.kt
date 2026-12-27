@@ -667,6 +667,22 @@ internal object Forge1122AnnotationAndConfigRewriter {
 
         if (modified) {
             cleanupConfigImports(cu)
+        } else if (loweredConfigs.isNotEmpty()) {
+            val codeWithoutImports = cu.types.joinToString("\n") { it.toString() }
+            if (!Regex("""\bConfigManager\b""").containsMatchIn(codeWithoutImports)) {
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && imp.nameAsString == "net.minecraftforge.common.config.ConfigManager") {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        imp.remove()
+                        changes += Change(
+                            relFile, line,
+                            "Remove unused net.minecraftforge.common.config.ConfigManager import after @Config lowering",
+                            "import net.minecraftforge.common.config.ConfigManager;", "", Confidence.HIGH, RULE_ANNOTATION_CONFIG,
+                        )
+                        modified = true
+                    }
+                }
+            }
         }
         return modified
     }

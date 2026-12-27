@@ -426,11 +426,16 @@ internal object Forge1122TypeAndMemberRewriters {
             val renamed = lookupMethodRenameForOverride(
                 cu, ancestors, decl.nameAsString, decl.parameters.map { it.type }, targetIndex, mappings, projectAt, relFile, line, refusals,
             ) ?: continue
-            val alreadyDeclaresTarget = encl.methods.any { other ->
+            val existingTarget = encl.methods.firstOrNull { other ->
                 other !== decl && other.nameAsString == renamed && other.parameters.size == decl.parameters.size
             }
-            if (alreadyDeclaresTarget) {
-                if (isSingleStatementDelegatingBridge(decl, renamed)) {
+            if (existingTarget != null) {
+                val identicalBody = decl.body.isPresent && existingTarget.body.isPresent &&
+                    decl.type.asString() == existingTarget.type.asString() &&
+                    decl.parameters.map { it.type.asString() to it.nameAsString } ==
+                        existingTarget.parameters.map { it.type.asString() to it.nameAsString } &&
+                    decl.body.get() == existingTarget.body.get()
+                if (isSingleStatementDelegatingBridge(decl, renamed) || identicalBody) {
                     redundantBridgeRemovals += decl to renamed
                 } else {
                     refusals += Forge1122BackportNameResolution.refusal(

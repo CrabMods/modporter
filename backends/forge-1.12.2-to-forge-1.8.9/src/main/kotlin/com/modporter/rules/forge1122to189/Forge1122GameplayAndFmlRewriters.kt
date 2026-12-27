@@ -73,6 +73,9 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_ITEM_TOOLTIP_FLAGS = "forge1122-189.event.item-tooltip-flags"
     const val RULE_FMLLOG_GET_LOGGER = "forge1122-189.fml.fmllog-get-logger"
     const val RULE_POTION_EFFECT_CTOR = "forge1122-189.potion.potion-effect-ctor"
+    const val RULE_ENTITY_VIEW_RENDER_STATE = "forge1122-189.event.entity-view-render-state"
+    const val RULE_GL_STATE_MANAGER_FOG_MODE = "forge1122-189.client.gl-fog-mode"
+    const val RULE_GL_STATE_MANAGER_BLEND_FACTOR = "forge1122-189.client.gl-blend-factor"
     const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
@@ -115,6 +118,9 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_ITEM_TOOLTIP_FLAGS,
         RULE_FMLLOG_GET_LOGGER,
         RULE_POTION_EFFECT_CTOR,
+        RULE_ENTITY_VIEW_RENDER_STATE,
+        RULE_GL_STATE_MANAGER_FOG_MODE,
+        RULE_GL_STATE_MANAGER_BLEND_FACTOR,
         RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
@@ -191,6 +197,9 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (rewriteItemTooltipFlags(relFile, cu, sdkContext, changes)) modified = true
         if (rewriteFmlLogField(relFile, cu, sdkContext, changes)) modified = true
         if (rewritePotionEffectConstructors(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteEntityViewRenderState(relFile, cu, sdkContext, changes)) modified = true
+        if (rewriteGlStateManagerFogMode(relFile, cu, sdkContext, changes)) modified = true
+        if (rewriteGlStateManagerBlendFactors(relFile, cu, sdkContext, changes)) modified = true
 
         return Output(modified, changes, refusals)
     }
@@ -2403,6 +2412,252 @@ internal object Forge1122GameplayAndFmlRewriters {
                 before, oce.toString(), Confidence.HIGH, RULE_POTION_EFFECT_CTOR,
             )
             modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `EntityViewRenderEvent#getState().getBlock()` -> `event.block` and
+     * `EntityViewRenderEvent#getState().getMaterial()` -> `event.block.getMaterial()`.
+     * Standalone `event.getState()` is left untouched and refused fail-closed by member validation.
+     */
+    private fun rewriteEntityViewRenderState(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "net.minecraftforge.client.event.EntityViewRenderEvent"
+        if (targetIndex.publicField(owner, "block")?.desc != "Lnet/minecraft/block/Block;") return false
+        val hasBlockMaterial = targetIndex.publicMethod("net.minecraft.block.Block", "getMaterial", "()")
+            ?.returnType == "Lnet/minecraft/block/material/Material;"
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val outerName = call.nameAsString
+            if ((outerName != "getBlock" && outerName != "getMaterial") || call.arguments.isNotEmpty()) continue
+            if (outerName == "getMaterial" && !hasBlockMaterial) continue
+            val inner = call.scope.orElse(null) as? MethodCallExpr ?: continue
+            if (inner.nameAsString != "getState" || inner.arguments.isNotEmpty()) continue
+            val innerOwner = runCatching {
+                val decl = inner.resolve()
+                if (decl.isStatic || decl.numberOfParams != 0) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(innerOwner, owner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val innerScope = inner.scope.orElse(null)
+            val blockExpr: Expression = if (innerScope != null) {
+                FieldAccessExpr(innerScope.clone(), "block")
+            } else {
+                NameExpr("block")
+            }
+            val replacement: Expression = if (outerName == "getBlock") {
+                blockExpr
+            } else {
+                MethodCallExpr(blockExpr, "getMaterial")
+            }
+            call.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 EntityViewRenderEvent#getState().$outerName() -> 1.8.9 ${if (outerName == "getBlock") "block" else "block.getMaterial()"}",
+                before, replacement.toString(), Confidence.HIGH, RULE_ENTITY_VIEW_RENDER_STATE,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `GlStateManager.setFog(GlStateManager.FogMode.LINEAR|EXP|EXP2)` ->
+     * 1.8.9 `GlStateManager.setFog(9729|2048|2049)` (exact `FogMode.capabilityId` OpenGL constants).
+     * Any other reference to `GlStateManager.FogMode` is left untouched and refused fail-closed.
+     */
+    private fun rewriteGlStateManagerFogMode(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val glsmOwner = "net.minecraft.client.renderer.GlStateManager"
+        val fogModeFqn = "net.minecraft.client.renderer.GlStateManager.FogMode"
+        if (targetIndex.publicMethod(glsmOwner, "setFog", "(I)")?.returnType != "V") return false
+
+        val fogModeInts = mapOf(
+            "LINEAR" to 9729,
+            "EXP" to 2048,
+            "EXP2" to 2049,
+        )
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "setFog" || call.arguments.size != 1) continue
+            val resolvedDecl = runCatching { call.resolve() }.getOrNull() ?: continue
+            if (!resolvedDecl.isStatic || resolvedDecl.declaringType().qualifiedName != glsmOwner) continue
+            if (resolvedDecl.numberOfParams != 1 || resolvedDecl.getParam(0).type.describe().replace('$', '.') != fogModeFqn) continue
+
+            val arg = call.arguments[0]
+            val constName: String? = when (arg) {
+                is FieldAccessExpr -> arg.nameAsString
+                is NameExpr -> arg.nameAsString
+                else -> null
+            }
+            val glInt = constName?.let { fogModeInts[it] } ?: continue
+            val argResolved = runCatching {
+                when (arg) {
+                    is FieldAccessExpr -> arg.resolve()
+                    is NameExpr -> arg.resolve()
+                    else -> null
+                }
+            }.getOrNull() ?: continue
+            val isStaticFogConst = argResolved.isEnumConstant || (argResolved.isField && argResolved.asField().isStatic)
+            if (!isStaticFogConst || argResolved.type.describe().replace('$', '.') != fogModeFqn) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            call.setArgument(0, IntegerLiteralExpr(glInt.toString()))
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 GlStateManager.setFog(FogMode.$constName) -> 1.8.9 GlStateManager.setFog($glInt)",
+                before, call.toString(), Confidence.HIGH, RULE_GL_STATE_MANAGER_FOG_MODE,
+            )
+            modified = true
+        }
+
+        if (modified) {
+            val codeWithoutImports = cu.types.joinToString("\n") { it.toString() }
+            if (!Regex("""\bFogMode\b""").containsMatchIn(codeWithoutImports)) {
+                for (imp in cu.imports.toList()) {
+                    if (!imp.isStatic && imp.nameAsString == fogModeFqn) {
+                        imp.remove()
+                    } else if (imp.isStatic && (imp.nameAsString == fogModeFqn || imp.nameAsString.startsWith("$fogModeFqn."))) {
+                        val member = imp.nameAsString.substringAfterLast('.')
+                        if (imp.isAsterisk || !Regex("""\b${Regex.escape(member)}\b""").containsMatchIn(codeWithoutImports)) {
+                            imp.remove()
+                        }
+                    }
+                }
+            }
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `GlStateManager.blendFunc(SourceFactor, DestFactor)` and
+     * `GlStateManager.tryBlendFuncSeparate(SourceFactor, DestFactor, SourceFactor, DestFactor)` ->
+     * 1.8.9 `int` overloads using exact OpenGL factor constants verified from 1.12.2 bytecode.
+     * Any dynamic or non-enum `SourceFactor`/`DestFactor` expression is left untouched and refused fail-closed.
+     */
+    private fun rewriteGlStateManagerBlendFactors(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val glsmOwner = "net.minecraft.client.renderer.GlStateManager"
+        val srcFactorFqn = "net.minecraft.client.renderer.GlStateManager.SourceFactor"
+        val dstFactorFqn = "net.minecraft.client.renderer.GlStateManager.DestFactor"
+        val hasBlendFunc = targetIndex.publicMethod(glsmOwner, "blendFunc", "(II)")?.returnType == "V"
+        val hasTrySeparate = targetIndex.publicMethod(glsmOwner, "tryBlendFuncSeparate", "(IIII)")?.returnType == "V"
+        if (!hasBlendFunc && !hasTrySeparate) return false
+
+        val srcFactorInts = mapOf(
+            "ZERO" to 0,
+            "ONE" to 1,
+            "SRC_COLOR" to 768,
+            "ONE_MINUS_SRC_COLOR" to 769,
+            "SRC_ALPHA" to 770,
+            "ONE_MINUS_SRC_ALPHA" to 771,
+            "DST_ALPHA" to 772,
+            "ONE_MINUS_DST_ALPHA" to 773,
+            "DST_COLOR" to 774,
+            "ONE_MINUS_DST_COLOR" to 775,
+            "SRC_ALPHA_SATURATE" to 776,
+            "CONSTANT_COLOR" to 32769,
+            "ONE_MINUS_CONSTANT_COLOR" to 32770,
+            "CONSTANT_ALPHA" to 32771,
+            "ONE_MINUS_CONSTANT_ALPHA" to 32772,
+        )
+        val dstFactorInts = srcFactorInts - "SRC_ALPHA_SATURATE"
+
+        fun resolveFactorInt(arg: Expression, expectedFqn: String, table: Map<String, Int>): Int? {
+            val constName = when (arg) {
+                is FieldAccessExpr -> arg.nameAsString
+                is NameExpr -> arg.nameAsString
+                else -> return null
+            }
+            val value = table[constName] ?: return null
+            val resolved = runCatching {
+                when (arg) {
+                    is FieldAccessExpr -> arg.resolve()
+                    is NameExpr -> arg.resolve()
+                    else -> null
+                }
+            }.getOrNull() ?: return null
+            val isStaticConst = resolved.isEnumConstant || (resolved.isField && resolved.asField().isStatic)
+            return if (isStaticConst && resolved.type.describe().replace('$', '.') == expectedFqn) value else null
+        }
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            val mName = call.nameAsString
+            val expectedParamFqns: List<String> = when {
+                mName == "blendFunc" && call.arguments.size == 2 && hasBlendFunc ->
+                    listOf(srcFactorFqn, dstFactorFqn)
+                mName == "tryBlendFuncSeparate" && call.arguments.size == 4 && hasTrySeparate ->
+                    listOf(srcFactorFqn, dstFactorFqn, srcFactorFqn, dstFactorFqn)
+                else -> continue
+            }
+            val resolvedDecl = runCatching { call.resolve() }.getOrNull() ?: continue
+            if (!resolvedDecl.isStatic || resolvedDecl.declaringType().qualifiedName != glsmOwner) continue
+            if (resolvedDecl.numberOfParams != expectedParamFqns.size) continue
+            val paramsMatch = expectedParamFqns.indices.all { i ->
+                resolvedDecl.getParam(i).type.describe().replace('$', '.') == expectedParamFqns[i]
+            }
+            if (!paramsMatch) continue
+
+            val mappedInts = expectedParamFqns.indices.map { i ->
+                val fqn = expectedParamFqns[i]
+                val table = if (fqn == srcFactorFqn) srcFactorInts else dstFactorInts
+                resolveFactorInt(call.arguments[i], fqn, table)
+            }
+            if (mappedInts.any { it == null }) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            for (i in mappedInts.indices) {
+                call.setArgument(i, IntegerLiteralExpr(mappedInts[i]!!.toString()))
+            }
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 GlStateManager.$mName(SourceFactor/DestFactor) -> 1.8.9 int overload",
+                before, call.toString(), Confidence.HIGH, RULE_GL_STATE_MANAGER_BLEND_FACTOR,
+            )
+            modified = true
+        }
+
+        if (modified) {
+            val codeWithoutImports = cu.types.joinToString("\n") { it.toString() }
+            for ((simple, fqn) in listOf("SourceFactor" to srcFactorFqn, "DestFactor" to dstFactorFqn)) {
+                if (!Regex("""\b$simple\b""").containsMatchIn(codeWithoutImports)) {
+                    for (imp in cu.imports.toList()) {
+                        if (!imp.isStatic && imp.nameAsString == fqn) {
+                            imp.remove()
+                        } else if (imp.isStatic && (imp.nameAsString == fqn || imp.nameAsString.startsWith("$fqn."))) {
+                            val member = imp.nameAsString.substringAfterLast('.')
+                            if (imp.isAsterisk || !Regex("""\b${Regex.escape(member)}\b""").containsMatchIn(codeWithoutImports)) {
+                                imp.remove()
+                            }
+                        }
+                    }
+                }
+            }
         }
         return modified
     }
