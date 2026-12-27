@@ -2,8 +2,8 @@ package com.modporter.rules.fabric1211to1201
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.file.Path
@@ -23,14 +23,19 @@ import kotlin.io.path.writeText
  */
 internal class Fabric1211To1201GradleBuildPass(
     private val sdk: Fabric1211To1201SdkContext,
-) : Pass {
+) : ProjectScopedPass {
     override val name = "Fabric 1.21.1 -> 1.20.1 Gradle & Resources"
     override val order = 10
     override val migratesBuildRoot = true
 
+    // A refused build must stop the pipeline before the typed pass rewrites Java.
+    // All staged edits belong to one execute call, with no resources to release.
+    override fun finishProject(projectDir: Path) = Unit
+
     override val registeredRuleIds = setOf(
         "fabric.b1211.gradle-wrapper",
         "fabric.b1211.loom-plugin",
+        DATAGEN_RULE,
         "fabric.b1211.java-release",
         "fabric.b1211.gradle-properties",
         "fabric.b1211.dependency-coord",
@@ -43,6 +48,7 @@ internal class Fabric1211To1201GradleBuildPass(
     private val prettyJson = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     companion object {
+        private const val DATAGEN_RULE = "fabric.b1211.loom-datagen"
         const val TARGET_GRADLE_VERSION = "8.10.2"
         const val TARGET_GRADLE_SHA256 = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
         const val TARGET_LOOM_PLUGIN = "fabric-loom"
@@ -86,10 +92,132 @@ internal class Fabric1211To1201GradleBuildPass(
     override fun analyze(projectDir: Path): PassResult = execute(projectDir, write = false)
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
+    // Keep quoted text and comments opaque. This is a deliberately small grammar for
+    // the top-level Groovy Fabric API DSL, not a general Gradle expression evaluator.
+    private val groovyToken = Regex(
+        "(?s)//[^\\r\\n]*|/\\*.*?\\*/|'''(?:\\\\.|(?!''').)*+'''|\"\"\"(?:\\\\.|(?!\"\"\").)*+\"\"\"|" +
+            "'(?:\\\\.|[^'\\\\])*+'|\"(?:\\\\.|[^\"\\\\])*+\"|[\\w$]+|\\S"
+    )
+
+    private fun backportDatagen(
+        script: String, file: Path, changes: MutableList<Change>, execution: RuleExecution,
+    ): String? {
+        if ("configureDataGeneration" !in script) return script
+        val lexemes = groovyToken.findAll(script).toList()
+        val tokens = lexemes.filterNot { it.value.startsWith("//") || it.value.startsWith("/*") }
+        fun token(i: Int) = tokens.getOrNull(i)?.value
+        val sites = tokens.indices.filter {
+            token(it) == "fabricApi" && token(it - 1) != "." &&
+                (token(it + 1) == "{" || token(it + 1) == "." && token(it + 2) == "configureDataGeneration")
+        }
+        if (sites.isEmpty()) return script
+        val start = sites.first()
+        val offset = tokens[start].range.first
+        val line = 1 + script.take(offset).count { it == '\n' }
+        fun reject(reason: String): String? {
+            execution.match(DATAGEN_RULE, file, line).refuse(
+                "[UNSUPPORTED_LOADER_API] Cannot preserve Fabric API data generation on Loom $TARGET_LOOM_VERSION: $reason"
+            )
+            return null
+        }
+        val block = token(start + 1) == "{"
+        fun closingBrace(open: Int): Int? {
+            var depth = 1
+            for (i in open + 1 until tokens.size) {
+                when (token(i)) {
+                    "{" -> depth++
+                    "}" -> if (--depth == 0) return i
+                }
+            }
+            return null
+        }
+        if (sites.size != 1) return reject("multiple Fabric API blocks")
+        val outer = if (block) closingBrace(start + 1) ?: return reject("unclosed Fabric API block") else null
+        if (outer != null && (start + 2 until outer).none { token(it) == "configureDataGeneration" }) return script
+        if (token(start + 2) != "configureDataGeneration") return reject("mixed Fabric API settings")
+        val open = start + 3
+        if (token(open) != "{") {
+            return if (token(open) == "(" && token(open + 1) == ")" && token(open + 2) != "{") script
+            else reject("unsupported invocation")
+        }
+        val end = closingBrace(open) ?: return reject("unclosed settings block")
+        val body = tokens.subList(open + 1, end)
+        if (outer != null && outer != end + 1) return reject("mixed Fabric API settings")
+        if (body.none { it.value == "client" }) return script
+        val last = outer ?: end
+        val prefix = tokens.take(start)
+        val plugins = prefix.indices.singleOrNull { token(it) == "plugins" && token(it + 1) == "{" }
+        val pluginsEnd = plugins?.let { closingBrace(it + 1) }
+        val remapPlugin = plugins != null && pluginsEnd != null && pluginsEnd < start &&
+            (plugins + 2 until pluginsEnd).singleOrNull { token(it) == "id" &&
+                token(it + 1) in setOf("'net.fabricmc.fabric-loom-remap'", "\"net.fabricmc.fabric-loom-remap\"") &&
+                token(it + 2) == "version" && token(it + 3)?.firstOrNull() in setOf('\'', '"') &&
+                token(it + 4) != "apply" } != null
+        val next = tokens.getOrNull(last + 1)
+        if (!remapPlugin || file.fileName.toString() != "build.gradle" ||
+            token(start - 1) !in setOf("}", ";") ||
+            (next != null && next.value != ";" &&
+                '\n' !in script.substring(tokens[last].range.last + 1, next.range.first)) ||
+            script.substring(0, offset).substringAfterLast('\n').isNotBlank() ||
+            prefix.count { it.value == "{" } != prefix.count { it.value == "}" } ||
+            tokens.any { it.value in setOf("/", "'", "\"") } ||
+            tokens.indices.any { token(it) == "fabricApi" && token(it + 1) in setOf("=", "(") }) {
+            return reject("expected a single top-level Groovy datagen block owned by the Loom remap plugin")
+        }
+        val span = offset..tokens[last].range.last
+        if (lexemes.any { it.range.first in span && it.value.startsWith("/") }) {
+            return reject("comments inside settings cannot be moved safely")
+        }
+        val settings = mutableMapOf<String, String>()
+        var i = 0
+        while (i < body.size) {
+            val key = body[i].value
+            val value = body.getOrNull(i + 2)?.value
+            if (value == null || body[i + 1].value != "=" || key in settings) {
+                return reject("expected distinct literal settings")
+            }
+            when (key) {
+                "client", "strictValidation", "addToResources" ->
+                    if (value != "true" && value != "false") return reject("non-literal $key")
+                "modId" -> if (!Regex("""(['"])[a-z][a-z0-9_-]{1,63}\1""").matches(value)) return reject("non-literal modId")
+                else -> return reject("unsupported setting $key")
+            }
+            settings[key] = value
+            i += 3
+            if (i < body.size && body[i].value == ";") i++
+            else if (i < body.size && '\n' !in script.substring(body[i - 1].range.last + 1, body[i].range.first)) {
+                return reject("expected a complete literal assignment")
+            }
+        }
+
+        // Loom 1.8.13's helper always inherits server (including nogui) and attaches
+        // the generated directory to clean. Reproduce the 1.18 run and outputs directly.
+        val parent = if (settings.getValue("client") == "true") "client" else "server"
+        val replacement = buildList {
+            if (settings["addToResources"] != "false") add("sourceSets.main.resources.srcDir('src/main/generated')")
+            add("tasks.named('jar') { exclude('.cache/**') }")
+            add("loom.runs.create('datagen') {")
+            add("    inherit(project.loom.runs.getByName('$parent'))")
+            add("    configName = 'Data Generation'")
+            add("    property('fabric-api.datagen')")
+            add("    property('fabric-api.datagen.output-dir', project.file('src/main/generated').absolutePath)")
+            settings["modId"]?.let { add("    property('fabric-api.datagen.modid', $it)") }
+            if (settings["strictValidation"] == "true") add("    property('fabric-api.datagen.strict-validation', 'true')")
+            add("    runDir('run/datagen')")
+            add("}")
+            add("tasks.named('runDatagen') { outputs.dir('src/main/generated') }")
+        }.joinToString(if ("\r\n" in script) "\r\n" else "\n")
+        changes.add(Change(file, line, "Preserve Loom $parent data generation on Fabric 1.20.1",
+            script.substring(span), replacement, Confidence.HIGH, DATAGEN_RULE))
+        execution.match(DATAGEN_RULE, file, line).accept()
+        return script.replaceRange(span, replacement)
+    }
+
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = Fabric1211To1201ProjectLayout.inspect(root)
         val changes = mutableListOf<Change>()
+        val pending = linkedMapOf<Path, String>()
         val execution = RuleExecution()
         val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
 
@@ -106,6 +234,10 @@ internal class Fabric1211To1201GradleBuildPass(
             )
             return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
+
+        val origBuildText = info.buildGradleText ?: ""
+        val datagenBuild = backportDatagen(origBuildText, bf, changes, execution)
+            ?: return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
 
         // 1. gradle-wrapper.properties -> Gradle 8.10.2 (pinned SHA-256)
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
@@ -124,12 +256,11 @@ internal class Fabric1211To1201GradleBuildPass(
             if (updated != orig) {
                 changes.add(Change(wrapperProps, 1, "Switch Gradle wrapper to $TARGET_GRADLE_VERSION (pinned SHA-256) for fabric-loom $TARGET_LOOM_VERSION", "gradle-wrapper.properties (1.21.1)", "gradle-$TARGET_GRADLE_VERSION-bin.zip", Confidence.HIGH, "fabric.b1211.gradle-wrapper"))
                 execution.match("fabric.b1211.gradle-wrapper", wrapperProps, 1).accept()
-                if (write) wrapperProps.writeText(updated)
+                pending[wrapperProps] = updated
             }
         }
 
         // 2. gradle.properties -> minecraft_version=1.20.1, yarn_mappings=1.20.1+build.10, target loader/fabric_api/mod versions
-        val origBuildText = info.buildGradleText ?: ""
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
         if (origBuildText.isNotEmpty()) {
@@ -188,14 +319,14 @@ internal class Fabric1211To1201GradleBuildPass(
                     outLines.add(line)
                 }
             }
-            if (changed && write) propsFile.writeText(outLines.joinToString(nl))
+            if (changed) pending[propsFile] = outLines.joinToString(nl)
         }
 
         // 3. build.gradle(.kts) -> fabric-loom 1.8.13, Java 17, target Maven coordinates
         val buildFile = info.buildGradlePath
         if (buildFile != null && buildFile.isRegularFile()) {
             val orig = origBuildText
-            var updated = orig
+            var updated = datagenBuild
 
             val loomGroovyRx = Regex("""id\s+(['"])(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)\1\s+version\s+(['"])[^'"]+\2""")
             val loomKtsRx = Regex("""id\s*\(\s*"(?:net\.fabricmc\.fabric-loom(?:-remap)?|fabric-loom)"\s*\)\s+version\s+"[^"]+"""")
@@ -279,7 +410,7 @@ internal class Fabric1211To1201GradleBuildPass(
                 }
             }
 
-            if (updated != orig && write) buildFile.writeText(updated)
+            if (updated != orig) pending[buildFile] = updated
         }
 
         // 4. fabric.mod.json depends: fabricloader, minecraft, java
@@ -331,7 +462,7 @@ internal class Fabric1211To1201GradleBuildPass(
                     val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                     changes.add(Change(fmj, 1, "Update fabric.mod.json depends (fabricloader, minecraft, java) for 1.20.1", "fabric.mod.json (1.21.1)", "fabric.mod.json (1.20.1)", Confidence.HIGH, "fabric.b1211.fabric-mod-json"))
                     execution.match("fabric.b1211.fabric-mod-json", fmj, 1).accept()
-                    if (write) fmj.writeText(rendered)
+                    pending[fmj] = rendered
                 }
             }
         }
@@ -347,7 +478,7 @@ internal class Fabric1211To1201GradleBuildPass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
                 changes.add(Change(cfgPath, 1, "Update mixin config compatibilityLevel from JAVA_21 to JAVA_17", "JAVA_21", "JAVA_17", Confidence.HIGH, "fabric.b1211.mixin-compat-level"))
                 execution.match("fabric.b1211.mixin-compat-level", cfgPath, 1).accept()
-                if (write) cfgPath.writeText(rendered)
+                pending[cfgPath] = rendered
             }
         }
 
@@ -376,10 +507,13 @@ internal class Fabric1211To1201GradleBuildPass(
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), migrated) + "\n"
                 changes.add(Change(metadata, 1, "Backport pack.mcmeta pack_format to 15 for Minecraft 1.20.1", "pack.mcmeta (1.21.1)", "pack_format=15", Confidence.HIGH, "fabric.b1211.pack-mcmeta"))
                 execution.match("fabric.b1211.pack-mcmeta", metadata, 1).accept()
-                if (write) metadata.writeText(rendered)
+                pending[metadata] = rendered
             }
         }
 
-        return execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        val result = execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        if (result.errorCount != 0) return result.copy(changes = emptyList(), acceptedMatches = emptyList())
+        if (write) pending.forEach { (path, text) -> path.writeText(text) }
+        return result
     }
 }

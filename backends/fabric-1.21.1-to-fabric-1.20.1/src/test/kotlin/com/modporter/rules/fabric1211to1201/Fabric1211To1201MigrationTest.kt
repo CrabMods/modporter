@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric1211to1201
 
+import com.modporter.core.pipeline.PassSkipReason
+import com.modporter.core.pipeline.Pipeline
 import java.nio.file.Files
 import java.nio.file.Path
 import org.junit.jupiter.api.Test
@@ -379,6 +381,132 @@ class Fabric1211To1201MigrationTest {
             Fabric1211To1201MappingTable.MemberLookup.Renamed("oldMethod"),
             table.lookupMethod("net.minecraft.NewName", "newMethod", 1),
         )
+    }
+
+    @Test
+    fun `lowers client datagen without inheriting server arguments or deleting generated resources`() {
+        val root = tempDir.resolve("datagen")
+        writeProject(root, emptyMap())
+        val build = root.resolve("build.gradle")
+        val unrelated = """
+            // fabricApi { configureDataGeneration { client = false } }
+            def example = '''fabricApi.configureDataGeneration { client = false }'''
+            other.fabricApi.configureDataGeneration { client = false }
+        """.trimIndent()
+        val input = (build.readText() + unrelated + "\n" + """
+            fabricApi {
+                configureDataGeneration {
+                    client = true
+                    modId = "demo1211"
+                    strictValidation = true
+                }
+            }
+        """.trimIndent()).replace("\n", "\r\n")
+        build.writeText(input)
+        val pass = Fabric1211To1201GradleBuildPass(Fabric1211To1201SdkContext(null))
+        val preview = pass.analyze(root)
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertEquals(input, build.readText())
+        assertTrue(preview.changes.any { it.ruleId == "fabric.b1211.loom-datagen" })
+        assertEquals(0, pass.apply(root).errorCount)
+        val output = build.readText()
+        assertTrue(output.contains(unrelated.replace("\n", "\r\n")), output)
+        assertFalse(output.replace("\r\n", "").contains('\n'))
+        assertFalse(output.contains("client = true"))
+        assertFalse(output.contains("clean"))
+        for (text in listOf(
+            "loom.runs.create('datagen')", "inherit(project.loom.runs.getByName('client'))",
+            "property('fabric-api.datagen')", "property('fabric-api.datagen.modid', \"demo1211\")",
+            "property('fabric-api.datagen.strict-validation', 'true')", "runDir('run/datagen')",
+            "property('fabric-api.datagen.output-dir', project.file('src/main/generated').absolutePath)",
+            "sourceSets.main.resources.srcDir('src/main/generated')", "exclude('.cache/**')",
+            "tasks.named('runDatagen') { outputs.dir('src/main/generated') }",
+        )) assertTrue(text in output, output)
+        assertEquals(0, pass.apply(root).errorCount)
+        assertEquals(output, build.readText())
+    }
+
+    @Test
+    fun `handles literal server datagen and leaves other owners and existing settings alone`() {
+        val pass = Fabric1211To1201GradleBuildPass(Fabric1211To1201SdkContext(null))
+        val root = tempDir.resolve("server-data")
+        writeProject(root, emptyMap())
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + "fabricApi.configureDataGeneration { client = false; addToResources = false }\n")
+        assertEquals(0, pass.apply(root).errorCount)
+        assertTrue("inherit(project.loom.runs.getByName('server'))" in build.readText())
+        assertFalse("resources.srcDir" in build.readText())
+        assertFalse("fabric-api.datagen.modid" in build.readText())
+        assertFalse("strict-validation" in build.readText())
+
+        val untouched = tempDir.resolve("other-data")
+        writeProject(untouched, emptyMap())
+        val other = untouched.resolve("build.gradle")
+        val original = "other.fabricApi.configureDataGeneration { client = true }\n" +
+            "fabricApi { configureDataGeneration { modId = 'demo1211' } }\n"
+        other.writeText(other.readText() + original)
+        assertEquals(0, pass.apply(untouched).errorCount)
+        assertTrue(other.readText().endsWith(original))
+    }
+
+    @Test
+    fun `refuses ambiguous and dynamic datagen before editing any project files`() {
+        val valid = "fabricApi { configureDataGeneration { client = true } }"
+        val invalid = listOf(
+            "client = project.useClient", "client = true && enabled", "client = true; client = false",
+            "client = true; createSourceSet = true", "client = true; createRunConfiguration = false",
+            "client = true; modId = project.name", "client = true; outputDirectory = file('generated')",
+            "client = true /* preserve me */", "client.set(true)",
+        ).map { valid.replace("client = true", it) } + listOf(
+            "$valid\n$valid", "def fabricApi = other\n$valid", "subprojects {\n$valid\n}",
+            "fabricApi.configureDataGeneration() { client = true }", "if (enabled) $valid",
+            "if (enabled)\n$valid", "$valid.doSomething()",
+        )
+        for ((n, body) in invalid.withIndex()) {
+            val proj = tempDir.resolve("ambiguous-$n")
+            writeProject(proj, rewritableJava)
+            val file = proj.resolve("build.gradle")
+            file.writeText(file.readText() + body)
+            assertAtomicRefusal(proj, "fabric.b1211.loom-datagen")
+        }
+    }
+
+    private val rewritableJava = mapOf("Demo.java" to """
+        import net.minecraft.util.Identifier;
+        class Demo { Identifier id = Identifier.of("demo1211", "ping"); }
+    """.trimIndent())
+
+    private fun assertAtomicRefusal(root: Path, rule: String) {
+        fun snapshot() = Files.walk(root).use { paths ->
+            paths.filter { Files.isRegularFile(it) }.toList().associateWith { it.readText() }
+        }
+        val before = snapshot()
+        val ctx = Fabric1211To1201SdkContext(null)
+        val passes = listOf(
+            Fabric1211To1201GradleBuildPass(ctx), Fabric1211To1201TypedApiPass(ctx), Fabric1211To1201ValidationPass(ctx),
+        )
+        for (dryRun in listOf(true, false)) {
+            val result = Pipeline(passes, dryRun = dryRun).run(root)
+            val build = result.passResults.single()
+            assertTrue(build.refusals.any { it.ruleId == rule }, before[root.resolve("build.gradle")])
+            assertEquals(0, result.totalChanges)
+            assertTrue(build.acceptedMatches.isEmpty())
+            assertEquals(listOf(PassSkipReason.EARLIER_FAILURE, PassSkipReason.EARLIER_FAILURE),
+                result.unrunPasses.map { it.reason })
+            assertEquals(before, snapshot())
+        }
+    }
+
+    @Test
+    fun `late resource refusal discards staged datagen and build edits`() {
+        val root = tempDir.resolve("datagen-overlay")
+        writeProject(root, rewritableJava)
+        val file = root.resolve("build.gradle")
+        file.writeText(file.readText() + "fabricApi.configureDataGeneration { client = true }\n")
+        root.resolve("src/main/resources/pack.mcmeta").writeText(
+            """{"pack":{"pack_format":48,"description":"Demo"},"overlays":{"entries":[]}}"""
+        )
+        assertAtomicRefusal(root, "fabric.b1211.pack-mcmeta")
     }
 
     @Test
