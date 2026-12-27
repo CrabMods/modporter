@@ -24,6 +24,60 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun pairedCoreLibColorAndMinecraftFieldRead(@TempDir dir: Path) {
+        dir.resolve("gradle.properties").writeText("corelib_version=2.1.12\nminecraft_version=26.1.2\n")
+        val dep = "de.maxhenkel.corelib:corelib:\${corelib_version}+\${minecraft_version}"
+        dir.resolve("build.gradle").writeText("dependencies {\n    shadow \"$dep:api\"\n    runtimeOnly \"$dep\"\n}\n")
+        val file = dir.resolve("src/main/java/example/Render.java")
+        file.parent.createDirectories()
+        val source = """
+            package example;
+            import de.maxhenkel.corelib.FontColorUtils;
+            import net.minecraft.ChatFormatting;
+            import net.minecraft.client.Minecraft;
+            class Render {
+                private Minecraft mc;
+                int color() {
+                    if (mc.options.hideGui) return 0;
+                    return FontColorUtils.getFontColor(ChatFormatting.BLACK);
+                }
+                int other(Fake FontColorUtils) { return FontColorUtils.getFontColor(ChatFormatting.RED); }
+            }
+        """.trimIndent() + "\n"
+        val pass = Neo262ApiPass(context())
+        file.writeText(source)
+        val result = pass.apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val after = file.readText()
+        assertTrue("mc.gui.hud.isHidden()" in after, after)
+        assertTrue("FontColorUtils.getFontColor(net.minecraft.network.chat.TextColor.BLACK)" in after, after)
+        assertTrue("FontColorUtils.getFontColor(ChatFormatting.RED)" in after, after)
+        assertTrue(pass.apply(dir).refusals.isEmpty())
+        val style = source.replace("Formatting.BLACK", "Formatting.BOLD")
+        file.writeText(style)
+        assertEquals(Neo262ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR, pass.apply(dir).refusals.single().ruleId)
+        assertEquals(style, file.readText())
+        file.writeText(source)
+        val props = dir.resolve("gradle.properties")
+        val paired = props.readText()
+        fun assertRefused() {
+            assertEquals(Neo262ApiPass.RULE_REFUSE_CORELIB_FONT_COLOR, pass.apply(dir).refusals.single().ruleId)
+            assertEquals(source, file.readText())
+        }
+        props.writeText(paired.replace("2.1.12", "2.0.0"))
+        assertRefused()
+        props.writeText(paired.replace("26.1.2", "26.0"))
+        assertRefused()
+        props.writeText("corelib_version=2.1.12\n")
+        assertRefused()
+        props.writeText(paired)
+        val build = dir.resolve("build.gradle")
+        val conflict = "runtimeOnly \"de.maxhenkel.corelib:corelib:2.2.0+26.2\""
+        build.writeText(build.readText().replace("runtimeOnly", "$conflict\n    runtimeOnly"))
+        assertRefused()
+    }
+
+    @Test
     fun providerRegistersExactRouteAndRejectsWrongEndpoints() {
         val provider = Neo262RulePackProvider()
         assertEquals("neoforge2612-neoforge262", provider.id)

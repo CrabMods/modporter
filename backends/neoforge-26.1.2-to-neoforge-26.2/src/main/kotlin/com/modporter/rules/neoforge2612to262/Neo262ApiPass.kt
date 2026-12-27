@@ -190,6 +190,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_MINECRAFT_MAIN_RENDER_TARGET)
         add(RULE_MODEL_RENDER_TO_BUFFER_COLOR)
         add(RULE_I18N_EXISTS)
+        add(RULE_CORELIB_FONT_COLOR)
+        add(RULE_REFUSE_CORELIB_FONT_COLOR)
         add(RULE_REMOVED_WILDCARD_IMPORT)
         add(RULE_GEODE_BLOCK_SETTINGS_HOLDER_SET)
         add(RULE_ENTITY_SUB_PREDICATE_CODEC)
@@ -227,6 +229,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val edits = linkedMapOf<Path, String>()
         val javaRoots = discoverJavaRoots(project)
         val parser = newParser()
+        val hasCoreLib = hasPairedCoreLib(project)
 
         for (javaRoot in javaRoots) {
             val files = Files.walk(javaRoot).use { stream ->
@@ -241,7 +244,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     continue
                 }
                 val cu = parsed.result.get()
-                val localChanged = transformUnit(file, cu, parser, changes, refusals)
+                val localChanged = transformUnit(file, cu, parser, changes, refusals, hasCoreLib)
                 if (localChanged) {
                     val after = cu.toString()
                     if (after != before) {
@@ -269,12 +272,34 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
     }
 
+    // The same CoreLib release has different getFontColor descriptors in the two Minecraft builds.
+    private fun hasPairedCoreLib(project: Path): Boolean {
+        val props = project.resolve("gradle.properties")
+        val build = project.resolve("build.gradle")
+        if (!props.isRegularFile() || !build.isRegularFile()) return false
+        val properties = props.readLines()
+        fun version(key: String): String? {
+            val assignment = Regex("""\s*$key(?=[\s=:]|$).*""")
+            val line = properties.singleOrNull { assignment.matches(it) } ?: return null
+            return if (line.substringBefore('=').trim() == key) line.substringAfter('=', "").trim() else null
+        }
+        // Analysis sees the source version, application may follow the Gradle build pass.
+        if (version("corelib_version") != "2.1.12" ||
+            version("minecraft_version") !in setOf(context.source.coordinate.minecraft, context.target.coordinate.minecraft)
+        ) return false
+        val dep = "de.maxhenkel.corelib:corelib:\${corelib_version}+\${minecraft_version}"
+        val declarations = build.readLines().map(String::trim).filter { "de.maxhenkel.corelib:corelib:" in it }
+        val bindings = declarations.filterNot { it == "compileOnly \"$dep:javadoc\"" }
+        return bindings.size == 2 && "shadow \"$dep:api\"" in bindings && "runtimeOnly \"$dep\"" in bindings
+    }
+
     private fun transformUnit(
         file: Path,
         cu: CompilationUnit,
         parser: JavaParser,
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
+        hasCoreLib: Boolean,
     ): Boolean {
         val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
         val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
@@ -877,6 +902,40 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                         continue
                     }
                 }
+            }
+
+            if (name == "getFontColor" && call.arguments.size == 1 &&
+                (scopeStr == CORELIB_FONT_COLOR_FQN ||
+                    (scopeStr == "FontColorUtils" && imports[scopeStr]?.nameAsString == CORELIB_FONT_COLOR_FQN &&
+                        scopeStr !in locallyDeclared && resolveScopedVarType(scopeStr, call, fieldTypes) == null))
+            ) {
+                val arg = call.getArgument(0) as? FieldAccessExpr
+                val owner = arg?.scope?.toString()
+                if (owner == "net.minecraft.network.chat.TextColor" ||
+                    (owner == "TextColor" && imports[owner]?.nameAsString == "net.minecraft.network.chat.TextColor")
+                ) continue
+                val isFormatting = owner == "net.minecraft.ChatFormatting" ||
+                    (owner == "ChatFormatting" && imports[owner]?.nameAsString == "net.minecraft.ChatFormatting" &&
+                        owner !in locallyDeclared && resolveScopedVarType(owner, call, fieldTypes) == null)
+                if (arg == null || !isFormatting || !hasCoreLib || arg.nameAsString !in LEGACY_FONT_COLORS ||
+                    resolveScopedVarType("net", call, fieldTypes) != null || arg.comment.isPresent ||
+                    arg.allContainedComments.isNotEmpty()
+                ) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_CORELIB_FONT_COLOR, file, call.begin.map { it.line }.orElse(1),
+                        "[AMBIGUOUS_TARGET] CoreLib getFontColor requires the paired 2.1.12 binding and a named ChatFormatting color.",
+                    )
+                } else {
+                    val replacement = "net.minecraft.network.chat.TextColor.${arg.nameAsString}"
+                    call.setArgument(0, parser.parseExpression<Expression>(replacement).result.get())
+                    changed = true
+                    changes += Change(
+                        file, call.begin.map { it.line }.orElse(1),
+                        "Pass the corresponding TextColor to CoreLib getFontColor", arg.toString(), replacement,
+                        Confidence.HIGH, RULE_CORELIB_FONT_COLOR,
+                    )
+                }
+                continue
             }
 
             // Bytecode-proven I18n.exists(key) -> Language.getInstance().has(key)
@@ -1951,6 +2010,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_MINECRAFT_MAIN_RENDER_TARGET = "neoforge-26.1.2-to-neoforge-26.2.api.minecraft-main-render-target"
         const val RULE_MODEL_RENDER_TO_BUFFER_COLOR = "neoforge-26.1.2-to-neoforge-26.2.api.model-render-to-buffer-color"
         const val RULE_I18N_EXISTS = "neoforge-26.1.2-to-neoforge-26.2.api.i18n-exists-to-language-has"
+        const val RULE_CORELIB_FONT_COLOR = "neoforge-26.1.2-to-neoforge-26.2.api.corelib-font-color"
+        const val RULE_REFUSE_CORELIB_FONT_COLOR = "neoforge-26.1.2-to-neoforge-26.2.refuse.corelib-font-color"
+        private const val CORELIB_FONT_COLOR_FQN = "de.maxhenkel.corelib.FontColorUtils"
+        private val LEGACY_FONT_COLORS = setOf(
+            "BLACK", "DARK_BLUE", "DARK_GREEN", "DARK_AQUA", "DARK_RED", "DARK_PURPLE", "GOLD", "GRAY",
+            "DARK_GRAY", "BLUE", "GREEN", "AQUA", "RED", "LIGHT_PURPLE", "YELLOW", "WHITE",
+        )
         const val RULE_REMOVED_WILDCARD_IMPORT = "neoforge-26.1.2-to-neoforge-26.2.api.removed-wildcard-import"
         const val RULE_GEODE_BLOCK_SETTINGS_HOLDER_SET = "neoforge-26.1.2-to-neoforge-26.2.api.geode-block-settings-holder-set"
         const val RULE_ENTITY_SUB_PREDICATE_CODEC = "neoforge-26.1.2-to-neoforge-26.2.api.entity-sub-predicate-codec"
