@@ -187,6 +187,29 @@ class BackportPassTest {
         assertEquals(before, snapshot(root))
     }
 
+    @Test fun keyInputNeedsItsOwnSdkProofBeforeAnyWrite() {
+        val root = project()
+        put(root, "src/main/java/Sample.java", """
+            import net.minecraftforge.common.MinecraftForge;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+            import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+            import net.minecraftforge.fml.common.gameevent.InputEvent;
+            @Mod(modid="demo") public class Sample {
+                @Mod.EventHandler public void start(FMLInitializationEvent event) {
+                    MinecraftForge.EVENT_BUS.register(this);
+                }
+                @SubscribeEvent public void key(InputEvent.KeyInputEvent event) {}
+            }
+        """.trimIndent())
+        val before = snapshot(root)
+        val result = pass().apply(root)
+        assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
+        assertContains(result.refusals.single().reason, "Missing SDK owners")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, snapshot(root))
+    }
+
     @Test fun staticDirectionOffsetIsNotAnInstanceField() {
         val root = project()
         val before = snapshot(root)

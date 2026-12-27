@@ -49,6 +49,50 @@ internal object SdkSurface {
             it.accessFlags and mask == flags } == 1) { "Unproven SDK field $name#$member $desc" }
     }
 
+    private fun ClassFile.staticMethod(member: String, desc: String) {
+        requireInput(methods.count { it.name == member && it.descriptor == desc &&
+            AccessFlag.isPublic(it.accessFlags) && it.accessFlags and AccessFlag.STATIC != 0 } == 1) {
+            "Missing or ambiguous public static method $name#$member$desc"
+        }
+    }
+
+    fun verifyKeyInput(sdk: SdkPair) {
+        for (source in listOf(true, false)) {
+            val prefix = if (source) FML else LEGACY
+            val player = if (source) PLAYER else OLD_PLAYER
+            val bus = "$prefix.common.eventhandler.EventBus"
+            val handler = "$prefix.common.FMLCommonHandler"
+            val input = "$prefix.common.gameevent.InputEvent"
+            val key = "$input\$KeyInputEvent"
+            val modHandler = "$prefix.common.Mod\$EventHandler"
+            val subscribe = "$prefix.common.eventhandler.SubscribeEvent"
+            val init = "$prefix.common.event.FMLInitializationEvent"
+            val base = "net.minecraft.entity.player.EntityPlayer"
+            val caps = "net.minecraft.entity.player.PlayerCapabilities"
+            val owners = setOf(bus, handler, input, key, modHandler, subscribe, init, FORGE, CLIENT, player, base, caps)
+            val classes = if (source) read("source", sdk.source, sdk.sourceClasspath, owners)
+                else read("target", sdk.target, sdk.targetClasspath, owners)
+            for (marker in listOf(modHandler, subscribe))
+                requireInput(classes.getValue(marker).accessFlags and AccessFlag.ANNOTATION != 0) {
+                    "Expected event annotation $marker"
+                }
+            requireInput(classes.getValue(key).superclass == input &&
+                classes.getValue(input).superclass == "$prefix.common.eventhandler.Event" &&
+                classes.getValue(init).superclass == "$prefix.common.event.FMLStateEvent") {
+                "Unexpected event hierarchy"
+            }
+            classes.getValue(bus).method("register", "(Ljava/lang/Object;)V")
+            classes.getValue(handler).staticMethod("instance", "()${descriptor(handler)}")
+            classes.getValue(handler).method("bus", "()${descriptor(bus)}")
+            classes.getValue(FORGE).field("EVENT_BUS", descriptor(bus), AccessFlag.PUBLIC or AccessFlag.STATIC)
+            classes.getValue(CLIENT).staticMethod("getMinecraft", "()${descriptor(CLIENT)}")
+            classes.getValue(CLIENT).field("thePlayer", descriptor(player), AccessFlag.PUBLIC)
+            classes.getValue(player).method("sendChatMessage", "(Ljava/lang/String;)V")
+            classes.getValue(base).field("capabilities", descriptor(caps), AccessFlag.PUBLIC)
+            classes.getValue(caps).field("isCreativeMode", "Z", AccessFlag.PUBLIC)
+        }
+    }
+
     fun verify(sdk: SdkPair) {
         val common = setOf(WORLD, BLOCK, BLOCKS)
         val src = read("source", sdk.source, sdk.sourceClasspath, common + setOf(MOD, POSITION, STATE, FACING))

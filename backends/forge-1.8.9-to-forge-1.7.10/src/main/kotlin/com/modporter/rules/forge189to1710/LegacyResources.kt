@@ -52,19 +52,34 @@ internal object LegacyResources {
         }
     }
 
-    fun metadata(text: String): Rewrite {
+    private const val gameToken = "\${mcversion}"
+    private const val versionToken = "\${version}"
+
+    fun metadata(text: String, expandsMetadata: Boolean = false): Rewrite {
+        if (expandsMetadata) {
+            // Gradle expand uses a Groovy template even for JSON. Never admit code,
+            // escaped expressions or substitutions outside the two declared fields.
+            val plain = text.replace(gameToken, "").replace(versionToken, "")
+            requireInput('$' !in plain && "<%" !in text && '\\' !in text) { "Unsafe metadata template" }
+        }
         var version = false
         var mod = false
+        var gameTemplate = false
+        var versionTemplate = false
         JsonReader(StringReader(text)).use { json ->
             json.beginArray()
             json.fields { key ->
                 when (key) {
                     "mcversion" -> {
-                        requireInput(json.peek() == JsonToken.STRING && json.nextString() == "1.8.9") {
-                            "Expected literal mcversion 1.8.9"
-                        }
+                        requireInput(json.peek() == JsonToken.STRING) { "Expected string mcversion" }
+                        val value = json.nextString()
+                        gameTemplate = expandsMetadata && value == gameToken
+                        requireInput(value == "1.8.9" || gameTemplate) { "Expected proven mcversion 1.8.9" }
                         version = true
                     }
+                    "version" -> if (expandsMetadata && json.peek() == JsonToken.STRING) {
+                        versionTemplate = json.nextString() == versionToken
+                    } else json.other(0)
                     "modid" -> {
                         requireInput(json.peek() == JsonToken.STRING && json.nextString().matches(Regex("""[\w.-]+"""))) {
                             "Expected a literal modid"
@@ -77,6 +92,12 @@ internal object LegacyResources {
             json.endArray()
             requireInput(version && mod && json.peek() == JsonToken.END_DOCUMENT) { "Expected one complete mod record" }
         }
+        if (expandsMetadata) {
+            requireInput(text.count { it == '$' } == listOf(gameTemplate, versionTemplate).count { it }) {
+                "Unreviewed metadata substitution"
+            }
+        }
+        if (gameTemplate) return Rewrite(text) // project.minecraft.version is set by the retargeted build.
         val match = Regex(""""mcversion"\s*:\s*"(1\.8\.9)"""").findAll(text).singleOrNull()
             ?: throw InvalidInput("Expected an unescaped, unambiguous mcversion")
         val range = match.groups[1]!!.range

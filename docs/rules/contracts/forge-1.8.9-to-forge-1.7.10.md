@@ -12,14 +12,23 @@ drives settings inclusion and generation of the RulePackProvider service file.
 | `Forge1710To189WorldPositions.kt` constructs a BlockPos from three integer arguments | Direct World parameter with `isAirBlock`, `getTileEntity`, `markBlockForUpdate`, `setBlockToAir` or `getBlockState(...).getBlock()` | Only signed decimal int literals or int parameters. Standalone position locals snapshot all three values at declaration. Refuse floats, effects, aliases, captured receivers, overloads and escapes. |
 | [forge.direction](forge.direction.json) and `Forge1710To189Directions.kt` | The six named EnumFacing constants and offset getters, directly or through one local | Restrict every use to the shared domain. Refuse values, ordinal, dynamic lookup, unproven owners and any escape. ForgeDirection also has UNKNOWN. |
 | `Forge1710To189BlockMetadataPass.kt` stores a four-bit value. The World write bridge uses a block, metadata and flags. | `Blocks.wool.getStateFromMeta(n)` for a literal 0 through 15, an exact local block projection, the same block's metadata projection, or a three-argument World write | Wool dye metadata is the only reviewed encoding. Preserve explicit flags. Refuse arbitrary blocks, computed metadata, properties, inferred flags and splitting a live World state into two reads. |
-| `fml-public-owners-1710-to-189.txt` lists `common.Mod` | Explicit import and one top-level @Mod with literal modid, optional name, version and exact [1.8.9] range | Rewrite the annotation owner and explicit Minecraft range. Refuse computed attributes, nested annotations and other FML owners. |
+| `fml-public-owners-1710-to-189.txt` lists `common.Mod` | Explicit import and one top-level @Mod with literal modid, optional name, version and exact [1.8.9] range | Rewrite the annotation owner and explicit Minecraft range. Refuse computed attributes, side declarations and other FML owners except for the key listener below. |
+| FML initialization, event subscription and key input owners in the same inventory | A standalone mod class registers itself once at initialization. All subscribers accept only key input and leave the event argument unused. | Route the registration to the 1.7.10 FML bus. Refuse mixed buses, inherited subscribers, nested types, extra registrations and unproven SDK descriptors. |
+| [Client player](minecraft.forge1710.client-player.json) | A direct local initialized from `Minecraft.getMinecraft().thePlayer` in that listener | Require the client field descriptor on each SDK. Retarget its declared type to EntityClientPlayerMP. Only null checks, creative mode tests and literal chat sends are reviewed. Preserve the message bytes. Server support for commands is outside this rule. |
 | `Forge1710To189GradleBuild.kt` and the pins in `scripts/legacy_forge_inputs.json` | One literal Groovy build, Forge 2318, stable_22 and ForgeGradle 2.1 snapshot or the reviewed timestamp | Emit Forge 1614, timestamped ForgeGradle 1.2 and its bundled mappings. A supplied official 2.7 or 2.14 binary wrapper is pinned to 2.14. Refuse other plugins, scripts, ambiguous declarations and unknown checksums. |
-| Legacy resource layout | One literal mcmod.info array record when present, pack format 1 and existing flat block or item PNGs | Only mcversion changes in the record. Refuse duplicate keys, models and all blockstate descriptions, including single variants and multipart. Never guess an icon binding or discard a model. |
+| Legacy resource layout | One mcmod.info array record when present, pack format 1 and existing flat block or item PNGs | Retarget literal mcversion or preserve its proven Gradle expansion. Refuse duplicate keys, models and all blockstate descriptions, including single variants and multipart. Never guess an icon binding or discard a model. |
 
 The shared Gradle DSL parser supplies block ownership, statement spans and
 syntax diagnostics. The backend checks literal values, plugin order and
 declaration uniqueness before applying any edits. It reparses the rendered
 script and rejects parameterized closures, interpolated strings and unreviewed statements.
+
+Keep Java 8 assignments, UTF-8 compilation and named HTTPS Forge repositories
+in their original scopes. A Maven name never establishes its URL. Accept the
+standard resource task only with both declared inputs and two ordered copy
+specifications over the main resources. The first expands version and mcversion
+in mcmod.info. The second excludes that file. Reject extra filters, changed
+owners, custom template expressions and inconsistent compatibility settings.
 
 Parentheses around a receiver do not change its binding. Look up the
 declaration at each use before classifying a World or Block operation.

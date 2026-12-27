@@ -1,5 +1,6 @@
 package com.modporter.rules.forge189to1710
 
+import com.modporter.core.pipeline.GradleDslBlock
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.GradleDslTokenKind
@@ -12,13 +13,47 @@ internal object LegacyBuild {
     private const val fg12 = "1.2-20211118.175523-305"
     private val fg21 = setOf("2.1-SNAPSHOT", "2.1-20211118.174922-42")
     private val blocks = setOf("buildscript", "buildscript.repositories", "buildscript.repositories.maven",
-        "buildscript.dependencies", "minecraft", "dependencies")
+        "buildscript.dependencies", "minecraft", "dependencies", "repositories", "repositories.maven", "processResources")
+    private val repositories = setOf("buildscript.repositories", "repositories")
+    private val mavenBlocks = repositories.map { "$it.maven" }.toSet()
     private val assignment = Regex("""(\w+)\s*=\s*(['"])([\w./+-]+)\2""")
     private val dependency = Regex("""classpath\s+(['"])([\w.:-]+)\1""")
     private val apply = Regex("""apply\s+plugin\s*:\s*(['"])net\.minecraftforge\.gradle\.forge\1""")
-    private val forgeRepo = Regex("""url\s*=\s*(['"])https://maven\.minecraftforge\.net/?\1""")
+    private val forgeRepo = Regex("""url\s*=\s*(['"])https://(?:maven\.minecraftforge\.net|files\.minecraftforge\.net/maven)/?\1""")
+    private val repoName = Regex("""name\s*=\s*(['"])[A-Za-z][A-Za-z0-9_.-]*\1""")
+    private val java8 = Regex("""(sourceCompatibility|targetCompatibility)\s*=\s*1\.8""")
+    private val bothJava8 = Regex("""sourceCompatibility\s*=\s*targetCompatibility\s*=\s*(?:1\.8|(['"])1\.8\1)""")
+    private val encoding = Regex("""compileJava\.options\.encoding\s*=\s*(['"])UTF-8\1""")
+    private val compatibility = Regex("""(srcCompat|targetCompat)\s*=\s*JavaVersion\.VERSION_1_8""")
 
-    fun script(source: String): Rewrite {
+    // Keep the two CopySpecs intact. Neither the include nor the expansion may leak
+    // into the sibling spec. Inspect the parser's direct children in execution order.
+    private fun checkResources(block: GradleDslBlock) {
+        val rows = block.statements
+        val from = "from(sourceSets.main.resources.srcDirs)"
+        fun spec(index: Int): List<String> {
+            val child = rows[index].trailingBlock
+            requireInput(child != null && child.qualifiedHeader == from) { "Expected main resource directories" }
+            return requireNotNull(child).statements.map { it.rawText }
+        }
+        requireInput(rows.size == 4 &&
+            Regex("""inputs\.property\s+(['"])version\1\s*,\s*project\.version""").matches(rows[0].rawText) &&
+            Regex("""inputs\.property\s+(['"])mcversion\1\s*,\s*project\.minecraft\.version""").matches(rows[1].rawText)
+        ) { "Expected version and mcversion inputs and two copy specs" }
+        val include = spec(2)
+        val exclude = spec(3)
+        requireInput(include.size == 2 && exclude.size == 1 &&
+            Regex("""include\s+(['"])mcmod\.info\1""").matches(include[0]) &&
+            Regex("""expand\s+(['"])version\1\s*:\s*project\.version\s*,\s*(['"])mcversion\2\s*:\s*project\.minecraft\.version""").matches(include[1]) &&
+            Regex("""exclude\s+(['"])mcmod\.info\1""").matches(exclude[0])
+        ) { "Only the isolated mcmod.info version expansion is supported" }
+    }
+
+    data class Build(val rewrite: Rewrite, val expandsMetadata: Boolean)
+
+    fun script(source: String) = inspect(source).rewrite
+
+    fun inspect(source: String): Build {
         val document = GradleDslParser.parse(source).requireBalanced()
         requireInput(document.tokens.none { it.kind == GradleDslTokenKind.ARROW || it.hasInterpolation }) {
             "Gradle closures with parameters and interpolated strings are unsupported"
@@ -27,7 +62,9 @@ internal object LegacyBuild {
         val edits = mutableListOf<Edit>()
         val replacements = mutableListOf<GradleDslTextEdit>()
         fun once(key: String) = requireInput(seen.add(key)) { "Repeated Gradle declaration: $key" }
+        // Resource children are validated together by checkResources.
         for (statement in document.allStatements.sortedBy { it.startOffset }) {
+            if (statement.ownerChain.firstOrNull() == "processResources") continue
             val text = statement.rawText
             val parent = statement.ownerChain.joinToString(".")
             fun key(child: String) = if (parent.isEmpty()) child else "$parent.$child"
@@ -42,14 +79,36 @@ internal object LegacyBuild {
                     "Unsupported Gradle block: ${closure.qualifiedHeader}"
                 }
                 if (block == "minecraft") requireInput("plugin" in seen) { "Apply Forge before minecraft" }
+                if (block == "processResources") {
+                    requireInput("version" in seen && "minecraft.version" in seen) { "Resource versions not yet set" }
+                    checkResources(closure)
+                }
                 once(block)
                 continue
             }
             requireInput('\n' !in text && '\r' !in text) { "Expected one literal declaration per statement" }
             val setting = assignment.matchEntire(text)
             when {
-                parent == "buildscript.repositories" && text == "mavenCentral()" -> once(key("central"))
-                parent == "buildscript.repositories.maven" && forgeRepo.matches(text) -> once(key("url"))
+                parent in repositories && text == "mavenCentral()" -> once(key("central"))
+                parent in mavenBlocks && forgeRepo.matches(text) -> once(key("url"))
+                parent in mavenBlocks && repoName.matches(text) -> once(key("name"))
+                parent.isEmpty() && bothJava8.matches(text) -> {
+                    requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
+                    once("sourceCompatibility")
+                    once("targetCompatibility")
+                }
+                parent.isEmpty() && java8.matches(text) -> {
+                    requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
+                    once(text.substringBefore('=').trim())
+                }
+                parent.isEmpty() && encoding.matches(text) -> {
+                    requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
+                    once("compileJava.options.encoding")
+                }
+                parent.isEmpty() && compatibility.matches(text) -> {
+                    requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
+                    once(text.substringBefore('=').trim())
+                }
                 parent == "buildscript.dependencies" -> {
                     val value = dependency.matchEntire(text)?.groupValues?.get(2)
                     requireInput(value != null && fg21.any { value == group + it }) { "Unsupported ForgeGradle classpath" }
@@ -87,8 +146,14 @@ internal object LegacyBuild {
         }
         val required = setOf("buildscript.dependencies.classpath", "plugin", "minecraft.version", "minecraft.mappings")
         requireInput(seen.containsAll(required)) { "Missing declarations: ${required - seen}" }
-        requireInput("buildscript.repositories.maven" !in seen || "buildscript.repositories.maven.url" in seen) {
-            "Missing Forge repository URL"
+        if ("srcCompat" in seen || "targetCompat" in seen) {
+            requireInput("srcCompat" in seen && "targetCompat" in seen &&
+                "sourceCompatibility" !in seen && "targetCompatibility" !in seen) {
+                "Incomplete or conflicting Java compatibility declarations"
+            }
+        }
+        for (owner in repositories) {
+            requireInput("$owner.maven" !in seen || "$owner.maven.url" in seen) { "Missing Forge repository URL" }
         }
         fun checkVersion(text: String, expected: String) {
             requireInput(LegacyForgeGradleEvidence.inspect(text).minecraftVersions == setOf(expected)) {
@@ -99,7 +164,7 @@ internal object LegacyBuild {
         val output = GradleDslParser.applyEdits(source, replacements)
         GradleDslParser.parse(output).requireBalanced()
         checkVersion(output, "1.7.10")
-        return Rewrite(output, edits)
+        return Build(Rewrite(output, edits), "processResources" in seen)
     }
 
     fun settings(text: String): Rewrite {

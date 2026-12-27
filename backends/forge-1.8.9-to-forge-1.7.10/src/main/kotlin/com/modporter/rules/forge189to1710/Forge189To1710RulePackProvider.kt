@@ -36,6 +36,7 @@ internal enum class Rule(val description: String) {
     ASSETS("Check flat legacy resources"),
     JAVA("Check Java ownership and supported uses"),
     MOD("Retarget FML mod declaration"),
+    KEY_INPUT("Route an isolated key listener to the FML game event bus"),
     POSITION("Expand integer World coordinates"),
     STATE("Lower a proven block and metadata pair"),
     DIRECTION("Lower a shared direction and its offsets");
@@ -82,6 +83,7 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                 }.toList()
             }
             requireInput(root.resolve("build.gradle") in files) { "Missing root build.gradle" }
+            var expandsMetadata = false
             for (file in files) {
                 relative = root.relativize(file)
                 val path = relative.joinToString("/")
@@ -100,7 +102,11 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                 }
                 rule = Rule.BUILD
                 when {
-                    path == "build.gradle" -> transform(Rule.BUILD, LegacyBuild::script)
+                    path == "build.gradle" -> transform(Rule.BUILD) {
+                        val build = LegacyBuild.inspect(it)
+                        expandsMetadata = build.expandsMetadata
+                        build.rewrite
+                    }
                     path == "settings.gradle" -> transform(Rule.BUILD, LegacyBuild::settings)
                     path == "gradle/wrapper/gradle-wrapper.properties" -> transform(Rule.BUILD, LegacyBuild::wrapper)
                     path == "gradle.properties" -> transform(Rule.BUILD, LegacyBuild::properties)
@@ -110,11 +116,21 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                     path.startsWith("src/main/resources/") -> {
                         rule = Rule.ASSETS
                         LegacyResources.checkPath(path.removePrefix("src/main/resources/"))
-                        if (base == "mcmod.info") transform(Rule.METADATA, LegacyResources::metadata)
+                        if (base == "mcmod.info") transform(Rule.METADATA) {
+                            LegacyResources.metadata(it, expandsMetadata)
+                        }
                         if (base == "pack.mcmeta") transform(Rule.ASSETS, LegacyResources::pack)
                     }
                     path.startsWith("src/main/java/") && base.endsWith(".java") ->
-                        transform(Rule.JAVA, JavaBackport::rewrite)
+                        transform(Rule.JAVA) { source ->
+                            val result = JavaBackport.rewrite(source)
+                            if (result.edits.any { it.rule == Rule.KEY_INPUT }) {
+                                rule = Rule.SDK
+                                SdkSurface.verifyKeyInput(sdk)
+                                rule = Rule.JAVA
+                            }
+                            result
+                        }
                     base == "mcmod.info" || path.startsWith("src/") || base.endsWith(".java") ||
                         base.endsWith(".scala") || base.endsWith(".kt") || base.endsWith(".groovy") ->
                         throw InvalidInput("Unsupported source or resource layout")

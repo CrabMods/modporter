@@ -24,6 +24,95 @@ internal const val info189 = """[{"modid":"test","version":"1.8.9","mcversion":"
 internal const val wrapper27 = "distributionUrl=https\\://services.gradle.org/distributions/gradle-2.7-bin.zip\n"
 
 class LegacyInputsTest {
+    private val resources = """
+        processResources {
+            inputs.property "version", project.version
+            inputs.property 'mcversion', project.minecraft.version
+            from(sourceSets.main.resources.srcDirs) {
+                include 'mcmod.info'
+                expand 'version':project.version, 'mcversion': project.minecraft.version
+            }
+            from(sourceSets.main.resources.srcDirs) {
+                exclude "mcmod.info"
+            }
+        }
+    """.trimIndent()
+
+    @Test fun javaAndRepositorySettingsStayInTheirOwnScopes() {
+        val named = build189.replace("maven {", "maven { name = 'forge';")
+        val extra = """
+            compileJava.options.encoding = 'UTF-8'
+            repositories {
+                mavenCentral()
+                maven { name = "forge"; url = 'https://files.minecraftforge.net/maven' }
+            }
+        """.trimIndent()
+        for (level in listOf("1.8", "'1.8'", "\"1.8\"")) {
+            val suffix = "\nsourceCompatibility = targetCompatibility = $level\n$extra"
+            val result = LegacyBuild.script(named + suffix)
+            assertTrue(result.text.endsWith(suffix))
+            assertContains(result.text, "name = 'forge';")
+            assertEquals(4, result.edits.size)
+        }
+        assertContains(LegacyBuild.script(named + "\nsourceCompatibility = 1.8\ntargetCompatibility = 1.8").text,
+            "sourceCompatibility = 1.8")
+    }
+
+    @Test fun rejectMissingOwnershipAndDuplicateAssignments() {
+        val chain = "\nsourceCompatibility = targetCompatibility = '1.8'"
+        for (bad in listOf(
+            build189 + chain + "\ntargetCompatibility = 1.8",
+            build189 + chain.replace("1.8", "17"),
+            build189 + chain.replace("targetCompatibility", "custom.targetCompatibility"),
+            build189 + "\ncompileJava.options.encoding = project.charset",
+            build189 + "\nrepositories { maven { name = 'forge' } }",
+            build189 + "\nrepositories { jcenter() }",
+            build189.replace("mavenCentral()", "jcenter()"),
+            build189.replace("url =", "name = 'a'; name = 'b'; url ="),
+            build189.replace("url =", "name = project.name; url ="),
+            build189.replace("maven.minecraftforge.net", "files.minecraftforge.net/maven.evil"),
+            build189.replace("mavenCentral()", "name = 'forge'"),
+            build189.replace("mappings =", "sourceCompatibility = 1.8; mappings =")
+        )) assertFails(bad) { LegacyBuild.script(bad) }
+    }
+
+    @Test fun keepOnlyPairedJavaVersionConstants() {
+        val pair = "\nsrcCompat = JavaVersion.VERSION_1_8\ntargetCompat = JavaVersion.VERSION_1_8"
+        assertTrue(LegacyBuild.script(build189 + pair).text.endsWith(pair))
+        for (bad in listOf(pair.substringBefore("\ntarget"), pair + pair, pair + "\nsourceCompatibility = '1.8'",
+            pair.replace("VERSION_1_8", "VERSION_1_7"), pair.replace("srcCompat", "other.srcCompat")))
+            assertFails { LegacyBuild.script(build189 + bad) }
+    }
+
+    @Test fun onlyAnIsolatedMetadataCopySpecProvesTemplateExpansion() {
+        val result = LegacyBuild.inspect("$build189\n$resources")
+        assertTrue(result.expandsMetadata)
+        assertTrue(result.rewrite.text.endsWith(resources))
+        assertFalse(LegacyBuild.inspect(build189).expandsMetadata)
+        val template = "[{\"modid\":\"a\",\"mcversion\":\"\${mcversion}\",\"version\":\"\${version}\"}]"
+        assertEquals(template, LegacyResources.metadata(template, true).text)
+        assertFails { LegacyResources.metadata(template) }
+        for (bad in listOf(template.replace("\${version}", "\${project.exec()}"),
+            template.replace("version\"", "description\""), template.replace("a\"", "<% run() %>\""),
+            template.replace("\${version}", "\\\${version}"),
+            template.replace("\"a\"", "\"a\",\"extra\":\"\${version}\"")))
+            assertFails(bad) { LegacyResources.metadata(bad, true) }
+    }
+
+    @Test fun noPartialOrCustomResourceProcessing() {
+        for (bad in listOf(
+            resources.replace("main.resources", "test.resources"),
+            resources.replace("project.minecraft.version", "project.version"),
+            resources.replace("exclude", "include"),
+            resources.replace("exclude", "filter { it }; exclude"),
+            resources.replace("include", "include '**'; include"),
+            resources.replace("mcmod.info", "*.info"),
+            resources.replace("expand", "doLast { run() }; expand"),
+            resources.replace("project.version,", "other.version,"),
+            resources + "\n" + resources
+        )) assertFails(bad) { LegacyBuild.script("$build189\n$bad") }
+    }
+
     @Test fun onlyDirectLiteralStatementsInReviewedBlocksAreEditable() {
         val trivia = "/* } minecraft { mappings = 'other' } */"
         val source = build189.replace("mappings =", "$trivia mappings =")

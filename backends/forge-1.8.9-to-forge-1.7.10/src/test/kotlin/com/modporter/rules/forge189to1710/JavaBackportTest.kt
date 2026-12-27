@@ -236,4 +236,57 @@ class JavaBackportTest {
         assertFails { JavaBackport.rewrite(source.replace("{}", "{ @Mod.EventHandler void f() {} }")) }
         assertFails { JavaBackport.rewrite(source.replace("common.Mod;", "common.Mod.EventHandler;")) }
     }
+
+    private val listener = """
+        import net.minecraftforge.common.MinecraftForge;
+        import net.minecraftforge.fml.common.Mod;
+        import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+        import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+        import net.minecraftforge.fml.common.gameevent.InputEvent;
+        import net.minecraft.client.Minecraft;
+        import net.minecraft.client.entity.EntityPlayerSP;
+        @Mod(modid="test", version="1")
+        public class Handler {
+            @Mod.EventHandler public void start(FMLInitializationEvent event) {
+                MinecraftForge.EVENT_BUS.register(this);
+            }
+            @SubscribeEvent public void key(InputEvent.KeyInputEvent event) {
+                EntityPlayerSP user = Minecraft.getMinecraft().thePlayer;
+                if (user != null) {
+                    if (user.capabilities.isCreativeMode) user.sendChatMessage("yes");
+                    else user.sendChatMessage("no");
+                }
+            }
+        }
+    """.trimIndent()
+
+    @Test fun gameEventsUseTheLegacyFmlBusAndActualClientFieldType() {
+        val output = JavaBackport.rewrite(listener)
+        assertContains(output.text, "cpw.mods.fml.common.FMLCommonHandler.instance().bus().register(this);")
+        assertContains(output.text, "import cpw.mods.fml.common.gameevent.InputEvent;")
+        assertContains(output.text, "EntityClientPlayerMP user = Minecraft.getMinecraft().thePlayer;")
+        assertContains(output.text, listener.substringAfter(".thePlayer;"))
+        assertFalse("net.minecraftforge.fml" in output.text)
+        assertEquals(6, output.edits.count { it.rule == Rule.KEY_INPUT })
+    }
+
+    @Test fun rejectMixedBusListenersAndUnprovenPlayers() {
+        for ((before, after) in listOf(
+            "class Handler" to "class Handler extends Parent",
+            "class Handler" to "class Handler<cpw>",
+            "import net.minecraftforge.common.MinecraftForge;" to "import other.MinecraftForge;",
+            "public void key" to "public static void key",
+            "@SubscribeEvent" to "@SubscribeEvent(receiveCanceled=true)",
+            "KeyInputEvent" to "MouseInputEvent",
+            "register(this)" to "register(other)",
+            "register(this)" to "register(this); MinecraftForge.EVENT_BUS.register(this)",
+            "FMLInitializationEvent event" to "FMLInitializationEvent MinecraftForge",
+            "if (user" to "consume(event); if (user",
+            "if (user" to "consume(user); if (user",
+            "Minecraft.getMinecraft().thePlayer" to "otherPlayer()",
+            "EntityPlayerSP user" to "EntityPlayerSP Minecraft",
+            "user.sendChatMessage(\"yes\")" to "user.sendChatMessage(toString())",
+            "@SubscribeEvent public" to "@SubscribeEvent public void another(Other event) {} @SubscribeEvent public"
+        )) assertFails(after) { JavaBackport.rewrite(listener.replace(before, after)) }
+    }
 }

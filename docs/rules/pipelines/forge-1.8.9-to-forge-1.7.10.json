@@ -9,6 +9,7 @@
     "LegacyBuild.kt",
     "LegacyResources.kt",
     "JavaBackport.kt",
+    "KeyInput.kt",
     "WorldPositions.kt",
     "Directions.kt",
     "SdkSurface.kt"

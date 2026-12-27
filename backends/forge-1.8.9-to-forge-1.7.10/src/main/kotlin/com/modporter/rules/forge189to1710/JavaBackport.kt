@@ -86,7 +86,9 @@ internal fun Expression.declaredType(): String? {
 }
 
 internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
-    private val owners = setOf(WORLD, BLOCK, BLOCKS, POSITION, STATE, FACING, DIRECTION, MOD)
+    private val keyInput = unit.imports.any { it.nameAsString == INPUT }
+    private val owners = setOf(WORLD, BLOCK, BLOCKS, POSITION, STATE, FACING, DIRECTION, MOD) +
+        if (keyInput) keyImports + setOf(FORGE, CLIENT, PLAYER) else emptySet()
     private val code = SourceMask.mask(source).filterNot { it.isWhitespace() }
     private val imports = unit.imports.filterNot { it.isStatic || it.isAsterisk }.map { it.nameAsString }
     private val definitions = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
@@ -120,9 +122,11 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
                 "Conflicting API name"
             }
         }
-        requireInput(unit.imports.none { it.nameAsString.startsWith("net.minecraftforge.fml.") && it.nameAsString != MOD }) {
+        requireInput(unit.imports.none { it.nameAsString.startsWith("net.minecraftforge.fml.") &&
+            it.nameAsString != MOD && !(keyInput && it.nameAsString in keyImports) }) {
             "Unreviewed FML import"
         }
+        requireInput(!keyInput || MOD in imports) { "Key listeners require an explicit @Mod owner" }
     }
 
     fun fail(node: Node, rule: Rule, why: String): Nothing =
@@ -212,9 +216,11 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
             }
         }
         requireInput("modid" in keys && unit.findAll(SimpleName::class.java).none { it.identifier == "Mod" } &&
-            unit.findAll(AnnotationExpr::class.java).none { it.nameAsString.startsWith("Mod.") }) {
+            unit.findAll(AnnotationExpr::class.java).none { it.nameAsString.startsWith("Mod.") &&
+                !(keyInput && it.nameAsString == "Mod.EventHandler") }) {
             "Unproven @Mod declaration or extra Mod use"
         }
+        if (keyInput) keyListener()
         replace(old, "import $OLD_MOD;", Rule.MOD)
     }
 
