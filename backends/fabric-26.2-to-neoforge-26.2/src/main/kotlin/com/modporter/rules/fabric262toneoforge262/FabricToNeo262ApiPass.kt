@@ -25,6 +25,7 @@ import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
@@ -220,7 +221,7 @@ internal class FabricToNeo262ApiPass(
 
         // Only a declared main initializer is known to load before the registration event.
         val mainOwners = meta.entrypoints["main"].orEmpty().map { it.value }.toSet()
-        deferStaticIntrusiveRegistrationHelpers(
+        val helpersReady = deferStaticIntrusiveRegistrationHelpers(
             parsed = parsed,
             mainOwners = mainOwners,
             allTypes = allTypes,
@@ -234,6 +235,7 @@ internal class FabricToNeo262ApiPass(
             parseType = ::parseType,
             parseStmt = ::parseStmt,
         )
+        if (!helpersReady) return exec.recordIn(PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds))
 
         for ((file, cu) in parsed) {
             val resolver = FabricToNeo262AstResolver(
@@ -356,6 +358,7 @@ internal class FabricToNeo262ApiPass(
                 if (!call.findCompilationUnit().isPresent) continue
                 val line = call.begin.map { it.line }.orElse(1)
                 val scope = call.scope.orElse(null)
+                fun canUseBridge(rule: String) = checkBridgeRoot(call, resolver, bridgePkg, file, exec, rule)
 
                 if (scope != null && call.nameAsString == "createArrayBacked" &&
                     resolver.resolveStaticTypeExpr(scope) == EVENT_FACTORY
@@ -386,6 +389,7 @@ internal class FabricToNeo262ApiPass(
                         continue
                     }
                     val before = variable.toString()
+                    if (!canUseBridge(FabricToNeo262RuleIds.API_ARRAY_EVENT)) continue
                     val bridge = "$bridgePkg.ModporterArrayEvent"
                     type.replace(parseType("$bridge<$parameter>"))
                     val creation = ObjectCreationExpr().setType(parseType("$bridge<$parameter>"))
@@ -534,6 +538,7 @@ internal class FabricToNeo262ApiPass(
                                     is ExpressionStmt -> bodyNode.expression.toString()
                                     else -> "{ $bodyNode }"
                                 }
+                                if (!canUseBridge(FabricToNeo262RuleIds.API_CREATIVE_TABS)) continue
                                 val after = "$bridgePkg.ModporterNeoForgeRuntime.modifyCreativeTab($tabKeyExpr, ($paramName) -> $bodyStr)"
                                 call.replace(parseExpr(after))
                                 state.needsRuntimeBridge = true
@@ -587,6 +592,7 @@ internal class FabricToNeo262ApiPass(
                     ) {
                         val before = call.toString()
                         val arg = call.getArgument(0).toString()
+                        if (!canUseBridge(FabricToNeo262RuleIds.API_KEY_MAPPINGS)) continue
                         val after = "$bridgePkg.ModporterNeoForgeClientRuntime.registerKeyMapping($arg)"
                         call.replace(parseExpr(after))
                         state.needsClientRuntimeBridge = true
@@ -634,6 +640,7 @@ internal class FabricToNeo262ApiPass(
                                 neededImports.add("net.neoforged.neoforge.common.NeoForge")
                                 neededImports.add("net.neoforged.neoforge.event.AddServerReloadListenersEvent")
                             } else {
+                                if (!canUseBridge(FabricToNeo262RuleIds.API_RESOURCE_RELOAD)) continue
                                 val after = "$bridgePkg.ModporterNeoForgeClientRuntime.registerClientReloadListener($idArg, $listenerArg)"
                                 call.replace(parseExpr(after))
                                 state.needsClientRuntimeBridge = true
@@ -671,6 +678,7 @@ internal class FabricToNeo262ApiPass(
                                 continue
                             }
                         }
+                        if (!canUseBridge(FabricToNeo262RuleIds.API_NETWORKING)) continue
                         val after = "$bridgePkg.ModporterNeoForgeNetwork.$bridgeMethod($typeArg, $codecArg)"
                         call.replace(parseExpr(after))
                         state.needsNetworkBridge = true
@@ -713,6 +721,7 @@ internal class FabricToNeo262ApiPass(
                                         "ServerPlayNetworking.registerGlobalReceiver callback must be a 2-parameter lambda to map Fabric Context cleanly to IPayloadContext.",
                                     )
                                 } else {
+                                    if (!canUseBridge(FabricToNeo262RuleIds.API_NETWORKING)) continue
                                     val after = "$bridgePkg.ModporterNeoForgeNetwork.registerServerReceiver($typeArg, $adapted)"
                                     call.replace(parseExpr(after))
                                     state.needsNetworkBridge = true
@@ -766,6 +775,7 @@ internal class FabricToNeo262ApiPass(
                                         "ClientPlayNetworking.registerGlobalReceiver callback must be a 2-parameter lambda to map Fabric Context cleanly to IPayloadContext.",
                                     )
                                 } else {
+                                    if (!canUseBridge(FabricToNeo262RuleIds.API_NETWORKING)) continue
                                     val after = "$bridgePkg.ModporterNeoForgeNetwork.registerClientReceiver($typeArg, $adapted)"
                                     call.replace(parseExpr(after))
                                     state.needsNetworkBridge = true
@@ -807,6 +817,7 @@ internal class FabricToNeo262ApiPass(
                             val firstArg = call.getArgument(0)
                             val builtInField = builtInRegistryFieldName(firstArg, resolver)
                             if (builtInField != null) {
+                                if (!canUseBridge(FabricToNeo262RuleIds.API_REGISTRY)) continue
                                 val idArg = call.getArgument(1)
                                 val valArg = call.getArgument(2)
                                 val before = call.toString()
@@ -906,6 +917,7 @@ internal class FabricToNeo262ApiPass(
                         entOwner == "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry" &&
                             call.nameAsString == "register" && call.arguments.size == 2 -> {
                             val before = call.toString()
+                            if (!canUseBridge(FabricToNeo262RuleIds.API_ENTITIES)) continue
                             val after = "$bridgePkg.ModporterNeoForgeClientRuntime.registerEntityRenderer(() -> ${call.getArgument(0)}, ${call.getArgument(1)})"
                             call.replace(parseExpr(after))
                             state.needsClientRuntimeBridge = true
@@ -918,6 +930,7 @@ internal class FabricToNeo262ApiPass(
                         entOwner == "net.fabricmc.fabric.api.client.rendering.v1.ModelLayerRegistry" &&
                             call.nameAsString == "registerModelLayer" && call.arguments.size == 2 -> {
                             val before = call.toString()
+                            if (!canUseBridge(FabricToNeo262RuleIds.API_ENTITIES)) continue
                             val after = "$bridgePkg.ModporterNeoForgeClientRuntime.registerModelLayer(${call.getArgument(0)}, ${call.getArgument(1)})"
                             call.replace(parseExpr(after))
                             state.needsClientRuntimeBridge = true
@@ -930,6 +943,7 @@ internal class FabricToNeo262ApiPass(
                         entOwner == "net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry" &&
                             call.nameAsString == "register" && call.arguments.size == 2 -> {
                             val before = call.toString()
+                            if (!canUseBridge(FabricToNeo262RuleIds.API_ENTITIES)) continue
                             val after = "$bridgePkg.ModporterNeoForgeRuntime.registerEntityAttributes(() -> ${call.getArgument(0)}, () -> ${call.getArgument(1)})"
                             call.replace(parseExpr(after))
                             state.needsRuntimeBridge = true
@@ -941,6 +955,7 @@ internal class FabricToNeo262ApiPass(
                         entOwner == "net.minecraft.world.entity.SpawnPlacements" &&
                             call.nameAsString == "register" && call.arguments.size == 4 -> {
                             val before = call.toString()
+                            if (!canUseBridge(FabricToNeo262RuleIds.API_ENTITIES)) continue
                             val after = "$bridgePkg.ModporterNeoForgeRuntime.registerSpawnPlacement(() -> ${call.getArgument(0)}, ${call.getArgument(1)}, ${call.getArgument(2)}, ${call.getArgument(3)})"
                             call.replace(parseExpr(after))
                             state.needsRuntimeBridge = true
@@ -964,6 +979,7 @@ internal class FabricToNeo262ApiPass(
                                 )
                             } else {
                                 val before = call.toString()
+                                if (!canUseBridge(FabricToNeo262RuleIds.API_BIOME_MODIFICATIONS)) continue
                                 val after = "$bridgePkg.ModporterNeoForgeRuntime.addBiomeSpawn($selectorPred, ${call.getArgument(1)}, () -> ${call.getArgument(2)}, ${call.getArgument(3)}, ${call.getArgument(4)}, ${call.getArgument(5)})"
                                 call.replace(parseExpr(after))
                                 state.needsRuntimeBridge = true
@@ -1028,7 +1044,11 @@ internal class FabricToNeo262ApiPass(
             for (impFqn in neededImports) {
                 val simple = impFqn.substringAfterLast('.')
                 val alreadyImported = cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString == impFqn }
-                val collides = cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == simple && it.nameAsString != impFqn } ||
+                val obscuresBridge = simple == bridgePkg.substringBefore('.') &&
+                    (cu.findAll(FieldAccessExpr::class.java).any { resolver.extractQualifiedNameChain(it) == bridgePkg } ||
+                        cu.findAll(ClassOrInterfaceType::class.java).any { resolver.extractTypeNameChain(it) == bridgePkg })
+                val collides = obscuresBridge ||
+                    cu.imports.any { !it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == simple && it.nameAsString != impFqn } ||
                     cu.types.any { it.nameAsString == simple }
                 if (collides || cu.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).any {
                         it.nameAsString == simple
@@ -1058,6 +1078,41 @@ internal class FabricToNeo262ApiPass(
 
         val base = PassResult(name, changes, registeredRuleIds = registeredRuleIds)
         return exec.recordIn(base)
+    }
+
+    /** In a qualified expression Java may bind the first name to a value or type.
+     * Check the original, still attached call before replacing it or moving its initializer. */
+    private fun checkBridgeRoot(
+        site: MethodCallExpr,
+        resolver: FabricToNeo262AstResolver,
+        bridgePkg: String,
+        file: Path,
+        exec: RuleExecution,
+        rule: String,
+        introduced: String? = null,
+    ): Boolean {
+        val root = bridgePkg.substringBefore('.')
+        val shadowed = root == introduced || resolver.hasDeclaredVariable(site, root) ||
+            resolver.resolveUnqualifiedType(root, site) != null || root in resolver.staticImports ||
+            resolver.staticWildcardOwners.isNotEmpty() ||
+            resolver.wildcardPackages.any { !sdk.hasTargetSdk() || sdk.targetHasClass("$it.$root") } ||
+            generateSequence<Node>(site) { it.parentNode.orElse(null) }.any { scope ->
+                when (scope) {
+                    is VariableDeclarator -> scope.nameAsString == root
+                    // Flow-sensitive patterns may still be in scope after a guard returns.
+                    is BlockStmt -> scope.findAll(TypePatternExpr::class.java).any { it.nameAsString == root }
+                    // Unattributed inherited members can also obscure a package name.
+                    is ClassOrInterfaceDeclaration -> scope.extendedTypes.isNotEmpty() ||
+                        scope.implementedTypes.any { resolver.resolveTypeFqn(it) !in ENTRYPOINT_INTERFACES.keys }
+                    is ObjectCreationExpr -> scope.anonymousClassBody.isPresent
+                    else -> false
+                }
+            }
+        if (!shadowed) return true
+        exec.match(rule, file, site.begin.map { it.line }.orElse(1)).refuse(
+            RefusalCategory.SHADOWED_OWNER, "Cannot prove that the generated bridge root names a package here.",
+        )
+        return false
     }
 
     private fun usesOnlyDefaultPhase(
@@ -1122,9 +1177,10 @@ internal class FabricToNeo262ApiPass(
 
         // Preserve Java's registration-time method-reference conversion. In particular,
         // factory()::method evaluates factory once and throws on a null receiver here.
-        fun listener(event: String, body: String, signature: String): String {
+        fun listener(rule: String, event: String, body: String, signature: String): String? {
             val registration = "NeoForge.EVENT_BUS.addListener(($event _mpEv) -> $body)"
             if (callback !is MethodReferenceExpr) return registration
+            if (!checkBridgeRoot(call, resolver, bridgePkg, file, exec, rule)) return null
             state.needsCallbackBinding = true
             return "$bridgePkg.ModporterCallback.<java.util.function.$signature>bind($callback, _mpCallback -> $registration)"
         }
@@ -1169,7 +1225,7 @@ internal class FabricToNeo262ApiPass(
             }
             val type = if (argExtract == "Minecraft.getInstance()") "net.minecraft.client.Minecraft"
                 else "net.minecraft.server.MinecraftServer"
-            val after = listener(evSimple, invocation, "Consumer<$type>")
+            val after = listener(ruleId, evSimple, invocation, "Consumer<$type>") ?: return true
             call.replace(parseExpr(after))
             neededImports.add("net.neoforged.neoforge.common.NeoForge")
             neededImports.add(topImport)
@@ -1223,7 +1279,7 @@ internal class FabricToNeo262ApiPass(
                 }
             }
             val guarded = if (guardExpr != null) "{ if ($guardExpr) $inner }" else inner
-            val after = listener(evSimple, guarded, signature.orEmpty())
+            val after = listener(ruleId, evSimple, guarded, signature.orEmpty()) ?: return true
             call.replace(parseExpr(after))
             neededImports.add("net.neoforged.neoforge.common.NeoForge")
             neededImports.add(topImport)
@@ -1468,6 +1524,7 @@ internal class FabricToNeo262ApiPass(
                 }
                 // Keep the entire method reference in argument position. Java binds and
                 // null-checks its receiver here, before the adapter installs a listener.
+                if (!checkBridgeRoot(call, resolver, bridgePkg, file, exec, FabricToNeo262RuleIds.API_INTERACT_EVENTS)) return true
                 val after = "$bridgePkg.ModporterInteractions.$adapter($callback)"
                 call.replace(parseExpr(after))
                 state.needsInteractionBridge = true
@@ -1756,15 +1813,14 @@ internal class FabricToNeo262ApiPass(
                 relative.endsWith(".groovy")) {
                 return refuse(file, "Unattributed project source prevents datagen deletion.")
             }
-            val service = "META-INF/services/" in relative
-            if (!service && info.resourceRoots.none { file.startsWith(it) }) continue
-            if (!service && file.fileName.toString().substringAfterLast('.') !in
-                setOf("json", "toml", "cfg", "properties", "txt", "xml", "accesswidener")) continue
+            // Runtime lookups can read class names from any resource, regardless of suffix.
+            if ("META-INF/services/" !in relative && info.resourceRoots.none { file.startsWith(it) }) continue
             val text = try {
                 Files.readString(file)
             } catch (_: java.io.IOException) {
                 return refuse(file, "Cannot read a runtime resource for datagen ownership.")
             }
+            if ('\u0000' in text) return refuse(file, "Opaque runtime resource prevents datagen ownership proof.")
             for ((owner, target) in candidates) {
                 if (file.fileName.toString() == owner || owner in text || owner.replace('.', '/') in text ||
                     owner.substringAfterLast('.') in text) {
@@ -1863,7 +1919,7 @@ internal class FabricToNeo262ApiPass(
         parseExpr: (String) -> Expression,
         parseType: (String) -> ClassOrInterfaceType,
         parseStmt: (String) -> Statement,
-    ) {
+    ): Boolean {
         data class CallSite(
             val file: Path,
             val cu: CompilationUnit,
@@ -1951,6 +2007,8 @@ internal class FabricToNeo262ApiPass(
                         if (unsafeCallSite) break
                     }
                     if (unsafeCallSite || sites.isEmpty()) continue
+                    if (!checkBridgeRoot(retExpr, helperResolver, bridgePkg, helperFile, exec,
+                            FabricToNeo262RuleIds.API_REGISTRY, introduced = "_mpAssigner")) return false
 
                     // Transform helper method m and all its static-field call sites atomically
                     val line = m.begin.map { it.line }.orElse(1)
@@ -2007,6 +2065,7 @@ internal class FabricToNeo262ApiPass(
                 }
             }
         }
+        return true
     }
 
     private fun rewriteFabricItemGroupEntries(

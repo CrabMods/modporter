@@ -615,14 +615,31 @@ internal class FabricToNeo262BuildAndMetadataPass(
 
         fun liveProperty(): String? {
             fun check(code: List<GradleDslToken>): String? {
+                val groovy = dialect == GradleDslDialect.GROOVY
                 for ((i, token) in code.withIndex()) {
-                    if (token.text in REMOVED_FABRIC_PROPS) return token.text
-                    val lookup = token.text in setOf("property", "findProperty", "hasProperty", "gradleProperty", "getByName", "get")
-                    if (lookup && code.getOrNull(i + 1)?.text == "(" && code.getOrNull(i - 2)?.text != "inputs" &&
-                        !(token.text == "get" && code.getOrNull(i + 2)?.text == ")")) {
+                    val selected = code.getOrNull(i - 1)?.kind in setOf(GradleDslTokenKind.DOT, GradleDslTokenKind.SAFE_DOT)
+                    // Groovy allows a string (including a computed GString) after the dot.
+                    val name = if (groovy && selected && token.kind == GradleDslTokenKind.STRING) {
+                        literal(token) ?: return "unresolved property selector"
+                    } else token.text
+                    if (name in REMOVED_FABRIC_PROPS) return name
+                    val lookup = name in PROPERTY_LOOKUPS &&
+                        !(name == "property" && selected && code.getOrNull(i - 2)?.text == "inputs")
+                    val next = code.getOrNull(i + 1)
+                    if (lookup && next?.text == "(" && !(name == "get" && code.getOrNull(i + 2)?.text == ")")) {
                         val key = code.getOrNull(i + 2)?.let(::literal)
                         if (key == null || code.getOrNull(i + 3)?.text != ")") return "unresolved property lookup"
                         if (key in REMOVED_FABRIC_PROPS) return key
+                    }
+                    if (groovy && lookup && next != null && next.kind in setOf(
+                            GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.LBRACKET)) {
+                        // A command argument can itself be an expression, e.g. 'loader_' + 'version'.
+                        val key = literal(next) ?: return "unresolved property lookup"
+                        if (key in REMOVED_FABRIC_PROPS) return key
+                        if (code.getOrNull(i + 2)?.kind in setOf(GradleDslTokenKind.OPERATOR,
+                                GradleDslTokenKind.DOT, GradleDslTokenKind.SAFE_DOT, GradleDslTokenKind.LBRACKET)) {
+                            return "unresolved property lookup"
+                        }
                     }
                     if (token.text == "[" && code.getOrNull(i - 1)?.text in setOf("project", "properties", "ext")) {
                         val key = code.getOrNull(i + 1)?.let(::literal)
@@ -838,9 +855,8 @@ $result"""
                         removedDep = true
                     } else if (literal != null && configuration in DEPENDENCY_CONFIGS &&
                         FabricToNeo262Values.fabricVariant.containsMatchIn(literal.substringAfter(':').substringBefore(':'))) {
-                        val artifact = literal.substringAfter(':').substringBefore(':').substringBefore('$')
                         exec.match(rule, file, 1).refuse(RefusalCategory.MISSING_TARGET_SDK,
-                            "Required Fabric-only artifact '$artifact' has no pinned NeoForge 26.2 target.")
+                            "Required Fabric-only artifact has no pinned NeoForge 26.2 target.")
                     } else if (configuration in setOf("minecraft", "mappings", "modImplementation", "modApi",
                             "modCompileOnly", "modRuntimeOnly") || statement.tokens.any { t ->
                             t.text == "fabricApi" || CORE.any { "$it:" in t.text } ||
@@ -1109,7 +1125,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
             if (proven) continue
             exec.match(FabricToNeo262RuleIds.METADATA_MODS_TOML, fmj, 1).refuse(
                 RefusalCategory.MISSING_TARGET_SDK,
-                "fabric.mod.json declares required dependency '$depId' ($depRange) with no pinned NeoForge 26.2 target.",
+                "Required dependency constraint has no proven NeoForge 26.2 target.",
             )
         }
 
@@ -1221,6 +1237,9 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
 
         private val INTERNAL_NAME = FabricToNeo262Values.internalName
         private val MEMBER_NAME = FabricToNeo262Values.memberName
+        private val PROPERTY_LOOKUPS = setOf(
+            "property", "findProperty", "getProperty", "hasProperty", "gradleProperty", "getByName", "get", "getAt",
+        )
         private val REMOVED_FABRIC_PROPS = setOf(
             "yarn_mappings",
             "loom_version",

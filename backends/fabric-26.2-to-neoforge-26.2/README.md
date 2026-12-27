@@ -32,6 +32,18 @@ matches under the original rule IDs only after successful validation and,
 in apply mode, publication. A veto discards the batch. Reports use portable
 relative paths and omit source excerpts.
 
+The API pass checks each generated bridge qualifier in the scope where it
+will appear. A shadowed package root, an unresolved wildcard import or
+unverified inherited members can block the rewrite. Before deleting datagen
+sources it checks all files in the detected resource roots and service
+descriptors, regardless of extension. A possible runtime reference, invalid
+UTF-8 or a NUL byte blocks deletion of the entire set.
+
+The build pass checks surviving Groovy quoted selectors and command calls
+before removing Fabric properties. Dependency refusals identify the rule
+and project-relative file without printing the supplied dependency name
+or constraint.
+
 Publication prepares checked sibling files and recovery copies before
 installation. It requires atomic replacement and same-directory hard links.
 On an I/O failure the journal restores prior operations in reverse order

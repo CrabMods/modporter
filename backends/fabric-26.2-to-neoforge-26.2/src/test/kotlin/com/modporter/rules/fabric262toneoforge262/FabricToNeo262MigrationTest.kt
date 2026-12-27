@@ -250,6 +250,12 @@ class FabricToNeo262MigrationTest {
             val pair = requireNotNull(com.modporter.registry.SdkPair.resolve(lock, context))
             val passes = provider.create(context, com.modporter.registry.PipelineOptions(sdkPair = pair))
             assertEquals(listOf(10, 20, 30, 40), passes.map { it.order })
+            val sdk = FabricToNeo262SdkContext(pair)
+            val owners = listOf(
+                FabricToNeo262ApiPass(sdk), FabricToNeo262EntrypointAndBridgePass(sdk),
+                FabricToNeo262BuildAndMetadataPass(sdk), FabricToNeo262ValidationPass(sdk),
+            )
+            assertEquals(owners.map { it.registeredRuleIds }, passes.map { it.registeredRuleIds })
             val ids = passes.flatMap { it.registeredRuleIds }
             val declared = FabricToNeo262RuleIds::class.java.declaredFields
                 .filter { it.type == String::class.java }.map { it.get(null) as String }
@@ -257,7 +263,7 @@ class FabricToNeo262MigrationTest {
             assertEquals(declared.sorted(), ids.sorted())
             assertEquals(34, ids.distinct().size)
             assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
-            val members = FabricToNeo262SdkContext(pair).accessOwner(owner)
+            val members = sdk.accessOwner(owner)
             if (extra.isEmpty()) assertTrue(("sampleField" to "I") in requireNotNull(members).fields)
             else assertEquals(null, members)
         }
@@ -426,6 +432,37 @@ class FabricToNeo262MigrationTest {
     }
 
     @Test
+    fun dependencyRefusalsKeepOnlyFixedReasonsAndRelativeLocationsInBothReports() {
+        val root = tempDir.resolve("rejected-constraints")
+        writeFabric262Project(root, entrypointsJson = "{}", javaFiles = emptyMap(),
+            dependsJson = """{"fabric-api":"Bearer CANARY987","private_canary":"*"}""",
+            extraBuildDeps = """implementation "demo:artifact_canary-fabric:1"""",
+        )
+        val before = tree(root)
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalChanges)
+        assertEquals(before, tree(root))
+        val refusals = result.passResults.flatMap { it.refusals }
+        val descriptor = "src/main/resources/fabric.mod.json"
+        val metadataRule = FabricToNeo262RuleIds.METADATA_MODS_TOML
+        val buildRule = FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT
+        val reason = "[MISSING_TARGET_SDK] Required dependency constraint has no proven NeoForge 26.2 target."
+        assertEquals(2, refusals.count { it.ruleId == metadataRule && it.file.toString() == descriptor &&
+            it.line == 1 && it.reason == reason })
+        assertTrue(refusals.any { it.ruleId == buildRule && it.file.toString() == "build.gradle" &&
+            it.reason.startsWith("[MISSING_TARGET_SDK] Required Fabric-only artifact") })
+        val json = tempDir.resolve("dependency.json")
+        val markdown = tempDir.resolve("dependency.md")
+        ReportGenerator().generateRuleReport(result, json)
+        ReportGenerator().generate(result, markdown)
+        for (report in listOf(json.readText(), markdown.readText())) {
+            assertTrue(metadataRule in report && descriptor in report && reason in report)
+            assertTrue(buildRule in report && "build.gradle" in report && "Required Fabric-only artifact" in report)
+            assertFalse("canary" in report.lowercase() || "Bearer" in report || root.toString() in report)
+        }
+    }
+
+    @Test
     fun intrusiveRegistrationRejectsValueCapturesEffectsAndUnprovedOrder() {
         val factory = "new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id)))"
         for ((i, body) in listOf(
@@ -517,9 +554,12 @@ class FabricToNeo262MigrationTest {
 
     @Test
     fun onlyTheReviewedItemConstructorRunsAtTheRegistrationEvent() {
-        val root = tempDir.resolve("factory")
-        writeFabric262Project(root, entrypointsJson = """{"main":["demo.Probe"]}""", javaFiles = mapOf(
-            "demo/Probe.java" to """
+        fun register(key: String) = "Registry.register(BuiltInRegistries.ITEM, $key, " +
+            "new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, $key))))"
+        val registration = register("id")
+        val helperRegistration = register("demo")
+        fun writeProbe(root: Path, members: String, init: String = "") {
+            val source = """
                 package demo;
                 import net.fabricmc.api.ModInitializer;
                 import net.minecraft.core.Registry;
@@ -530,12 +570,37 @@ class FabricToNeo262MigrationTest {
                 import net.minecraft.world.item.Item;
                 public class Probe implements ModInitializer {
                     static final Identifier id = new Identifier();
-                    static final Item TOKEN = Registry.register(BuiltInRegistries.ITEM, id,
-                        new Item(new Item.Properties().setId(ResourceKey.create(Registries.ITEM, id))));
-                    public void onInitialize() {}
+                    $members
+                    public void onInitialize() { $init }
                 }
-            """.trimIndent(),
-        ))
+            """.trimIndent()
+            writeFabric262Project(root, entrypointsJson = """{"main":["demo.Probe"]}""",
+                javaFiles = mapOf("demo/Probe.java" to source))
+        }
+        val field = "static final Item TOKEN = $registration;"
+        for ((index, source) in listOf(
+            "" to """String demo = "local"; $registration;""",
+            "" to """Object obj = "text"; if (!(obj instanceof String demo)) return; $registration;""",
+            "" to "record demo() {} $registration;",
+            "static String demo; $field" to "",
+            "static class demo {} $field" to "",
+            """static final Item TOKEN = helper(id);
+               private static Item helper(Identifier demo) { return $helperRegistration; }""" to "",
+        ).withIndex()) {
+            val rejected = tempDir.resolve("shadowed-bridge-$index")
+            writeProbe(rejected, source.first, source.second)
+            val before = tree(rejected)
+            val refusal = stagedPipeline().run(rejected)
+            assertTrue(refusal.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo262RuleIds.API_REGISTRY && it.reason.startsWith("[SHADOWED_OWNER]") &&
+                    it.file.toString() == "src/main/java/demo/Probe.java" && it.line > 1
+            }, source.toString())
+            assertEquals(0, refusal.totalChanges)
+            assertEquals(before, tree(rejected))
+        }
+
+        val root = tempDir.resolve("factory")
+        writeProbe(root, "$field void unrelated() { String demo = null; }")
         val result = stagedPipeline().run(root)
         assertEquals(0, result.totalErrors, result.passResults.toString())
         val probe = root.resolve("src/main/java/demo/Probe.java")
@@ -609,12 +674,23 @@ class FabricToNeo262MigrationTest {
 
     @Test
     fun datagenCompanionsMarkersServicesAndTransitiveUsersVetoDeletion() {
-        for (mode in listOf("marker", "unused-companion", "service", "service-type", "transitive", "nested")) {
+        for (mode in listOf("marker", "unused-companion", "service", "service-type", "transitive", "nested",
+                "list", "binary", "nul", "unrelated")) {
             val root = tempDir.resolve("datagen-$mode")
             val companion = if (mode == "marker" || mode == "unused-companion") "@interface RuntimeHelper {}" else ""
             val nested = if (mode == "nested") "public static class Shared {}" else ""
             val annotation = if (mode == "marker") "@RuntimeHelper" else ""
-            val provider = if (mode == "transitive") "Provider data;" else ""
+            val provider = when (mode) {
+                "transitive" -> "Provider data;"
+                "list", "unrelated" -> """
+                    Class<?> provider() throws Exception {
+                        try (var in = Runtime.class.getResourceAsStream("/provider.list")) {
+                            return Class.forName(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8).trim());
+                        }
+                    }
+                """
+                else -> ""
+            }
             val files = mutableMapOf(
                 "demo/Generator.java" to """
                     package demo;
@@ -644,10 +720,24 @@ class FabricToNeo262MigrationTest {
                 if (mode == "service") dir.resolve("demo.Service").writeText("demo.Generator # registration")
                 else dir.resolve("demo.Generator").writeText("demo.Runtime")
             }
+            val resource = root.resolve("src/main/resources/provider.list")
+            when (mode) {
+                "list" -> resource.writeText("demo.Generator\n")
+                "binary" -> Files.write(resource, byteArrayOf(-1, -2))
+                "nul" -> resource.writeText("d\u0000e\u0000m\u0000o\u0000")
+                "unrelated" -> resource.writeText("demo.Runtime\n")
+            }
             val before = tree(root)
             val result = stagedPipeline().run(root)
+            if (mode == "unrelated") {
+                assertEquals(0, result.totalErrors, result.passResults.toString())
+                assertFalse(root.resolve("src/main/java/demo/Generator.java").exists())
+                assertEquals("demo.Runtime\n", resource.readText())
+                continue
+            }
             assertTrue(result.passResults.flatMap { it.refusals }.any {
-                it.ruleId == FabricToNeo262RuleIds.BUILD_DATAGEN_CLEANUP
+                it.ruleId == FabricToNeo262RuleIds.BUILD_DATAGEN_CLEANUP &&
+                    (mode != "list" || "Runtime resource" in it.reason)
             }, mode)
             assertEquals(0, result.totalChanges)
             assertEquals(before, tree(root))
@@ -1148,6 +1238,8 @@ class FabricToNeo262MigrationTest {
                 filesMatching("fabric.mod.json") { expand "loader_version": project.loader_version }
             } */
             def labels = ["keep": 1, "loader_version": "independent"]
+            println project.'mod_version'
+            project.property 'mod_version'
         """.trimIndent().replace("\n", "\r\n")
         val template = """
             processResources {
@@ -1175,6 +1267,13 @@ class FabricToNeo262MigrationTest {
             """def aliases = ["first": 1, "compat": project.loader_version]""",
             """tasks.register("other") { inputs.property("loader_version", project.loader_version) }""",
             """def alias = providers.gradleProperty("fabric_version")""",
+            """println project.'loader_version'""",
+            """println project?."loader_version" """,
+            """project.property 'loader_version'""",
+            """project.'property' 'loader_version'""",
+            """project.findProperty 'loader_' + 'version'""",
+            """def key = 'loader_version'; project.property key""",
+            """def key = 'loader_version'; println project."${'$'}key" """,
             """println "${'$'}{project.loader_version}" """,
             """processResources { filesMatching("else.json") { expand "compat": project.loader_version } }""",
             """processResources { filesMatching("fabric.mod.json") { expand "compat": project.loader_version } }""",
@@ -1189,6 +1288,7 @@ class FabricToNeo262MigrationTest {
             assertTrue(result.passResults.flatMap { it.refusals }.any {
                 it.ruleId == FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT && "still used" in it.reason
             }, extra)
+            assertEquals(0, result.totalChanges)
             assertEquals(before, tree(root))
         }
     }
@@ -1324,7 +1424,10 @@ class FabricToNeo262MigrationTest {
             val before = tree(root)
             val result = stagedPipeline().run(root)
             if (index < 2) {
-                assertTrue(result.passResults.flatMap { it.refusals }.any { "widgets-fabric" in it.reason })
+                assertTrue(result.passResults.flatMap { it.refusals }.any {
+                    it.ruleId == FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT &&
+                        it.reason.startsWith("[MISSING_TARGET_SDK] Required Fabric-only artifact")
+                })
                 assertEquals(before, tree(root))
             } else {
                 assertEquals(0, result.totalErrors)
@@ -1379,7 +1482,10 @@ class FabricToNeo262MigrationTest {
         ))
         val before = tree(root)
         val result = stagedPipeline().run(root)
-        assertTrue(result.passResults.flatMap { it.refusals }.any { "missing_dependency" in it.reason })
+        assertTrue(result.passResults.flatMap { it.refusals }.any {
+            it.ruleId == FabricToNeo262RuleIds.METADATA_MODS_TOML &&
+                it.reason.startsWith("[MISSING_TARGET_SDK] Required dependency constraint")
+        })
         assertEquals(before, tree(root))
     }
 
@@ -1772,8 +1878,10 @@ class FabricToNeo262MigrationTest {
             ),
         )
         val refusals = runPipeline(proj, write = true).flatMap { it.refusals }
-        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("trinkets") }, "$refusals")
-        assertTrue(refusals.any { it.reason.startsWith("[MISSING_TARGET_SDK]") && it.reason.contains("widgets-fabric") }, "$refusals")
+        assertTrue(refusals.any { it.ruleId == FabricToNeo262RuleIds.METADATA_MODS_TOML &&
+            it.reason.startsWith("[MISSING_TARGET_SDK] Required dependency constraint") }, "$refusals")
+        assertTrue(refusals.any { it.ruleId == FabricToNeo262RuleIds.BUILD_GRADLE_SCRIPT &&
+            it.reason.startsWith("[MISSING_TARGET_SDK] Required Fabric-only artifact") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[AMBIGUOUS_TARGET]") && it.reason.contains("PackType") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextId()") }, "$refusals")
         assertTrue(refusals.any { it.reason.startsWith("[EVALUATION_ORDER_UNSAFE]") && it.reason.contains("nextType()") }, "$refusals")

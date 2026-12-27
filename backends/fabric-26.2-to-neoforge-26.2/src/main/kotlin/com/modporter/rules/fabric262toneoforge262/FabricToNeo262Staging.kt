@@ -78,7 +78,6 @@ internal class FabricToNeo262Staging(
     }
 
     fun wrap(pass: Pass): Pass = object : Pass by pass, ProjectScopedPass {
-        override val registeredRuleIds = pass.registeredRuleIds
         override val abortOnErrors = false
         override fun finishProject(projectDir: Path) { close() }
         override fun analyze(projectDir: Path) = runStaged(projectDir, preview = true)

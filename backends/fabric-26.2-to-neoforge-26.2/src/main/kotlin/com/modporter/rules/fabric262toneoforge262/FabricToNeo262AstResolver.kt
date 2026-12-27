@@ -37,6 +37,7 @@ import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.LocalClassDeclarationStmt
+import com.github.javaparser.ast.stmt.LocalRecordDeclarationStmt
 import com.github.javaparser.ast.stmt.SwitchEntry
 import com.github.javaparser.ast.stmt.TryStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -138,6 +139,9 @@ internal class FabricToNeo262AstResolver(
                         if (stmt is LocalClassDeclarationStmt && stmt.classDeclaration.nameAsString == simpleName) {
                             return localTypeFqn(stmt.classDeclaration)
                         }
+                        if (stmt is LocalRecordDeclarationStmt && stmt.recordDeclaration.nameAsString == simpleName) {
+                            return localTypeFqn(stmt.recordDeclaration)
+                        }
                     }
                 }
                 is SwitchEntry -> {
@@ -146,6 +150,9 @@ internal class FabricToNeo262AstResolver(
                         if (child != null && stmt === child) break
                         if (stmt is LocalClassDeclarationStmt && stmt.classDeclaration.nameAsString == simpleName) {
                             return localTypeFqn(stmt.classDeclaration)
+                        }
+                        if (stmt is LocalRecordDeclarationStmt && stmt.recordDeclaration.nameAsString == simpleName) {
+                            return localTypeFqn(stmt.recordDeclaration)
                         }
                     }
                 }
