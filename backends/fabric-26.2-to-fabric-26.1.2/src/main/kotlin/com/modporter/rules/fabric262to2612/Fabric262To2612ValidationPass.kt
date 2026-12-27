@@ -240,6 +240,38 @@ internal class Fabric262To2612ValidationPass(
                         checkOverrides(superFqns, cid.methods)
                     }
                 }
+
+                // Paired-SDK field verification on shared SDK classes (e.g., 26.2-only ParticleTypes/Blocks/Items fields)
+                fun checkSdkField(ownerFqn: String, fieldName: String, line: Int) {
+                    if (SDK_PREFIXES.none { ownerFqn.startsWith(it) }) return
+                    if (!sdk.hasClassInSourceSdk(ownerFqn) || !sdk.hasClassInTargetSdk(ownerFqn)) return
+                    if (sdk.hasFieldInSourceHierarchy(ownerFqn, fieldName) &&
+                        !sdk.hasFieldInTargetHierarchy(ownerFqn, fieldName)
+                    ) {
+                        val key = "field:$ownerFqn.$fieldName"
+                        if (reportedMethods.add(line to key)) {
+                            exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, line).refuse(
+                                "[MISSING_TARGET_SDK] 26.2-only SDK field '$ownerFqn.$fieldName' does not exist in Minecraft/Fabric 26.1.2 SDK."
+                            )
+                            foundViolation = true
+                        }
+                    }
+                }
+                for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                    if (resolver.resolveStaticTypeExpr(fa) != null) continue
+                    val ownerFqn = (resolver.resolveStaticTypeExpr(fa.scope) ?: resolver.resolveExprType(fa.scope))
+                        ?.replace('$', '.')
+                        ?: continue
+                    checkSdkField(ownerFqn, fa.nameAsString, fa.begin.map { it.line }.orElse(1))
+                }
+                for (ne in cu.findAll(com.github.javaparser.ast.expr.NameExpr::class.java)) {
+                    val parent = ne.parentNode.orElse(null)
+                    if (parent is FieldAccessExpr && parent.scope === ne) continue
+                    if (parent is MethodCallExpr && parent.scope.orElse(null) === ne) continue
+                    if (resolver.findDeclaredVariableType(ne, ne.nameAsString) != null) continue
+                    val ownerFqn = resolver.staticImportOwnerFor(ne.nameAsString)?.replace('$', '.') ?: continue
+                    checkSdkField(ownerFqn, ne.nameAsString, ne.begin.map { it.line }.orElse(1))
+                }
             }
         }
 

@@ -1070,7 +1070,11 @@ internal class Fabric262To2612AstResolver(
             return null
         }
         val sc = call.scope.orElse(null) ?: return null
-        return resolveStreamElementType(sc)
+        resolveStreamElementType(sc)?.let { return it }
+        if (call.nameAsString == "forEach") {
+            return extractSingleTypeArgFromExpr(sc)
+        }
+        return null
     }
 
     private fun resolveStreamElementType(expr: Expression): String? {

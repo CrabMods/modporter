@@ -87,6 +87,7 @@ internal class Fabric262To2612ApiPass(
         RULE_MIXIN_HUD_TO_GUI,
         RULE_MIXIN_INJECT_TRIMMED_PARAMS,
         RULE_MIXIN_TARGET_VERIFICATION,
+        RULE_MIXIN_NON_PUBLIC_TARGET,
         RULE_NON_LOSSLESS_REFUSAL,
         RULE_UNSUPPORTED_LOADER_REFUSAL,
     )
@@ -159,6 +160,7 @@ internal class Fabric262To2612ApiPass(
         const val RULE_MIXIN_HUD_TO_GUI = "fabric-26.2-to-fabric-26.1.2.mixin.hud-to-gui"
         const val RULE_MIXIN_INJECT_TRIMMED_PARAMS = "fabric-26.2-to-fabric-26.1.2.mixin.inject-trimmed-params"
         const val RULE_MIXIN_TARGET_VERIFICATION = "fabric-26.2-to-fabric-26.1.2.mixin.target-verification"
+        const val RULE_MIXIN_NON_PUBLIC_TARGET = "fabric-26.2-to-fabric-26.1.2.mixin.non-public-target"
         const val RULE_NON_LOSSLESS_REFUSAL = "fabric-26.2-to-fabric-26.1.2.api.non-lossless-refusal"
         const val RULE_UNSUPPORTED_LOADER_REFUSAL = "fabric-26.2-to-fabric-26.1.2.api.unsupported-loader-refusal"
 
@@ -387,6 +389,10 @@ internal class Fabric262To2612ApiPass(
                 fileModified = true
                 resolver.clearExprCache()
             }
+            if (retargetNonPublicMixinTargets(file, cu, resolver, exec, changes, potentiallyOrphanedImports)) {
+                fileModified = true
+                resolver.clearExprCache()
+            }
 
             // C. Receiver unwrappings (mc.gui.hud.isHidden/toggle, mc.gui.* -> mc.*, mc.gameRenderer.* -> mc.*, gui.hud.* -> gui.*)
             if (applyHudHideToOptions(file, cu, resolver, exec, changes)) {
@@ -536,9 +542,11 @@ internal class Fabric262To2612ApiPass(
             name: String,
             descriptor: String,
             signature: String,
+            requireVarargs: Boolean = false,
         ): Boolean {
             val flags = members?.methodAccess?.get(name + descriptor) ?: return false
             return flags and 0x0005 != 0 && flags and 0x004a == 0 &&
+                (!requireVarargs || flags and 0x0080 != 0) &&
                 members.methodSignatures[name + descriptor] == signature &&
                 members.methodDescriptors[name]?.count { it == descriptor } == 1
         }
@@ -573,64 +581,124 @@ internal class Fabric262To2612ApiPass(
             "builder" in dst.methods || "builder" in middle.methods) return targetProblem
 
         // No expression escapes, aliases, assignments, or calls that rely on the 26.2-specific
-        // BlockItemTagAppender. Only key-based fluent calls with an equivalent API are safe.
+        // BlockItemTagAppender. Only key-based fluent calls (direct or via a non-escaping local `var`)
+        // with an equivalent paired-SDK API are safe.
         val unsafe = "[NON_LOSSLESS_FEATURE] Unsupported or escaping FabricTagsProvider.builder chain."
         if (call.typeArguments.isPresent || call.arguments[0] is NullLiteralExpr) return unsafe
-        var current = call
-        while (true) {
-            val parent = current.parentNode.orElse(null)
-            if (parent is ExpressionStmt && parent.parentNode.orElse(null) is com.github.javaparser.ast.stmt.BlockStmt)
-                return if (current === call) unsafe else null
-            if (parent !is MethodCallExpr || parent.scope.orElse(null) !== current ||
-                parent.typeArguments.isPresent || parent.arguments.size != 1) return unsafe
-            val argument = parent.arguments[0]
-            if (argument is NullLiteralExpr) return unsafe
-            val owner: String
-            val srcDesc: String
-            val dstDesc: String
-            val srcSig: String
-            val dstSig: String
-            when (parent.nameAsString) {
-                "add", "addOptional" -> {
-                    if (resolver.resolveExprType(argument)?.substringBefore('<') != "net.minecraft.resources.ResourceKey")
-                        return unsafe
-                    owner = app.drop(1)
-                    srcDesc = "($key;)$app;"
-                    dstDesc = "(Ljava/lang/Object;)$app;"
-                    srcSig = "($key<TT;>;)"
-                    dstSig = "(TE;)"
-                }
-                "addAll" -> {
-                    val container = resolveKeyContainerKind(argument, resolver) ?: return unsafe
-                    val jvmContainer = if (container == "Stream") "Ljava/util/stream/Stream" else "Ljava/util/Collection"
-                    owner = app.drop(1)
-                    srcDesc = "($jvmContainer;)$app;"
-                    dstDesc = "($jvmContainer;)$app;"
-                    srcSig = "($jvmContainer<$key<TT;>;>;)"
-                    dstSig = "($jvmContainer<TE;>;)"
-                }
-                "addTag", "addOptionalTag" -> {
-                    owner = app.drop(1)
-                    srcDesc = "($tag;)$app;"
-                    dstDesc = "($tag;)$app;"
-                    srcSig = generic
-                    dstSig = generic
-                }
-                "forceAddTag" -> {
-                    owner = "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagAppender"
-                    srcDesc = "($tag;)$app;"
-                    dstDesc = "($tag;)$app;"
-                    srcSig = generic
-                    dstSig = generic
-                }
-                else -> return unsafe
+
+        fun isVoidStatementParent(stmt: ExpressionStmt): Boolean {
+            val p = stmt.parentNode.orElse(null)
+            if (p is com.github.javaparser.ast.stmt.BlockStmt) return true
+            if (p is LambdaExpr) {
+                val outerCall = p.parentNode.orElse(null) as? MethodCallExpr ?: return false
+                return outerCall.nameAsString in setOf("forEach", "forEachOrdered", "ifPresent")
             }
-            if (!proves(sdk.declaredMembersInSource(owner), parent.nameAsString, srcDesc, "$srcSig$app<TT;>;"))
-                return sourceProblem
-            if (!proves(sdk.declaredMembersInTarget(owner), parent.nameAsString, dstDesc, "$dstSig$app<TE;TT;>;"))
-                return targetProblem
-            current = parent
+            return false
         }
+
+        fun verifyFluentChain(startNode: Expression): String? {
+            var current = startNode
+            while (true) {
+                val parent = current.parentNode.orElse(null)
+                if (parent is ExpressionStmt && isVoidStatementParent(parent)) {
+                    return if (current === startNode) unsafe else null
+                }
+                if (parent !is MethodCallExpr || parent.scope.orElse(null) !== current ||
+                    parent.typeArguments.isPresent || parent.arguments.isEmpty()) return unsafe
+                if (parent.arguments.any { it is NullLiteralExpr }) return unsafe
+                val owner: String
+                val srcDesc: String
+                val dstDesc: String
+                val srcSig: String
+                val dstSig: String
+                var needVarargs = false
+                when (parent.nameAsString) {
+                    "add" -> {
+                        if (parent.arguments.any {
+                                resolver.resolveExprType(it)?.substringBefore('<') != "net.minecraft.resources.ResourceKey"
+                            }
+                        ) return unsafe
+                        owner = app.drop(1)
+                        if (parent.arguments.size == 1) {
+                            srcDesc = "($key;)$app;"
+                            dstDesc = "(Ljava/lang/Object;)$app;"
+                            srcSig = "($key<TT;>;)"
+                            dstSig = "(TE;)"
+                        } else {
+                            srcDesc = "([$key;)$app;"
+                            dstDesc = "([Ljava/lang/Object;)$app;"
+                            srcSig = "([$key<TT;>;)"
+                            dstSig = "([TE;)"
+                            needVarargs = true
+                        }
+                    }
+                    "addOptional" -> {
+                        if (parent.arguments.size != 1 ||
+                            resolver.resolveExprType(parent.arguments[0])?.substringBefore('<') != "net.minecraft.resources.ResourceKey"
+                        ) return unsafe
+                        owner = app.drop(1)
+                        srcDesc = "($key;)$app;"
+                        dstDesc = "(Ljava/lang/Object;)$app;"
+                        srcSig = "($key<TT;>;)"
+                        dstSig = "(TE;)"
+                    }
+                    "addAll" -> {
+                        if (parent.arguments.size != 1) return unsafe
+                        val container = resolveKeyContainerKind(parent.arguments[0], resolver) ?: return unsafe
+                        val jvmContainer = if (container == "Stream") "Ljava/util/stream/Stream" else "Ljava/util/Collection"
+                        owner = app.drop(1)
+                        srcDesc = "($jvmContainer;)$app;"
+                        dstDesc = "($jvmContainer;)$app;"
+                        srcSig = "($jvmContainer<$key<TT;>;>;)"
+                        dstSig = "($jvmContainer<TE;>;)"
+                    }
+                    "addTag", "addOptionalTag" -> {
+                        if (parent.arguments.size != 1) return unsafe
+                        owner = app.drop(1)
+                        srcDesc = "($tag;)$app;"
+                        dstDesc = "($tag;)$app;"
+                        srcSig = generic
+                        dstSig = generic
+                    }
+                    "forceAddTag" -> {
+                        if (parent.arguments.size != 1) return unsafe
+                        owner = "net/fabricmc/fabric/api/datagen/v1/provider/FabricTagAppender"
+                        srcDesc = "($tag;)$app;"
+                        dstDesc = "($tag;)$app;"
+                        srcSig = generic
+                        dstSig = generic
+                    }
+                    else -> return unsafe
+                }
+                if (!proves(sdk.declaredMembersInSource(owner), parent.nameAsString, srcDesc, "$srcSig$app<TT;>;", needVarargs))
+                    return sourceProblem
+                if (!proves(sdk.declaredMembersInTarget(owner), parent.nameAsString, dstDesc, "$dstSig$app<TE;TT;>;", needVarargs))
+                    return targetProblem
+                current = parent
+            }
+        }
+
+        // Allow a strictly non-escaping local `var tag = builder(TagKey);` alias when every
+        // reference in the enclosing block (at least one!) is a verified statement-only fluent chain.
+        val vd = call.parentNode.orElse(null) as? com.github.javaparser.ast.body.VariableDeclarator
+        if (vd != null && vd.initializer.orElse(null) === call && vd.type.isVarType) {
+            val vde = vd.parentNode.orElse(null) as? com.github.javaparser.ast.expr.VariableDeclarationExpr
+            val declStmt = vde?.parentNode?.orElse(null) as? ExpressionStmt
+            val ownerBlock = declStmt?.parentNode?.orElse(null) as? com.github.javaparser.ast.stmt.BlockStmt
+            if (vde != null && vde.variables.size == 1 && ownerBlock != null) {
+                val varName = vd.nameAsString
+                val uses = ownerBlock.findAll(NameExpr::class.java).filter { it.nameAsString == varName }
+                if (uses.isEmpty()) return unsafe
+                for (use in uses) {
+                    val useParent = use.parentNode.orElse(null)
+                    if (useParent !is MethodCallExpr || useParent.scope.orElse(null) !== use) return unsafe
+                    verifyFluentChain(use)?.let { return it }
+                }
+                return null
+            }
+            return unsafe
+        }
+        return verifyFluentChain(call)
     }
 
     private fun classifyKeyContainerType(
@@ -790,7 +858,7 @@ internal class Fabric262To2612ApiPass(
             }
 
             if ((ownerFqn to fieldName) in collFieldKeys || ownerFqn == "net.minecraft.tags.BlockItemTags") {
-                val chain = detectCollectionAccessorChain(fa)
+                val chain = detectCollectionAccessorChain(fa, ownerFqn, fieldName, collUnwrappings)
                 if (chain == null || Triple(ownerFqn, fieldName, chain.first) !in collUnwrappings) {
                     val category = if (ownerFqn == "net.minecraft.tags.BlockItemTags" && chain != null) {
                         "[MISSING_TARGET_SDK]"
@@ -1055,14 +1123,173 @@ internal class Fabric262To2612ApiPass(
         }
     }
 
-    private fun detectCollectionAccessorChain(baseFa: FieldAccessExpr): Pair<String, MethodCallExpr>? {
+    private fun detectCollectionAccessorChain(
+        baseFa: FieldAccessExpr,
+        ownerFqn: String,
+        fieldName: String,
+        collUnwrappings: Map<Triple<String, String, String>, Fabric262To2612RuleTables.CollectionFieldUnwrapping>,
+    ): Pair<String, MethodCallExpr>? {
         val p1 = baseFa.parentNode.orElse(null) as? MethodCallExpr ?: return null
         if (p1.scope.orElse(null) !== baseFa || p1.arguments.isNotEmpty()) return null
+        val oneStep = "${p1.nameAsString}()"
         val p2 = p1.parentNode.orElse(null) as? MethodCallExpr
         if (p2 != null && p2.scope.orElse(null) === p1 && p2.arguments.isEmpty()) {
-            return "${p1.nameAsString}().${p2.nameAsString}()" to p2
+            val twoStep = "$oneStep.${p2.nameAsString}()"
+            if (Triple(ownerFqn, fieldName, twoStep) in collUnwrappings) {
+                return twoStep to p2
+            }
+            if (Triple(ownerFqn, fieldName, oneStep) in collUnwrappings) {
+                return oneStep to p1
+            }
+            return twoStep to p2
         }
-        return "${p1.nameAsString}()" to p1
+        return oneStep to p1
+    }
+
+    /**
+     * Backports `@Mixin(Target.class)` when `Target` was `public` in Minecraft/Fabric 26.2
+     * but is package-private in Minecraft/Fabric 26.1.2 (e.g., `net.minecraft.world.inventory.ArmorSlot`),
+     * rewriting it to `@Mixin(targets = "...")` and pruning the now-inaccessible import when no other
+     * Java type/expression references to `Target` exist in the compilation unit.
+     */
+    private fun retargetNonPublicMixinTargets(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262To2612AstResolver,
+        exec: RuleExecution,
+        changes: MutableList<Change>,
+        potentiallyOrphanedImports: MutableSet<String>,
+    ): Boolean {
+        if (sdk.sourceClassIndex.isEmpty() || sdk.targetClassIndex.isEmpty()) return false
+        var changed = false
+        val cuPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val mixinAnn = td.annotations.firstOrNull { ann ->
+                ann.nameAsString == "Mixin" || ann.nameAsString == "org.spongepowered.asm.mixin.Mixin"
+            } ?: continue
+            val valueExpr: Expression = when (mixinAnn) {
+                is SingleMemberAnnotationExpr -> mixinAnn.memberValue
+                is NormalAnnotationExpr -> mixinAnn.pairs.firstOrNull { it.nameAsString == "value" }?.value ?: continue
+                else -> continue
+            }
+            val classExprs: List<ClassExpr> = when (valueExpr) {
+                is ClassExpr -> listOf(valueExpr)
+                is ArrayInitializerExpr -> valueExpr.values.filterIsInstance<ClassExpr>()
+                else -> continue
+            }
+            if (classExprs.isEmpty()) continue
+
+            val nonPublicTargets = mutableListOf<Pair<ClassExpr, String>>()
+            val publicTargets = mutableListOf<ClassExpr>()
+            for (ce in classExprs) {
+                val fqn = resolver.resolveTypeFqn(ce.type)?.replace('$', '.')
+                if (fqn == null || SDK_PREFIXES.none { fqn.startsWith(it) }) {
+                    publicTargets.add(ce)
+                    continue
+                }
+                val targetPkg = fqn.substringBeforeLast('.', "")
+                if (targetPkg == cuPkg) {
+                    publicTargets.add(ce)
+                    continue
+                }
+                val srcAcc = sdk.declaredMembersInSource(fqn)?.classAccess
+                val dstAcc = sdk.declaredMembersInTarget(fqn)?.classAccess
+                if (srcAcc != null && (srcAcc and 0x0001) != 0 && dstAcc != null && (dstAcc and 0x0001) == 0) {
+                    nonPublicTargets.add(ce to fqn)
+                } else {
+                    publicTargets.add(ce)
+                }
+            }
+            if (nonPublicTargets.isEmpty()) continue
+
+            val line = mixinAnn.begin.map { it.line }.orElse(1)
+            val classExprTypes = nonPublicTargets.map { it.first.type }
+            var hasOtherRef = false
+            for ((_, fqn) in nonPublicTargets) {
+                val otherTypeUse = cu.findAll(ClassOrInterfaceType::class.java).any { t ->
+                    classExprTypes.none { it === t } && resolver.resolveTypeFqn(t)?.replace('$', '.') == fqn
+                }
+                val otherFieldScope = cu.findAll(FieldAccessExpr::class.java).any { fa ->
+                    resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') == fqn
+                }
+                val otherCallScope = cu.findAll(MethodCallExpr::class.java).any { mc ->
+                    mc.scope.isPresent && resolver.resolveStaticTypeExpr(mc.scope.get())?.replace('$', '.') == fqn
+                }
+                val otherMethodRefScope = cu.findAll(MethodReferenceExpr::class.java).any { mr ->
+                    resolver.resolveStaticTypeExpr(mr.scope)?.replace('$', '.') == fqn
+                }
+                val otherStaticImport = cu.imports.any { imp ->
+                    imp.isStatic && (imp.nameAsString == fqn || imp.nameAsString.startsWith("$fqn."))
+                }
+                if (otherTypeUse || otherFieldScope || otherCallScope || otherMethodRefScope || otherStaticImport) {
+                    exec.match(RULE_MIXIN_NON_PUBLIC_TARGET, file, line).refuse(
+                        "[NON_LOSSLESS_FEATURE] Target SDK class '$fqn' is package-private in Minecraft 26.1.2 SDK and is referenced outside @Mixin."
+                    )
+                    hasOtherRef = true
+                }
+            }
+            if (hasOtherRef) continue
+
+            val before = mixinAnn.toString()
+            val match = exec.match(RULE_MIXIN_NON_PUBLIC_TARGET, file, line)
+            val newTargetStrings = nonPublicTargets.map { (_, fqn) ->
+                Fabric262To2612SdkContext.toJvmInternalName(fqn).replace('/', '.')
+            }
+            val existingTargets = mutableListOf<Expression>()
+            val extraPairs = NodeList<com.github.javaparser.ast.expr.MemberValuePair>()
+            if (mixinAnn is NormalAnnotationExpr) {
+                for (pair in mixinAnn.pairs) {
+                    when (pair.nameAsString) {
+                        "value" -> {}
+                        "targets" -> when (val tv = pair.value) {
+                            is ArrayInitializerExpr -> existingTargets.addAll(tv.values.map { it.clone() })
+                            else -> existingTargets.add(tv.clone())
+                        }
+                        else -> extraPairs.add(pair.clone())
+                    }
+                }
+            }
+            for (s in newTargetStrings) {
+                existingTargets.add(StringLiteralExpr(s))
+            }
+            val pairs = NodeList<com.github.javaparser.ast.expr.MemberValuePair>()
+            if (publicTargets.isNotEmpty()) {
+                val vExpr: Expression = if (publicTargets.size == 1) {
+                    publicTargets[0].clone()
+                } else {
+                    ArrayInitializerExpr(NodeList(publicTargets.map { it.clone() }))
+                }
+                pairs.add(com.github.javaparser.ast.expr.MemberValuePair("value", vExpr))
+            }
+            val tExpr: Expression = if (existingTargets.size == 1) {
+                existingTargets[0]
+            } else {
+                ArrayInitializerExpr(NodeList(existingTargets))
+            }
+            pairs.add(com.github.javaparser.ast.expr.MemberValuePair("targets", tExpr))
+            pairs.addAll(extraPairs)
+
+            val replacement = NormalAnnotationExpr(mixinAnn.name.clone(), pairs)
+            mixinAnn.replace(replacement)
+            for ((_, fqn) in nonPublicTargets) {
+                potentiallyOrphanedImports.add(fqn)
+            }
+            changes.add(
+                Change(
+                    file,
+                    line,
+                    "Convert @Mixin target(s) package-private in 26.1.2 to @Mixin(targets = ...)",
+                    before,
+                    replacement.toString(),
+                    Confidence.HIGH,
+                    RULE_MIXIN_NON_PUBLIC_TARGET,
+                )
+            )
+            match.accept()
+            changed = true
+        }
+        return changed
     }
 
     private fun retargetHudMixinsToGui(
@@ -3035,7 +3262,7 @@ internal class Fabric262To2612ApiPass(
         for (fa in cu.findAll(FieldAccessExpr::class.java).toList()) {
             val ownerFqn = resolver.resolveStaticTypeExpr(fa.scope)?.replace('$', '.') ?: continue
             val fieldName = fa.nameAsString
-            val chainPair = detectCollectionAccessorChain(fa) ?: continue
+            val chainPair = detectCollectionAccessorChain(fa, ownerFqn, fieldName, collUnwrappings) ?: continue
             val (chain, outerCall) = chainPair
             val target = collUnwrappings[Triple(ownerFqn, fieldName, chain)] ?: continue
             val line = outerCall.begin.map { it.line }.orElse(1)

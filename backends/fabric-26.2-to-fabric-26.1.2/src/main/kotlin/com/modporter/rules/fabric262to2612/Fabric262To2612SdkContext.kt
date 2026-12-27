@@ -50,6 +50,7 @@ internal class Fabric262To2612SdkContext(
         val methodAccess: Map<String, Int> = emptyMap(),
         val clinitStringFields: Map<String, String> = emptyMap(),
         val fieldSignatures: Map<String, String> = emptyMap(),
+        val classAccess: Int = 0x0001,
     )
     data class ParsedMethodDescriptor(
         val raw: String,
@@ -62,6 +63,8 @@ internal class Fabric262To2612SdkContext(
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
     private val sourceMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
     private val targetMethodHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
+    private val sourceFieldHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
+    private val targetFieldHierarchyCache = mutableMapOf<Pair<String, String>, Boolean>()
     private val sourceMethodArityHierarchyCache = mutableMapOf<Triple<String, String, Int>, Boolean>()
     private val targetMethodArityHierarchyCache = mutableMapOf<Triple<String, String, Int>, Boolean>()
 
@@ -477,6 +480,47 @@ internal class Fabric262To2612SdkContext(
         }
     }
 
+    fun hasFieldInSourceHierarchy(fqnOrInternal: String, fieldName: String): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return sourceFieldHierarchyCache.getOrPut(root to fieldName) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (cur == "java/lang/Object" || !visited.add(cur)) continue
+                val members = declaredMembersInSource(cur) ?: continue
+                if (fieldName in members.fields) return@getOrPut true
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            false
+        }
+    }
+
+    fun hasFieldInTargetHierarchy(fqnOrInternal: String, fieldName: String): Boolean {
+        val root = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
+        return targetFieldHierarchyCache.getOrPut(root to fieldName) {
+            val queue = ArrayDeque<String>()
+            val visited = mutableSetOf<String>()
+            var hasUnindexedNonJdkSupertype = false
+            queue.add(root)
+            while (queue.isNotEmpty() && visited.size < 64) {
+                val cur = queue.removeFirst()
+                if (cur == "java/lang/Object" || !visited.add(cur)) continue
+                val members = declaredMembersInTarget(cur)
+                if (members == null) {
+                    if (!cur.startsWith("java/")) hasUnindexedNonJdkSupertype = true
+                    continue
+                }
+                if (fieldName in members.fields) return@getOrPut true
+                members.superInternalName?.let { queue.add(it) }
+                members.interfaceInternalNames.forEach { queue.add(it) }
+            }
+            hasUnindexedNonJdkSupertype
+        }
+    }
+
     private fun descriptorAcceptsArity(
         mName: String,
         desc: String,
@@ -578,17 +622,6 @@ internal class Fabric262To2612SdkContext(
         return if (returns.size == 1) returns.first() else null
     }
 
-    fun hasFieldInTargetHierarchy(fqnOrInternal: String, fieldName: String): Boolean {
-        var cur: String? = if ('/' in fqnOrInternal) fqnOrInternal else toJvmInternalName(fqnOrInternal)
-        val visited = mutableSetOf<String>()
-        while (cur != null && cur != "java/lang/Object" && visited.size < 16 && visited.add(cur)) {
-            val members = declaredMembersInTarget(cur) ?: break
-            if (fieldName in members.fields) return true
-            cur = members.superInternalName
-        }
-        return false
-    }
-
     private fun DataInputStream.skipExact(count: Int) {
         var rem = count
         while (rem > 0) {
@@ -640,7 +673,7 @@ internal class Fabric262To2612SdkContext(
                 }
                 i++
             }
-            dis.readUnsignedShort() // access
+            val classAccess = dis.readUnsignedShort() // access
             val thisClassCpIdx = dis.readUnsignedShort() // this
             val thisInternal = if (thisClassCpIdx in 1 until cpCount) {
                 utf8.getOrNull(classNameIdx[thisClassCpIdx])
@@ -771,6 +804,7 @@ internal class Fabric262To2612SdkContext(
                 methodAccess = methodAccess,
                 clinitStringFields = clinitStringFields,
                 fieldSignatures = fieldSignatures,
+                classAccess = classAccess,
             )
         }.getOrNull()
     }

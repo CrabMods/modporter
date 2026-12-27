@@ -1096,7 +1096,7 @@ internal class Fabric262To2612GradleAndResourcePass(
             return "${exactOrTilde.groupValues[1]}$TARGET_MC_VERSION"
         }
         val boundedRange = Regex(
-            """^(>=|>)?26\.2(?:\.[0-9]+)?-?\s+(<26\.3-?|<=26\.[23](?:\.[0-9]+|\.x)?)$"""
+            """^(>=|>)?26\.2(?:\.[0-9]+)?-?\s+(<26\.[3-9][0-9]*-?|<=26\.[2-9][0-9]*(?:\.[0-9]+|\.x)?)$"""
         ).matchEntire(trimmed)
         if (boundedRange != null) {
             return ">=26.1.2 <26.2"
