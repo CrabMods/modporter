@@ -1966,9 +1966,10 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
                     "--result", str(result_path),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(recorded["bootstrap_gradle_home"], gradle_home.resolve())
+            # Windows runners may spell the same TEMP directory via its 8.3 alias.
+            self.assertTrue(recorded["bootstrap_gradle_home"].samefile(gradle_home))
             self.assertNotIn("--offline", recorded["build_cmd"])
-            self.assertEqual(recorded["build_env"]["GRADLE_USER_HOME"], str(gradle_home.resolve()))
+            self.assertTrue(Path(recorded["build_env"]["GRADLE_USER_HOME"]).samefile(gradle_home))
             self.assertIn("-Duser.home=", recorded["build_env"]["JAVA_TOOL_OPTIONS"])
             self.assertIn("-Duser.language=en", recorded["build_env"]["JAVA_TOOL_OPTIONS"])
             proof = json.loads(result_path.read_text(encoding="utf-8"))
