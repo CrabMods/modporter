@@ -1865,9 +1865,99 @@ internal fun StructuralRefactorPass.findExpressionReceiverStart(source: String, 
 }
 
 internal fun StructuralRefactorPass.migrateLegacyBlockValidSpawnOverrides(source: String): String {
+    if (source.contains("super.isValidSpawn(") && source.contains("SpawnPlacements.Type") &&
+        source.contains("@Nullable") && maskJavaCommentsAndLiterals(source).contains("super.isValidSpawn(")) {
+        return migrateGuardedDefaultSpawn(source)
+    }
     val normalized = dropImportedSpawnPlacementTypeParameter(source)
     val migrated = migrateBlockValidSpawnPredicate(normalized)
     return if (migrated == normalized) source else migrated
+}
+
+/**
+ * IForgeBlock's default forwards all but the placement type to BlockState.isValidSpawn.
+ * Calling it again on the target would recurse into this very predicate. Only inline
+ * the shared default for freshly constructed properties with no spawn override.
+ */
+private fun StructuralRefactorPass.migrateGuardedDefaultSpawn(source: String): String {
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+    val parsed = parser.parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElse(null) ?: return source
+    val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return source
+    val base = owner.extendedTypes.singleOrNull()?.toString() ?: return source
+    val typing = SourceValueTypes(this, source)
+    if (base !in setOf("Block", "HorizontalDirectionalBlock", "DirectionalBlock") ||
+        !typing.isTypeName(base, "net.minecraft.world.level.block.$base") ||
+        !typing.isTypeName("Block", "net.minecraft.world.level.block.Block") ||
+        !typing.isTypeName("BlockState", "net.minecraft.world.level.block.state.BlockState") ||
+        !typing.isTypeName("SpawnPlacements", "net.minecraft.world.entity.SpawnPlacements") ||
+        !typing.isTypeName("EntityType", "net.minecraft.world.entity.EntityType") ||
+        !typing.isTypeName("BlockPos", "net.minecraft.core.BlockPos") ||
+        !typing.isTypeName("net.minecraft.core.Direction", "net.minecraft.core.Direction")) return source
+    val pkg = unit.packageDeclaration.map { it.nameAsString }.orElse("")
+    if (!typing.isTypeName("BlockGetter", "net.minecraft.world.level.BlockGetter") &&
+        !(unit.imports.filter { it.isAsterisk && !it.isStatic }.singleOrNull()?.nameAsString == "net.minecraft.world.level" &&
+            unit.imports.none { it.name.identifier == "BlockGetter" } && !projectSourceDeclarations.declares("$pkg.BlockGetter") &&
+            unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java).none { it.nameAsString == "BlockGetter" })) return source
+    if (owner.typeParameters.isNotEmpty() || unit.imports.any { it.isStatic && it.isAsterisk }) return source
+    val method = owner.getMethodsByName("isValidSpawn").singleOrNull() ?: return source
+    val parameters = method.parameters
+    if (!method.isPublic || method.isStatic || method.isSynchronized || method.typeParameters.isNotEmpty() ||
+        method.typeAsString != "boolean" ||
+        method.annotations.singleOrNull()?.nameAsString != "Override" ||
+        parameters.map { it.typeAsString } != listOf("BlockState", "BlockGetter", "BlockPos", "SpawnPlacements.Type", "EntityType<?>") ||
+        parameters.any { it.isVarArgs } || parameters.take(4).any { it.annotations.isNotEmpty() } ||
+        parameters.last().annotations.singleOrNull()?.nameAsString != "Nullable" ||
+        !typing.isTypeName("Nullable", "javax.annotation.Nullable")) return source
+    val names = parameters.map { it.nameAsString }
+    val statement = method.body.orElse(null)?.statements?.singleOrNull() ?: return source
+    if (!statement.isReturnStmt) return source
+    val conjunction = statement.asReturnStmt().expression.orElse(null) as? BinaryExpr ?: return source
+    if (conjunction.operator != BinaryExpr.Operator.AND) return source
+    val delegated = conjunction.right as? MethodCallExpr ?: return source
+    if (delegated.scope.orElse(null) !is SuperExpr || delegated.nameAsString != "isValidSpawn" ||
+        delegated.arguments.map { (it as? NameExpr)?.nameAsString } != names) return source
+    val guard = conjunction.left.toString()
+    val root = guard.substringBefore('.')
+    if (!Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.get\(\)""").matches(guard) ||
+        root in names || unit.imports.any { it.isStatic && it.name.identifier in setOf(root, "net") } ||
+        unit.imports.none { !it.isStatic && !it.isAsterisk &&
+            it.name.identifier == root && typing.isTypeName(root, it.nameAsString) }) return source
+    val ctor = owner.constructors.singleOrNull() ?: return source
+    if (ctor.parameters.any { it.nameAsString in names || it.nameAsString == root }) return source
+    val first = ctor.body.statements.firstOrNull() ?: return source
+    if (!first.isExplicitConstructorInvocationStmt) return source
+    val call = first.asExplicitConstructorInvocationStmt()
+    if (call.isThis || call.expression.isPresent) return source
+    val properties = call.arguments.singleOrNull() as? MethodCallExpr ?: return source
+    var chain = properties
+    val modifiers = setOf("mapColor", "sound", "strength", "dynamicShape", "noOcclusion", "forceSolidOn",
+        "forceSolidOff", "requiresCorrectToolForDrops", "instabreak", "friction", "lightLevel")
+    while (chain.nameAsString in modifiers) chain = chain.scope.orElse(null) as? MethodCallExpr ?: return source
+    if (chain.nameAsString != "of" || chain.arguments.isNotEmpty() ||
+        chain.scope.orElse(null)?.toString() != "Block.Properties") return source
+    val starts = buildList {
+        add(0)
+        source.forEachIndexed { i, ch -> if (ch == '\n') add(i + 1) }
+    }
+    val end = properties.end.orElse(null) ?: return source
+    val at = starts[end.line - 1] + end.column
+    val range = method.range.orElse(null) ?: return source
+    val from = starts[range.begin.line - 1] + range.begin.column - 1
+    val until = starts[range.end.line - 1] + range.end.column
+    if (source.getOrNull(at - 1) != ')' || source.getOrNull(until - 1) != '}') return source
+    val (state, level, pos, _, entity) = names
+    val predicate = ".isValidSpawn(($state, $level, $pos, $entity) -> $guard && " +
+        "$state.isFaceSturdy($level, $pos, net.minecraft.core.Direction.UP) && " +
+        "$state.getLightEmission($level, $pos) < 14)"
+    val result = if (at < from) {
+        source.removeRange(from, until).replaceRange(at, at, predicate)
+    } else {
+        source.replaceRange(at, at, predicate).removeRange(from, until)
+    }
+    val cleaned = removeImport(result, "net.minecraft.world.entity.SpawnPlacements")
+    return if (Regex("""\bSpawnPlacements\b""").containsMatchIn(maskJavaCommentsAndLiterals(cleaned))) result else cleaned
 }
 
 /**

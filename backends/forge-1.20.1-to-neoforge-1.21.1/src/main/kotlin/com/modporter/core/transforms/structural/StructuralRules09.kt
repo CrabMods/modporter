@@ -6218,10 +6218,71 @@ internal fun StructuralRefactorPass.addBaseEntityBlockCodec(projectDir: Path, dr
 internal data class JavaConstructorParam(val type: String, val name: String)
 internal data class BlockCodecInitializer(val expression: String, val staticField: Boolean)
 
+/**
+ * A dye-only block reconstructs its own properties. Encode the one retained argument
+ * (the same "color" field as vanilla stained glass) and call the original constructor.
+ */
+private fun StructuralRefactorPass.dyeOnlyBlockCodec(
+    content: String, unit: CompilationUnit, className: String
+): BlockCodecInitializer? {
+    val owner = unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+    val base = "net.minecraft.world.level.block.HorizontalDirectionalBlock"
+    val dye = "net.minecraft.world.item.DyeColor"
+    val props = "net.minecraft.world.level.block.state.BlockBehaviour\$Properties"
+    val mapColor = "(Lnet/minecraft/world/item/DyeColor;)Lnet/minecraft/world/level/block/state/BlockBehaviour\$Properties;"
+    val enumCodec = "Lnet/minecraft/util/StringRepresentable\$EnumCodec<Lnet/minecraft/world/item/DyeColor;>;"
+    if (owner.nameAsString != className || !owner.isPublic || owner.isAbstract || owner.typeParameters.isNotEmpty() ||
+        owner.extendedTypes.singleOrNull()?.asString() != "HorizontalDirectionalBlock" ||
+        owner.getMethodsByName("codec").isNotEmpty() || owner.members.any { it.isInitializerDeclaration } ||
+        unit.imports.any { it.isStatic } || unit.findAll(TypeDeclaration::class.java).size != 1 ||
+        Regex("""\bCODEC\b""").containsMatchIn(maskJavaCommentsAndLiterals(content))) return null
+    val types = SourceValueTypes(this, content)
+    if (!types.isTypeName("HorizontalDirectionalBlock", base) || !types.isTypeName("DyeColor", dye) ||
+        !types.isTypeName("Block", "net.minecraft.world.level.block.Block") ||
+        !types.isTypeName(dye, dye) || !types.isTypeName("com.mojang.serialization.MapCodec", "com.mojang.serialization.MapCodec") ||
+        mapColor !in com.modporter.mapping.LegacyMembers.methodDescriptors(props, "mapColor") ||
+        mapColor !in TargetMembers.methodDescriptors(props, "mapColor") ||
+        TargetMembers.fieldSignatures(dye)["CODEC"] != enumCodec ||
+        TargetMembers.inheritedMethod(base, "codec", "()Lcom/mojang/serialization/MapCodec;")?.owner != base) return null
+    val ctor = owner.constructors.singleOrNull() ?: return null
+    val arg = ctor.parameters.singleOrNull() ?: return null
+    if (arg.isVarArgs || arg.typeAsString != "DyeColor" || arg.annotations.isNotEmpty() ||
+        ctor.typeParameters.isNotEmpty() || ctor.thrownExceptions.isNotEmpty() || ctor.body.statements.size != 2) return null
+    val field = owner.fields.singleOrNull { !it.isStatic } ?: return null
+    val retained = field.variables.singleOrNull() ?: return null
+    if (!field.isFinal || retained.initializer.isPresent || retained.type.asString() != "DyeColor") return null
+    val first = ctor.body.statements.first()
+    if (!first.isExplicitConstructorInvocationStmt) return null
+    val call = first.asExplicitConstructorInvocationStmt()
+    if (call.isThis || call.expression.isPresent) return null
+    var chain = call.arguments.singleOrNull() as? MethodCallExpr ?: return null
+    while (chain.nameAsString != "mapColor") {
+        if (chain.nameAsString !in setOf("sound", "strength", "dynamicShape", "noOcclusion", "forceSolidOn",
+                "requiresCorrectToolForDrops", "friction", "lightLevel", "isValidSpawn")) return null
+        chain = chain.scope.orElse(null) as? MethodCallExpr ?: return null
+    }
+    if ((chain.arguments.singleOrNull() as? NameExpr)?.nameAsString != arg.nameAsString ||
+        chain.scope.orElse(null)?.toString() != "Block.Properties.of()") return null
+    val last = ctor.body.statements.last()
+    if (!last.isExpressionStmt) return null
+    val assignment = last.asExpressionStmt().expression as? AssignExpr ?: return null
+    val target = assignment.target.toString()
+    if (assignment.operator != AssignExpr.Operator.ASSIGN ||
+        (assignment.value as? NameExpr)?.nameAsString != arg.nameAsString ||
+        target != "this." + retained.nameAsString && (target != retained.nameAsString || target == arg.nameAsString)) return null
+    return BlockCodecInitializer(
+        "$dye.CODEC.fieldOf(\"color\").xmap($className::new, block -> block." + retained.nameAsString + ")", true
+    )
+}
+
 internal fun StructuralRefactorPass.buildCodecBackedBlockConstructorInitializer(content: String, className: String): BlockCodecInitializer? {
-    val parsedUnit = JavaParser(
+    val parsed = JavaParser(
         ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE)
-    ).parse(content).result.orElse(null)
+    ).parse(content)
+    val parsedUnit = parsed.result.orElse(null)
+    if (parsed.isSuccessful && parsedUnit != null && content.contains("DyeColor")) {
+        dyeOnlyBlockCodec(content, parsedUnit, className)?.let { return it }
+    }
     val declaredInstanceFields = parsedUnit
         ?.findAll(ClassOrInterfaceDeclaration::class.java)
         ?.singleOrNull { it.nameAsString == className }

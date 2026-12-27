@@ -13,6 +13,221 @@ import kotlin.test.assertTrue
 class Hop1IntegrationRegressionTest {
     private val pass = StructuralRefactorPass()
 
+    private val dyePanel = """
+        package example;
+        import net.minecraft.world.item.DyeColor;
+        import net.minecraft.world.level.block.Block;
+        import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+        public class Panel extends HorizontalDirectionalBlock {
+            private final DyeColor shade;
+            public Panel(DyeColor tint) {
+                super(Block.Properties.of().mapColor(tint).strength(0.8F)
+                    .forceSolidOn().isValidSpawn((s, w, p, e) -> Options.allowed.get()));
+                shade = tint;
+            }
+        }
+    """.trimIndent()
+
+    @Test
+    fun dyeOnlyConstructorKeepsColorAndRebuildsOriginalBlock() {
+        val source = dyePanel
+        val dir = Files.createTempDirectory("hop1-dye-codec-")
+        try {
+            val file = dir.resolve("Panel.java")
+            file.writeText(source)
+            assertEquals(1, pass.addBaseEntityBlockCodec(dir, dryRun = true).size)
+            assertEquals(source, file.readText())
+            assertEquals(1, pass.addBaseEntityBlockCodec(dir, dryRun = false).size)
+            val out = file.readText()
+            assertContains(out, "net.minecraft.world.item.DyeColor.CODEC.fieldOf(\"color\").xmap(Panel::new, block -> block.shade)")
+            assertContains(out, "protected com.mojang.serialization.MapCodec<? extends net.minecraft.world.level.block.HorizontalDirectionalBlock> codec()")
+            assertContains(out, source.substringAfter("extends HorizontalDirectionalBlock {"))
+            assertTrue(pass.addBaseEntityBlockCodec(dir, dryRun = false).isEmpty())
+            assertEquals(out, file.readText())
+            val same = source.replace("shade", "tint").replace("tint = tint;", "this.tint = tint;")
+            assertContains(pass.buildCodecBackedBlockConstructorInitializer(same, "Panel")!!.expression, "block.tint")
+            for (unsafe in listOf(
+                source.replace("import net.minecraft.world.item.DyeColor;", "import foreign.DyeColor;"),
+                source.replace("import net.minecraft.world.level.block.HorizontalDirectionalBlock;", "import other.HorizontalDirectionalBlock;"),
+                source.replace("final DyeColor", "DyeColor"),
+                source.replace("shade = tint", "shade = DyeColor.BLUE"),
+                source.replace("mapColor(tint)", "mapColor(DyeColor.RED)"),
+                source.replace("DyeColor tint", "DyeColor... tint"),
+                source.replace("shade = tint;", "record(tint); shade = tint;"),
+                source.replace("private final", "static int CODEC; private final"),
+                source.replace("private final", "private int count; private final"),
+                source.replace("private final", "Panel(int v) { this(DyeColor.WHITE); } private final"),
+                source.replace("public class Panel", "public class Panel<DyeColor>"),
+                source.replace("public Panel(DyeColor tint)", "public Panel(DyeColor tint) throws Exception"),
+            )) assertEquals(null, pass.buildCodecBackedBlockConstructorInitializer(unsafe, "Panel"), unsafe)
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun dyeWithSuppliedPropertiesKeepsGenericCodecAndConstructorOrder() {
+        val dir = Files.createTempDirectory("hop1-properties-codec-")
+        try {
+            val file = dir.resolve("Panel.java")
+            for ((params, args) in listOf(
+                "Properties props, DyeColor tint" to "properties, tint",
+                "DyeColor tint, Properties props" to "tint, properties",
+            )) {
+                val source = dyePanel.substringBefore("public Panel(") +
+                    "public Panel($params) { super(props); shade = tint; } }"
+                file.writeText(source)
+                assertEquals(1, pass.addBaseEntityBlockCodec(dir, dryRun = false).size)
+                val out = file.readText()
+                assertContains(out, "RecordCodecBuilder.mapCodec(")
+                assertContains(out, "DyeColor.CODEC.fieldOf(\"tint\").forGetter(o -> o.shade)")
+                assertContains(out, "propertiesCodec()")
+                assertContains(out, "(tint, properties) -> new Panel($args)")
+                assertFalse(out.contains(".xmap("))
+            }
+            val simple = dyePanel.substringBefore("private final") +
+                "static final DyeColor DEFAULT = DyeColor.RED; public Panel(Properties props) { super(props); } }"
+            file.writeText(simple)
+            assertEquals(1, pass.addBaseEntityBlockCodec(dir, dryRun = false).size)
+            assertContains(file.readText(), "CODEC = simpleCodec(Panel::new);")
+            assertFalse(file.readText().contains(".xmap("))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unprovenDyeOnlyConstructorsRemainUnchangedThroughCodecPass() {
+        val dir = Files.createTempDirectory("hop1-unsupported-dye-")
+        try {
+            val file = dir.resolve("Panel.java")
+            for (source in listOf(
+                dyePanel.replace("shade = tint", "shade = DyeColor.BLUE"),
+                dyePanel.replace("mapColor(tint)", "mapColor(DyeColor.RED)"),
+                dyePanel.replace("final DyeColor", "DyeColor"),
+                dyePanel.replace("net.minecraft.world.item.DyeColor", "other.DyeColor"),
+                dyePanel.replace("DyeColor tint", "DyeColor tint, int extra"),
+            )) {
+                file.writeText(source)
+                assertEquals(null, pass.buildCodecBackedBlockConstructorInitializer(source, "Panel"), source)
+                for (dryRun in listOf(true, false)) {
+                    assertTrue(pass.addBaseEntityBlockCodec(dir, dryRun).isEmpty(), source)
+                    assertEquals(source, file.readText())
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    private val guardedSpawn = """
+        package example;
+        import javax.annotation.Nullable;
+        import example.Options;
+        import net.minecraft.core.BlockPos;
+        import net.minecraft.world.entity.EntityType;
+        import net.minecraft.world.entity.SpawnPlacements;
+        import net.minecraft.world.level.*;
+        import net.minecraft.world.level.block.Block;
+        import net.minecraft.world.level.block.HorizontalDirectionalBlock;
+        import net.minecraft.world.level.block.state.BlockState;
+        class Sample extends HorizontalDirectionalBlock {
+            Sample() {
+                super(Block.Properties.of()
+                    .strength(0.8F).forceSolidOn() // trailing trivia
+                );
+            }
+            @Override
+            public boolean isValidSpawn(BlockState s, BlockGetter g, BlockPos p, SpawnPlacements.Type t, @Nullable EntityType<?> e) {
+                return Options.GENERAL.enabled.get() && super.isValidSpawn(s, g, p, t, e);
+            }
+        }
+    """.trimIndent()
+
+    @Test
+    fun guardedSpawnKeepsLiveConditionAndDefaultWithoutRecursion() {
+        val source = guardedSpawn
+        val out = pass.migrateLegacyBlockValidSpawnOverrides(source)
+        assertContains(out, ".forceSolidOn().isValidSpawn((s, g, p, e) -> Options.GENERAL.enabled.get() && " +
+            "s.isFaceSturdy(g, p, net.minecraft.core.Direction.UP) && s.getLightEmission(g, p) < 14) // trailing trivia")
+        assertFalse(out.contains("SpawnPlacements"))
+        assertFalse(out.contains("super.isValidSpawn"))
+        assertEquals(out, pass.migrateLegacyBlockValidSpawnOverrides(out))
+        for (unsafe in listOf(
+            source.replace("p, t, e", "p, null, e"),
+            source.replace(".forceSolidOn()", ".isValidSpawn(anotherPredicate)"),
+            source.replace("Block.Properties.of()", "Block.Properties.ofFullCopy(OTHER)"),
+            source.replace("&&", "||"),
+            source.replace("Options.GENERAL", "this.options"),
+            source.replace("Sample()", "Sample(int p)"),
+            source.replace("Sample()", "Sample(int net)"),
+            source.replace("extends HorizontalDirectionalBlock", "extends foreign.HorizontalDirectionalBlock"),
+            source.replace("import example.Options;", "import example.Options; import static foreign.Lib.Options;"),
+            source.replace("import net.minecraft.world.level.*;", "import foreign.BlockGetter;"),
+            source.replace("import net.minecraft.world.level.block.HorizontalDirectionalBlock;", "import foreign.HorizontalDirectionalBlock;"),
+            source.replace("return Options", "audit(); return Options")
+        )) assertEquals(unsafe, pass.migrateLegacyBlockValidSpawnOverrides(unsafe))
+    }
+
+    @Test
+    fun generatedSpawnPredicateMatchesForge1201DefaultAcrossAllLightLevels() {
+        // IForgeBlock.isValidSpawn delegates to the state's predicate. Forge 1.20.1
+        // patches BlockBehaviour.Properties.f_60897_ to read emission at the given position.
+        val out = pass.migrateLegacyBlockValidSpawnOverrides(guardedSpawn)
+        val lambda = out.substringAfter(".isValidSpawn(").substringBefore(") // trailing trivia")
+        val dir = Files.createTempDirectory("hop1-spawn-default-")
+        try {
+            val file = dir.resolve("SpawnProbe.java")
+            file.writeText("""
+                package net.minecraft.core;
+                enum Direction { UP, DOWN, NORTH, SOUTH, EAST, WEST }
+                public class SpawnProbe {
+                    interface Spawn { boolean test(SpawnProbe state, Object level, Object pos, Object entity); }
+                    static class Options {
+                        static final Options GENERAL = new Options();
+                        final java.util.concurrent.atomic.AtomicBoolean enabled = new java.util.concurrent.atomic.AtomicBoolean();
+                    }
+                    static final Spawn migrated = $lambda;
+                    final Object level = new Object(), pos = new Object();
+                    boolean sturdy;
+                    int light, faceCalls, lightCalls;
+                    boolean isFaceSturdy(Object world, Object at, Direction face) {
+                        if (world != level || at != pos || face != Direction.UP) throw new AssertionError();
+                        faceCalls++;
+                        return sturdy;
+                    }
+                    int getLightEmission(Object world, Object at) {
+                        if (world != level || at != pos) throw new AssertionError();
+                        lightCalls++;
+                        return light;
+                    }
+                    public static boolean run(boolean enabled, boolean up, int emission) {
+                        Options.GENERAL.enabled.set(enabled);
+                        SpawnProbe state = new SpawnProbe();
+                        state.sturdy = up;
+                        state.light = emission;
+                        boolean result = migrated.test(state, state.level, state.pos, null);
+                        if (state.faceCalls != (enabled ? 1 : 0) || state.lightCalls != (enabled && up ? 1 : 0))
+                            throw new AssertionError("spawn checks must short-circuit");
+                        return result;
+                    }
+                }
+            """.trimIndent())
+            val compiler = checkNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+            assertEquals(0, compiler.run(null, null, null, "-proc:none", "-d", dir.toString(), file.toString()))
+            java.net.URLClassLoader(arrayOf(dir.toUri().toURL()), null).use { loader ->
+                val run = loader.loadClass("net.minecraft.core.SpawnProbe")
+                    .getMethod("run", Boolean::class.java, Boolean::class.java, Int::class.java)
+                for (enabled in listOf(false, true)) for (up in listOf(false, true)) for (light in 0..15) {
+                    assertEquals(enabled && up && light < 14, run.invoke(null, enabled, up, light) as Boolean,
+                        "enabled=$enabled, UP sturdy=$up, emission=$light")
+                }
+            }
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
     @Test
     fun `copied custom data writeback refuses early exit before first write and migrates early exit after write`() {
         val earlyBeforeWrite = """
