@@ -915,6 +915,7 @@ class StructuralRefactorPass : Pass {
             changes.addAll(menuScreenChanges)
         } catch (e: Exception) {
             errors.add("Menu screen registration migration error: ${e.message}")
+            return PassResult(name, changes, errors, skipped)
         }
 
         // NeoForge 1.21 deprecates EventBusSubscriber.Bus.MOD. Preserve
@@ -924,6 +925,7 @@ class StructuralRefactorPass : Pass {
             changes.addAll(staticModBusSubscriberChanges)
         } catch (e: Exception) {
             errors.add("Static mod-bus subscriber migration error: ${e.message}")
+            return PassResult(name, changes, errors, skipped)
         }
 
         // Clean up @EventBusSubscriber: remove from classes without @SubscribeEvent,

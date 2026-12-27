@@ -969,6 +969,57 @@ class Neo2612DependencyPolicyTest {
         assertTrue(failed.errors.any { it.contains("QuarkCompat.java:11: integration class is loaded by @EventBusSubscriber") }, failed.errors.joinToString())
     }
 
+    @Test fun guardedMenuSubscriberAndSideOnlyMethodReferenceAreDifferentEntries() {
+        val artifact = jar("guarded-menu", "quark", "org.violetmoon.quark.base.Quark")
+        for (eager in listOf(false, true)) {
+            val root = project("guarded-menu-$eager", "    compileOnly \"maven.modrinth:quark:4.1-488\"")
+            put(root, "src/main/java/example/Integration.java", """
+                package example;
+                import net.neoforged.api.distmarker.Dist;
+                import net.neoforged.bus.api.SubscribeEvent;
+                import net.neoforged.fml.ModList;
+                import net.neoforged.fml.common.EventBusSubscriber;
+                import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
+                import org.violetmoon.quark.base.Quark;
+                public class Integration {
+                    // The whole unit depends on the addon, even though the platform hook is inert without it.
+                    static Object menu() { return Quark.MENU.get(); }
+
+                    ${if (eager) "" else "@EventBusSubscriber(modid = \"example\", value = Dist.CLIENT, bus = EventBusSubscriber.Bus.MOD)"}
+                    public static class Screens {
+                        ${if (eager) "" else "@SubscribeEvent"}
+                        public static void setup(RegisterMenuScreensEvent event) {
+                            if (ModList.get().isLoaded("quark")) {
+                                event.register(menu(), Quark.Screen::new);
+                            }
+                        }
+                    }
+                }
+            """.trimIndent())
+            if (eager) put(root, "src/main/java/example/Mod.java", """
+                package example;
+                public class Mod {
+                    public Mod(net.neoforged.bus.api.IEventBus modBus) {
+                        if (net.neoforged.fml.loading.FMLLoader.getDist() == net.neoforged.api.distmarker.Dist.CLIENT) {
+                            modBus.addListener(Integration.Screens::setup);
+                        }
+                    }
+                }
+            """.trimIndent())
+            val result = run(root, module("maven.modrinth:quark:4.1-488", artifact))
+            val file = root.resolve("src/main/java/example/Integration.java")
+            if (eager) {
+                assertTrue(result.errors.any {
+                    "Mod.java:5: unguarded entry into integration class src/main/java/example/Integration.java" in it
+                }, result.errors.joinToString())
+                assertTrue(file.exists())
+            } else {
+                assertTrue(result.errors.isEmpty(), result.errors.joinToString())
+                assertFalse(file.exists())
+            }
+        }
+    }
+
     @Test fun `required, packaged or unrecorded dependencies without a build fail closed`() {
         val required = project("required", "    implementation \"maven.modrinth:mmlib:1.3.16-1.21.1\"")
         put(required, "src/main/resources/META-INF/neoforge.mods.toml",

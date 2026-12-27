@@ -1204,12 +1204,15 @@ class BuildSystemPass(
         // 4. Replace minecraft { } or legacyForge { } block with neoForge { }
         // Use a brace-counting approach to find the full block
         for (blockName in listOf("legacyForge", "minecraft")) {
-            val blockStart = Regex("""(?:^|\n)\s*$blockName\s*\{""").find(content)
+            val active = stripGradleCommentsAndMultilineStrings(content)
+            val blockStart = Regex("""(?:^|\n)[ \t]*$blockName\s*\{""").find(active)
             if (blockStart != null) {
-                val braceStart = content.indexOf('{', blockStart.range.first)
+                val braceStart = blockStart.range.last
                 val blockEnd = findMatchingBrace(content, braceStart)
                 if (blockEnd > braceStart) {
                     val fullBlock = content.substring(blockStart.range.first, blockEnd + 1).trimStart('\n')
+                    val inputs = DataRunInputs.render(active.substring(braceStart, blockEnd + 1))
+                    val replacement = NEOFORGE_BLOCK.replace("DATA_INPUTS_TOKEN", inputs ?: DEFAULT_DATA_INPUTS)
                     changes.add(Change(
                         file = file, line = content.lineNumberAt(blockStart.range.first),
                         description = "Replace $blockName { } block with neoForge { } configuration",
@@ -1218,7 +1221,7 @@ class BuildSystemPass(
                         confidence = Confidence.HIGH,
                         ruleId = "build-minecraft-block"
                     ))
-                    content = content.substring(0, blockStart.range.first) + "\n" + NEOFORGE_BLOCK + content.substring(blockEnd + 1)
+                    content = content.substring(0, blockStart.range.first) + "\n" + replacement + content.substring(blockEnd + 1)
                     break  // Only replace one block
                 }
             }
@@ -12417,7 +12420,8 @@ public class AbstractRecipeSerializer<T extends AbstractRecipe> implements Recip
 }
 """.trimIndent()
 
-        val NEOFORGE_BLOCK = """
+        private const val DEFAULT_DATA_INPUTS = ", '--existing', file('src/main/resources/').getAbsolutePath()"
+        private val NEOFORGE_BLOCK = """
 neoForge {
     version = project.neo_forge_version
 
@@ -12450,7 +12454,7 @@ neoForge {
         }
         data {
             data()
-            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath()DATA_INPUTS_TOKEN
         }
     }
 

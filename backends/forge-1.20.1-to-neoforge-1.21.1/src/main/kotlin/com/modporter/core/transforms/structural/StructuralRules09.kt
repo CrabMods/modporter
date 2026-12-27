@@ -5753,7 +5753,22 @@ internal fun StructuralRefactorPass.cleanupEventBusSubscriber(projectDir: Path, 
                 text = removeExecutableImport(text, "net.neoforged.fml.common.EventBusSubscriber")
                 text = removeExecutableImport(text, "net.neoforged.fml.common.Mod.EventBusSubscriber")
             } else {
-                text = removeExecutableEventBusSubscriberModBusParameter(text)
+                // Keep explicit MOD routing on native availability-guarded menu subscribers.
+                val blocks = javaTypeBlocks(text, executableText)
+                val retained = Regex("""(?m)^[ \t]*@EventBusSubscriber\([^\r\n)]*\bBus\.MOD\b[^\r\n)]*\)\s*\r?\n""")
+                    .findAll(executableText).filter { annotation ->
+                        val owner = javaTypeBlockForModAnnotation(annotation.range.last, blocks)
+                        owner != null && GuardedMenuSubscribers.retain(text, owner, "")
+                    }.map { it.range }.toList()
+                text = buildString {
+                    var offset = 0
+                    for (range in retained) {
+                        append(removeExecutableEventBusSubscriberModBusParameter(text.substring(offset, range.first)))
+                        append(text.substring(range))
+                        offset = range.last + 1
+                    }
+                    append(removeExecutableEventBusSubscriberModBusParameter(text.substring(offset)))
+                }
             }
 
             if (text != original) {

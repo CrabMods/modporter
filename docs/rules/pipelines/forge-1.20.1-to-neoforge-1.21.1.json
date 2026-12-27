@@ -22,6 +22,8 @@
     "LegacyPlayerHeadProfiles.kt",
     "LegacyMixinTargetMigrations.kt",
     "BuildSystemPass.kt",
+    "DataRunInputs.kt",
+    "GuardedMenuSubscribers.kt",
     "StructuralRefactorPass.kt",
     "TextReplacementPass.kt"
   ]

@@ -1659,12 +1659,20 @@ internal fun StructuralRefactorPass.migrateStaticModBusSubscribers(projectDir: P
             val annotationPattern = Regex(
                 """(?m)^[ \t]*@EventBusSubscriber\((?=[^\r\n)]*\bBus\.MOD\b)[^\r\n)]*\)\s*\r?\n"""
             )
-            val annotation = annotationPattern.find(text) ?: return@forEach
+            val annotation = annotationPattern.findAll(text).firstOrNull {
+                code.substring(it.range).contains("@EventBusSubscriber")
+            } ?: return@forEach
             val ownerDistributions = staticModBusSubscriberDistributions(annotation.value)
                 ?: error("Unsupported @EventBusSubscriber distribution: ${annotation.value.trim()}")
             val executableCode = maskJavaCommentsAndLiterals(text)
             val typeBlocks = javaTypeBlocks(text, executableCode)
             val owner = javaTypeBlockForModAnnotation(annotation.range.last, typeBlocks) ?: return@forEach
+            if (GuardedMenuSubscribers.retain(text, owner, mainText)) {
+                require(ownerDistributions == setOf(StaticSubscriberDistribution.CLIENT)) {
+                    "Guarded client screen subscriber requires an explicit client distribution"
+                }
+                return@forEach
+            }
             val handlers = Regex(
                 """(?m)^[ \t]*@SubscribeEvent\s*\r?\n[ \t]*(?:public\s+)?static\s+void\s+(\w+)\s*\(\s*(?:final\s+)?([\w.]+)\s+\w+\s*\)"""
             ).findAll(executableCode)

@@ -3304,6 +3304,16 @@ internal fun StructuralRefactorPass.migrateFmlClientSetupMenuRegistrationMethods
         val finalParam = match.groupValues[5]
         val paramName = match.groupValues[6]
         val body = result.substring(openBrace + 1, closeBrace)
+        val guarded = GuardedMenuSubscribers.retarget(body, paramName)
+        if (guarded != null) {
+            val signature = match.value
+                .replace("net.neoforged.fml.event.lifecycle.FMLClientSetupEvent", "net.neoforged.neoforge.client.event.RegisterMenuScreensEvent")
+                .replace("FMLClientSetupEvent", "RegisterMenuScreensEvent")
+            result = result.substring(0, match.range.first) + signature + guarded + result.substring(closeBrace)
+            cursor = match.range.first + signature.length + guarded.length + 1
+            changed = true
+            continue
+        }
         val unwrappedBody = unwrapMenuScreenEnqueueWork(body, paramName)
         val registerCallPattern = Regex(
             """(?m)^([ \t]*)(?:event|${Regex.escape(paramName)})\.register\s*\("""
