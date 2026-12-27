@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.abstract-block-offset-type",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.block.AbstractBlock.EnumOffsetType",
+    "net.minecraft.block.Block.EnumOffsetType"
+  ],
+  "to": "net.minecraft.block.AbstractBlock.OffsetType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

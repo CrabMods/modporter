@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.source-factor",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "com.mojang.blaze3d.systems.RenderSystem.SourceFactor",
+    "net.minecraft.client.renderer.GlStateManager.SourceFactor"
+  ],
+  "to": "com.mojang.blaze3d.platform.GlStateManager.SourceFactor",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

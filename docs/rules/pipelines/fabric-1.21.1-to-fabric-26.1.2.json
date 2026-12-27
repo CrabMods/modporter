@@ -3,7 +3,10 @@
   "packs": [
     "fabric1211-fabric2612"
   ],
-  "tables": {},
+  "tables": {
+    "Fabric2612YarnToOfficialPass.kt": "kotlin-type-map:curatedCoreTypes",
+    "Fabric2612VanillaAndFabricApiPass.kt": "kotlin-type-map:pass2FqnMap"
+  },
   "directionSpecific": [
     "Fabric2612ProjectLayout.kt",
     "Fabric2612AstResolver.kt",

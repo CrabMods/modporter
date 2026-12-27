@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1211.client-tooltip-component",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "table": "Fabric2612YarnToOfficialPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.gui.tooltip.TooltipComponent",
+  "to": "net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

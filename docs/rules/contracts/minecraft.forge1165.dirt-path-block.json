@@ -2,14 +2,21 @@
   "id": "minecraft.forge1165.dirt-path-block",
   "route": "forge-1.16.5-to-forge-1.18.2",
   "table": "class-renames.tsv",
-  "kind": "GUARDED",
-  "operation": "rename-type",
-  "from": "net.minecraft.block.GrassPathBlock",
+  "additionalTables": [
+    "official-1165-to-1182-classes.tsv"
+  ],
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.block.GrassPathBlock",
+    "net.minecraft.world.level.block.GrassPathBlock"
+  ],
   "to": "net.minecraft.world.level.block.DirtPathBlock",
   "requires": [
     "resolved-owner",
     "target-sdk",
-    "type-reference-only"
+    "type-reference-only",
+    "source-namespace"
   ],
   "reject": [
     "shadowed-owner",

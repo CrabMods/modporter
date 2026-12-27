@@ -385,13 +385,50 @@ def json_records(name, value):
             yield prefix, "record", items
 
 
+FML_OWNERS = "fml-public-owners-1710-to-189.txt"
+KOTLIN_MAP = "kotlin-type-map:"
+
+
+def kotlin_type_pairs(path, text, variable):
+    """Read only the named, literal FQN map. Never interpret Kotlin expressions."""
+    lines = text.splitlines()
+    start = re.compile(r"\s*(?:private )?val " + re.escape(variable) + r" = (?:mapOf|linkedMapOf)\(")
+    starts = [i for i, line in enumerate(lines) if start.fullmatch(line)]
+    require(len(starts) == 1, f"Missing or ambiguous type map {path}/{variable}")
+    fqn = r"[A-Za-z_]\w*(?:(?:[.]|\\\$)[A-Za-z_]\w*)+"
+    pair = re.compile(rf'\s*"({fqn})" to "({fqn})",')
+    seen = set()
+    for i in range(starts[0] + 1, len(lines)):
+        if lines[i].strip() == ")":
+            require(seen, f"Empty type map {path}/{variable}")
+            return
+        match = pair.fullmatch(lines[i])
+        require(match, f"Unsupported type map row at {path}:{i + 1}")
+        src, dst = (v.replace("\\$", "$") for v in match.groups())
+        require(src not in seen, f"Duplicate type map key {src} at {path}:{i + 1}")
+        seen.add(src)
+        yield str(i + 1), "type-pairs", [src, dst]
+    raise ValueError(f"Unterminated type map {path}/{variable}")
+
+
 def records(path, data, role):
     """Keep typed rule bodies, ordered rows and raw locations. Index files are not rules."""
     name = Path(path).name
     if name.endswith(".gz"):
         data = gzip.decompress(data)
         name = name[:-3]
-    if name.endswith(".json"):
+    if role == "fml-owners":
+        require(name == FML_OWNERS, f"Wrong FML owner inventory: {path}")
+        for i, line in enumerate(data.decode("utf-8-sig").splitlines(), 1):
+            if not line.strip() or line.startswith("#"):
+                continue
+            require(re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\.\*)?", line),
+                    f"Invalid FML owner at {path}:{i}")
+            if line.endswith(".*"):
+                yield str(i), "package", line
+            else:
+                yield str(i), "type-pairs", ["cpw.mods.fml." + line, "net.minecraftforge.fml." + line]
+    elif name.endswith(".json"):
         parsed = table_data(name, data)
         if role == "unified-v2":
             yield from unified_v2_records(name, parsed)
@@ -414,6 +451,8 @@ def records(path, data, role):
             yield str(start + 1), "dsl", {"header": lines[start][3:], "body": "\n".join(body).strip()}
     elif name.endswith((".kt", ".java", ".ktfrag", ".py")):
         text = data.decode("utf-8-sig")
+        if role.startswith(KOTLIN_MAP):
+            yield from kotlin_type_pairs(path, text, role[len(KOTLIN_MAP):])
         # A source location is a search aid, not proof a method is called or reversible.
         yield "file", "code", name
         for i, line in enumerate(text.splitlines(), 1):

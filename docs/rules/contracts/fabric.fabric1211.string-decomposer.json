@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1211.string-decomposer",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "table": "Fabric2612YarnToOfficialPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.text.TextVisitFactory",
+  "to": "net.minecraft.util.StringDecomposer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

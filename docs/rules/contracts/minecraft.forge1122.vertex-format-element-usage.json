@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1122.vertex-format-element-usage",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.renderer.vertex.VertexFormatElement.EnumUsage",
+  "to": "net.minecraft.client.renderer.vertex.VertexFormatElement.Usage",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

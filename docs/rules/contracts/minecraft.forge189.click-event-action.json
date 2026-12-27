@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge189.click-event-action",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.event.ClickEvent$Action",
+  "to": "net.minecraft.util.text.event.ClickEvent$Action",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

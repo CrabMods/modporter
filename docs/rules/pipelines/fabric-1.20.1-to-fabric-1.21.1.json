@@ -3,7 +3,9 @@
   "packs": [
     "fabric1201-fabric1211"
   ],
-  "tables": {},
+  "tables": {
+    "Fabric1201TypedApiPass.kt": "kotlin-type-map:h1TypeRenames"
+  },
   "directionSpecific": [
     "Fabric1201ProjectLayout.kt",
     "Fabric1201AstResolver.kt",

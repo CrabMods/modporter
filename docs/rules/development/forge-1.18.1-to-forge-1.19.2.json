@@ -10,5 +10,13 @@
   "roots": [
     "backends/forge-1.18.2-to-forge-1.19.2/src/main"
   ],
-  "entry": "Forge1181ToForge1192CommonRulePackProvider.kt"
+  "entry": "Forge1181ToForge1192CommonRulePackProvider.kt",
+  "typeObservations": [
+    {
+      "contract": "forge.entity-join-level-event",
+      "source": "ForgeEventAccessors.kt",
+      "entryEvidence": "ForgeEventAccessors(setOf(\"net.minecraftforge.event.entity.EntityJoinWorldEvent\"))",
+      "pairEvidence": "Api(\"net.minecraftforge.event.entity.EntityJoinWorldEvent\", \"net.minecraftforge.event.entity.EntityJoinLevelEvent\","
+    }
+  ]
 }

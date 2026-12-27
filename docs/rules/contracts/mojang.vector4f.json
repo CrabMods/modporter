@@ -22,6 +22,7 @@
     "evidence": [
       "\"org.joml.Vector4f\" to \"com.mojang.math.Vector4f\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

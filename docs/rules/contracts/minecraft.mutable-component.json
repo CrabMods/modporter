@@ -2,9 +2,20 @@
   "id": "minecraft.mutable-component",
   "route": "forge-1.18.2-to-forge-1.19.2",
   "table": "class-renames.tsv",
-  "kind": "GUARDED",
-  "operation": "rename-type",
-  "from": "net.minecraft.network.chat.BaseComponent",
+  "additionalTables": [
+    "Forge1182SemanticRewriters.kt"
+  ],
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.network.chat.BaseComponent",
+    "net.minecraft.network.chat.KeybindComponent",
+    "net.minecraft.network.chat.NbtComponent",
+    "net.minecraft.network.chat.ScoreComponent",
+    "net.minecraft.network.chat.SelectorComponent",
+    "net.minecraft.network.chat.TextComponent",
+    "net.minecraft.network.chat.TranslatableComponent"
+  ],
   "to": "net.minecraft.network.chat.MutableComponent",
   "requires": [
     "resolved-owner",

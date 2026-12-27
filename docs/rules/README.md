@@ -1,5 +1,8 @@
 # Working on a ModPorter migration rule
 
+See [Forge and Fabric type contracts](ADJACENT_CONTRACTS.md) for the
+route-by-route evidence, pending relationships and cross-snapshot checks.
+
 Start with the expression that changes. Find both version endpoints, its owning
 backend and the corresponding evidence before writing a new rule. For example,
 a native `CompoundTag.getStringOr(key, "")` call and a call with a computed
@@ -27,7 +30,7 @@ migration runtime.
 | [Pipeline inventories](pipelines) | One file per registered route. Exact component pack IDs, roles of rule tables and the key direction-specific implementations |
 | [Shared contracts](contracts) | A reviewed relationship, its preconditions, negative cases and optional reverse implementation reference |
 | [Development records](development) | Historical Git commits for work outside the registered component set |
-| [Intake records](intake) | Proposed components to check against an independent checkout before integration |
+| Optional `intake/` records | Proposed components to check against an independent checkout before integration |
 
 The scanner uses [the existing catalog](../../scripts/components.py) to check
 each active edge. It reads all files under the owning component's `src/main`.
@@ -60,7 +63,9 @@ edits must supply valid JSON. The original table stays untouched.
 3. Add one version-bound relationship using a real table key. The current
    operations are a [guarded type rename](contracts/minecraft.resource-location.json),
    [adding a literal](contracts/minecraft.nbt.compound.read-string.json)
-   and a [one-way merge](contracts/minecraft.tool-material.json). Use
+   and a [one-way merge](contracts/minecraft.tool-material.json). List
+   `additionalTables` for a [merge spanning several sources](contracts/minecraft.mutable-component.json).
+   A paired type rename can also name its inverse row with `reverse.table`. Use
    `directionSpecific` for hand-written behavior that does not fit them.
    Keep the existing production rule authoritative. The new record is
    checked against it, and both review directions derive from that record.
@@ -78,7 +83,8 @@ The review model has three outcomes. **MATCH** requires every declared proof.
 covers relevant cases with missing evidence or ambiguity. The
 [contract checker](../../scripts/rule_contracts.py) consumes explicit review
 facts. It cannot resolve a user's Java expression itself. Unknown schema
-fields are errors. A matching historical fallback call in the post-hurt
+fields are errors. An explicit rejection fact overrides positive guard facts.
+A matching historical fallback call in the post-hurt
 migration is reported separately. The backend scan rejects new direct calls
 to the fallback reporting API. Semantic review is still required to detect
 implicit defaults inside arbitrary code.
@@ -102,15 +108,10 @@ Add `pipelines/<route-id>.json` following the
 Match the component's ordered pack list. Use unique table basenames. Declare
 every `.rules`, `.tsv` and `.tsv.gz` input. Mark an index as `index`, a plain
 mapping as `mapping` and two-column type pairs as `type-pairs`. JSON adapters
-also support `class-names`, `api` and `text`. Identify the files that own
-direction-specific behavior. Declare a reviewed contract only when the
-semantics are known.
-
-For the pending Forge component, use the following read-only check.
-
-```sh
-python -B scripts/rules.py intake --checkout ../component-checkout --route forge-1.19.2-to-forge-1.20.1
-```
+also support `class-names`, `api` and `text`. The [source adapters](ADJACENT_CONTRACTS.md#how-the-evidence-is-checked)
+cover retained FML owners and explicitly named Kotlin type maps. Keep the
+Kotlin file in `directionSpecific`. Declare a reviewed contract only when
+the semantics are known.
 
 When integrating a development edge, remove the superseded development or
 intake descriptor, register its active inventory and review all reverse
@@ -131,7 +132,8 @@ pinned registry, source roots and entry points with Git plumbing. It does not
 fetch, switch branches or run code from those revisions. Shared source roots
 can appear under more than one development route. A planned edge without a
 provider has zero source entries. A snapshot is never a claim about the live
-branch tip or a release.
+branch tip or a release. A filtered snapshot check also verifies the selected
+route's pinned inverse references and sibling observations.
 
 The normal component check enforces the current checkout's inventory and
 contract consistency independently of Gradle task selection. It validates

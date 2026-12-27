@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.double-block-half",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.block.BlockDoor.EnumDoorHalf",
+    "net.minecraft.block.DoorBlock.EnumDoorHalf"
+  ],
+  "to": "net.minecraft.state.properties.DoubleBlockHalf",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

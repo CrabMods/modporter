@@ -22,6 +22,7 @@
     "evidence": [
       "\"net.minecraft.client.telemetry.ClientTelemetryManager\" to \"net.minecraft.client.ClientTelemetryManager\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

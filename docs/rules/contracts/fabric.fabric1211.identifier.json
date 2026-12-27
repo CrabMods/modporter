@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1211.identifier",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "table": "Fabric2612VanillaAndFabricApiPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.resources.ResourceLocation",
+  "to": "net.minecraft.resources.Identifier",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

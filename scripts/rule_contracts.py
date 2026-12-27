@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 
 from components import require
-from rule_inventory import (UNIFIED_GUARDS, fields, symbol_signature_key)
+from rule_inventory import KOTLIN_MAP, UNIFIED_GUARDS, fields, symbol_signature_key
 
 
 def type_pair(role, kind, value):
@@ -14,6 +14,8 @@ def type_pair(role, kind, value):
         return value["from"], value["to"]
     if role == "type-pairs":
         require(len(value) == 2, f"Expected a type pair: {value}")
+        return tuple(value)
+    if kind == "type-pairs" and (role == "fml-owners" or role.startswith(KOTLIN_MAP)):
         return tuple(value)
     if role == "class-names":
         return value["forgeClass"], value["neoForgeClass"]
@@ -97,6 +99,18 @@ class Relations:
         return {"typeSources": len(self.types),
                 "ambiguousDestinations": sum(len(set(v)) > 1 for v in self.origins.values())}
 
+    def conflicting_types(self):
+        conflicts = {}
+        for source, rows in self.types.items():
+            if len(rows) < 2:
+                continue
+            targets = [type_pair(r["role"], r["kind"], r["value"])[1] for r in rows]
+            if len(set(targets)) > 1:
+                by_table = {Path(r["path"]).name: dst for r, dst in zip(rows, targets)}
+                require(len(by_table) == len(rows), f"Conflicting rows within a table for {source}")
+                conflicts[source] = by_table
+        return conflicts
+
     def candidates(self):
         for source, entries in self.types.items():
             for item in entries:
@@ -124,13 +138,14 @@ class Relations:
         """A binding must still describe the same table operation at both ends."""
         key = spec["id"]
         op = spec["operation"]
-        table = spec.get("table")
-        def same_table(row):
-            return table is not None and "path" in row and Path(row["path"]).name == table
+        tables = {spec.get("table"), *spec.get("additionalTables", [])}
+
+        def table_name(row):
+            return Path(row["path"]).name if "path" in row else None
+
         if op == "append-literal":
             signature = (spec["owner"], spec["from"], tuple(spec["parameters"]))
-            all_matches = self.calls.get(signature, [])
-            matches = [row for row in all_matches if same_table(row)] or all_matches
+            matches = [row for row in self.calls.get(signature, []) if table_name(row) in tables]
             require(len(matches) == 1, f"{key}: expected one source signature")
             row = matches[0]
             call = row["value"]
@@ -149,24 +164,33 @@ class Relations:
                         f"{key}: changed call shape or default")
         else:
             sources = spec["from"] if op == "merge-types" else [spec["from"]]
-            scoped = [row for source in sources for row in self.types.get(source, []) if same_table(row)]
-            matches = scoped or [row for source in sources for row in self.types.get(source, [])]
-            scoped_origins = [
-                src
-                for src, rows in self.types.items()
-                for r in rows
-                if same_table(r) and type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"]
-            ]
-            origins = scoped_origins if scoped else self.origins.get(spec["to"], [])
-            require(sorted(origins) == sorted(sources)
-                    and len(matches) == len(sources)
-                    and all(type_pair(x["role"], x["kind"], x["value"])[1] == spec["to"] for x in matches),
+            # A shadow or an implementation map may corroborate a table. Neither may
+            # hide a competing source or target behind a different file name.
+            require(set(self.origins.get(spec["to"], ())) == set(sources),
                     f"{key}: missing, changed or ambiguous type mapping")
+            matches = []
+            for source in sources:
+                rows = self.types.get(source, ())
+                bound = [row for row in rows if table_name(row) in tables]
+                # One declared table can be corroborated by a named Kotlin map
+                # and its shadow. Two independent legacy tables are competing owners.
+                primary = [r for r in rows if r["role"] != "unified-v2" and not r["role"].startswith(KOTLIN_MAP)]
+                maps = [r for r in rows if r["role"].startswith(KOTLIN_MAP)]
+                require(len(bound) == 1 and len(primary) <= 1 and len(maps) <= 1 and all(
+                    type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"] for r in rows),
+                    f"{key}: missing, changed or ambiguous type mapping for {source}")
+                matches.extend(bound)
             if op == "rename-type":
                 require(matches[0]["kind"] not in {"generated-helper", "constraints", "collision"}
                         and not spec["to"].startswith(("$C.", "com.modporter.generated.")),
                         f"{key}: unsupported type projection")
-        require(all(Path(x["path"]).name == spec["table"] for x in matches), f"{key}: wrong table")
+            for row in matches:
+                if row["role"] == "fml-owners":
+                    require("loader-api" in spec["requires"], f"{key}: missing FML owner guard")
+                if row["role"].startswith(KOTLIN_MAP) and spec["route"].startswith("fabric-"):
+                    require("source-namespace" in spec["requires"], f"{key}: missing Fabric namespace guard")
+                    require(spec["to"] not in self.types, f"{key}: intermediate Fabric type")
+        require({table_name(x) for x in matches} == tables, f"{key}: wrong table")
         return [{k: row[k] for k in ("path", "location", "sha256")} for row in matches]
 
 
@@ -179,7 +203,8 @@ REJECTIONS = {"shadowed-owner", "missing-target", "ambiguous-target", "nonempty-
 
 
 def valid_names(items):
-    return isinstance(items, list) and all(isinstance(x, str) and x.strip() for x in items)
+    return (isinstance(items, list) and all(isinstance(x, str) and x.strip() for x in items)
+            and len(set(items)) == len(items))
 
 
 def validate(spec, edges):
@@ -187,7 +212,12 @@ def validate(spec, edges):
     op = spec["operation"]
     require(op in {"rename-type", "append-literal", "merge-types"}, f"{key}: unknown operation")
     fields(spec, COMMON | ({"literal", "parameters", "owner"} if op == "append-literal" else set()),
-           {"reverse"} if op != "merge-types" else set())
+           {"reverse"} if op != "merge-types" else {"additionalTables"})
+    require(spec["route"] in edges, f"{key}: unknown contract route")
+    extra = spec.get("additionalTables", [])
+    require(valid_names(extra) and ("additionalTables" not in spec or extra)
+            and valid_names([spec["table"], *extra]),
+            f"{key}: invalid contract tables")
     require(spec["kind"] == ("ONE_WAY" if op == "merge-types" else "GUARDED"),
             f"{key}: unsupported reversibility")
     require(valid_names(spec["requires"]) and {"target-sdk", "resolved-owner"} <= set(spec["requires"]) <= GUARDS,
@@ -204,14 +234,18 @@ def validate(spec, edges):
     else:
         require("ambiguous-target" in spec["reject"], f"{key}: missing collision policy")
         if op == "merge-types":
-            require(valid_names(spec["from"]) and len(set(spec["from"])) == len(spec["from"]) > 1,
+            require(valid_names(spec["from"]) and len(spec["from"]) > 1 and valid_names([spec["to"]]),
                     f"{key}: expected several distinct types")
         else:
             require("type-reference-only" in spec["requires"], f"{key}: no member inference")
+            require(valid_names([spec["from"], spec["to"]]), f"{key}: expected distinct types")
     edge = edges[spec["route"]]
     if "reverse" in spec:
         rev = spec["reverse"]
-        fields(rev, {"route", "source", "evidence"})
+        fields(rev, {"route", "source", "evidence"}, {"table"} if op == "rename-type" else set())
+        require(rev["route"] in edges, f"{key}: unknown reverse route")
+        require(valid_names([rev["source"]]) and ("table" not in rev or valid_names([rev["table"]])),
+                f"{key}: invalid reverse source")
         other = edges[rev["route"]]
         require((edge["from"], edge["to"]) == (other["to"], other["from"]),
                 f"{key}: reverse endpoints differ")
@@ -254,6 +288,8 @@ def classify(projection, owner_matches, proven, *, trailing_literal=None):
     if owner_matches is not True or projection["operation"] not in {
             "rename-type", "append-literal", "remove-proven-literal", "merge-types"}:
         return "REJECT"
+    if any(proven.get(reason) is True for reason in projection["reject"]):
+        return "REJECT"
     if not all(proven.get(name) is True for name in projection["requires"]):
         return "REJECT"
     if projection["operation"] == "remove-proven-literal" and trailing_literal != projection["literal"]:
@@ -277,6 +313,7 @@ def check_contract_drift(specs, relations_by_route, edges):
     Returns (checked_records, drift_findings). Any non-empty drift_findings blocks checks.
     """
     specs_by_id = {spec["id"]: spec for spec in specs}
+    require(len(specs_by_id) == len(specs), "Duplicate contract ID")
     checked = []
     findings = []
 
@@ -317,6 +354,10 @@ def check_contract_drift(specs, relations_by_route, edges):
             continue
         edge = edges[route]
         reverse_targets_by_set = defaultdict(lambda: defaultdict(list))
+        for cid, refs in rel.unified_by_contract.items():
+            if len(refs) > 1:
+                add_finding("DUPLICATE_CONTRACT_REFERENCE", route,
+                            f"Multiple unified-v2 rules reference {cid} on {route}", contract_id=cid)
 
         for item in rel.unified_rules:
             rule = item["value"]
@@ -387,9 +428,9 @@ def _check_unified_against_projection(rule, spec, proj, route, path, add_finding
              f"ONE_WAY merge contract {cid} forbids inverse unified-v2 rule {rid}")
         return
 
-    if spec["kind"] == "ONE_WAY" and rule["reversibility"] != "ONE_WAY":
+    if rule["reversibility"] != spec["kind"]:
         fail("REVERSIBILITY_DRIFT",
-             f"Contract {cid} is ONE_WAY, but unified-v2 rule {rid} claims {rule['reversibility']}")
+             f"Contract {cid} is {spec['kind']}, but unified-v2 rule {rid} claims {rule['reversibility']}")
 
     expected_kind = {
         "rename-type": "TYPE_RENAME",

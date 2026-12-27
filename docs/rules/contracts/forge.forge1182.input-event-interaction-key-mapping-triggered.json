@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1182.input-event-interaction-key-mapping-triggered",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "Forge1182SemanticRewriters.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.client.event.InputEvent$ClickInputEvent",
+  "to": "net.minecraftforge.client.event.InputEvent$InteractionKeyMappingTriggered",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "loader-api"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

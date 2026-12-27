@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.horse-entity",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.entity.passive.EntityHorse",
+    "net.minecraft.entity.passive.horse.EntityHorse"
+  ],
+  "to": "net.minecraft.entity.passive.horse.HorseEntity",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

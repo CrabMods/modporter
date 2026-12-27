@@ -1,0 +1,21 @@
+{
+  "id": "forge.forge1710.side",
+  "route": "forge-1.7.10-to-forge-1.8.9",
+  "table": "fml-public-owners-1710-to-189.txt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "cpw.mods.fml.relauncher.Side",
+  "to": "net.minecraftforge.fml.relauncher.Side",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "loader-api",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

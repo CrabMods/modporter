@@ -1,5 +1,9 @@
 # Legacy & Adjacent Forge Backends Unification Audit
 
+This historical audit describes its stated baselines. For current counts,
+Kotlin map bindings, multi-table merges and pending conflicts, see
+[Forge and Fabric type contracts](ADJACENT_CONTRACTS.md).
+
 This audit inventories the 7 adjacent Forge migration backends (`forge@1.7.10` through `forge@1.20.1`, including the `1.20.1 -> 1.19.2` backport) against ModPorter's component catalog, declarative pipeline inventories (`docs/rules/pipelines/*.json`), bidirectional review contracts (`docs/rules/contracts/*.json`), `registeredRuleIds` telemetry, and structured `RuleRefusal` coverage.
 
 All table counts, candidate classifications, and collision sets below were extracted directly from `scripts/rules.py` and `scripts/rule_contracts.py` against the working tree baseline (`e98de8eb9`).

@@ -354,6 +354,19 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             "directionSpecific": ["Forge1710To189FmlPass.kt"],
         })
 
+    def test_duplicate_contract_links_across_rule_sets_and_reversibility_drift(self):
+        spec = self.specs_by_id["minecraft.resource-location"]
+        route = spec["route"]
+        rel = self._observe_doc(make_rule_set([rl_rule()]))
+        other = make_rule_set([rl_rule(id="other.rule", reversibility="EXACT")], set_id="other-set")
+        for item in inventory.inventory([("other.json", json.dumps(other).encode())], route,
+                                        {"other.json": "unified-v2"}):
+            rel.observe(item)
+        _, findings = contracts.check_contract_drift([spec], {route: rel}, self.edges)
+        codes = {f["code"] for f in findings}
+        self.assertIn("DUPLICATE_CONTRACT_REFERENCE", codes)
+        self.assertIn("REVERSIBILITY_DRIFT", codes)
+
     def test_forge1710_shadow_pilot_extraction_matches_live_backend_with_zero_drift(self):
         """Extract declarative unified-v2 type rules from untouched forge-1.7.10-to-forge-1.8.9 and verify zero drift."""
         route_id = "forge-1.7.10-to-forge-1.8.9"
@@ -444,7 +457,27 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             inventory.validate_unified_v2(inventory.read_json(a["bytes"]))
 
         by_route = {e["routeId"]: e for e in first}
+        self.assertEqual(by_route.keys(), self.catalog.routes.keys())
+        for route, entry in by_route.items():
+            links = [rule["contractId"] for rule in entry["document"]["rules"] if "contractId" in rule]
+            self.assertEqual(len(links), len(set(links)), route)
+            expected = {s["id"] for s in self.specs if s["route"] == route
+                        or ("table" in s.get("reverse", {}) and s["reverse"]["route"] == route)}
+            self.assertEqual(set(links), expected, route)
+        fabric = by_route["fabric-1.21.1-to-fabric-26.1.2"]["document"]["rules"]
+        namespaces = {r["contractId"]: r["source"]["namespace"] for r in fabric}
+        self.assertEqual(namespaces["fabric.fabric1211.identifier"], "mojang-mapped")
+        self.assertEqual(namespaces["fabric.fabric1211.food-properties"], "yarn")
+        forge = by_route["forge-1.18.2-to-forge-1.19.2"]
+        conflict = "net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager"
+        self.assertIn(conflict, forge["pendingTypeConflicts"])
+        self.assertNotIn(conflict, {r["source"]["owner"] for r in forge["document"]["rules"]})
+        chat = next(r for r in forge["document"]["rules"] if r.get("contractId") == "minecraft.mutable-component")
+        self.assertEqual(chat["reversibility"], "ONE_WAY")
+        self.assertEqual(len(chat["additionalSources"]), 6)
         for expected_route in (
+            "fabric-1.20.1-to-fabric-1.21.1",
+            "fabric-1.21.1-to-fabric-26.1.2",
             "forge-1.7.10-to-forge-1.8.9",
             "forge-1.8.9-to-forge-1.12.2",
             "forge-1.12.2-to-forge-1.16.5",

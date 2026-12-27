@@ -22,6 +22,7 @@
     "evidence": [
       "\"net.minecraft.client.resources.model.AtlasSet\" to \"net.minecraft.client.renderer.texture.AtlasSet\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

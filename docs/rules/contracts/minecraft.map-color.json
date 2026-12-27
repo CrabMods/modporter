@@ -22,6 +22,7 @@
     "evidence": [
       "\"net.minecraft.world.level.material.MapColor\" to \"net.minecraft.world.level.material.MaterialColor\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

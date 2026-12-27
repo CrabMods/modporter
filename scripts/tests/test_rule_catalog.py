@@ -263,7 +263,8 @@ class RuleCatalogTest(unittest.TestCase):
         paths = ["scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
                  "docs/rules/contracts/minecraft.resource-location.json"]
         plan = check_components.plan(paths, self.registry)
-        self.assertEqual(plan["python"], ["test_rule_catalog.py"])
+        self.assertEqual(plan["python"], ["test_contract_consistency.py", "test_rule_catalog.py",
+                                          "test_unified_rule_v2.py"])
         self.assertEqual(plan["tasks"], [])
         self.assertEqual(check_components.native_routes(plan), [])
         self.assertTrue(ci_scope.unchanged_package(paths))
@@ -345,6 +346,8 @@ class RuleCatalogTest(unittest.TestCase):
     def test_all_table_backed_routes_have_3500_plus_verified_contracts(self):
         self.assertGreaterEqual(len(self.specs), 3500)
         table_backed_routes = (
+            "fabric-1.20.1-to-fabric-1.21.1",
+            "fabric-1.21.1-to-fabric-26.1.2",
             "forge-1.7.10-to-forge-1.8.9",
             "forge-1.8.9-to-forge-1.12.2",
             "forge-1.12.2-to-forge-1.16.5",
@@ -461,9 +464,10 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertIn("minecraft.neo2612.tag-appender", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
         self.assertIn("minecraft.neo2612.bee", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
         self.assertIn("minecraft.neo2612.player-trigger", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
-        for fabric_route in ("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"):
-            self.assertEqual(self.live[fabric_route]["tables"], {})
-            self.assertEqual(summary_by_route[fabric_route]["contracts"], [])
+        for fabric_route, minimum in (("fabric-1.20.1-to-fabric-1.21.1", 3),
+                                      ("fabric-1.21.1-to-fabric-26.1.2", 57)):
+            self.assertTrue(self.live[fabric_route]["tables"])
+            self.assertGreaterEqual(len(summary_by_route[fabric_route]["contracts"]), minimum)
         for route_id in table_backed_routes:
             for cid in summary_by_route[route_id]["contracts"]:
                 spec = self.specs[cid]

@@ -4,10 +4,17 @@
     "forge1182-forge1192"
   ],
   "tables": {
+    "Forge1182SemanticRewriters.kt": "kotlin-type-map:EXTRA_CLASS_RENAMES",
     "class-renames.tsv": "type-pairs",
     "field-renames.tsv.gz": "mapping",
     "method-renames.tsv.gz": "mapping",
     "srg-1192.tsv.gz": "index"
+  },
+  "pendingTypeConflicts": {
+    "net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager": {
+      "class-renames.tsv": "net.minecraft.world.level.StructureManager",
+      "Forge1182SemanticRewriters.kt": "net.minecraft.world.level.levelgen.structure.templatesystem.StructureTemplateManager"
+    }
   },
   "directionSpecific": [
     "Forge1182SdkIndex.kt",

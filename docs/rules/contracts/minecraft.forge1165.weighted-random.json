@@ -2,14 +2,21 @@
   "id": "minecraft.forge1165.weighted-random",
   "route": "forge-1.16.5-to-forge-1.18.2",
   "table": "class-renames.tsv",
-  "kind": "GUARDED",
-  "operation": "rename-type",
-  "from": "net.minecraft.util.WeightedRandom",
+  "additionalTables": [
+    "official-1165-to-1182-classes.tsv"
+  ],
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.util.WeighedRandom",
+    "net.minecraft.util.WeightedRandom"
+  ],
   "to": "net.minecraft.util.random.WeightedRandom",
   "requires": [
     "resolved-owner",
     "target-sdk",
-    "type-reference-only"
+    "type-reference-only",
+    "source-namespace"
   ],
   "reject": [
     "shadowed-owner",

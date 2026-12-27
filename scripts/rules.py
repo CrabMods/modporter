@@ -10,7 +10,7 @@ import sys
 import components
 from components import require
 from rule_contracts import Relations, check_contract_drift, project
-from rule_inventory import (backend_files, declarations, fields, inventory, read_json,
+from rule_inventory import (FML_OWNERS, KOTLIN_MAP, backend_files, declarations, fields, inventory, read_json,
                             snapshot_files)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -47,7 +47,8 @@ def validate_layout(catalog, live, dev):
         check_adjacent_versions(edge)
         endpoints.add((edge["from"], edge["to"]))
     for key, edge in dev.items():
-        fields(edge, {"id", "commit", "from", "to", "status", "packs", "roots", "entry"})
+        fields(edge, {"id", "commit", "from", "to", "status", "packs", "roots", "entry"},
+               {"typeObservations"})
         pair = edge["from"], edge["to"]
         require(key not in live and pair not in endpoints and pair[0] != pair[1],
                 f"{key}: promote the existing inventory instead of duplicating an edge")
@@ -62,9 +63,13 @@ def validate_layout(catalog, live, dev):
 
 
 def check_descriptor(spec):
-    fields(spec, {"id", "packs", "tables", "directionSpecific"})
-    require(isinstance(spec["tables"], dict) and set(spec["tables"].values()) <= ROLES,
-            f"Unknown table role on {spec['id']}")
+    fields(spec, {"id", "packs", "tables", "directionSpecific"}, {"pendingTypeConflicts"})
+    require(isinstance(spec["tables"], dict), f"Invalid tables on {spec['id']}")
+    for name, role in spec["tables"].items():
+        require(role in ROLES or (role == "fml-owners" and name == FML_OWNERS)
+                or (name.endswith(".kt") and name in spec["directionSpecific"]
+                    and re.fullmatch(KOTLIN_MAP + r"[A-Za-z_]\w*", role)),
+                f"Unknown table role on {spec['id']}")
     for values in (spec["packs"], spec["directionSpecific"]):
         require(isinstance(values, list) and len(set(values)) == len(values)
                 and all(isinstance(v, str) and v for v in values), f"Invalid inventory {spec['id']}")
@@ -93,6 +98,12 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
                 require(role in allowed, f"Wrong adapter for {path}")
             if name.endswith((".kt", ".java", ".ktfrag")):
                 source = data.decode("utf-8-sig")
+                if name == "Forge1710To189FmlImports.kt" and spec["tables"].get(FML_OWNERS) == "fml-owners":
+                    for token in ('private const val oldPrefix = "cpw.mods.fml."',
+                                  'private const val newPrefix = "net.minecraftforge.fml."',
+                                  f'getResourceAsStream("/routes/legacy/{FML_OWNERS}")',
+                                  'newPrefix + old.removePrefix(oldPrefix)'):
+                        require(token in source, f"FML owner relocation drift in {path}: {token}")
                 for match in re.finditer(r"\b(?:acceptFallback|RuleFallback)\s*\(", source):
                     line = source[source.rfind("\n", 0, match.start()) + 1:].splitlines()[0].strip()
                     require((path, line) == LEGACY and not debt, f"New fallback is forbidden: {path}")
@@ -109,6 +120,9 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
         relations.observe(item)
         if visit:
             visit(item)
+    conflicts = relations.conflicting_types()
+    require(conflicts == spec.get("pendingTypeConflicts", {}),
+            f"{key}: unexpected or stale type conflict declaration, found {conflicts}")
     for provider in providers:
         prefix = folder + "/src/main/"
         stem = provider.replace(".", "/")
@@ -116,31 +130,91 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
                     for lang, ext in (("kotlin", "kt"), ("java", "java"))), f"Missing provider {provider}")
     for name in spec["directionSpecific"]:
         require(len(files.get(name, [])) == 1, f"Missing or ambiguous directional source {key}/{name}")
+    if spec["tables"].get(FML_OWNERS) == "fml-owners":
+        require("Forge1710To189FmlImports.kt" in spec["directionSpecific"],
+                f"{key}: missing FML owner implementation")
     return relations, {"id": key, "status": edge["status"], "from": edge["from"], "to": edge["to"],
                        "providers": providers, "packs": {p: catalog.packs[p]["revision"] for p in spec["packs"]},
                        "files": sum(map(len, files.values())), "entries": dict(sorted(counts.items())),
-                       "existingFallback": debt, **relations.summary()}
+                       "existingFallback": debt, "pendingTypeConflicts": conflicts, **relations.summary()}
+
+
+def observation_routes(edge, specs, edges):
+    """Compare a pinned sibling's explicit type pair without giving it a projection."""
+    observed = set()
+    routes = set()
+    observations = edge.get("typeObservations", [])
+    require(isinstance(observations, list), f"{edge['id']}: invalid type observations")
+    for ref in observations:
+        fields(ref, {"contract", "source", "entryEvidence", "pairEvidence"})
+        cid = ref["contract"]
+        require(cid in specs and cid not in observed, f"{edge['id']}: unknown or duplicate observation {cid}")
+        observed.add(cid)
+        spec = specs[cid]
+        live = edges[spec["route"]]
+        loader, _, version = live["from"].partition("@")
+        other_loader, _, other_version = edge["from"].partition("@")
+        require(spec["operation"] == "rename-type" and edge["entry"] and edge["roots"]
+                and live["to"] == edge["to"] and loader == other_loader and version != other_version
+                and STEP_BY_VERSION[version] == STEP_BY_VERSION[other_version],
+                f"{cid}: expected a sibling SDK with the same target")
+        src, dst = json.dumps(spec["from"]), json.dumps(spec["to"])
+        require(all(isinstance(x, str) and x.strip() for x in ref.values())
+                and src in ref["entryEvidence"] and f"{src}, {dst}" in ref["pairEvidence"],
+                f"{cid}: snapshot evidence does not name the live pair")
+        routes.add(spec["route"])
+    return routes
 
 
 def check_snapshot(root, edge, bindings, visit=None):
     route, rev = edge["id"], edge["commit"]
+    require(re.fullmatch("[0-9a-f]{40}", rev), f"Expected pinned commit, got {rev}")
     raw = subprocess.check_output(["git", "-C", str(root), "show", rev + ":" + components.ROUTES])
     rows = [r for r in read_json(raw) if r["id"] == route]
     require(len(rows) == 1 and all(rows[0][k] == edge[k] for k in ("from", "to", "status"))
             and rows[0]["rulePacks"] == edge["packs"], f"Snapshot drift: {route}")
     if not edge["roots"]:
-        require(not bindings, f"{route}: no reverse provider")
+        require(not bindings and not edge.get("typeObservations"), f"{route}: no reverse provider")
         return 0
     sources = dict(snapshot_files(root, rev, edge["roots"]))
-    require(sum(Path(p).name == edge["entry"] for p in sources) == 1, f"Missing entry for {route}")
+    entries = [data for p, data in sources.items() if Path(p).name == edge["entry"]]
+    require(len(entries) == 1, f"Missing or ambiguous entry for {route}")
+    for ref in edge.get("typeObservations", []):
+        hits = [data for path, data in sources.items() if Path(path).name == ref["source"]]
+        require(entries[0].count(ref["entryEvidence"].encode()) == 1 and len(hits) == 1
+                and hits[0].count(ref["pairEvidence"].encode()) == 1,
+                f"{route}: unverified snapshot observation {ref['contract']}")
     for binding in bindings:
         hits = [data for path, data in sources.items() if Path(path).name == binding["source"]]
-        require(len(hits) == 1 and all(s.encode() in hits[0] for s in binding["evidence"]),
+        require(binding["route"] == route and len(hits) == 1 and binding["evidence"]
+                and all(hits[0].count(s.encode()) == 1 for s in binding["evidence"]),
                 f"Unverified reverse reference {binding['source']}")
     for item in inventory(sources.items(), route, {}, rev):
         if visit:
             visit(item)
     return len(sources)
+
+
+def check_contract_owners(specs, live, edges):
+    ids = set()
+    owners = set()
+    for spec in specs:
+        require(spec["id"] not in ids, f"Duplicate contract ID {spec['id']}")
+        ids.add(spec["id"])
+        require(spec["route"] in live, f"Unregistered forward route {spec['id']}")
+        directions = project(spec, edges)
+        require({spec["table"], *spec.get("additionalTables", [])} <= live[spec["route"]]["tables"].keys(),
+                f"{spec['id']}: unregistered contract table")
+        rev = spec.get("reverse", {})
+        if "table" in rev:
+            require(rev["route"] in live and rev["table"] in live[rev["route"]]["tables"],
+                    f"{spec['id']}: unknown live reverse table")
+        for row in directions:
+            matches = row["match"] if isinstance(row["match"], list) else [row["match"]]
+            for match in matches:
+                signature = (row["from"], row["to"], row.get("owner"), match, tuple(row.get("parameters", [])))
+                require(signature not in owners, f"Competing contract for {signature}")
+                owners.add(signature)
 
 
 def review(root, *, snapshots=False, route=None, emit=None, action="check"):
@@ -154,21 +228,20 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
     edges = {**catalog.routes, **dev}
     require(not route or route in edges, f"Unknown route {route}")
     specs = list(declarations(root, "contracts"))
-    owners = set()
-    for spec in specs:
-        require(spec["route"] in live, f"Unregistered forward route {spec['id']}")
-        directions = project(spec, edges)
-        for row in directions:
-            matches = row["match"] if isinstance(row["match"], list) else [row["match"]]
-            for match in matches:
-                signature = (row["from"], row["to"], row.get("owner"), match, tuple(row.get("parameters", [])))
-                require(signature not in owners, f"Competing contract for {signature}")
-                owners.add(signature)
+    check_contract_owners(specs, live, edges)
+    by_id = {s["id"]: s for s in specs}
+    siblings = {key: observation_routes(edge, by_id, edges) for key, edge in dev.items()}
+    reverse_refs = {}
+    for contract in specs:
+        rev = contract.get("reverse")
+        if rev and route in (None, contract["route"], rev["route"]):
+            reverse_refs.setdefault(rev["route"], []).append(contract)
     results = []
     relations_by_route = {}
     for key, spec in live.items():
         binding = [c for c in specs if c["route"] == key]
-        if route and route != key and not any(c.get("reverse", {}).get("route") == route for c in binding):
+        if (route and route != key and key not in reverse_refs and key not in siblings.get(route, ())
+                and not any(c.get("reverse", {}).get("route") == route for c in binding)):
             continue
         selected = not route or route == key
         relations, summary = check_backend(root, catalog, spec, emit if selected and action == "index" else None,
@@ -176,13 +249,16 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         if selected:
             relations_by_route[key] = relations
         require(binding or spec["directionSpecific"], f"{key}: no reviewed contract or directional decision")
-        for contract in binding:
-            rev = contract.get("reverse")
-            if rev and rev["route"] in live:
-                rev_folder = catalog.owners[rev["route"]]
-                hits = [data for path, data in backend_files(root, rev_folder) if Path(path).name == rev["source"]]
+        if key in reverse_refs:
+            sources = list(backend_files(root, catalog.owners[key]))
+            for contract in reverse_refs[key]:
+                rev = contract["reverse"]
+                hits = [data for path, data in sources if Path(path).name == rev["source"]]
                 require(len(hits) == 1 and all(s.encode() in hits[0] for s in rev["evidence"]),
                         f"Unverified live reverse reference {rev['source']} for {contract['id']}")
+                if "table" in rev:
+                    relations.bind({**contract, "route": key, "table": rev["table"],
+                                    "from": contract["to"], "to": contract["from"]})
         if action == "candidates" and selected:
             for candidate in relations.candidates():
                 emit(candidate)
@@ -196,13 +272,16 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         if selected:
             results.append(summary)
     for key, edge in dev.items():
-        if route and route != key:
+        selected = not route or route == key
+        if not selected and not (snapshots and (key in reverse_refs or route in siblings[key])):
             continue
-        refs = [c["reverse"] for c in specs if c.get("reverse", {}).get("route") == key]
+        refs = [c["reverse"] for c in reverse_refs.get(key, ())]
         row = {"id": key, "development": True, "status": edge["status"], "commit": edge["commit"]}
         if snapshots:
-            row["files"] = check_snapshot(root, edge, refs, emit if action == "index" else None)
-        elif action == "index" and route:
+            row["files"] = check_snapshot(root, edge, refs, emit if selected and action == "index" else None)
+        if not selected:
+            continue
+        if not snapshots and action == "index" and route:
             raise ValueError("Development source indexing requires --snapshots")
         if action == "candidates" and route:
             raise ValueError("Type candidate extraction requires a registered backend")
@@ -255,6 +334,7 @@ def main():
         print(json.dumps({"registered": sum("providers" in x for x in result),
                           "development": sum("development" in x for x in result),
                           "contracts": sum(len(x.get("contracts", [])) for x in result),
+                          "pendingTypeConflicts": sum(len(x.get("pendingTypeConflicts", {})) for x in result),
                           "snapshotSourcesChecked": args.snapshots,
                           "existingFallback": [v for x in result for v in x.get("existingFallback", [])]}))
 

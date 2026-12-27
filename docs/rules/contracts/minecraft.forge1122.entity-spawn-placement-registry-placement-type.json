@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.entity-spawn-placement-registry-placement-type",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.entity.EntityLiving.SpawnPlacementType",
+    "net.minecraft.entity.MobEntity.SpawnPlacementType"
+  ],
+  "to": "net.minecraft.entity.EntitySpawnPlacementRegistry.PlacementType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

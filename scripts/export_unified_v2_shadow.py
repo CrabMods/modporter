@@ -74,8 +74,11 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
     src_ns = _namespace_for_profile(catalog.profiles[edge["from"]])
     dst_ns = _namespace_for_profile(catalog.profiles[edge["to"]])
 
-    relations, _ = rules.check_backend(root, catalog, spec)
+    relations, summary = rules.check_backend(root, catalog, spec)
     folder = catalog.owners[route_id]
+    pending = summary["pendingTypeConflicts"]
+    contract_types, contract_calls = _contract_index_for_route(all_contracts, edges, route_id)
+    reviewed_pairs = {(src, dst) for sources, dst in contract_types for src in sources}
 
     # Collect raw declarative type pairs & append-literal calls from untouched backend tables.
     type_by_source = {}
@@ -84,10 +87,15 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
 
     for item in inventory.inventory(inventory.backend_files(root, folder), route_id, spec["tables"]):
         role = item["role"]
-        if role not in DECLARATIVE_ROLES:
+        source_map = role.startswith(inventory.KOTLIN_MAP) or role == "fml-owners"
+        if role not in DECLARATIVE_ROLES and not source_map:
             continue
         pair = contracts.type_pair(role, item["kind"], item["value"])
         if pair:
+            # Preserve diagnosed conflicts in the report, never export either answer.
+            # Source maps may also contain aliases and intermediate pass outputs.
+            if pair[0] in pending or (source_map and pair not in reviewed_pairs):
+                continue
             src_owner, dst_owner = pair
             src_owner, dst_owner = src_owner.strip(), dst_owner.strip()
             if not src_owner or not dst_owner:
@@ -102,6 +110,8 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
             if existing is None:
                 type_by_source[src_owner] = {
                     "target": dst_owner,
+                    "namespace": ("mojang-mapped" if role == inventory.KOTLIN_MAP + "pass2FqnMap"
+                                  or Path(item["path"]).name == "official-1165-to-1182-classes.tsv" else src_ns),
                     "constrained": item["kind"] == "constraints",
                     "evidence": [ev],
                 }
@@ -138,7 +148,6 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
     if not type_by_source and not append_calls:
         return None
 
-    contract_types, contract_calls = _contract_index_for_route(all_contracts, edges, route_id)
     by_target = defaultdict(list)
     for src_owner, info in sorted(type_by_source.items()):
         by_target[info["target"]].append((src_owner, info))
@@ -191,7 +200,7 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
             "reversibility": reversibility,
             "priority": 0,
             "confidence": "HIGH",
-            "source": {"owner": sources[0], "namespace": src_ns},
+            "source": {"owner": sources[0], "namespace": entries[0][1]["namespace"]},
             "target": {"owner": dst_owner, "namespace": dst_ns},
             "guards": guards,
             "refusalPolicies": policies,
@@ -202,7 +211,7 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
             ),
         }
         if is_merge:
-            rule["additionalSources"] = [{"owner": s, "namespace": src_ns} for s in sources[1:]]
+            rule["additionalSources"] = [{"owner": s, "namespace": info["namespace"]} for s, info in entries[1:]]
         if reversibility == "ONE_WAY":
             if is_merge:
                 rule["reverseRefusalReason"] = f"Many-to-one type merge into {dst_owner} has no unambiguous inverse"
@@ -281,6 +290,10 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
     digest = hashlib.sha256(raw).hexdigest()
 
     if verify_drift:
+        expected = {c["id"] for c in all_contracts if c["route"] == route_id
+                    or (c.get("reverse", {}).get("route") == route_id and "table" in c["reverse"])}
+        linked = {r["contractId"] for r in exported_rules if "contractId" in r}
+        require(expected <= linked, f"Unlinked shadow contracts on {route_id}: {sorted(expected - linked)}")
         filename = f"{route_id}.unified-v2.json"
         for item in inventory.inventory([(f"shadow/{filename}", raw)], route_id, {filename: "unified-v2"}):
             relations.observe(item)
@@ -300,6 +313,7 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
         "ruleCount": len(exported_rules),
         "contractLinkedCount": sum(1 for r in exported_rules if r.get("contractId")),
         "sourceTables": sorted(source_tables),
+        "pendingTypeConflicts": pending,
     }
 
 
@@ -336,6 +350,7 @@ def export_all(root=ROOT, *, route_filter=None, out_dir=None, verify_drift=True)
                 "ruleCount": entry["ruleCount"],
                 "contractLinkedCount": entry["contractLinkedCount"],
                 "sourceTables": entry["sourceTables"],
+                "pendingTypeConflicts": entry["pendingTypeConflicts"],
             })
         (out_path / "manifest.json").write_bytes(_canonical_json_bytes(manifest))
 
@@ -361,6 +376,7 @@ def main(argv=None):
             "contractLinkedCount": entry["contractLinkedCount"],
             "sha256": entry["sha256"],
             "sourceTables": entry["sourceTables"],
+            "pendingTypeConflicts": entry["pendingTypeConflicts"],
         }, sort_keys=True, separators=(",", ":")))
 
 
