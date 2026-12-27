@@ -1866,7 +1866,7 @@ internal fun StructuralRefactorPass.removeEmptySubscriberClasses(projectDir: Pat
 
     // Pattern to find @EventBusSubscriber annotated inner classes and their full body
     val innerClassPattern = Regex(
-        """([ \t]*@EventBusSubscriber\b[^\r\n]*\r?\n)([ \t]*public\s+static\s+class\s+(\w+)\s*\{)""",
+        """^([ \t]*@EventBusSubscriber\b[^\r\n]*\r?\n)([ \t]*public\s+static\s+class\s+(\w+)\s*\{)""",
         RegexOption.MULTILINE
     )
 
@@ -1878,8 +1878,20 @@ internal fun StructuralRefactorPass.removeEmptySubscriberClasses(projectDir: Pat
             var removed = false
 
             // Find inner classes with @EventBusSubscriber repeatedly (text changes after each removal)
-            var match = innerClassPattern.find(text)
+            if ("@EventBusSubscriber" !in text ||
+                !SourceValueTypes(this, text).isTypeName("EventBusSubscriber", "net.neoforged.fml.common.EventBusSubscriber")
+            ) return@forEach
+            var executable = maskJavaCommentsAndLiterals(text)
+            var match = innerClassPattern.find(executable)
             while (match != null) {
+                // A masked block comment ending before the annotation can start on an earlier line.
+                // Never splice away just its closing delimiter.
+                if (text.indexOf('@', match.range.first) != executable.indexOf('@', match.range.first) ||
+                    text.substring(match.range.first, executable.indexOf('@', match.range.first)).isNotBlank()
+                ) {
+                    match = innerClassPattern.find(executable, match.range.last + 1)
+                    continue
+                }
                 val className = match.groupValues[3]
                 val classOpenBrace = match.range.last
                 val closeBrace = findMatchingBrace(text, classOpenBrace)
@@ -1914,18 +1926,14 @@ internal fun StructuralRefactorPass.removeEmptySubscriberClasses(projectDir: Pat
                     while (endIdx < text.length && (text[endIdx] == '\r' || text[endIdx] == '\n')) {
                         endIdx++
                     }
-                    // Also remove a blank line before the annotation if present
+                    // The following newline was already consumed. Keep the preceding line terminator
+                    // unless we remove that whole line, or a // comment will swallow the next token.
                     var adjStart = startIdx
-                    if (adjStart > 0 && text[adjStart - 1] == '\n') {
-                        adjStart--
-                        if (adjStart > 0 && text[adjStart - 1] == '\r') {
-                            adjStart--
-                        }
-                    }
-                    val previousLineBreak = text.lastIndexOf('\n', (adjStart - 1).coerceAtLeast(0))
-                    val previousLineStart = if (previousLineBreak >= 0) previousLineBreak + 1 else 0
-                    val previousLine = text.substring(previousLineStart, adjStart).trim()
-                    if (previousLine.startsWith("//") && previousLine.contains("event handlers extracted", ignoreCase = true)) {
+                    val previousLineStart = text.lastIndexOf('\n', startIdx - 2) + 1
+                    val previousLine = text.substring(previousLineStart, startIdx).trim()
+                    if (previousLine.isEmpty() ||
+                        previousLine.startsWith("//") && previousLine.contains("event handlers extracted", ignoreCase = true)
+                    ) {
                         adjStart = previousLineStart
                     }
 
@@ -1944,9 +1952,10 @@ internal fun StructuralRefactorPass.removeEmptySubscriberClasses(projectDir: Pat
                     ))
 
                     // Restart search from the beginning since indices shifted
-                    match = innerClassPattern.find(text)
+                    executable = maskJavaCommentsAndLiterals(text)
+                    match = innerClassPattern.find(executable)
                 } else {
-                    match = innerClassPattern.find(text, match.range.last + 1)
+                    match = innerClassPattern.find(executable, match.range.last + 1)
                 }
             }
 

@@ -5,6 +5,7 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
@@ -13,8 +14,10 @@ import com.github.javaparser.ast.expr.CastExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
+import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.NameExpr
+import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -742,6 +745,24 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
 
     // Inspect original owners before package rewrites or partial alias generation can erase them.
     private fun unsupportedLegacyApis(source: JavaSourceUnit, index: JavaSourceIndex): List<String> = buildList {
+        if ("enum" in source.masked && "Enchantments" in source.masked) {
+            for (type in source.unit.findAll(EnumDeclaration::class.java)) {
+                val eager = type.entries.asSequence().flatMap { it.arguments.asSequence() }
+                    .filterIsInstance<MethodCallExpr>().firstOrNull { eagerEnchantment(source, index, type, it) }
+                    ?: continue
+                add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:${eager.begin.get().line} " +
+                    "Eager enum enchantment: a static item factory has no proven registry lookup " +
+                    "to resolve the enchantment key during class initialization")
+            }
+        }
+        for (line in LegacyPlayerHeadProfiles.plan(source.source).refused) {
+            add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:$line SkullOwner profile write: " +
+                "cannot prove a fresh player head and a non-null player profile")
+        }
+        for (line in unsupportedCraftingMatches(source.source, source.unit)) {
+            add("[NON_LOSSLESS_FEATURE] ${source.file.fileName}:$line CraftingContainer matches injector: " +
+                "cannot prove a cancellable HEAD handler independent of the live container")
+        }
         if ("Checkbox" in source.masked) {
             for (type in source.unit.findAll(ClassOrInterfaceDeclaration::class.java)) {
                 val parent = type.extendedTypes.singleOrNull() ?: continue
@@ -787,6 +808,49 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
                 }
             }
         }
+    }
+
+    /** A class initializer has no level. Never replace a live enchantment with a guessed global holder. */
+    private fun eagerEnchantment(
+        source: JavaSourceUnit, index: JavaSourceIndex, type: EnumDeclaration, call: MethodCallExpr
+    ): Boolean {
+        if (call.scope.isPresent || call.typeArguments.isPresent) return false
+        val method = type.getMethodsByName(call.nameAsString).singleOrNull() ?: return false
+        val stack = "net.minecraft.world.item.ItemStack"
+        val enchantment = "net.minecraft.world.item.enchantment.Enchantment"
+        val keys = "net.minecraft.world.item.enchantment.Enchantments"
+        if (!method.isStatic || method.typeParameters.isNotEmpty() || method.parameters.size != call.arguments.size ||
+            index.resolve(source, method.typeAsString) != stack ||
+            method.parameters.any { it.isVarArgs || !it.type.isPrimitiveType && index.resolve(source, it.typeAsString) != enchantment }
+        ) return false
+        val bindings = ProjectSourceDeclarations.EMPTY
+        val holderAndLevel = "(Lnet/minecraft/core/Holder;I)V"
+        for ((i, parameter) in method.parameters.withIndex()) {
+            if (index.resolve(source, parameter.typeAsString) != enchantment) continue
+            val field = call.getArgument(i) as? FieldAccessExpr ?: continue
+            val owner = field.scope as? NameExpr ?: continue
+            if (index.resolve(source, owner.nameAsString) != keys || bindings.valueDeclaration(owner) != null ||
+                type.entries.any { it.nameAsString == owner.nameAsString } ||
+                TargetMembers.fieldSignatures(keys)[field.nameAsString] !=
+                "Lnet/minecraft/resources/ResourceKey<Lnet/minecraft/world/item/enchantment/Enchantment;>;"
+            ) continue
+            fun consumes(arguments: List<Expression>): Boolean {
+                val arg = arguments.firstOrNull() as? NameExpr ?: return false
+                return arguments.size == 2 && bindings.valueDeclaration(arg)?.site === parameter
+            }
+            if (holderAndLevel in TargetMembers.methodDescriptors("${enchantment}Instance", "<init>") &&
+                method.findAll(ObjectCreationExpr::class.java).any {
+                    index.resolve(source, it.type.nameWithScope) == "${enchantment}Instance" && consumes(it.arguments)
+                }) return true
+            if (holderAndLevel in TargetMembers.methodDescriptors(stack, "enchant") &&
+                method.findAll(MethodCallExpr::class.java).any {
+                    val receiver = it.scope.orElse(null) as? NameExpr ?: return@any false
+                    val declaration = bindings.valueDeclaration(receiver) ?: return@any false
+                    it.nameAsString == "enchant" && index.resolve(source, declaration.type.asString()) == stack &&
+                        consumes(it.arguments)
+                }) return true
+        }
+        return false
     }
 
     /** Follow possible local aliases by declaration identity, never by spelling alone.
@@ -885,6 +949,10 @@ internal object ParsedLegacyMigrationSurfaceDetector : LegacyMigrationSurfaceDet
 
     private fun hasLegacyParseFailureHint(source: JavaSourceText): Boolean {
         val masked = source.masked
+        if ("SkullOwner" in source.source && "getOrCreateTag" in masked && "writeGameProfile" in masked) return true
+        if ("matches(Lnet/minecraft/world/inventory/CraftingContainer;" in source.source &&
+            "Inject" in masked && "Mixin" in masked
+        ) return true
         val removedTypes = plantTypes.values.flatten() + lootingTypes.values.flatten() +
             listOf(CHECKBOX, MISSING_MAPPINGS)
         if (removedTypes.any(masked::contains)) return true

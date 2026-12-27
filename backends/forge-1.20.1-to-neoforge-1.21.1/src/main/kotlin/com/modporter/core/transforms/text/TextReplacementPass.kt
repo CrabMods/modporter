@@ -6,6 +6,7 @@ import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.PrimitiveType
 import com.modporter.core.pipeline.*
+import com.modporter.core.transforms.structural.LegacyPlayerHeadProfiles
 import com.modporter.mapping.MappingDatabase
 import com.modporter.mapping.TextReplacement
 import mu.KotlinLogging
@@ -29,7 +30,8 @@ class TextReplacementPass(
     private data class PreparedTextRule(val rule: TextReplacement, val pattern: Regex?)
     private val textRules by lazy { buildRuleList().map { PreparedTextRule(it, if (it.isRegex) Regex(it.pattern) else null) } }
     override val registeredRuleIds by lazy {
-        textRules.mapTo(linkedSetOf()) { it.rule.id } + SrgSourceRemapper.RULE_ID + LegacyEnchantmentPostHurt.RULE_ID
+        textRules.mapTo(linkedSetOf()) { it.rule.id } + SrgSourceRemapper.RULE_ID + LegacyEnchantmentPostHurt.RULE_ID +
+            LegacyPlayerHeadProfiles.RULE_ID
     }
 
     private inner class TextRuleSource(val source: String) {
@@ -261,6 +263,13 @@ class TextReplacementPass(
             )
         }
 
+        val heads = LegacyPlayerHeadProfiles.plan(content)
+        check(heads.refused.isEmpty()) { "Unproven SkullOwner profile write after source preflight" }
+        if (heads.text != content) {
+            changes += Change(file, 1, "Store the player head owner in the profile component",
+                "SkullOwner", "DataComponents.PROFILE", Confidence.HIGH, LegacyPlayerHeadProfiles.RULE_ID)
+            content = heads.text
+        }
         val beforeCreativeVariants = content
         content = com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(content)
         content = com.modporter.core.transforms.structural.LegacyCreativeStackTags.withJeiSubtypes(content, creativeVariants)

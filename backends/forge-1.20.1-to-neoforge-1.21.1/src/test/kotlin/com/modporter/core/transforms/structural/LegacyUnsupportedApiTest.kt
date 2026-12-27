@@ -81,6 +81,50 @@ class LegacyUnsupportedApiTest {
         }
     }
 
+    private val eager = """
+        package example;
+        import net.minecraft.world.item.ItemStack;
+        import net.minecraft.world.item.enchantment.Enchantments;
+        import net.minecraft.world.item.enchantment.Enchantment;
+        import net.minecraft.world.item.enchantment.EnchantmentInstance;
+        enum Offers {
+            TOOL(make(Enchantments.UNBREAKING, 2));
+            Offers(ItemStack item) {}
+            private static ItemStack make(Enchantment effect, int level) {
+                ItemStack result = create();
+                result.enchant(effect, level);
+                return result;
+            }
+        }
+    """.trimIndent()
+
+    @Test
+    fun refusesEnumFactoriesThatNeedAHolderDuringInitialization() {
+        for (input in listOf(eager, eager.replace("result.enchant(effect, level);",
+            "createBook(new EnchantmentInstance(effect, level));"))) {
+            write("Offers.java", input)
+            assertAtomicRefusal("Eager enum enchantment")
+        }
+    }
+
+    @Test
+    fun ignoresUnrelatedFactoriesAndDeferredEnchantmentLookups() {
+        for (input in listOf(
+            eager.replace("net.minecraft.world.item.enchantment.Enchantments", "other.Enchantments"),
+            eager.replace("net.minecraft.world.item.enchantment.Enchantment;", "other.Enchantment;"),
+            eager.replace("net.minecraft.world.item.ItemStack", "other.ItemStack"),
+            eager.replace("TOOL(make", "TOOL(() -> make")
+                .replace("Offers(ItemStack item)", "Offers(java.util.function.Supplier<ItemStack> item)"),
+            eager.replace("result.enchant(effect, level);", "log(effect, level);"),
+            eager.replace("result.enchant(effect, level);", "result.enchant(another, level);"),
+            eager.replace("Offers(ItemStack item) {}",
+                "Offers(ItemStack item) {} static class Enchantments {}")
+        )) {
+            write("Offers.java", input)
+            assertTrue(pass.apply(project).errors.isEmpty(), input)
+        }
+    }
+
     @Test
     fun refusesWrappedAllNamespaceRemapAtomically() {
         write("Other.java", "package example; class Other {}")

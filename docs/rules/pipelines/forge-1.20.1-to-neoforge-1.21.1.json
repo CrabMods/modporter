@@ -19,6 +19,7 @@
     "LegacyEffectComponentSurfaces.kt",
     "PlayerInteractCancellation.kt",
     "LegacyWorldStateReads.kt",
+    "LegacyPlayerHeadProfiles.kt",
     "LegacyMixinTargetMigrations.kt",
     "BuildSystemPass.kt",
     "StructuralRefactorPass.kt",

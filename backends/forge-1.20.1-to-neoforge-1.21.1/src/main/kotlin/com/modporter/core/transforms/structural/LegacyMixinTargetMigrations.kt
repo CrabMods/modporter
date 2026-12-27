@@ -644,6 +644,10 @@ internal fun StructuralRefactorPass.migrateExtendedInjectorDescriptors(source: S
         val name = selector.value.substring(0, open)
         val legacy = selector.value.substring(open)
         if (!LegacyMembers.declaresMethod(target, name, legacy)) continue
+        if (selector.value == CRAFTING_MATCH) {
+            edits += parsed.craftingMatch(target, method, injector.annotation, selector) ?: return source
+            continue
+        }
         if (name == "load" && legacy == "(Lnet/minecraft/nbt/CompoundTag;)V" &&
             TargetMembers.inheritsFrom(target, "net.minecraft.world.level.block.entity.BlockEntity")
         ) {
@@ -693,6 +697,66 @@ internal fun StructuralRefactorPass.migrateExtendedInjectorDescriptors(source: S
         edits += parameterEdit
     }
     return applyMixinEdits(source, edits) ?: source
+}
+
+private const val CRAFTING_MATCH =
+    "matches(Lnet/minecraft/world/inventory/CraftingContainer;Lnet/minecraft/world/level/Level;)Z"
+private const val INPUT_MATCH =
+    "matches(Lnet/minecraft/world/item/crafting/CraftingInput;Lnet/minecraft/world/level/Level;)Z"
+
+/** CraftingInput is a snapshot, so a handler using the old live container needs separate proof. */
+private fun MixinSource.craftingMatch(
+    target: String,
+    method: MethodDeclaration,
+    inject: AnnotationExpr,
+    selector: StringLiteralExpr
+): List<MixinEdit>? {
+    val owner = method.parentNode.orElse(null) as? ClassOrInterfaceDeclaration ?: return null
+    val body = method.body.orElse(null) ?: return null
+    val at = singleAt(inject) ?: return null
+    if (!TargetMembers.inheritsFrom(target, "net.minecraft.world.item.crafting.CraftingRecipe") ||
+        TargetMembers.methodDescriptors(target, "matches") != setOf(INPUT_MATCH.removePrefix("matches")) ||
+        !at.isSingleMemberAnnotationExpr || at.singleString("value")?.value != "HEAD" ||
+        (inject.member("cancellable") as? BooleanLiteralExpr)?.value != true ||
+        !inject.isNormalAnnotationExpr || inject.asNormalAnnotationExpr().pairs.size != 3 ||
+        annotation(owner.annotations, MIXIN)?.isSingleMemberAnnotationExpr != true ||
+        owner.parentNode.orElse(null) !== unit || owner.typeParameters.isNotEmpty() ||
+        owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty() ||
+        owner.getMethodsByName(method.nameAsString).size != 1 || method.typeParameters.isNotEmpty() ||
+        method.annotations.size != 1 || method.isStatic || !method.type.isVoidType ||
+        method.parameters.size != 3 || method.parameters.any { it.isVarArgs || it.annotations.isNotEmpty() }
+    ) return null
+    val (grid, level, callback) = method.parameters
+    val result = (callback.type as? ClassOrInterfaceType)?.typeArguments?.orElse(null)?.singleOrNull()
+        ?: return null
+    if (descriptor(grid.type) != "Lnet/minecraft/world/inventory/CraftingContainer;" ||
+        descriptor(level.type) != "Lnet/minecraft/world/level/Level;" ||
+        !isReturnableCallback(callback.type) || descriptor(result) != "Ljava/lang/Boolean;" ||
+        body.findAll(NameExpr::class.java).any { it.nameAsString == grid.nameAsString } ||
+        unit.findAll(MethodCallExpr::class.java).any { it.nameAsString == method.nameAsString } ||
+        unit.findAll(MethodReferenceExpr::class.java).any { it.identifier == method.nameAsString } ||
+        unit.imports.any { it.isAsterisk || it.name.identifier == "net" } ||
+        unit.findAll(TypeDeclaration::class.java).any { it.nameAsString == "net" } ||
+        "\\u" in source || '\r' in source.replace("\r\n", "") || text(selector) != javaString(CRAFTING_MATCH) ||
+        text(grid.type) != grid.type.asString()
+    ) return null
+    return listOf(
+        replace(selector, javaString(INPUT_MATCH)) ?: return null,
+        replace(grid.type, "net.minecraft.world.item.crafting.CraftingInput") ?: return null
+    )
+}
+
+internal fun unsupportedCraftingMatches(source: String, unit: CompilationUnit): List<Int> {
+    if (CRAFTING_MATCH !in source) return emptyList()
+    val parsed = MixinSource(StructuralRefactorPass(), source, unit)
+    return parsed.mixinInjectors().mapNotNull { (target, method, injector) ->
+        val selector = injector.annotation.singleString("method") ?: return@mapNotNull null
+        if (injector.kind != INJECT || selector.value != CRAFTING_MATCH ||
+            !LegacyMembers.declaresMethod(target, "matches", CRAFTING_MATCH.removePrefix("matches")) ||
+            parsed.craftingMatch(target, method, injector.annotation, selector) != null
+        ) return@mapNotNull null
+        selector.begin.get().line
+    }
 }
 
 /** Only the NBT hook moved. An invocation, slice or ordinal inside the old body has no such proof. */
