@@ -57,7 +57,7 @@ internal class FabricToForgeProject(
             fun sourcePath(name: String) = "src/main/java/" + name.replace('.', '/') + ".java"
             val entries = listOfNotNull(meta.main, meta.client).associateBy(::sourcePath)
             require(plan.sources.containsAll(entries.keys)) { "Missing Java entrypoint source" }
-            val converter = Entrypoints()
+            val converter = Entrypoints(meta.main)
             for (path in plan.sources) {
                 val source = plan.read(path, "scope")
                 val result = converter.convert(source, path, entries[path], meta.client, meta.id, build.yarn, build.api)
@@ -68,8 +68,8 @@ internal class FabricToForgeProject(
                     }
                 }
             }
-            plan.generateEntry(sourcePath(meta.main + "ForgeEntry"), meta.main) {
-                converter.forgeEntry(meta.main, meta.id)
+            plan.generateEntry(sourcePath(converter.bridgeName), meta.main) {
+                converter.forgeEntry(meta.id)
             }
             plan.verify()
         } catch (e: Entrypoints.Refusal) {

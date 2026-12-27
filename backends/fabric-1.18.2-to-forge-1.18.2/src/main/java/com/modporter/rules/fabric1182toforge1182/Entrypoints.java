@@ -45,20 +45,26 @@ final class Entrypoints {
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17));
     // Project-wide uniqueness only. Imports, variables and methods never escape their unit.
     private final Set<String> declarations = new HashSet<>();
+    private final String main;
+    final String bridgeName;
+
+    Entrypoints(String main) {
+        this.main = main;
+        this.bridgeName = main + "ForgeEntry";
+    }
 
     // Forge constructs a loader-owned object. Constructing the user's class (including
     // through a subclass or constructor reference) must never install listeners.
-    String forgeEntry(String main, String id) {
+    String forgeEntry(String id) {
         int dot = main.lastIndexOf('.');
         String simple = main.substring(dot + 1);
-        String name = simple + "ForgeEntry";
+        String name = bridgeName.substring(dot + 1);
         String source = "package " + main.substring(0, dot) + ";\n\n" +
                 "@net.minecraftforge.fml.common.Mod(\"" + id + "\")\n" +
                 "public final class " + name + " {\n" +
                 "    public " + name + "() { new " + simple + "().onInitialize(); }\n" +
                 "}\n";
-        var unit = parse(source);
-        require(declarations.add(main + "ForgeEntry"), unit, "entrypoint", "Generated Forge entry type is occupied");
+        parse(source);
         return source;
     }
 
@@ -68,9 +74,14 @@ final class Entrypoints {
         CompilationUnit cu = parse(source);
         String pkg = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
         require(!platformName(pkg + ".") && cu.getModule().isEmpty(), cu, "scope", "Platform package or module");
+        // A package (even a package-info unit without types) occupies each of its prefixes.
+        require(!pkg.equals(bridgeName) && !pkg.startsWith(bridgeName + "."), cu, "entrypoint",
+                "Generated Forge entry conflicts with a project package");
         for (var type : cu.getTypes()) {
+            String qualified = pkg + "." + type.getNameAsString();
+            require(!qualified.equalsIgnoreCase(bridgeName), type, "entrypoint", "Generated Forge entry type is occupied");
             require(!Set.of("net", "io", "java", "Override").contains(type.getNameAsString()) &&
-                    declarations.add(pkg + "." + type.getNameAsString()), type, "scope", "Ambiguous project type");
+                    declarations.add(qualified), type, "scope", "Ambiguous project type");
         }
         var imports = new HashMap<String, String>();
         for (var imp : cu.getImports()) {

@@ -2,11 +2,13 @@
 
 **EXPERIMENTAL. Linux JVM compilation, JUnit, source and converted builds, and the native matrix are pending the next VM stage.** This review establishes the intended source shapes only. No Strict, release, round-trip or reverse-route acceptance is claimed.
 
-The [component](../../../backends/fabric-1.18.2-to-forge-1.18.2/component.json) uses component API 1, pack `fabric1182-forge1182` revision 1. The settings loop includes `:backend-fabric-to-forge-1182` from its manifest. The existing component generator writes the single provider to `META-INF/services/com.modporter.rules.RulePackProvider`. All [pipeline rules](../pipelines/fabric-1.18.2-to-forge-1.18.2.json) are direction-specific. No table key establishes a reversible rename. Protocol verification remains open pending adoption of the shared Gradle DSL parser.
+The [component](../../../backends/fabric-1.18.2-to-forge-1.18.2/component.json) uses component API 1, pack `fabric1182-forge1182` revision 1. The settings loop includes `:backend-fabric-to-forge-1182` from its manifest. The existing component generator writes the single provider to `META-INF/services/com.modporter.rules.RulePackProvider`. All [pipeline rules](../pipelines/fabric-1.18.2-to-forge-1.18.2.json) are direction-specific. No table key establishes a reversible rename.
 
 ## Admission
 
 The [Loom fixture](../../../backends/fabric-1.18.2-to-forge-1.18.2/src/test/resources/loom) supplies a complete example. Use one Groovy root, Java 17 toolchain, Minecraft 1.18.2, Loom 1.8.13, Loader 0.16.10, Gradle 8.10.2 and official Mojang mappings or the narrow Yarn 1.18.2+build.4 subset. Fabric API calls require the aggregate 0.77.0+1.18.2 dependency in both build and descriptor. The full script, property bindings, settings and wrapper must match. Unknown plugins or closures, extra source sets, catalogs, mixed DSL, additional dependencies, duplicate keys, wrong versions and mismatched wrapper checksums refuse.
+
+`GradleDslParser` checks the original and rendered `build.gradle` and `settings.gradle` in Groovy mode. Each script must be balanced and every statement must match its immediate scope. Dependency order may vary. Comments, semicolons, closure parameters, conditional statements and extra calls are outside this grammar. The rendered scripts must bind the original root name, Forge plugin repository, toolchain, official mappings, Forge dependency and JAR reobfuscation task.
 
 Require schema 1, one main entrypoint and at most one separate client entrypoint, an unchanged Forge-compatible id, name, license, build-backed version, exact game and supported loader requirements. Reject unsupported entrypoints, adapters, side-only environments, access wideners, Mixins, nested jars, individual API modules, unknown metadata, occupied outputs and missing source files. The only retired file is the parsed, validated source descriptor.
 
@@ -17,7 +19,7 @@ The IDs `minecraft`, `forge`, `fabric`, `fabricloader` and `java` are reserved. 
 | Evidence | Output and boundary |
 | --- | --- |
 | Pinned Loom project and matching metadata | ForgeGradle `[6.0,6.2)`, Forge 40.3.0, Java 17, official mappings, checksummed Gradle 8.8, reobfuscation, `META-INF/mods.toml` and `pack.mcmeta` with resource format 8 and data format 9 |
-| Exact path, package, public class, interface import and initializer signature | A new public `<Main>ForgeEntry` class in the same package owns `@Mod` and calls the original initializer once per Forge construction. The ordinary class keeps its implicit constructor. A conflicting type or path blocks conversion. The client uses a physical-client-only mod-bus subscriber with enqueued `FMLClientSetupEvent` work. |
+| Exact path, package, public class, interface import and initializer signature | A new public `<Main>ForgeEntry` class in the same package owns `@Mod` and calls the original initializer once per Forge construction. The ordinary class keeps its implicit constructor. An occupied path, a conflicting type or a package equal to or nested under the generated class name blocks conversion. The client uses a physical-client-only mod-bus subscriber with enqueued `FMLClientSetupEvent` work. |
 | Direct inline server starting, started, stopping or stopped callback | Corresponding Forge server event and its server instance |
 | Explicit START or END server/client tick | Phase-filtered game-bus listener. Forge 40 server ticks obtain the current server from `ServerLifecycleHooks`. Client ticks use the client singleton. |
 | Unconsumed `Registry.register(Registry.ITEM, …)`, unique literal key in this namespace and plain item properties | Capture the key and item once in order. Register the named item in a typed mod-bus `RegistryEvent.Register<Item>` listener. |

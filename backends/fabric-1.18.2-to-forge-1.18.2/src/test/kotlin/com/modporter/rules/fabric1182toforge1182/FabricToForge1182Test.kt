@@ -23,6 +23,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -77,12 +78,13 @@ class FabricToForge1182Test {
         }
     }
 
-    private fun refuse(root: Path, rule: String, migration: Pass = pass()) {
+    private fun refuse(root: Path, rule: String, migration: Pass = pass(), file: String? = null) {
         val before = tree(root)
         for (dry in listOf(true, false)) {
             val result = if (dry) migration.analyze(root) else migration.apply(root)
             assertEquals(before, tree(root), "Mutation on $rule refusal")
             assertEquals("f2f.1182.$rule", result.refusals.single().ruleId, result.refusals.toString())
+            if (file != null) assertEquals(file, result.refusals.single().file.toString())
             assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() && result.fallbacks.isEmpty())
             assertTrue(result.skipped.isEmpty() && result.errors.isEmpty())
         }
@@ -364,6 +366,27 @@ class FabricToForge1182Test {
         refuse(occupied, "entrypoint")
     }
 
+    @Test fun generatedEntryCannotShadowAPackageOrItsPrefix() {
+        val path = "src/main/java/org/example/BootstrapForgeEntry"
+        for ((file, source) in listOf(
+            "$path/Child.java" to "package org.example.BootstrapForgeEntry; public class Child {}",
+            "$path/nested/Child.java" to "package org.example.BootstrapForgeEntry.nested; public class Child {}",
+            "$path/package-info.java" to "package org.example.BootstrapForgeEntry;",
+        )) {
+            val root = project()
+            root.put(file, source)
+            refuse(root, "entrypoint", file = file)
+        }
+        val root = project()
+        val other = "${path}Helpers/Child.java"
+        val source = "package org.example.BootstrapForgeEntryHelpers; public class Child {}"
+        root.put(other, source)
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(source, root.read(other))
+        assertTrue(Files.exists(root.resolve(entry)))
+    }
+
     @Test fun unrelatedCodeIsByteIdenticalAndIdentityIsReadFromTheProject() {
         val root = project()
         val other = "src/main/java/org/example/Other.java"
@@ -425,6 +448,96 @@ class FabricToForge1182Test {
         assertTrue("net.minecraft.resources.ResourceLocation" in root.read(main))
         assertTrue("net.minecraft.network.chat.TextComponent" in root.read(client))
         assertFalse("yarn_mappings" in root.read("gradle.properties"))
+    }
+
+    @Test fun acceptsOnlyBoundLoomAndSettingsVariants() {
+        val root = project()
+        root.change("build.gradle", "'1.8.13'", "\"\${loom_version}\"")
+        refuse(root, "gradle")
+        root.put("gradle.properties", root.read("gradle.properties") + "\nloom_version=1.8.13\n")
+        root.change("build.gradle", "expand(version: project.version)", "expand version: project.version")
+        val mappings = "mappings loom.officialMojangMappings()"
+        root.change("build.gradle", mappings, "")
+        root.change("build.gradle", "dependencies {", "dependencies {\n    $mappings")
+        root.change("settings.gradle", "url = 'https://maven.fabricmc.net/'",
+            "name = \"Fabric\"\nurl = \"https://maven.fabricmc.net\"")
+        root.change("settings.gradle", "gradlePluginPortal()", "mavenCentral()\ngradlePluginPortal()")
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertFalse("loom_version" in root.read("gradle.properties"))
+        assertTrue("rootProject.name = 'route-fixture'" in root.read("settings.gradle"))
+
+        val minimal = project()
+        minimal.put("settings.gradle", "rootProject.name = \"another-root\"\n")
+        minimal.change("gradle.properties", "archives_base_name=route-fixture", "")
+        minimal.change("build.gradle", "base { archivesName = project.archives_base_name }", "")
+        minimal.put("build.gradle", minimal.read("build.gradle").substringBefore("processResources"))
+        refuse(minimal, "metadata")
+        minimal.change(json, "\${version}", "1.2.3")
+        val converted = pass().apply(minimal)
+        assertEquals(0, converted.errorCount, converted.refusals.toString())
+        assertFalse("archivesName" in minimal.read("build.gradle"))
+        assertTrue("rootProject.name = \"another-root\"" in minimal.read("settings.gradle"))
+    }
+
+    @Test fun hiddenConditionalOrExtraGradleStatementsVetoTheWholePlan() {
+        for ((file, anchor, replacement) in listOf(
+            Triple("build.gradle", "plugins {", "if (false) plugins {"),
+            Triple("build.gradle", "'1.8.13'", "'1.8.13' apply false"),
+            Triple("build.gradle", "dependencies {", "dependencies { ->"),
+            Triple("build.gradle", "dependencies {", "dependencies { dep ->"),
+            Triple("build.gradle", "dependencies {", "dependencies { implementation 'extra:module:1'\n"),
+            Triple("build.gradle", "dependencies {", "dependencies {\n    mappings loom.officialMojangMappings()"),
+            Triple("build.gradle", "dependencies {", "dependencies { /* hidden */"),
+            Triple("build.gradle", "project.loader_version", "project.loader_version ?: other"),
+            Triple("build.gradle", "mappings loom.officialMojangMappings()", "'mappings loom.officialMojangMappings()'"),
+            Triple("build.gradle", "processResources {", "processResources { if (false) { runTask() }"),
+            Triple("build.gradle", "expand(version: project.version)", "expand(version: project.version).execute()"),
+            Triple("build.gradle", "expand(version: project.version)", "expand(version: project.version;)"),
+            Triple("build.gradle", "plugins {", "plugins { {"),
+            Triple("settings.gradle", "repositories {", "repositories { hidden() ;"),
+            Triple("settings.gradle", "repositories {", "repositories { ->"),
+            Triple("settings.gradle", "maven {", "if (false) maven {"),
+            Triple("settings.gradle", "maven {", "maven { name = 'Fabric'\nname = 'Fabric'\n"),
+            Triple("settings.gradle", "gradlePluginPortal()", "gradlePluginPortal()\nincludeBuild('child')"),
+            Triple("settings.gradle", "'route-fixture'", "\"\${project.name}\""),
+            Triple("settings.gradle", "'route-fixture'", "'route-fixture' /*"),
+        )) {
+            val root = project()
+            root.change(file, anchor, replacement)
+            refuse(root, "gradle", file = file)
+        }
+    }
+
+    @Test fun renderedScriptsRequireBalancedAndCompleteForgeScopes() {
+        val root = project()
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val build = root.read("build.gradle")
+        val settings = root.read("settings.gradle")
+        LoomBuild.verifyForgeBuild(build, context.target, archive = true)
+        LoomBuild.verifyForgeSettings(settings, "'route-fixture'")
+        for (bad in listOf(
+            build + "}",
+            build.replace("id 'java'", "id 'java' apply false"),
+            build.replace("minecraft {", "other {"),
+            build.replace("dependencies {", "dependencies { if (false) { ignored() }"),
+            build.replace("project.forge_version", "project.loader_version"),
+            build.replace("tasks.named('jar')", "tasks.named('test')"),
+            build.replace("finalizedBy 'reobfJar'", "finalizedBy 'reobfJar'\nextra()"),
+        )) assertFailsWith<IllegalArgumentException> {
+            LoomBuild.verifyForgeBuild(bad, context.target, archive = true)
+        }
+        for (bad in listOf(
+            settings + "/*",
+            settings.replace("pluginManagement {", "if (false) pluginManagement {"),
+            settings.replace("gradlePluginPortal()", "gradlePluginPortal()\nmavenLocal()"),
+            settings.replace("maven.minecraftforge.net", "maven.fabricmc.net"),
+            settings.replace("route-fixture", "another-root"),
+            settings + "include 'child'\n",
+        )) assertFailsWith<IllegalArgumentException> {
+            LoomBuild.verifyForgeSettings(bad, "'route-fixture'")
+        }
     }
 
     @Test fun ambiguousBuildsAndConflictingWrapperProofRefuseBeforeWriting() {
