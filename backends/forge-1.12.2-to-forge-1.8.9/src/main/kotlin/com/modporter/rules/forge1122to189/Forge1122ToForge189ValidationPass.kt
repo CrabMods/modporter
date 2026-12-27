@@ -140,21 +140,35 @@ internal class Forge1122ToForge189ValidationPass(
             val explicitImps = cu.imports.filter { !it.isStatic && !it.isAsterisk }
                 .associate { it.nameAsString.substringAfterLast('.') to it.nameAsString }
 
+            val sourceIndex = sdkContext.sourceIndex
+            val targetIndex = sdkContext.targetIndex
+            fun isAbsentTargetSdkType(name: String): Boolean {
+                if (sourceIndex == null || targetIndex == null) return false
+                if (!name.startsWith("net.minecraft.") && !name.startsWith("net.minecraftforge.")) return false
+                val srcBin = sourceIndex.resolveBinaryName(name) ?: return false
+                return targetIndex.resolveBinaryName(name) == null && !targetIndex.has(srcBin)
+            }
+
             fun checkName(raw: String, line: Int) {
-                if (isForbidden1122Type(raw)) {
+                if (isForbidden1122Type(raw) || isAbsentTargetSdkType(raw)) {
                     flag(line, raw)
                     return
                 }
                 if ('.' in raw) {
                     val head = raw.substringBefore('.')
                     val tail = raw.substringAfter('.')
-                    explicitImps[head]?.let { if (isForbidden1122Type("$it.$tail")) flag(line, "$it.$tail") }
+                    explicitImps[head]?.let {
+                        val combined = "$it.$tail"
+                        if (isForbidden1122Type(combined) || isAbsentTargetSdkType(combined)) flag(line, combined)
+                    }
                     for (pkg in wildcardPkgs) {
-                        if (isForbidden1122Type("$pkg.$raw")) flag(line, "$pkg.$raw")
+                        val combined = "$pkg.$raw"
+                        if (isForbidden1122Type(combined) || isAbsentTargetSdkType(combined)) flag(line, combined)
                     }
                 } else {
                     for (pkg in wildcardPkgs) {
-                        if (isForbidden1122Type("$pkg.$raw")) flag(line, "$pkg.$raw")
+                        val combined = "$pkg.$raw"
+                        if (isForbidden1122Type(combined) || isAbsentTargetSdkType(combined)) flag(line, combined)
                     }
                 }
             }
@@ -164,7 +178,9 @@ internal class Forge1122ToForge189ValidationPass(
                 val line = imp.begin.map { it.line }.orElse(1)
                 val name = imp.nameAsString
                 val checkTarget = if (imp.isStatic && !imp.isAsterisk) name.substringBeforeLast('.', name) else name
-                if (isForbidden1122Type(checkTarget, isWildcardPkg = imp.isAsterisk)) {
+                if (isForbidden1122Type(checkTarget, isWildcardPkg = imp.isAsterisk) ||
+                    (!imp.isAsterisk && isAbsentTargetSdkType(checkTarget))
+                ) {
                     flag(line, name)
                 }
             }

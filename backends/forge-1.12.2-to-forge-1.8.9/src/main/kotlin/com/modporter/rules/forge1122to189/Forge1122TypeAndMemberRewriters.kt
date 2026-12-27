@@ -891,19 +891,97 @@ internal object Forge1122TypeAndMemberRewriters {
                 }
                 continue
             }
-            if (tgtMethods.none { m ->
+            val accessibleTgt = tgtMethods.filter { m ->
                 isAccessibleAtCallSite(m, m.owner, anc, scopeExpr, call, cu, sourceIndex, projectAt, isMethod = true)
-            }) {
+            }
+            if (accessibleTgt.isEmpty()) {
                 val m = tgtMethods.first()
                 refusals += Forge1122BackportNameResolution.refusal(
                     RULE_METHOD_RENAME, relFile, line,
                     RefusalCategory.MISSING_TARGET_SDK,
                     "Target Forge 1.8.9 method ${m.owner}#${m.name} has inaccessible visibility at this call site (not public and not widened by a public Access Transformer)",
                 )
+                return null
+            }
+            // Fail-closed check for same-name SDK methods whose return type changed incompatibly between 1.12.2 and 1.8.9
+            // (e.g. Item/Block#getRegistryName(): ResourceLocation in 1.12.2 -> String in 1.8.9) in value-consuming position.
+            if (call.parentNode.orElse(null) !is ExpressionStmt) {
+                val srcToCheck = resolvedDecl?.let { d ->
+                    runCatching { d.toDescriptor() }.getOrNull()?.let { desc ->
+                        srcMethods.filter { it.desc == desc }.ifEmpty { srcMethods }
+                    }
+                } ?: srcMethods
+                val anyReturnCompatible = srcToCheck.any { sm ->
+                    accessibleTgt.any { tm ->
+                        isReturnTypeCompatible(sm.returnType, tm.returnType, mappings, targetIndex)
+                    }
+                }
+                if (!anyReturnCompatible) {
+                    val sm = srcToCheck.first()
+                    val tm = accessibleTgt.first()
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_METHOD_RENAME, relFile, line,
+                        RefusalCategory.NON_LOSSLESS_FEATURE,
+                        "1.12.2 method $anc#$methodName returns ${sm.returnType}, whereas target Forge 1.8.9 ${tm.owner}#${tm.name} returns incompatible ${tm.returnType}; value-consuming call cannot be backported losslessly",
+                    )
+                }
             }
             return null
         }
+
+        // Fail-closed check for unresolved calls directly on a pure SDK receiver (e.g. non-snapshot_20171003 MCP names
+        // like stable_39 World#getChunk(BlockPos) or ResourceLocation#getNamespace()) that do not exist on target 1.8.9 SDK.
+        if (resolvedDecl == null && scopeExpr != null && sdkAncestors.isNotEmpty()) {
+            val receiverBin = runCatching {
+                val t = scopeExpr.calculateResolvedType()
+                if (t.isReferenceType) sourceIndex.resolveBinaryName(t.asReferenceType().qualifiedName) else null
+            }.getOrNull()
+            if (receiverBin != null && receiverBin == sdkAncestors.first()) {
+                val targetOwner = mappings.classRenames[receiverBin] ?: receiverBin
+                val objectMethods = setOf("toString", "hashCode", "equals", "getClass", "notify", "notifyAll", "wait", "clone")
+                if (methodName !in objectMethods && targetIndex.has(targetOwner)) {
+                    val existsOnTarget = targetIndex.findMethodsByName(targetOwner, methodName).any {
+                        it.arity == arity || (it.isVarargs && arity >= it.arity - 1)
+                    }
+                    if (!existsOnTarget) {
+                        refusals += Forge1122BackportNameResolution.refusal(
+                            RULE_METHOD_RENAME, relFile, line,
+                            RefusalCategory.MISSING_TARGET_SDK,
+                            "Unresolved 1.12.2 method call $receiverBin#$methodName(arity=$arity) does not exist on target Forge 1.8.9 type $targetOwner",
+                        )
+                    }
+                }
+            }
+        }
         return null
+    }
+
+    private fun isReturnTypeCompatible(
+        srcRetDesc: String,
+        tgtRetDesc: String,
+        mappings: Forge1122BackportMappings,
+        targetIndex: Forge1122BackportSdkIndex,
+    ): Boolean {
+        val mappedSrc = mapJvmTypeDescriptor(srcRetDesc, mappings)
+        if (mappedSrc == tgtRetDesc) return true
+        if (mappedSrc == "Ljava/lang/Object;" && (tgtRetDesc.startsWith("L") || tgtRetDesc.startsWith("["))) return true
+        if (mappedSrc.startsWith("L") && mappedSrc.endsWith(";") && tgtRetDesc.startsWith("L") && tgtRetDesc.endsWith(";")) {
+            val srcBin = mappedSrc.substring(1, mappedSrc.length - 1).replace('/', '.')
+            val tgtBin = tgtRetDesc.substring(1, tgtRetDesc.length - 1).replace('/', '.')
+            if (targetIndex.isSubtype(tgtBin, srcBin)) return true
+        }
+        return false
+    }
+
+    private fun mapJvmTypeDescriptor(desc: String, mappings: Forge1122BackportMappings): String {
+        var i = 0
+        while (i < desc.length && desc[i] == '[') i++
+        if (i < desc.length && desc[i] == 'L' && desc.endsWith(";")) {
+            val dot = desc.substring(i + 1, desc.length - 1).replace('/', '.')
+            val mapped = mappings.classRenames[dot] ?: dot
+            return desc.substring(0, i) + "L" + mapped.replace('.', '/') + ";"
+        }
+        return desc
     }
 
     private fun describeErasedResolvedType(type: ResolvedType): String = when {

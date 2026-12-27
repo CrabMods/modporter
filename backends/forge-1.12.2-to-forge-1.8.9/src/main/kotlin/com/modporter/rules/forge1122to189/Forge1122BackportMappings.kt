@@ -340,6 +340,12 @@ internal class Forge1122BackportMappings private constructor(
             ("net.minecraftforge.client.event.MouseEvent" to "getNanoseconds") to "nanoseconds",
             ("net.minecraftforge.fml.common.network.FMLNetworkEvent" to "getHandler") to "handler",
             ("net.minecraftforge.fml.common.network.FMLNetworkEvent" to "getManager") to "manager",
+            ("net.minecraftforge.event.world.ExplosionEvent" to "getWorld") to "world",
+            ("net.minecraftforge.event.world.ExplosionEvent" to "getExplosion") to "explosion",
+            ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "isDirectory") to "isDirectory",
+            ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getFingerprints") to "fingerprints",
+            ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getSource") to "source",
+            ("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent" to "getExpectedFingerprint") to "expectedFingerprint",
         )
 
         /** Verified 1.12.2 1-arg setters that were public fields in Forge 1.8.9 (rewritten only in ExpressionStmt, verified against targetIndex). */

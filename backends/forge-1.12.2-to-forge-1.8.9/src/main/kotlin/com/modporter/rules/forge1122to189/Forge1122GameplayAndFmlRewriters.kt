@@ -65,6 +65,9 @@ internal object Forge1122GameplayAndFmlRewriters {
     const val RULE_REFLECTION_HELPER = "forge1122-189.fml.reflection-helper"
     const val RULE_ENTITY_CHANGE_DIMENSION = "forge1122-189.entity.change-dimension"
     const val RULE_RENDER_MANAGER_ENTITY = "forge1122-189.client.render-manager-entity"
+    const val RULE_NET_HANDLER_DISCONNECT = "forge1122-189.network.disconnect-text"
+    const val RULE_BYTEBUF_WRITE_CHAR_SEQUENCE = "forge1122-189.network.bytebuf-write-char-sequence"
+    const val RULE_ENTITY_CACHED_UUID_STRING = "forge1122-189.entity.cached-uuid-string"
     const val RULE_REFUSE_ASM_COREMOD = "forge1122-189.refusal.asm-coremod"
 
     const val RULE_REFUSE_OFFHAND = "forge1122-189.refusal.offhand"
@@ -99,6 +102,9 @@ internal object Forge1122GameplayAndFmlRewriters {
         RULE_REFLECTION_HELPER,
         RULE_ENTITY_CHANGE_DIMENSION,
         RULE_RENDER_MANAGER_ENTITY,
+        RULE_NET_HANDLER_DISCONNECT,
+        RULE_BYTEBUF_WRITE_CHAR_SEQUENCE,
+        RULE_ENTITY_CACHED_UUID_STRING,
         RULE_REFUSE_ASM_COREMOD,
         RULE_REFUSE_OFFHAND,
         RULE_REFUSE_ADVANCEMENTS,
@@ -167,6 +173,9 @@ internal object Forge1122GameplayAndFmlRewriters {
         if (rewritePlayerInteractSubevents(relFile, cu, sdkContext, projectIndex, changes, refusals)) modified = true
         if (rewriteReflectionHelperCalls(relFile, cu, sdkContext, changes, refusals)) modified = true
         if (rewriteReturnSignatureMethodCalls(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteNetHandlerDisconnect(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteByteBufWriteCharSequence(relFile, cu, sdkContext, changes, refusals)) modified = true
+        if (rewriteEntityCachedUniqueIdString(relFile, cu, sdkContext, changes)) modified = true
 
         return Output(modified, changes, refusals)
     }
@@ -1021,6 +1030,58 @@ internal object Forge1122GameplayAndFmlRewriters {
             )
             modified = true
         }
+
+        // Also lower instance call sites to 1.12.2 ICommand#checkPermission(MinecraftServer, ICommandSender)
+        // -> 1.8.9 ICommand#canCommandSenderUseCommand(ICommandSender) (strictly when server arg is pure).
+        val hasTargetCanUse = targetIndex.publicMethod(
+            "net.minecraft.command.ICommand",
+            "canCommandSenderUseCommand",
+            "(Lnet/minecraft/command/ICommandSender;)",
+        ) != null
+        if (hasTargetCanUse) {
+            for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                if (call.nameAsString != "checkPermission" || call.arguments.size != 2) continue
+                val isICommandReceiver = runCatching {
+                    val decl = call.resolve()
+                    if (decl.isStatic || decl.numberOfParams != 2) return@runCatching false
+                    val bin = sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName) ?: return@runCatching false
+                    sourceIndex.isSubtype(bin, "net.minecraft.command.ICommand")
+                }.getOrElse {
+                    val sc = call.scope.orElse(null)
+                    if (sc == null || sc is ThisExpr || sc is SuperExpr) {
+                        val encl = call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)
+                        encl != null && "net.minecraft.command.ICommand" in Forge1122TypeAndMemberRewriters.resolveClassSdkAncestors(cu, encl, sourceIndex)
+                    } else {
+                        val rType = runCatching { sc.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+                        val bin = rType?.let { sourceIndex.resolveBinaryName(it) }
+                        bin != null && sourceIndex.isSubtype(bin, "net.minecraft.command.ICommand")
+                    }
+                }
+                if (!isICommandReceiver) continue
+                val arg0 = call.getArgument(0)
+                val line = call.begin.map { it.line }.orElse(1)
+                val isPureServerArg = isSideEffectFreeExpr(arg0) ||
+                    (arg0 is MethodCallExpr && arg0.arguments.isEmpty() && arg0.nameAsString == "getServer" &&
+                        arg0.scope.map { it.toString() == "MinecraftServer" || it.toString() == "net.minecraft.server.MinecraftServer" }.orElse(false))
+                if (!isPureServerArg) {
+                    refusals += Forge1122BackportNameResolution.refusal(
+                        RULE_ICOMMAND_BRIDGE, relFile, line,
+                        RefusalCategory.EVALUATION_ORDER_UNSAFE,
+                        "ICommand#checkPermission MinecraftServer argument '$arg0' is not provably pure and cannot be dropped safely",
+                    )
+                    continue
+                }
+                val before = call.toString()
+                call.arguments.removeAt(0)
+                call.setName("canCommandSenderUseCommand")
+                changes += Change(
+                    relFile, line,
+                    "Rewrite 1.12.2 ICommand#checkPermission(MinecraftServer, ICommandSender) -> 1.8.9 canCommandSenderUseCommand(ICommandSender)",
+                    before, call.toString(), Confidence.HIGH, RULE_ICOMMAND_BRIDGE,
+                )
+                modified = true
+            }
+        }
         return modified
     }
 
@@ -1641,6 +1702,8 @@ internal object Forge1122GameplayAndFmlRewriters {
             return false
         }
         val hasGetHeldItem = targetIndex.publicMethod("net.minecraft.entity.player.EntityPlayer", "getCurrentEquippedItem", "()") != null
+        val hasEntityInteractTarget = targetIndex.publicField("net.minecraftforge.event.entity.player.EntityInteractEvent", "target") != null
+        val hasEntityWorldObj = targetIndex.publicField("net.minecraft.entity.Entity", "worldObj") != null
         val subeventToAction = mapOf(
             "RightClickBlock" to "RIGHT_CLICK_BLOCK",
             "LeftClickBlock" to "LEFT_CLICK_BLOCK",
@@ -1651,6 +1714,7 @@ internal object Forge1122GameplayAndFmlRewriters {
             "getUseBlock", "setUseBlock", "getUseItem", "setUseItem",
             "getCancellationResult", "setCancellationResult",
         )
+        val entityInteractUnsupportedMethods = unsupportedMethods + setOf("getPos", "getFace", "getSide")
         var modified = false
         for (decl in cu.findAll(MethodDeclaration::class.java).toList()) {
             if (decl.parameters.size != 1) continue
@@ -1660,7 +1724,9 @@ internal object Forge1122GameplayAndFmlRewriters {
             val paramType = param.type as? ClassOrInterfaceType ?: continue
             val rawTypeName = paramType.nameWithScope
             val simpleSub = paramType.nameAsString
-            val actionConst = subeventToAction[simpleSub] ?: continue
+            val isEntityInteract = simpleSub == "EntityInteract"
+            val actionConst = subeventToAction[simpleSub]
+            if (!isEntityInteract && actionConst == null) continue
             val isPlayerInteract = rawTypeName.endsWith("PlayerInteractEvent.$simpleSub") ||
                 cu.imports.any { !it.isStatic && it.nameAsString == "net.minecraftforge.event.entity.player.PlayerInteractEvent.$simpleSub" }
             if (!isPlayerInteract) continue
@@ -1670,14 +1736,15 @@ internal object Forge1122GameplayAndFmlRewriters {
             val evName = param.nameAsString
 
             // Check every call on `evName` for 1.9+-only subevent methods
+            val forbiddenForSub = if (isEntityInteract) entityInteractUnsupportedMethods else unsupportedMethods
             var blocked = false
             for (call in body.findAll(MethodCallExpr::class.java)) {
                 val scopeName = (call.scope.orElse(null) as? NameExpr)?.nameAsString
-                if (scopeName == evName && call.nameAsString in unsupportedMethods) {
+                if (scopeName == evName && call.nameAsString in forbiddenForSub) {
                     refusals += Forge1122BackportNameResolution.refusal(
                         RULE_PLAYER_INTERACT_SUBEVENT, relFile, call.begin.map { it.line }.orElse(line),
                         RefusalCategory.NON_LOSSLESS_FEATURE,
-                        "PlayerInteractEvent.$simpleSub#${call.nameAsString}() has no 1.8.9 PlayerInteractEvent equivalent",
+                        "PlayerInteractEvent.$simpleSub#${call.nameAsString}() has no 1.8.9 equivalent",
                     )
                     blocked = true
                 }
@@ -1692,10 +1759,18 @@ internal object Forge1122GameplayAndFmlRewriters {
                     refusals += Forge1122BackportNameResolution.refusal(
                         RULE_PLAYER_INTERACT_SUBEVENT, relFile, ne.begin.map { it.line }.orElse(line),
                         RefusalCategory.NON_LOSSLESS_FEATURE,
-                        "PlayerInteractEvent.$simpleSub parameter '$evName' escapes receiver position and cannot be proven compatible with 1.8.9 PlayerInteractEvent",
+                        "PlayerInteractEvent.$simpleSub parameter '$evName' escapes receiver position and cannot be proven compatible with 1.8.9",
                     )
                     blocked = true
                 }
+            }
+            if (isEntityInteract && !hasEntityInteractTarget) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_PLAYER_INTERACT_SUBEVENT, relFile, line,
+                    RefusalCategory.MISSING_TARGET_SDK,
+                    "PlayerInteractEvent.EntityInteract requires EntityInteractEvent#target on target SDK",
+                )
+                blocked = true
             }
             if (simpleSub == "RightClickItem" && !hasGetHeldItem) {
                 refusals += Forge1122BackportNameResolution.refusal(
@@ -1705,45 +1780,78 @@ internal object Forge1122GameplayAndFmlRewriters {
                 )
                 blocked = true
             }
+            val targetFqn = if (isEntityInteract) {
+                "net.minecraftforge.event.entity.player.EntityInteractEvent"
+            } else {
+                "net.minecraftforge.event.entity.player.PlayerInteractEvent"
+            }
             val typePlan = Forge1122BackportNameResolution.planTargetTypeRef(
-                cu, param, "net.minecraftforge.event.entity.player.PlayerInteractEvent", projectIndex,
+                cu, param, targetFqn, projectIndex,
             )
             if (typePlan.mode == TargetRefMode.REFUSE) {
                 refusals += Forge1122BackportNameResolution.refusal(
                     RULE_PLAYER_INTERACT_SUBEVENT, relFile, line,
                     typePlan.category ?: RefusalCategory.SHADOWED_OWNER,
-                    typePlan.reason ?: "Target type PlayerInteractEvent cannot be referenced safely",
+                    typePlan.reason ?: "Target type $targetFqn cannot be referenced safely",
                 )
                 blocked = true
             }
             if (blocked) continue
 
-            // Change parameter type to 1.8.9 `PlayerInteractEvent` (respecting lexical shadowing via planTargetTypeRef)
+            // Change parameter type to 1.8.9 target event (respecting lexical shadowing via planTargetTypeRef)
             param.setType(StaticJavaParser.parseClassOrInterfaceType(typePlan.refText))
             if (typePlan.mode == TargetRefMode.USE_SIMPLE) {
-                Forge1122TypeAndMemberRewriters.ensureImport(cu, "net.minecraftforge.event.entity.player.PlayerInteractEvent")
+                Forge1122TypeAndMemberRewriters.ensureImport(cu, targetFqn)
             }
-            val guardText = if (simpleSub == "RightClickItem") {
-                "if ($evName.action != net.minecraftforge.event.entity.player.PlayerInteractEvent.Action.RIGHT_CLICK_AIR || $evName.entityPlayer == null || $evName.entityPlayer.getCurrentEquippedItem() == null) return;"
+            if (isEntityInteract) {
+                // EntityInteractEvent does not exist in 1.12.2 source SDK, so rewrite event getters directly to 1.8.9 fields here.
+                for (call in body.findAll(MethodCallExpr::class.java).toList()) {
+                    val scopeName = (call.scope.orElse(null) as? NameExpr)?.nameAsString ?: continue
+                    if (scopeName != evName || call.arguments.isNotEmpty()) continue
+                    val replacement = when (call.nameAsString) {
+                        "getTarget" -> "$evName.target"
+                        "getEntityPlayer" -> "$evName.entityPlayer"
+                        "getEntity" -> "$evName.entity"
+                        "getWorld" -> if (hasEntityWorldObj) "$evName.entityPlayer.worldObj" else null
+                        else -> null
+                    } ?: continue
+                    call.replace(StaticJavaParser.parseExpression(replacement))
+                }
+                changes += Change(
+                    relFile, line,
+                    "Lower 1.12.2 PlayerInteractEvent.EntityInteract handler -> 1.8.9 EntityInteractEvent",
+                    "PlayerInteractEvent.EntityInteract", "EntityInteractEvent", Confidence.HIGH, RULE_PLAYER_INTERACT_SUBEVENT,
+                )
             } else {
-                "if ($evName.action != net.minecraftforge.event.entity.player.PlayerInteractEvent.Action.$actionConst) return;"
+                val guardText = if (simpleSub == "RightClickItem") {
+                    "if ($evName.action != net.minecraftforge.event.entity.player.PlayerInteractEvent.Action.RIGHT_CLICK_AIR || $evName.entityPlayer == null || $evName.entityPlayer.getCurrentEquippedItem() == null) return;"
+                } else {
+                    "if ($evName.action != net.minecraftforge.event.entity.player.PlayerInteractEvent.Action.$actionConst) return;"
+                }
+                val guardStmt = StaticJavaParser.parseStatement(guardText)
+                body.statements.add(0, guardStmt)
+                changes += Change(
+                    relFile, line,
+                    "Lower 1.12.2 PlayerInteractEvent.$simpleSub handler -> 1.8.9 PlayerInteractEvent with Action.$actionConst guard",
+                    "PlayerInteractEvent.$simpleSub", "PlayerInteractEvent (Action.$actionConst)", Confidence.HIGH, RULE_PLAYER_INTERACT_SUBEVENT,
+                )
             }
-            val guardStmt = StaticJavaParser.parseStatement(guardText)
-            body.statements.add(0, guardStmt)
-            changes += Change(
-                relFile, line,
-                "Lower 1.12.2 PlayerInteractEvent.$simpleSub handler -> 1.8.9 PlayerInteractEvent with Action.$actionConst guard",
-                "PlayerInteractEvent.$simpleSub", "PlayerInteractEvent (Action.$actionConst)", Confidence.HIGH, RULE_PLAYER_INTERACT_SUBEVENT,
-            )
             modified = true
         }
-        // Clean up explicit subevent imports if no longer referenced
+        // Clean up explicit subevent (and unused PlayerInteractEvent) imports if no longer referenced
         if (modified) {
-            for (sub in subeventToAction.keys) {
+            for (sub in subeventToAction.keys + "EntityInteract") {
                 val fqn = "net.minecraftforge.event.entity.player.PlayerInteractEvent.$sub"
                 if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == sub }) {
                     cu.imports.filter { !it.isStatic && it.nameAsString == fqn }.forEach { it.remove() }
                 }
+            }
+            if (cu.findAll(ClassOrInterfaceType::class.java).none { it.nameAsString == "PlayerInteractEvent" } &&
+                cu.findAll(NameExpr::class.java).none { it.nameAsString == "PlayerInteractEvent" }
+            ) {
+                cu.imports.filter {
+                    !it.isStatic && it.nameAsString == "net.minecraftforge.event.entity.player.PlayerInteractEvent"
+                }.forEach { it.remove() }
             }
         }
         return modified
@@ -1831,6 +1939,186 @@ internal object Forge1122GameplayAndFmlRewriters {
                 )
                 modified = true
             }
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified `NetHandlerPlayServer#disconnect(ITextComponent)` -> 1.8.9
+     * `NetHandlerPlayServer#kickPlayerFromServer(String)`:
+     * - Strictly lossless when the argument is `new TextComponentString(msg)` (1.8.9 wraps `msg` in
+     *   `new ChatComponentText(msg)` and sends `S40PacketDisconnect`).
+     * - Refuses fail-closed (`NON_LOSSLESS_FEATURE`) for arbitrary `ITextComponent` values (which may
+     *   carry translation keys, styles, or siblings that `kickPlayerFromServer(String)` cannot preserve).
+     */
+    private fun rewriteNetHandlerDisconnect(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "net.minecraft.network.NetHandlerPlayServer"
+        val srcDesc = "(Lnet/minecraft/util/text/ITextComponent;)V"
+        val tgtDesc = "(Ljava/lang/String;)V"
+        if (targetIndex.declaredMethods(owner).none { it.name == "kickPlayerFromServer" && it.desc == tgtDesc && it.isPublic && !it.isStatic }) {
+            return false
+        }
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "disconnect" || call.arguments.size != 1) continue
+            val actualOwner = runCatching {
+                val decl = call.resolve()
+                if (decl.isStatic || decl.toDescriptor() != srcDesc) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(actualOwner, owner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val arg = call.getArgument(0)
+            val unwrapped = unwrapPlainTextComponentString(arg, cu)
+            if (unwrapped == null) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_NET_HANDLER_DISCONNECT, relFile, line,
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "1.12.2 NetHandlerPlayServer#disconnect(ITextComponent) only backports losslessly to 1.8.9 kickPlayerFromServer(String) for plain `new TextComponentString(msg)`; call '$call' may lose formatting or translation",
+                )
+                continue
+            }
+            val before = call.toString()
+            call.setName("kickPlayerFromServer")
+            call.setArgument(0, unwrapped.clone())
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 NetHandlerPlayServer#disconnect(new TextComponentString(msg)) -> 1.8.9 kickPlayerFromServer(msg)",
+                before, call.toString(), Confidence.HIGH, RULE_NET_HANDLER_DISCONNECT,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    private fun unwrapPlainTextComponentString(expr: Expression, cu: CompilationUnit): Expression? {
+        val inner = if (expr is EnclosedExpr) expr.inner else expr
+        val creation = inner as? ObjectCreationExpr ?: return null
+        if (creation.arguments.size != 1 || creation.anonymousClassBody.isPresent) return null
+        val typeName = creation.type.nameWithScope
+        val isTextComponentString = typeName == "net.minecraft.util.text.TextComponentString" ||
+            (typeName == "TextComponentString" && cu.imports.any {
+                !it.isStatic && (it.nameAsString == "net.minecraft.util.text.TextComponentString" ||
+                    (it.isAsterisk && it.nameAsString == "net.minecraft.util.text"))
+            })
+        if (!isTextComponentString) return null
+        return creation.getArgument(0)
+    }
+
+    /**
+     * SDK-verified Netty 4.1 `ByteBuf#writeCharSequence(CharSequence, Charset)` -> Netty 4.0 (1.8.9)
+     * `ByteBuf#writeBytes(seq.toString().getBytes(charset))`:
+     * - Strictly lossless in statement position (`ExpressionStmt`) where the `int` byte-count return is unused.
+     * - Refuses fail-closed (`NON_LOSSLESS_FEATURE`) in value-consuming positions because `writeBytes(byte[])` returns `ByteBuf`.
+     */
+    private fun rewriteByteBufWriteCharSequence(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+        refusals: MutableList<RuleRefusal>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "io.netty.buffer.ByteBuf"
+        val srcDesc = "(Ljava/lang/CharSequence;Ljava/nio/charset/Charset;)I"
+        val tgtDesc = "([B)Lio/netty/buffer/ByteBuf;"
+        if (targetIndex.findMethod(owner, "writeBytes", "([B)")?.let { it.desc == tgtDesc && it.isPublic && !it.isStatic } != true) {
+            return false
+        }
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "writeCharSequence" || call.arguments.size != 2) continue
+            val actualOwner = runCatching {
+                val decl = call.resolve()
+                if (decl.isStatic || decl.toDescriptor() != srcDesc) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(actualOwner, owner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            if (call.parentNode.orElse(null) !is ExpressionStmt) {
+                refusals += Forge1122BackportNameResolution.refusal(
+                    RULE_BYTEBUF_WRITE_CHAR_SEQUENCE, relFile, line,
+                    RefusalCategory.NON_LOSSLESS_FEATURE,
+                    "Netty 4.1 ByteBuf#writeCharSequence(CharSequence, Charset) returns int byte count, whereas 1.8.9 Netty 4.0 ByteBuf#writeBytes(byte[]) returns ByteBuf; value-consuming call '$call' cannot be backported losslessly",
+                )
+                continue
+            }
+            val seqArg = call.getArgument(0)
+            val csArg = call.getArgument(1)
+            val isAlreadyString = runCatching {
+                val t = seqArg.calculateResolvedType()
+                t.isReferenceType && t.asReferenceType().qualifiedName == "java.lang.String"
+            }.getOrDefault(false)
+            val bytesExpr = if (isAlreadyString) {
+                StaticJavaParser.parseExpression<Expression>("($seqArg).getBytes($csArg)")
+            } else {
+                StaticJavaParser.parseExpression<Expression>("($seqArg).toString().getBytes($csArg)")
+            }
+            val before = call.toString()
+            call.setName("writeBytes")
+            call.setArguments(NodeList(bytesExpr))
+            changes += Change(
+                relFile, line,
+                "Rewrite statement-position Netty 4.1 ByteBuf#writeCharSequence(seq, cs) -> Netty 4.0 ByteBuf#writeBytes(bytes)",
+                before, call.toString(), Confidence.HIGH, RULE_BYTEBUF_WRITE_CHAR_SEQUENCE,
+            )
+            modified = true
+        }
+        return modified
+    }
+
+    /**
+     * SDK-verified 1.12.2 `Entity#getCachedUniqueIdString()` (`()Ljava/lang/String;`) -> 1.8.9
+     * `Entity#getUniqueID().toString()` (1.12.2 `cachedUniqueIdString` is a direct cache of
+     * `entityUniqueID.toString()`, strictly lossless).
+     */
+    private fun rewriteEntityCachedUniqueIdString(
+        relFile: Path,
+        cu: CompilationUnit,
+        sdkContext: Forge1122BackportSdkContext,
+        changes: MutableList<Change>,
+    ): Boolean {
+        val sourceIndex = sdkContext.sourceIndex ?: return false
+        val targetIndex = sdkContext.targetIndex ?: return false
+        val owner = "net.minecraft.entity.Entity"
+        val srcDesc = "()Ljava/lang/String;"
+        val tgtGetUuid = targetIndex.publicMethod(owner, "getUniqueID", "()") ?: return false
+        if (tgtGetUuid.returnType != "Ljava/util/UUID;") return false
+
+        var modified = false
+        for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            if (call.nameAsString != "getCachedUniqueIdString" || call.arguments.isNotEmpty()) continue
+            val actualOwner = runCatching {
+                val decl = call.resolve()
+                if (decl.isStatic || decl.toDescriptor() != srcDesc) return@runCatching null
+                sourceIndex.resolveBinaryName(decl.declaringType().qualifiedName)
+            }.getOrNull() ?: continue
+            if (!sourceIndex.isSubtype(actualOwner, owner)) continue
+
+            val line = call.begin.map { it.line }.orElse(1)
+            val before = call.toString()
+            val uuidCall = call.clone().apply { setName("getUniqueID") }
+            val replacement = MethodCallExpr(uuidCall, "toString")
+            call.replace(replacement)
+            changes += Change(
+                relFile, line,
+                "Rewrite 1.12.2 Entity#getCachedUniqueIdString() -> 1.8.9 Entity#getUniqueID().toString()",
+                before, replacement.toString(), Confidence.HIGH, RULE_ENTITY_CACHED_UUID_STRING,
+            )
+            modified = true
         }
         return modified
     }

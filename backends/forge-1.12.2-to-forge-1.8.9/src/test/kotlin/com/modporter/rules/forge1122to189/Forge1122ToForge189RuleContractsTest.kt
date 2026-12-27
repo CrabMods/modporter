@@ -145,6 +145,7 @@ class Forge1122ToForge189RuleContractsTest {
                 )),
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("world", "Lnet/minecraft/world/World;", pub)), methods = listOf(
                     Triple("changeDimension", "(I)Lnet/minecraft/entity/Entity;", pub),
+                    Triple("getCachedUniqueIdString", "()Ljava/lang/String;", pub),
                 )),
                 ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
                     Triple("renderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)V", pub),
@@ -158,6 +159,26 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.client.resources.ResourcePackListEntryFound", methods = listOf(
                     Triple("getResourcePackEntry", "()Lnet/minecraft/client/resources/ResourcePackRepository\$Entry;", pub),
                 )),
+                ClassSpec("net.minecraft.world.Explosion"),
+                ClassSpec("net.minecraftforge.event.world.ExplosionEvent", methods = listOf(
+                    Triple("getWorld", "()Lnet/minecraft/world/World;", pub),
+                    Triple("getExplosion", "()Lnet/minecraft/world/Explosion;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent", methods = listOf(
+                    Triple("isDirectory", "()Z", pub),
+                    Triple("getSource", "()Ljava/io/File;", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.player.PlayerInteractEvent\$EntityInteract", superName = "net.minecraftforge.event.entity.player.PlayerInteractEvent", methods = listOf(
+                    Triple("getTarget", "()Lnet/minecraft/entity/Entity;", pub),
+                )),
+                ClassSpec("net.minecraft.network.NetHandlerPlayServer", methods = listOf(
+                    Triple("disconnect", "(Lnet/minecraft/util/text/ITextComponent;)V", pub),
+                )),
+                ClassSpec("io.netty.buffer.ByteBuf", methods = listOf(
+                    Triple("writeCharSequence", "(Ljava/lang/CharSequence;Ljava/nio/charset/Charset;)I", pub),
+                )),
+                ClassSpec("net.minecraftforge.server.permission.PermissionAPI"),
+                ClassSpec("net.minecraft.util.ResourceLocation"),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity", methods = listOf(Triple("getHeldItemOffhand", "()Lnet/minecraft/item/ItemStack;", pub))),
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
@@ -227,7 +248,11 @@ class Forge1122ToForge189RuleContractsTest {
                 )),
                 ClassSpec("net.minecraftforge.common.config.Configuration"),
                 ClassSpec("net.minecraftforge.common.config.ConfigElement"),
-                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent"),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent", methods = listOf(
+                    Triple("getSuggestedConfigurationFile", "()Ljava/io/File;", pub),
+                    Triple("getModConfigurationDirectory", "()Ljava/io/File;", pub),
+                    Triple("getSide", "()Lnet/minecraftforge/fml/relauncher/Side;", pub),
+                )),
                 ClassSpec("net.minecraftforge.event.entity.EntityTravelToDimensionEvent", methods = listOf(
                     Triple("getDimension", "()I", pub),
                 )),
@@ -277,7 +302,10 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.entity.EntityList", methods = listOf(
                     Triple("getKey", "(Lnet/minecraft/entity/Entity;)Ljava/lang/Object;", pubStat),
                 )),
-                ClassSpec("net.minecraft.item.Item", methods = listOf(Triple("getCreatorModId", "(Lnet/minecraft/item/ItemStack;)Ljava/lang/String;", pub))),
+                ClassSpec("net.minecraft.item.Item", methods = listOf(
+                    Triple("getCreatorModId", "(Lnet/minecraft/item/ItemStack;)Ljava/lang/String;", pub),
+                    Triple("getRegistryName", "()Lnet/minecraft/util/ResourceLocation;", pub),
+                )),
                 ClassSpec("net.minecraft.server.management.PlayerList"),
                 ClassSpec("net.minecraft.command.ServerCommandManager"),
                 ClassSpec(
@@ -319,6 +347,7 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
                     Triple("getName", "()Ljava/lang/String;", pub),
                     Triple("execute", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;[Ljava/lang/String;)V", pub),
+                    Triple("checkPermission", "(Lnet/minecraft/server/MinecraftServer;Lnet/minecraft/command/ICommandSender;)Z", pub),
                 )),
                 ClassSpec("net.minecraft.client.gui.FontRenderer"),
                 ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
@@ -447,6 +476,7 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.entity.Entity", fields = listOf(Triple("worldObj", "Lnet/minecraft/world/World;", pub)), methods = listOf(
                     Triple("dropItem", "(Lnet/minecraft/item/Item;I)Lnet/minecraft/entity/item/EntityItem;", pub),
                     Triple("travelToDimension", "(I)V", pub),
+                    Triple("getUniqueID", "()Ljava/util/UUID;", pub),
                 )),
                 ClassSpec("net.minecraft.client.renderer.entity.RenderManager", methods = listOf(
                     Triple("doRenderEntity", "(Lnet/minecraft/entity/Entity;DDDFFZ)Z", pub),
@@ -459,6 +489,25 @@ class Forge1122ToForge189RuleContractsTest {
                 ClassSpec("net.minecraft.client.resources.ResourcePackListEntryFound", methods = listOf(
                     Triple("func_148318_i", "()Lnet/minecraft/client/resources/ResourcePackRepository\$Entry;", pub),
                 )),
+                ClassSpec("net.minecraft.world.Explosion"),
+                ClassSpec("net.minecraftforge.event.world.ExplosionEvent", fields = listOf(
+                    Triple("world", "Lnet/minecraft/world/World;", pub),
+                    Triple("explosion", "Lnet/minecraft/world/Explosion;", pub),
+                )),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent", fields = listOf(
+                    Triple("isDirectory", "Z", pub),
+                    Triple("source", "Ljava/io/File;", pub),
+                )),
+                ClassSpec("net.minecraftforge.event.entity.player.EntityInteractEvent", superName = "net.minecraftforge.event.entity.player.PlayerEvent", fields = listOf(
+                    Triple("target", "Lnet/minecraft/entity/Entity;", pub),
+                )),
+                ClassSpec("net.minecraft.network.NetHandlerPlayServer", methods = listOf(
+                    Triple("kickPlayerFromServer", "(Ljava/lang/String;)V", pub),
+                )),
+                ClassSpec("io.netty.buffer.ByteBuf", methods = listOf(
+                    Triple("writeBytes", "([B)Lio/netty/buffer/ByteBuf;", pub),
+                )),
+                ClassSpec("net.minecraft.util.ResourceLocation"),
                 ClassSpec("net.minecraft.entity.item.EntityItem"),
                 ClassSpec("net.minecraft.entity.EntityLivingBase", superName = "net.minecraft.entity.Entity"),
                 ClassSpec("net.minecraft.entity.player.EntityPlayer", superName = "net.minecraft.entity.EntityLivingBase", interfaces = listOf("net.minecraft.command.ICommandSender"), methods = listOf(
@@ -530,7 +579,11 @@ class Forge1122ToForge189RuleContractsTest {
                     "net.minecraftforge.common.MinecraftForge",
                     fields = listOf(Triple("EVENT_BUS", "Lnet/minecraftforge/fml/common/eventhandler/EventBus;", pubStat)),
                 ),
-                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent"),
+                ClassSpec("net.minecraftforge.fml.common.event.FMLPreInitializationEvent", methods = listOf(
+                    Triple("getSuggestedConfigurationFile", "()Ljava/io/File;", pub),
+                    Triple("getModConfigurationDirectory", "()Ljava/io/File;", pub),
+                    Triple("getSide", "()Lnet/minecraftforge/fml/relauncher/Side;", pub),
+                )),
                 ClassSpec("net.minecraftforge.event.entity.EntityTravelToDimensionEvent", fields = listOf(
                     Triple("dimension", "I", pub),
                 )),
@@ -573,13 +626,16 @@ class Forge1122ToForge189RuleContractsTest {
                         Triple("getBiomeGenForCoords", "(Lnet/minecraft/util/BlockPos;)Lnet/minecraft/world/biome/BiomeGenBase;", pub),
                     ),
                 ),
-                ClassSpec("net.minecraft.item.Item"),
+                ClassSpec("net.minecraft.item.Item", methods = listOf(
+                    Triple("getRegistryName", "()Ljava/lang/String;", pub),
+                )),
                 ClassSpec("net.minecraftforge.fml.common.registry.GameRegistry\$UniqueIdentifier", fields = listOf(Triple("modId", "Ljava/lang/String;", pub))),
                 ClassSpec("net.minecraftforge.fml.common.registry.GameRegistry", methods = listOf(
                     Triple("findUniqueIdentifierFor", "(Lnet/minecraft/item/Item;)Lnet/minecraftforge/fml/common/registry/GameRegistry\$UniqueIdentifier;", pubStat),
                 )),
                 ClassSpec("net.minecraft.command.ICommand", isInterface = true, methods = listOf(
                     Triple("getCommandName", "()Ljava/lang/String;", pub),
+                    Triple("canCommandSenderUseCommand", "(Lnet/minecraft/command/ICommandSender;)Z", pub),
                 )),
                 ClassSpec("net.minecraft.client.gui.FontRenderer"),
                 ClassSpec("net.minecraft.client.gui.GuiScreen", fields = listOf(
@@ -2481,5 +2537,237 @@ class Overloads {
         )
         valPass.apply(regTaskProj)
         assertEquals(regTaskBuild, Files.readString(regTaskProj.resolve("build.gradle"), UTF_8))
+    }
+
+    @Test
+    fun `m7 empty config category, EntityInteractEvent, ExplosionEvent and FMLFingerprint getters, NetHandlerPlayServer disconnect, ByteBuf writeCharSequence, and soundness guards`(@TempDir tmp: Path) {
+        val sdkDir = tmp.resolve("sdk")
+        Files.createDirectories(sdkDir)
+        val sdkPair = createSyntheticSdkPair(sdkDir)
+        val ctx = Forge1122BackportSdkContext(sdkPair)
+        val buildPass = Forge1122ToForge189GradleBuildPass(ctx)
+        val resPass = Forge1122ToForge189ResourcePass(ctx)
+        val typedPass = Forge1122ToForge189TypedApiPass(ctx)
+        val valPass = Forge1122ToForge189ValidationPass(ctx)
+
+        val validBuild = """
+            buildscript {
+                repositories { maven { url = 'https://maven.minecraftforge.net' } }
+                dependencies { classpath 'net.minecraftforge.gradle:ForgeGradle:2.3-SNAPSHOT' }
+            }
+            apply plugin: 'net.minecraftforge.gradle.forge'
+            minecraft { version = '1.12.2-14.23.5.2860'; mappings = 'snapshot_20171003'; runDir = 'run' }
+        """.trimIndent() + "\n"
+
+        // 1. Positive: all M7 lossless rules together
+        val okProj = tmp.resolve("m7-positive")
+        val okPkg = okProj.resolve("src/main/java/com/example")
+        Files.createDirectories(okPkg)
+        Files.writeString(okProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            okPkg.resolve("M7Mod.java"),
+            """package com.example;
+import io.netty.buffer.ByteBuf;
+import java.nio.charset.StandardCharsets;
+import net.minecraft.entity.Entity;
+import net.minecraft.entity.player.EntityPlayer;
+import net.minecraft.network.NetHandlerPlayServer;
+import net.minecraft.util.text.TextComponentString;
+import net.minecraft.world.Explosion;
+import net.minecraft.world.World;
+import net.minecraftforge.event.entity.player.PlayerInteractEvent;
+import net.minecraftforge.event.world.ExplosionEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent;
+import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+
+@Mod(modid = "m7demo", version = "1.0")
+public class M7Mod {
+    @SubscribeEvent
+    public void onEntityInteract(PlayerInteractEvent.EntityInteract event) {
+        EntityPlayer p = event.getEntityPlayer();
+        Entity t = event.getTarget();
+        World w = event.getWorld();
+        if (p != null && t != null && w != null) {}
+    }
+
+    @SubscribeEvent
+    public void onExplosion(ExplosionEvent event) {
+        Explosion ex = event.getExplosion();
+        World w = event.getWorld();
+        if (ex != null && w != null) {}
+    }
+
+    public Object onFingerprint(FMLFingerprintViolationEvent event) {
+        return event.isDirectory() ? null : event.getSource();
+    }
+
+    public void kickAndWrite(NetHandlerPlayServer conn, ByteBuf buf, String addr, CharSequence cs, Entity e, net.minecraft.command.ICommand cmd, net.minecraft.server.MinecraftServer srv, net.minecraft.command.ICommandSender sender) {
+        conn.disconnect(new TextComponentString("kicked"));
+        buf.writeCharSequence(addr, StandardCharsets.UTF_8);
+        buf.writeCharSequence(cs, StandardCharsets.UTF_8);
+        String uid = e.getCachedUniqueIdString();
+        if (uid != null && cmd.checkPermission(srv, sender)) {}
+    }
+}
+""",
+            UTF_8,
+        )
+        Files.writeString(
+            okPkg.resolve("M7Config.java"),
+            """package com.example;
+import net.minecraftforge.common.config.Config;
+
+@Config(modid = "m7demo", category = "")
+public class M7Config {
+    @Config.Name("Restrictions")
+    public static Restrictions restrictions = new Restrictions();
+
+    public static class Restrictions {
+        @Config.Name("Range")
+        public int range = 100;
+    }
+}
+""",
+            UTF_8,
+        )
+        assertEquals(0, buildPass.apply(okProj).errorCount)
+        assertEquals(0, resPass.apply(okProj).errorCount)
+        val okTyped = typedPass.apply(okProj)
+        assertTrue(okTyped.refusals.isEmpty(), "Expected 0 typed refusals: ${okTyped.refusals}")
+        val okVal = valPass.apply(okProj)
+        assertTrue(okVal.refusals.isEmpty(), "Expected 0 validation refusals: ${okVal.refusals}")
+
+        val modSrc = Files.readString(okPkg.resolve("M7Mod.java"), UTF_8)
+        assertTrue("onEntityInteract(EntityInteractEvent event)" in modSrc, modSrc)
+        assertTrue("event.entityPlayer" in modSrc, modSrc)
+        assertTrue("event.target" in modSrc, modSrc)
+        assertTrue("event.entityPlayer.worldObj" in modSrc, modSrc)
+        assertTrue("event.explosion" in modSrc, modSrc)
+        assertTrue("event.world" in modSrc, modSrc)
+        assertTrue("event.isDirectory" in modSrc, modSrc)
+        assertTrue("event.source" in modSrc, modSrc)
+        assertTrue("""conn.kickPlayerFromServer("kicked");""" in modSrc, modSrc)
+        assertTrue("buf.writeBytes((addr).getBytes(StandardCharsets.UTF_8));" in modSrc, modSrc)
+        assertTrue("buf.writeBytes((cs).toString().getBytes(StandardCharsets.UTF_8));" in modSrc, modSrc)
+        assertTrue("e.getUniqueID().toString()" in modSrc, modSrc)
+        assertTrue("cmd.canCommandSenderUseCommand(sender)" in modSrc, modSrc)
+
+        val cfgSrc = Files.readString(okPkg.resolve("M7Config.java"), UTF_8)
+        assertTrue("\"restrictions\"" in cfgSrc, cfgSrc)
+        assertFalse("\".restrictions\"" in cfgSrc, "Leading-dot category must not be generated: $cfgSrc")
+
+        // 2. Negative (a): Non-literal ITextComponent in NetHandlerPlayServer#disconnect refuses fail-closed
+        val discProj = tmp.resolve("m7-disconnect-refuse")
+        val discPkg = discProj.resolve("src/main/java/com/example")
+        Files.createDirectories(discPkg)
+        Files.writeString(discProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            discPkg.resolve("BadDisc.java"),
+            "package com.example;\nimport net.minecraft.network.NetHandlerPlayServer;\nimport net.minecraft.util.text.ITextComponent;\npublic class BadDisc { void f(NetHandlerPlayServer c, ITextComponent msg) { c.disconnect(msg); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(discProj); resPass.apply(discProj)
+        val discOut = typedPass.apply(discProj)
+        assertTrue(
+            discOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_NET_HANDLER_DISCONNECT && "[NON_LOSSLESS_FEATURE]" in it.reason },
+            "Arbitrary ITextComponent disconnect must refuse: ${discOut.refusals}",
+        )
+        valPass.apply(discProj)
+        assertEquals(validBuild, Files.readString(discProj.resolve("build.gradle"), UTF_8))
+
+        // 3. Negative (b): Value-consuming ByteBuf#writeCharSequence refuses fail-closed
+        val bufProj = tmp.resolve("m7-bytebuf-refuse")
+        val bufPkg = bufProj.resolve("src/main/java/com/example")
+        Files.createDirectories(bufPkg)
+        Files.writeString(bufProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            bufPkg.resolve("BadBuf.java"),
+            "package com.example;\nimport io.netty.buffer.ByteBuf;\nimport java.nio.charset.StandardCharsets;\npublic class BadBuf { int f(ByteBuf b, String s) { return b.writeCharSequence(s, StandardCharsets.UTF_8); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(bufProj); resPass.apply(bufProj)
+        val bufOut = typedPass.apply(bufProj)
+        assertTrue(
+            bufOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_BYTEBUF_WRITE_CHAR_SEQUENCE && "[NON_LOSSLESS_FEATURE]" in it.reason },
+            "Value-consuming writeCharSequence must refuse: ${bufOut.refusals}",
+        )
+        valPass.apply(bufProj)
+        assertEquals(validBuild, Files.readString(bufProj.resolve("build.gradle"), UTF_8))
+
+        // 4. Negative (c): Same-name SDK method with incompatible return type (Item#getRegistryName: ResourceLocation -> String) refuses fail-closed
+        val regProj = tmp.resolve("m7-ret-mismatch-refuse")
+        val regPkg = regProj.resolve("src/main/java/com/example")
+        Files.createDirectories(regPkg)
+        Files.writeString(regProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            regPkg.resolve("BadReg.java"),
+            "package com.example;\nimport net.minecraft.item.Item;\nimport net.minecraft.util.ResourceLocation;\npublic class BadReg { ResourceLocation f(Item item) { return item.getRegistryName(); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(regProj); resPass.apply(regProj)
+        val regOut = typedPass.apply(regProj)
+        assertTrue(
+            regOut.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "getRegistryName" in it.reason && "[NON_LOSSLESS_FEATURE]" in it.reason },
+            "Incompatible return-type SDK method must refuse: ${regOut.refusals}",
+        )
+        valPass.apply(regProj)
+        assertEquals(validBuild, Files.readString(regProj.resolve("build.gradle"), UTF_8))
+
+        // 5. Negative (d): Unresolved non-snapshot_20171003 method call on pure SDK receiver (stable_39 World#getChunk) refuses fail-closed
+        val s39Proj = tmp.resolve("m7-stable39-refuse")
+        val s39Pkg = s39Proj.resolve("src/main/java/com/example")
+        Files.createDirectories(s39Pkg)
+        Files.writeString(s39Proj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            s39Pkg.resolve("BadStable39.java"),
+            "package com.example;\nimport net.minecraft.util.math.BlockPos;\nimport net.minecraft.world.World;\npublic class BadStable39 { Object f(World w, BlockPos p) { return w.getChunk(p); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(s39Proj); resPass.apply(s39Proj)
+        val s39Out = typedPass.apply(s39Proj)
+        assertTrue(
+            s39Out.refusals.any { it.ruleId == Forge1122TypeAndMemberRewriters.RULE_METHOD_RENAME && "getChunk" in it.reason && "[MISSING_TARGET_SDK]" in it.reason },
+            "Unresolved stable_39 SDK call must refuse: ${s39Out.refusals}",
+        )
+        valPass.apply(s39Proj)
+        assertEquals(validBuild, Files.readString(s39Proj.resolve("build.gradle"), UTF_8))
+
+        // 6. Negative (e): 1.12.2-only Forge SDK class absent from target 1.8.9 SDK (PermissionAPI) refuses in ValidationPass with zero disk mutation
+        val permProj = tmp.resolve("m7-absent-forge-type-refuse")
+        val permPkg = permProj.resolve("src/main/java/com/example")
+        Files.createDirectories(permPkg)
+        Files.writeString(permProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            permPkg.resolve("BadPerm.java"),
+            "package com.example;\nimport net.minecraftforge.server.permission.PermissionAPI;\npublic class BadPerm extends PermissionAPI {}\n",
+            UTF_8,
+        )
+        buildPass.apply(permProj); resPass.apply(permProj); typedPass.apply(permProj)
+        val permVal = valPass.apply(permProj)
+        assertTrue(
+            permVal.refusals.any { it.ruleId == Forge1122ToForge189ValidationPass.RULE_RESIDUAL_1122_IMPORT && "PermissionAPI" in it.reason },
+            "1.12.2-only Forge SDK class must refuse fail-closed: ${permVal.refusals}",
+        )
+        assertEquals(validBuild, Files.readString(permProj.resolve("build.gradle"), UTF_8))
+
+        // 7. Negative (f): Impure MinecraftServer arg in ICommand#checkPermission refuses EVALUATION_ORDER_UNSAFE with zero disk mutation
+        val impureProj = tmp.resolve("m7-impure-checkperm-refuse")
+        val impurePkg = impureProj.resolve("src/main/java/com/example")
+        Files.createDirectories(impurePkg)
+        Files.writeString(impureProj.resolve("build.gradle"), validBuild, UTF_8)
+        Files.writeString(
+            impurePkg.resolve("BadPermCall.java"),
+            "package com.example;\nimport net.minecraft.command.ICommand;\nimport net.minecraft.command.ICommandSender;\nimport net.minecraft.server.MinecraftServer;\npublic class BadPermCall { MinecraftServer sideEffect() { return null; } boolean f(ICommand c, ICommandSender s) { return c.checkPermission(sideEffect(), s); } }\n",
+            UTF_8,
+        )
+        buildPass.apply(impureProj); resPass.apply(impureProj)
+        val impureOut = typedPass.apply(impureProj)
+        assertTrue(
+            impureOut.refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_ICOMMAND_BRIDGE && "[EVALUATION_ORDER_UNSAFE]" in it.reason },
+            "Impure server arg in checkPermission must refuse EVALUATION_ORDER_UNSAFE: ${impureOut.refusals}",
+        )
+        valPass.apply(impureProj)
+        assertEquals(validBuild, Files.readString(impureProj.resolve("build.gradle"), UTF_8))
     }
 }

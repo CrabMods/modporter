@@ -366,7 +366,7 @@ internal object Forge1122AnnotationAndConfigRewriter {
                 if (nestedCls != null && fd.variables.size == 1 && fd.variables[0].initializer.orElse(null) is ObjectCreationExpr) {
                     val v = fd.variables[0]
                     val subName = extractConfigName(fieldAnns) ?: v.nameAsString
-                    val subCat = "$rootCategory.${subName.lowercase()}"
+                    val subCat = if (rootCategory.isEmpty()) subName.lowercase() else "$rootCategory.${subName.lowercase()}"
                     annsToRemove += fieldAnns.map { it.first }
                     for (ann in nestedCls.annotations) {
                         if (isConfigNestedAnnotation(ann, cu) != null) annsToRemove += ann
@@ -416,7 +416,8 @@ internal object Forge1122AnnotationAndConfigRewriter {
                     continue
                 }
 
-                if (!extractBinding(fd, "", rootCategory, fieldAnns, relFile, bindings, refusals)) {
+                val topCat = if (rootCategory.isEmpty()) "general" else rootCategory
+                if (!extractBinding(fd, "", topCat, fieldAnns, relFile, bindings, refusals)) {
                     fieldError = true
                 } else {
                     annsToRemove += fieldAnns.map { it.first }
