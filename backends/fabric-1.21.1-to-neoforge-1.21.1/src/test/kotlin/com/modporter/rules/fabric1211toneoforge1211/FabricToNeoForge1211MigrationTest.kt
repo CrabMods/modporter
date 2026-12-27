@@ -439,6 +439,120 @@ class FabricToNeoForge1211MigrationTest {
         }
     }
 
+    private val arrayCallback = """
+        package example;
+        import net.fabricmc.fabric.api.event.Event;
+        import net.fabricmc.fabric.api.event.EventFactory;
+        public interface Query {
+            Event<Query> HANDLERS = EventFactory.createArrayBacked(Query.class,
+                listeners -> value -> {
+                    for (Query query : listeners) {
+                        int answer = query.ask(value);
+                        if (answer != 0) return answer;
+                    }
+                    return 0;
+                });
+            int ask(int value);
+        }
+    """.trimIndent()
+
+    @Test
+    fun `array callback preserves empty old and recursive snapshots and early returns`() {
+        val root = tempDir.resolve("array-event")
+        val probe = """
+            package example;
+            public class Probe {
+                public static boolean check() {
+                    Query empty = Query.HANDLERS.invoker();
+                    Query.HANDLERS.register(n -> {
+                        Query.HANDLERS.register(x -> x + 1);
+                        return 0;
+                    });
+                    Query one = Query.HANDLERS.invoker();
+                    if (one.ask(4) != 0 || empty.ask(4) != 0) return false;
+                    Query.HANDLERS.register(n -> { throw new AssertionError(); });
+                    if (Query.HANDLERS.invoker().ask(4) != 5 || one.ask(4) != 0) return false;
+                    try {
+                        Query.HANDLERS.register(null);
+                        return false;
+                    } catch (NullPointerException expected) {
+                        return true;
+                    }
+                }
+            }
+        """.trimIndent()
+        writeFabricProject(root, javaFiles = mapOf("example/Query.java" to arrayCallback, "example/Probe.java" to probe))
+        val api = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext())
+        val src = root.resolve("src/main/java/example")
+        val query = src.resolve("Query.java")
+        assertTrue(api.analyze(root).refusals.isEmpty())
+        assertEquals(arrayCallback, query.readText())
+        val result = api.apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        assertEquals(1, result.changes.count { it.ruleId == Fabric1211ArrayEvent.RULE })
+        assertFalse(query.readText().contains("net.fabricmc"))
+        assertEquals(0, javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, null,
+            "-proc:none", "-d", root.toString(), query.toString(), src.resolve("Probe.java").toString()))
+        java.net.URLClassLoader(arrayOf(root.toUri().toURL()), null).use { loader ->
+            assertEquals(true, loader.loadClass("example.Probe").getMethod("check").invoke(null))
+        }
+    }
+
+    @Test
+    fun `maps implicit listener parameters only for the declared local event`() {
+        val root = tempDir.resolve("local-callback")
+        val callback = arrayCallback.replace("package example;", "package example; import net.minecraft.entity.Entity;")
+            .replace("int ask(int value)", "int ask(Entity value)")
+        val caller = """
+            package other;
+            import example.Query;
+            class Listener {
+                void init() {
+                    Query.HANDLERS.register(entity -> { entity.setPosition(1.0, 2.0, 3.0); return 0; });
+                    Query.OTHER.register(other -> other.setPosition(1.0, 2.0, 3.0));
+                }
+            }
+        """.trimIndent()
+        writeFabricProject(root, javaFiles = mapOf("example/Query.java" to callback, "other/Listener.java" to caller))
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))
+        val result = FabricToNeoForge1211MappingPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/other/Listener.java").readText()
+        assertTrue("entity.setPos(" in text, text)
+        assertTrue("other.setPosition(" in text, text)
+    }
+
+    @Test
+    fun `array events reject phases escapes mismatched owners overloads and helper collisions atomically`() {
+        val invalid = listOf(
+            arrayCallback to "Query.HANDLERS.register(phase, listener);",
+            arrayCallback to "Query.HANDLERS.register((a, b) -> 0);",
+            arrayCallback to "Query.HANDLERS.addPhaseOrdering(a, b);",
+            arrayCallback to "var alias = Query.HANDLERS;",
+            arrayCallback to "consume(Query.HANDLERS);",
+            arrayCallback to "Query q = null; q.HANDLERS.register(phase, listener);",
+            arrayCallback to "java.util.function.Consumer<Query> escaped = Query.HANDLERS::register;",
+            arrayCallback.replace("Query.class", "Other.class") to "",
+            arrayCallback.replace("Query.class,", "Query.class, empty,") to "",
+            arrayCallback.replace("int ask", "class ModPorterArrayEvent {} int ask") to "",
+            arrayCallback.replace("Event<Query>", "Event<Other>") to "",
+            arrayCallback.replace("createArrayBacked", "createWithPhases") to "",
+            arrayCallback.replace("listeners -> value", "listeners -> { audit(); return value")
+                .replace("});", "}; });") to "",
+        )
+        for ((index, pair) in invalid.withIndex()) {
+            val root = tempDir.resolve("bad-array-$index")
+            val consumer = "package example; class Caller { void run() { ${pair.second} } }"
+            val sources = mapOf("example/Query.java" to pair.first, "example/Caller.java" to consumer,
+                "example/Other.java" to arrayCallback.replace("Query", "Other").replace("HANDLERS", "OTHER"))
+            writeFabricProject(root, javaFiles = sources)
+            val result = FabricToNeoForge1211ApiPass(FabricToNeoForge1211SdkContext()).apply(root)
+            assertTrue(result.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" },
+                "Expected refusal for $index, got ${result.refusals}")
+            for ((path, body) in sources) assertEquals(body, root.resolve("src/main/java/$path").readText())
+        }
+    }
+
     @Test
     fun `joins tiny and proguard mappings with overload arity and mixin selectors`() {
         val sdkPair = createSyntheticSdkLock(tempDir)

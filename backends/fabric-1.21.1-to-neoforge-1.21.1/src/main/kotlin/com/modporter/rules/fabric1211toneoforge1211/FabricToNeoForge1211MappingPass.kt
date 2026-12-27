@@ -271,6 +271,11 @@ internal class FabricToNeoForge1211MappingPass(
             }
         }
 
+        val localEventParams = parsedCus.values.mapNotNull { source ->
+            val event = Fabric1211ArrayEvent.plan(source, parsedCus.values) ?: return@mapNotNull null
+            event.key to event.parameterOwners()
+        }.toMap()
+
         fun isKnownYarnOwner(ownerFqn: String): Boolean {
             val norm = ownerFqn.replace('$', '.')
             return tables.resolveClass(norm) != null ||
@@ -581,6 +586,10 @@ internal class FabricToNeoForge1211MappingPass(
                                         if (enclosingCall.nameAsString == "register" && enclosingCall.arguments.size == 1 && scExpr is FieldAccessExpr) {
                                             val eventOwnerFqn = resolveAnyTypeFromName(scExpr.scope.toString())
                                             if (eventOwnerFqn != null) {
+                                                val local = localEventParams[eventOwnerFqn to scExpr.nameAsString]
+                                                if (local != null && local.size == node.parameters.size) {
+                                                    local[pIdx]?.takeIf { tables.resolveClass(it) != null }?.let { return it }
+                                                }
                                                 val evParams = tables.resolveEventRegisterLambdaParamTypes(eventOwnerFqn, scExpr.nameAsString)
                                                 if (evParams != null && pIdx < evParams.size) {
                                                     return evParams[pIdx]

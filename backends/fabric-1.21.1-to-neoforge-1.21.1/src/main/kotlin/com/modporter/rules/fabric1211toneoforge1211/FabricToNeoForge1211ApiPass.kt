@@ -73,6 +73,7 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.fabric-loader-dev-env",
         "f2n.1211.api.fabric-loader-mod-container",
         "f2n.1211.api.command-registration",
+        Fabric1211ArrayEvent.RULE,
         "f2n.1211.api.client-command-registration",
         "f2n.1211.api.server-lifecycle-events",
         "f2n.1211.api.server-tick-events",
@@ -289,8 +290,11 @@ internal class FabricToNeoForge1211ApiPass(
         val modMenuEpSet = info.metadata?.otherEntrypoints?.get("modmenu")?.toSet().orEmpty()
 
         val parsedFiles = linkedMapOf<Path, CompilationUnit>()
-        for (javaFile in info.allJavaFiles) {
+        val javaFiles = info.allJavaFiles
+        var completeParse = true
+        for (javaFile in javaFiles) {
             val res = parser.parse(sdk.readProjectText(javaFile))
+            if (!res.isSuccessful) completeParse = false
             val cu = res.result.orElse(null) ?: continue
             parsedFiles[javaFile] = cu
         }
@@ -351,6 +355,20 @@ internal class FabricToNeoForge1211ApiPass(
                 if (!senderUsed) {
                     safeServerJoinClasses.add(cls.nameAsString)
                 }
+            }
+        }
+
+        // Check all consumers against the original AST before editing any callback declaration.
+        if (completeParse && parsedFiles.size == javaFiles.size) {
+            val plans = parsedFiles.mapNotNull { (path, cu) ->
+                Fabric1211ArrayEvent.plan(cu, parsedFiles.values)?.let { path to it }
+            }
+            for ((path, plan) in plans) {
+                plan.apply(java21Parser)
+                modifiedFiles.add(path)
+                changes.add(Change(path, plan.line, "Preserve default-phase array callback dispatch",
+                    "EventFactory.createArrayBacked", "typed listener snapshots", Confidence.HIGH, Fabric1211ArrayEvent.RULE))
+                exec.match(Fabric1211ArrayEvent.RULE, path, plan.line).accept()
             }
         }
 
