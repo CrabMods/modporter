@@ -140,12 +140,12 @@ internal object FabricToNeoForge1211ProjectLayout {
         }
     }
 
-    private fun extractEntrypointList(obj: JsonObject?, key: String): List<String> {
+    private fun extractEntrypointList(obj: JsonObject?, key: String, props: Map<String, String>): List<String> {
         val arr = obj?.get(key) as? JsonArray ?: return emptyList()
         return arr.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["value"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["value"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }
@@ -229,38 +229,38 @@ internal object FabricToNeoForge1211ProjectLayout {
             else -> null
         }
         val contact = obj["contact"] as? JsonObject
-        val homepage = contact?.get("homepage")?.jsonPrimitive?.content
-        val sources = contact?.get("sources")?.jsonPrimitive?.content
-        val issues = contact?.get("issues")?.jsonPrimitive?.content
-        val icon = (obj["icon"] as? JsonPrimitive)?.content
-        val environment = obj["environment"]?.jsonPrimitive?.content ?: "*"
+        val homepage = contact?.get("homepage")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val sources = contact?.get("sources")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val issues = contact?.get("issues")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val icon = (obj["icon"] as? JsonPrimitive)?.content?.let { resolvePropertyTemplate(it, props) }
+        val environment = (obj["environment"] as? JsonPrimitive)?.content?.let { resolvePropertyTemplate(it, props) } ?: "*"
         val epObj = obj["entrypoints"] as? JsonObject
-        val mainEp = extractEntrypointList(epObj, "main")
-        val clientEp = extractEntrypointList(epObj, "client")
-        val serverEp = extractEntrypointList(epObj, "server")
+        val mainEp = extractEntrypointList(epObj, "main", props)
+        val clientEp = extractEntrypointList(epObj, "client", props)
+        val serverEp = extractEntrypointList(epObj, "server", props)
         val otherEp = linkedMapOf<String, List<String>>()
         if (epObj != null) {
             for (k in epObj.keys) {
                 if (k !in setOf("main", "client", "server")) {
-                    otherEp[k] = extractEntrypointList(epObj, k)
+                    otherEp[k] = extractEntrypointList(epObj, k, props)
                 }
             }
         }
-        val accessWidener = obj["accessWidener"]?.jsonPrimitive?.content
-        val depends = extractStringMap(obj, "depends")
-        val suggests = extractStringMap(obj, "suggests")
+        val accessWidener = obj["accessWidener"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val depends = extractStringMap(obj, "depends").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
+        val suggests = extractStringMap(obj, "suggests").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
         val rawMixins = (obj["mixins"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["config"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["config"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }.orEmpty()
-        val languageAdapters = extractStringMap(obj, "languageAdapters")
+        val languageAdapters = extractStringMap(obj, "languageAdapters").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
         val jars = (obj["jars"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["file"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["file"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }.orEmpty()
@@ -338,9 +338,9 @@ internal object FabricToNeoForge1211ProjectLayout {
             if (mixinArray != null) {
                 for (el in mixinArray) {
                     val (cfgName, env) = when (el) {
-                        is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
-                            (el["environment"]?.jsonPrimitive?.content ?: "*")
+                        is JsonPrimitive -> resolvePropertyTemplate(el.content, props) to "*"
+                        is JsonObject -> (el["config"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) } ?: continue) to
+                            (el["environment"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) } ?: "*")
                         else -> continue
                     }
                     val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }

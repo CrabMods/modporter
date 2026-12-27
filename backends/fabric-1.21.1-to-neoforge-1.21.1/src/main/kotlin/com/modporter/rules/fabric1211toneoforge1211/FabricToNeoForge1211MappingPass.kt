@@ -65,6 +65,7 @@ internal class FabricToNeoForge1211MappingPass(
         "f2n.1211.mapping.mixin-target-remap",
         "f2n.1211.mapping.mixin-neoforge-overload-bridge",
         "f2n.1211.mapping.mixin-neoforge-itemstack-hook-bridge",
+        Fabric1211ClientLanguageBridge.RULE,
         "f2n.1211.mapping.neoforge-private-field-getter",
         "f2n.1211.mapping.entity-builder-build-null",
         "f2n.1211.mapping.refusal-ambiguous-mode",
@@ -440,6 +441,76 @@ internal class FabricToNeoForge1211MappingPass(
 
             lateinit var resolveExprAnyType: (Expression, Int) -> String?
 
+            fun resolveSamParamTypeFromTypeNode(samTypeNode: ClassOrInterfaceType, pIdx: Int): String? {
+                val rawChain = buildTypeChain(samTypeNode)
+                val samFqn = resolveTypeNodeAnyFqn(samTypeNode)
+                    ?: if (!rawChain.contains('.')) {
+                        val stdCandidates = listOf(
+                            "com.google.gson.JsonSerializer",
+                            "com.google.gson.JsonDeserializer",
+                            "java.util.function.Consumer",
+                            "java.util.function.Predicate",
+                            "java.util.function.UnaryOperator",
+                            "java.util.function.Function",
+                            "java.util.function.ToIntFunction",
+                            "java.util.function.ToLongFunction",
+                            "java.util.function.ToDoubleFunction",
+                            "java.util.function.BiConsumer",
+                            "java.util.function.BiPredicate",
+                            "java.util.function.BiFunction",
+                            "java.util.function.ToIntBiFunction",
+                            "java.util.function.ToLongBiFunction",
+                            "java.util.function.ToDoubleBiFunction",
+                            "java.util.function.BinaryOperator",
+                            "java.util.Comparator",
+                        )
+                        stdCandidates.firstOrNull { fqn ->
+                            val fqnPkg = fqn.substringBeforeLast('.')
+                            val fqnSimple = fqn.substringAfterLast('.')
+                            fqnSimple == rawChain && (explicitImports[rawChain] == fqn || fqnPkg in wildcardPackages)
+                        }
+                    } else rawChain
+                if (samFqn == null) return null
+                tables.yarnSamParams[samFqn]?.getOrNull(pIdx)?.let { return it }
+                val typeArgs = samTypeNode.typeArguments.orElse(null)?.map { arg ->
+                    (arg as? ClassOrInterfaceType)?.let { resolveTypeNodeOrBrigadierCtx(it) }
+                } ?: emptyList()
+                return when (samFqn) {
+                    "com.google.gson.JsonSerializer" -> when (pIdx) {
+                        0 -> typeArgs.getOrNull(0)
+                        1 -> "java.lang.reflect.Type"
+                        2 -> "com.google.gson.JsonSerializationContext"
+                        else -> null
+                    }
+                    "com.google.gson.JsonDeserializer" -> when (pIdx) {
+                        0 -> "com.google.gson.JsonElement"
+                        1 -> "java.lang.reflect.Type"
+                        2 -> "com.google.gson.JsonDeserializationContext"
+                        else -> null
+                    }
+                    "java.util.function.Consumer",
+                    "java.util.function.Predicate",
+                    "java.util.function.UnaryOperator",
+                    "java.util.function.Function",
+                    "java.util.function.ToIntFunction",
+                    "java.util.function.ToLongFunction",
+                    "java.util.function.ToDoubleFunction" -> if (pIdx == 0) typeArgs.getOrNull(0) else null
+                    "java.util.function.BiConsumer",
+                    "java.util.function.BiPredicate",
+                    "java.util.function.BiFunction",
+                    "java.util.function.ToIntBiFunction",
+                    "java.util.function.ToLongBiFunction",
+                    "java.util.function.ToDoubleBiFunction" -> when (pIdx) {
+                        0 -> typeArgs.getOrNull(0)
+                        1 -> typeArgs.getOrNull(1)
+                        else -> null
+                    }
+                    "java.util.function.BinaryOperator",
+                    "java.util.Comparator" -> if (pIdx == 0 || pIdx == 1) typeArgs.getOrNull(0) else null
+                    else -> null
+                }
+            }
+
             fun findAstVarAnyType(anchor: Node, varName: String, depth: Int): String? {
                 if (depth > 8) return null
                 var cur: Node? = anchor.parentNode.orElse(null)
@@ -453,9 +524,22 @@ internal class FabricToNeoForge1211MappingPass(
                                 return resolveTypeNodeOrBrigadierCtx(p.type as ClassOrInterfaceType)
                             }
                             if (p.type is UnknownType) {
-                                val enclosingCall = node.parentNode.orElse(null) as? MethodCallExpr
+                                var lambdaWrapper: Node = node
+                                while (lambdaWrapper.parentNode.orElse(null) is EnclosedExpr) {
+                                    lambdaWrapper = lambdaWrapper.parentNode.get()
+                                }
+                                val lambdaParent = lambdaWrapper.parentNode.orElse(null)
+                                val explicitSamType = when (lambdaParent) {
+                                    is CastExpr -> lambdaParent.type as? ClassOrInterfaceType
+                                    is com.github.javaparser.ast.body.VariableDeclarator -> lambdaParent.type as? ClassOrInterfaceType
+                                    else -> null
+                                }
+                                if (explicitSamType != null) {
+                                    resolveSamParamTypeFromTypeNode(explicitSamType, pIdx)?.let { return it }
+                                }
+                                val enclosingCall = lambdaParent as? MethodCallExpr
                                 if (enclosingCall != null) {
-                                    val argIdx = enclosingCall.arguments.indexOfFirst { it === node }
+                                    val argIdx = enclosingCall.arguments.indexOfFirst { it === lambdaWrapper }
                                     if (argIdx >= 0) {
                                         // Brigadier ArgumentBuilder.requires(source -> ...) / executes(context -> ...) / suggests((context, builder) -> ...)
                                         if ((enclosingCall.nameAsString == "requires" || enclosingCall.nameAsString == "executes" || enclosingCall.nameAsString == "suggests") &&
@@ -757,9 +841,28 @@ internal class FabricToNeoForge1211MappingPass(
             // =========================================================================
             val pendingMethodRenames = mutableListOf<Pair<MethodCallExpr, String>>()
             val pendingEntityBuilderBuildNull = mutableListOf<MethodCallExpr>()
+            // A Mixin can shadow just one overload. The other target SDK overloads are not
+            // Java members of this class, even when their arity equals an expanded call's.
+            val shadowVarargCalls = java.util.IdentityHashMap<MethodCallExpr, Int>()
             for (call in cu.findAll(MethodCallExpr::class.java)) {
                 val oldName = call.nameAsString
                 val scopeOpt = call.scope
+                if (scopeOpt.isEmpty || scopeOpt.get().isThisExpr && scopeOpt.get().asThisExpr().typeName.isEmpty) {
+                    val enclosing = call.findAncestor(TypeDeclaration::class.java).orElse(null)
+                    if (enclosing is ClassOrInterfaceDeclaration && enclosing.extendedTypes.isEmpty() &&
+                        enclosing.implementedTypes.isEmpty() && enclosing.annotations.any { it.name.identifier == "Mixin" } &&
+                        oldName !in staticMemberImports
+                    ) {
+                        val local = enclosing.getMethodsByName(oldName).singleOrNull()
+                        if (local != null && local.parameters.lastOrNull()?.isVarArgs == true &&
+                            local.annotations.any { it.name.identifier == "Shadow" } &&
+                            call.arguments.size >= local.parameters.size - 1 && resolveMixinTargets(enclosing).isNotEmpty()
+                        ) {
+                            shadowVarargCalls[call] = local.parameters.size
+                            continue // Phase 5 resolves this call with its declaration.
+                        }
+                    }
+                }
                 val candidateOwners: List<String> = run {
                     val solverOwner = runCatching { call.resolve().declaringType().qualifiedName }.getOrNull()
                     if (solverOwner != null && isKnownYarnOwner(solverOwner)) return@run listOf(solverOwner)
@@ -913,7 +1016,7 @@ internal class FabricToNeoForge1211MappingPass(
                     is ClassOrInterfaceDeclaration -> {
                         if (resolveMixinTargets(parent).isNotEmpty()) {
                             val mixinHandlerAnns = setOf(
-                                "Shadow", "Accessor", "Invoker", "Inject", "Redirect", "Unique",
+                                "Shadow", "Overwrite", "Accessor", "Invoker", "Inject", "Redirect", "Unique",
                                 "ModifyArg", "ModifyArgs", "ModifyConstant", "ModifyExpressionValue",
                                 "ModifyReturnValue", "ModifyVariable", "WrapOperation", "WrapWithCondition",
                                 "WrapMethod", "ModifyReceiver", "Definition",
@@ -1021,25 +1124,39 @@ internal class FabricToNeoForge1211MappingPass(
                                 fileModified = true
                             }
                         }
-                    } else if (member is MethodDeclaration && member.annotations.any { it.nameAsString.substringAfterLast('.') == "Shadow" }) {
+                    } else if (member is MethodDeclaration && member.annotations.any {
+                            val annSimple = it.nameAsString.substringAfterLast('.')
+                            annSimple == "Shadow" || annSimple == "Overwrite"
+                        }
+                    ) {
+                        val isOverwrite = member.annotations.any { it.nameAsString.substringAfterLast('.') == "Overwrite" }
+                        val annLabel = if (isOverwrite) "@Overwrite" else "@Shadow"
                         val oldName = member.nameAsString
                         val paramTypes = member.parameters.map { p ->
                             val pt = p.type
                             if (pt is ClassOrInterfaceType) resolveTypeNodeYarnFqn(pt) ?: pt.nameAsString
                             else pt.asString()
                         }
-                        val mapped = mixinTargets.mapNotNull {
-                            when (val r = tables.resolveMethodDetailed(it, oldName, arity = member.parameters.size, argTypesDot = paramTypes)) {
-                                is FabricToNeoForge1211SdkContext.MemberResolution.Unique -> r.mojangName
-                                else -> null
+                        val mapped = mutableListOf<String>()
+                        var sawAmbiguous = false
+                        for (tOwner in mixinTargets) {
+                            when (val r = tables.resolveMethodDetailed(tOwner, oldName, arity = member.parameters.size, argTypesDot = paramTypes)) {
+                                is FabricToNeoForge1211SdkContext.MemberResolution.Unique -> mapped.add(r.mojangName)
+                                is FabricToNeoForge1211SdkContext.MemberResolution.Ambiguous -> sawAmbiguous = true
+                                is FabricToNeoForge1211SdkContext.MemberResolution.NotFound -> {}
                             }
-                        }.distinct()
-                        if (mapped.size == 1 && mapped.single() != oldName) {
-                            val newName = mapped.single()
+                        }
+                        val distinctMapped = mapped.distinct()
+                        if (isOverwrite && (sawAmbiguous || distinctMapped.size > 1)) {
+                            val line = member.begin.map { it.line }.orElse(1)
+                            exec.match("f2n.1211.mapping.refusal-ambiguous-member", javaFile, line)
+                                .refuse("AMBIGUOUS_TARGET: Mixin @Overwrite method '$oldName' has ambiguous Mojang target on $mixinTargets.")
+                        } else if (distinctMapped.size == 1 && distinctMapped.single() != oldName) {
+                            val newName = distinctMapped.single()
                             val line = member.begin.map { it.line }.orElse(1)
                             renamedShadowMethodsByArity.getOrPut(oldName to member.parameters.size) { linkedSetOf() }.add(newName)
                             member.setName(newName)
-                            changes.add(Change(javaFile, line, "Remap @Shadow method '$oldName' -> '$newName'", oldName, newName, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
+                            changes.add(Change(javaFile, line, "Remap $annLabel method '$oldName' -> '$newName'", oldName, newName, Confidence.HIGH, "f2n.1211.mapping.mixin-target-remap"))
                             exec.match("f2n.1211.mapping.mixin-target-remap", javaFile, line).accept()
                             fileModified = true
                         } else {
@@ -1078,7 +1195,8 @@ internal class FabricToNeoForge1211MappingPass(
                     for (mc in td.findAll(MethodCallExpr::class.java)) {
                         if (mc.findAncestor(TypeDeclaration::class.java).orElse(null) !== td) continue
                         if (mc.scope.isEmpty || mc.scope.map { it.isThisExpr }.orElse(false)) {
-                            val cands = renamedShadowMethodsByArity[mc.nameAsString to mc.arguments.size] ?: continue
+                            val declaredArity = shadowVarargCalls[mc] ?: mc.arguments.size
+                            val cands = renamedShadowMethodsByArity[mc.nameAsString to declaredArity] ?: continue
                             if (cands.size == 1) {
                                 mc.setName(cands.single())
                                 fileModified = true
@@ -1557,7 +1675,7 @@ internal class FabricToNeoForge1211MappingPass(
             val fullQualMoj = mustFullyQualifySimpleToMoj[fullChain]
             if (fullQualMoj != null) {
                 val replacement = buildQualifiedType(fullQualMoj, t)
-                t.replace(replacement)
+                rewriteTypeName(t, replacement)
                 changes.add(Change(javaFile, line, "Qualify Yarn type '$fullChain' -> '$fullQualMoj'", fullChain, fullQualMoj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
                 exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
                 return true
@@ -1593,7 +1711,7 @@ internal class FabricToNeoForge1211MappingPass(
         val directMoj = tables.resolveClass(fullChain)
         if (directMoj != null && directMoj != fullChain) {
             val replacement = buildQualifiedType(directMoj, t)
-            t.replace(replacement)
+            rewriteTypeName(t, replacement)
             changes.add(Change(javaFile, line, "Map Yarn FQN type '$fullChain' -> Mojang '$directMoj'", fullChain, directMoj, Confidence.HIGH, "f2n.1211.mapping.class-rename"))
             exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
             return true
@@ -1614,7 +1732,7 @@ internal class FabricToNeoForge1211MappingPass(
                     buildQualifiedType(nestedMoj, t)
                 }
                 if (replacement.toString() != t.toString()) {
-                    t.replace(replacement)
+                    rewriteTypeName(t, replacement)
                     changes.add(Change(javaFile, line, "Map Yarn nested type '$fullChain' -> Mojang '${buildTypeChain(replacement)}'", fullChain, buildTypeChain(replacement), Confidence.HIGH, "f2n.1211.mapping.class-rename"))
                     exec.match("f2n.1211.mapping.class-rename", javaFile, line).accept()
                     return true
@@ -1640,6 +1758,13 @@ internal class FabricToNeoForge1211MappingPass(
             sc = sc.scope.orElse(null)
         }
         return parts.asReversed().joinToString(".")
+    }
+
+    // JavaParser shares the type node between an instanceof check and its pattern.
+    // Replacing a single parent edge leaves the other reference with the old spelling.
+    private fun rewriteTypeName(type: ClassOrInterfaceType, replacement: ClassOrInterfaceType) {
+        type.setScope(replacement.scope.orElse(null))
+        type.setName(replacement.nameAsString)
     }
 
     private fun buildQualifiedType(fqn: String, original: ClassOrInterfaceType): ClassOrInterfaceType {
@@ -1809,6 +1934,26 @@ internal class FabricToNeoForge1211MappingPass(
                 val methodLit = methodLits.single()
                 val rawSel = methodLit.value.trim()
                 if (rawSel.isEmpty()) continue
+
+                if (Fabric1211ClientLanguageBridge.OWNER in mixinTargetsSlash &&
+                    Fabric1211ClientLanguageBridge.matches(annSimple, rawSel)
+                ) {
+                    val line = methodLit.begin.map { it.line }.orElse(1)
+                    val rule = Fabric1211ClientLanguageBridge.RULE
+                    val match = exec.match(rule, javaFile, line)
+                    if (mixinTargetsSlash.size == 1 && Fabric1211ClientLanguageBridge.rewrite(
+                            md, injAnn, methodLit, explicitImports,
+                            sdk.getTargetClassMethodInvokes(Fabric1211ClientLanguageBridge.OWNER)
+                        )) {
+                        changes.add(Change(javaFile, line, "Forward the NeoForge ClientLanguage component map or callback",
+                            rawSel, methodLit.value, Confidence.HIGH, rule))
+                        match.accept()
+                        modified = true
+                    } else {
+                        match.refuse("AMBIGUOUS_TARGET: Cannot prove the ClientLanguage component wiring for @$annSimple $rawSel.")
+                    }
+                    continue
+                }
 
                 val hasOwnerPrefix = rawSel.startsWith("L") && rawSel.indexOf(';') > 1
                 val semiIdx = if (hasOwnerPrefix) rawSel.indexOf(';') else -1
@@ -2207,5 +2352,86 @@ internal class FabricToNeoForge1211MappingPass(
             modified = true
         }
         return modified
+    }
+}
+
+/** NeoForge carries rich text alongside the vanilla string translations. */
+internal object Fabric1211ClientLanguageBridge {
+    const val RULE = "f2n.1211.mapping.mixin-client-language-components"
+    const val OWNER = "net/minecraft/client/resources/language/ClientLanguage"
+    private const val COMPONENT = "net.minecraft.network.chat.Component"
+    private const val CONSTRUCTOR = "(Ljava/util/Map;Z)V"
+    private const val RICH_CONSTRUCTOR = "(Ljava/util/Map;ZLjava/util/Map;)V"
+    private const val APPEND = "(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)V"
+    private const val RICH_APPEND = "(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;)V"
+    private const val LOAD = "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/List;Z)L$OWNER;"
+    private const val JSON = "Lnet/minecraft/locale/Language;loadFromJson(Ljava/io/InputStream;Ljava/util/function/BiConsumer;"
+    private const val RICH_JSON = "${JSON}Ljava/util/function/BiConsumer;)V"
+    private const val EXTRA = "_f2nLanguageComponents"
+
+    fun matches(annotation: String, selector: String): Boolean =
+        (annotation == "Inject" && selector in setOf("<init>", "<init>$CONSTRUCTOR")) ||
+            (annotation == "Redirect" && selector == "appendFrom$APPEND")
+
+    fun rewrite(
+        handler: MethodDeclaration,
+        annotation: NormalAnnotationExpr,
+        selector: StringLiteralExpr,
+        imports: Map<String, String>,
+        calls: Map<Pair<String, String>, Set<String>>,
+    ): Boolean {
+        val load = calls["loadFrom" to LOAD] ?: return false
+        val types = handler.parameters.map { p ->
+            val raw = p.type.asString().substringBefore('<')
+            imports[raw] ?: raw
+        }
+        if (!handler.type.isVoidType || handler.findAll(com.github.javaparser.ast.expr.SimpleName::class.java)
+                .any { it.identifier == EXTRA }) return false
+        val parameterType: String
+        val next: String
+        val redirects: List<MethodCallExpr>
+        val target: StringLiteralExpr?
+        if (selector.value.startsWith("<init>")) {
+            if (handler.isStatic || types != listOf("java.util.Map", "boolean",
+                    "org.spongepowered.asm.mixin.injection.callback.CallbackInfo")) return false
+            next = "<init>$RICH_CONSTRUCTOR"
+            val callee = "L$OWNER;$next"
+            if (callee !in load || callee !in calls["<init>" to CONSTRUCTOR].orEmpty() ||
+                ("<init>" to RICH_CONSTRUCTOR) !in calls) return false
+            parameterType = "java.util.Map<java.lang.String, $COMPONENT>"
+            target = null
+            redirects = emptyList()
+        } else {
+            if (!handler.isStatic || types.size < 2 || types.take(2) != listOf("java.io.InputStream", "java.util.function.BiConsumer") ||
+                types.drop(2) !in listOf(emptyList(), listOf("String"), listOf("java.lang.String"))) return false
+            next = "appendFrom$RICH_APPEND"
+            val callee = "L$OWNER;$next"
+            val rich = calls["appendFrom" to RICH_APPEND] ?: return false
+            if (callee !in load || callee !in calls["appendFrom" to APPEND].orEmpty() ||
+                RICH_JSON !in rich || "$JSON)V" in rich) return false
+            val at = annotation.pairs.singleOrNull { it.nameAsString == "at" }?.value as? NormalAnnotationExpr ?: return false
+            fun literal(name: String) = at.pairs.singleOrNull { it.nameAsString == name }?.value as? StringLiteralExpr
+            target = literal("target") ?: return false
+            if (literal("value")?.value != "INVOKE" || target.value != "$JSON)V") return false
+            val input = handler.parameters[0].nameAsString
+            val consumer = handler.parameters[1].nameAsString
+            redirects = handler.findAll(MethodCallExpr::class.java).filter { it.nameAsString == "loadFromJson" }
+            if (redirects.isEmpty() || redirects.any { call ->
+                    val scope = call.scope.orElse(null)?.toString() ?: return@any true
+                    val arg = call.arguments.getOrNull(1)
+                    val forwardsConsumer = arg is NameExpr && arg.nameAsString == consumer ||
+                        arg is MethodCallExpr && arg.nameAsString == "andThen" &&
+                            arg.scope.orElse(null)?.toString() == consumer && arg.arguments.size == 1
+                    (imports[scope] ?: scope) != "net.minecraft.locale.Language" || call.arguments.size != 2 ||
+                        call.arguments[0].toString() != input || !forwardsConsumer
+                }) return false
+            parameterType = "java.util.function.BiConsumer<java.lang.String, $COMPONENT>"
+        }
+        val type = JavaParser().parseType(parameterType).result.orElseThrow()
+        handler.parameters.add(2, com.github.javaparser.ast.body.Parameter(type, EXTRA))
+        selector.setString(next)
+        target?.setString(RICH_JSON)
+        redirects.forEach { it.addArgument(NameExpr(EXTRA)) }
+        return true
     }
 }

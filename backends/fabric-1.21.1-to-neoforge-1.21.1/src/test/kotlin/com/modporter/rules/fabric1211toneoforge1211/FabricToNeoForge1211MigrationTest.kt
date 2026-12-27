@@ -197,9 +197,14 @@ class FabricToNeoForge1211MigrationTest {
             c	hir	net/minecraft/class_759
             	m	(I)V	a	method_shadow_1
             	m	(II)V	b	method_shadow_2
+            	m	(Ltxt;)V	c	method_shadow_component
+            	m	(Ljava/lang/String;[Ljava/lang/Object;)V	d	method_shadow_translated
             c	amb	net/minecraft/class_9999
             	m	(I)V	a	method_ambig_1
             	m	(Ljava/lang/String;)V	b	method_ambig_2
+            c	hov	net/minecraft/class_9998
+            	m	(II)Z	a	method_hov_1
+            	m	(Lbcu;)Z	b	method_hov_2
         """.trimIndent() + "\n"
 
         val yarnTiny = """
@@ -243,9 +248,14 @@ class FabricToNeoForge1211MigrationTest {
             c	net/minecraft/class_759	net/minecraft/client/render/item/HeldItemRenderer
             	m	(I)V	method_shadow_1	renderItem
             	m	(II)V	method_shadow_2	renderItem
+            	m	(Lnet/minecraft/class_2561;)V	method_shadow_component	show
+            	m	(Ljava/lang/String;[Ljava/lang/Object;)V	method_shadow_translated	show
             c	net/minecraft/class_9999	net/minecraft/util/AmbigDemo
             	m	(I)V	method_ambig_1	clash
             	m	(Ljava/lang/String;)V	method_ambig_2	clash
+            c	net/minecraft/class_9998	net/minecraft/client/gui/HoverDemo
+            	m	(II)Z	method_hov_1	pointInBox
+            	m	(Lnet/minecraft/class_1792;)Z	method_hov_2	pointOverItem
         """.trimIndent() + "\n"
 
         val mojangTxt = """
@@ -290,9 +300,14 @@ class FabricToNeoForge1211MigrationTest {
             net.minecraft.client.renderer.ItemInHandRenderer -> hir:
                 1:2:void renderHandsWithItems(int) -> a
                 3:4:void renderItem(int,int) -> b
+                5:6:void showComponent(net.minecraft.network.chat.Component) -> c
+                7:8:void showTranslated(java.lang.String,java.lang.Object[]) -> d
             net.minecraft.util.AmbigDemo -> amb:
                 1:2:void clashInt(int) -> a
                 3:4:void clashStr(java.lang.String) -> b
+            net.minecraft.client.gui.HoverDemo -> hov:
+                1:2:boolean isHovering(int,int) -> a
+                3:4:boolean isHovering(net.minecraft.world.item.Item) -> b
         """.trimIndent() + "\n"
 
         val interJar = jars.resolve("intermediary-1.21.1-v2.jar")
@@ -370,6 +385,7 @@ class FabricToNeoForge1211MigrationTest {
         """.trimIndent(),
         javaFiles: Map<String, String>,
         clientJavaFiles: Map<String, String> = emptyMap(),
+        extraProps: String = "",
     ) {
         Files.createDirectories(root.resolve("src/main/resources"))
         Files.createDirectories(root.resolve("gradle/wrapper"))
@@ -380,7 +396,8 @@ class FabricToNeoForge1211MigrationTest {
         )
         root.resolve("settings.gradle").writeText("rootProject.name = 'demo'\n", UTF_8)
         root.resolve("gradle.properties").writeText(
-            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nloader_version=0.18.4\nmod_version=1.2.3\nmaven_group=com.example.demo\narchives_base_name=demo\n",
+            "minecraft_version=1.21.1\nyarn_mappings=1.21.1+build.3\nloader_version=0.18.4\nmod_version=1.2.3\nmaven_group=com.example.demo\narchives_base_name=demo\n" +
+                (if (extraProps.isNotBlank()) "$extraProps\n" else ""),
             UTF_8
         )
         root.resolve("build.gradle").writeText(
@@ -1509,6 +1526,94 @@ class FabricToNeoForge1211MigrationTest {
             badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" && it.reason.contains("DataGeneratorEntrypoint") },
             "Expected non-empty DataGeneratorEntrypoint refusal, got: ${badRes.refusals}"
         )
+    }
+
+    @Test
+    fun `forwards NeoForge ClientLanguage components and rejects missing invocation proof`() {
+        val bridge = Fabric1211ClientLanguageBridge
+        val owner = bridge.OWNER
+        val load = "(Lnet/minecraft/server/packs/resources/ResourceManager;Ljava/util/List;Z)L$owner;"
+        val ctor = "(Ljava/util/Map;Z)V"
+        val richCtor = "(Ljava/util/Map;ZLjava/util/Map;)V"
+        val append = "(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;)V"
+        val richAppend = "(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;)V"
+        val json = "Lnet/minecraft/locale/Language;loadFromJson(Ljava/io/InputStream;Ljava/util/function/BiConsumer;"
+        val richJson = "${json}Ljava/util/function/BiConsumer;)V"
+        val calls = mapOf(
+            ("loadFrom" to load) to setOf("L$owner;<init>$richCtor", "L$owner;appendFrom$richAppend"),
+            ("<init>" to ctor) to setOf("L$owner;<init>$richCtor"),
+            ("<init>" to richCtor) to emptySet(),
+            ("appendFrom" to append) to setOf("L$owner;appendFrom$richAppend"),
+            ("appendFrom" to richAppend) to setOf(richJson),
+        )
+        val imports = mapOf("InputStream" to "java.io.InputStream", "Language" to "net.minecraft.locale.Language",
+            "BiConsumer" to "java.util.function.BiConsumer", "Map" to "java.util.Map",
+            "CallbackInfo" to "org.spongepowered.asm.mixin.injection.callback.CallbackInfo")
+        fun rewrite(code: String, verified: Boolean, targets: Map<Pair<String, String>, Set<String>> = calls): String {
+            val md = com.github.javaparser.JavaParser().parseMethodDeclaration(code).result.orElseThrow()
+            val ann = md.annotations.single().asNormalAnnotationExpr()
+            val selector = ann.pairs.first().value.asStringLiteralExpr()
+            val original = md.toString()
+            assertTrue(bridge.matches(ann.nameAsString, selector.value))
+            assertEquals(verified, bridge.rewrite(md, ann, selector, imports, targets))
+            if (!verified) assertEquals(original, md.toString())
+            return md.toString()
+        }
+        val ctorCode = """@Inject(method = "<init>", at = @At("RETURN"))
+            void made(Map<String,String> text, boolean rtl, CallbackInfo ci) {}"""
+        val code = """@Redirect(method = "appendFrom$append", at = @At(value = "INVOKE", target = "$json)V"))
+            static void read(InputStream in, BiConsumer<String,String> sink, String lang) {
+                if (enabled) Language.loadFromJson(in, sink.andThen(extra)); else Language.loadFromJson(in, sink);
+            }"""
+        val good = rewrite(code, true)
+        assertTrue(good.contains(richJson) && good.contains("appendFrom$richAppend"), good)
+        assertTrue(good.contains("sink.andThen(extra), _f2nLanguageComponents)"), good)
+        assertTrue(good.contains("in, sink, _f2nLanguageComponents)"), good)
+        assertTrue(rewrite(ctorCode, true).contains("<init>$richCtor"))
+        rewrite(code, false, calls - ("appendFrom" to richAppend))
+        rewrite(ctorCode, false, calls - ("<init>" to ctor))
+        rewrite(code.replace("sink.andThen(extra)", "different"), false)
+    }
+
+    @Test
+    fun `keeps a unique varargs shadow binding and nested pattern type`() {
+        val sdk = FabricToNeoForge1211SdkContext(createSyntheticSdkLock(tempDir))
+        val proj = tempDir.resolve("shadow-varargs-pattern")
+        val path = "com/example/demo/mixin/ItemMixin.java"
+        writeFabricProject(proj, javaFiles = mapOf(path to """
+            package com.example.demo.mixin;
+            import net.minecraft.client.render.item.HeldItemRenderer;
+            import net.minecraft.entity.Entity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin(HeldItemRenderer.class)
+            public abstract class ItemMixin {
+                @Shadow protected abstract void show(String key, Object... values);
+                void check(Object candidate, Helper helper) {
+                    show("empty");
+                    this.show("one", candidate);
+                    show("more", 1, 2);
+                    helper.show("other");
+                    if (candidate instanceof Entity.PositionUpdater updater) {
+                        helper.accept(updater);
+                    }
+                }
+                static class Helper {
+                    void show(String label) {}
+                    void accept(Object o) {}
+                }
+            }
+        """.trimIndent()))
+        val result = FabricToNeoForge1211MappingPass(sdk).apply(proj)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val java = proj.resolve("src/main/java/$path").readText(UTF_8)
+        for (expected in listOf("abstract void showTranslated(String key, Object... values)",
+            "showTranslated(\"empty\")", "this.showTranslated(\"one\", candidate)",
+            "showTranslated(\"more\", 1, 2)", "helper.show(\"other\")",
+            "instanceof Entity.MoveFunction updater")) {
+            assertTrue(java.contains(expected), "$expected in $java")
+        }
+        assertFalse(java.contains("showComponent("), java)
     }
 
     @Test
@@ -2845,5 +2950,454 @@ class FabricToNeoForge1211MigrationTest {
         val cmdJava = cmdProj.resolve("src/main/java/com/example/demo/DemoClientCmd.java").readText(UTF_8)
         assertTrue(cmdJava.contains("ctx.getSource().sendSystemMessage(null)"), cmdJava)
         assertTrue(cmdJava.contains("ctx.getSource().sendFailure(null)"), cmdJava)
+    }
+
+    @Test
+    fun `migrates ServerMessageEvents EntitySleepEvents StrippableBlockRegistry FlammableBlockRegistry and strictly refuses CompostingChanceRegistry and non-lossless forms`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: ALLOW_CHAT_MESSAGE/CHAT_MESSAGE (safe decoratedContent/signedContent, unused params), ALLOW_SLEEPING, StrippableBlockRegistry, FlammableBlockRegistry
+        val okProj = tempDir.resolve("m12-positive")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
+                    import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+                    import net.fabricmc.fabric.api.registry.FlammableBlockRegistry;
+                    import net.fabricmc.fabric.api.registry.StrippableBlockRegistry;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((msg, sender, params) -> !msg.signedContent().isEmpty() && sender != null);
+                            ServerMessageEvents.CHAT_MESSAGE.register((msg, sender, params) -> { msg.decoratedContent().toString(); sender.toString(); });
+                            EntitySleepEvents.ALLOW_SLEEPING.register((player, pos) -> null);
+                            StrippableBlockRegistry.register(null, null);
+                            FlammableBlockRegistry.getDefaultInstance().add(null, 5, 20);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val okRes = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(okRes.refusals.isEmpty(), "Unexpected M12 refusals: ${okRes.refusals}")
+        val modJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(modJava.contains("ServerChatEvent"), modJava)
+        assertTrue(modJava.contains("_f2nEv.getRawText()"), modJava)
+        assertTrue(modJava.contains("_f2nEv.getMessage()"), modJava)
+        assertTrue(modJava.contains("EventPriority.LOWEST, false, ServerChatEvent.class"), modJava)
+        assertTrue(modJava.contains("CanPlayerSleepEvent"), modJava)
+        assertTrue(modJava.contains("BlockEvent.BlockToolModificationEvent"), modJava)
+        assertTrue(modJava.contains("ItemAbilities.AXE_STRIP"), modJava)
+        assertTrue(modJava.contains("f2nRegisterFlammable"), modJava)
+        assertTrue(modJava.contains("FMLCommonSetupEvent"), modJava)
+        assertTrue(modJava.contains("setFlammable("), modJava)
+        assertFalse(modJava.contains("net.fabricmc."), modJava)
+
+        // Negative: CompostingChanceRegistry, ServerMessageEvents using params/signature/GAME_MESSAGE, EntitySleepEvents.STOP_SLEEPING, TagKey/negative FlammableBlockRegistry MUST fail closed
+        val badProj = tempDir.resolve("m12-refusals")
+        writeFabricProject(
+            badProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents;
+                    import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+                    import net.fabricmc.fabric.api.registry.CompostingChanceRegistry;
+                    import net.fabricmc.fabric.api.registry.FlammableBlockRegistry;
+                    import net.minecraft.tags.BlockTags;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            ServerMessageEvents.ALLOW_CHAT_MESSAGE.register((msg, sender, params) -> params != null);
+                            ServerMessageEvents.CHAT_MESSAGE.register((msg, sender, params) -> { msg.signature(); });
+                            ServerMessageEvents.GAME_MESSAGE.register((server, msg, overlay) -> {});
+                            EntitySleepEvents.STOP_SLEEPING.register((entity, pos) -> {});
+                            FlammableBlockRegistry.getDefaultInstance().add(BlockTags.LOGS, 5, 5);
+                            FlammableBlockRegistry.getDefaultInstance().add(null, -1, 5);
+                            CompostingChanceRegistry.INSTANCE.add(null, 0.5f);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val badRes = FabricToNeoForge1211ApiPass(sdk).apply(badProj)
+        assertTrue(
+            badRes.refusals.count { it.ruleId == "f2n.1211.api.refusal-server-message-events" } >= 3,
+            "Expected >= 3 ServerMessageEvents refusals, got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-entity-sleep-events" },
+            "Expected EntitySleepEvents.STOP_SLEEPING refusal, got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.count { it.ruleId == "f2n.1211.api.refusal-flammable-block-registry" } >= 2,
+            "Expected >= 2 FlammableBlockRegistry refusals (TagKey + negative burn), got: ${badRes.refusals}"
+        )
+        assertTrue(
+            badRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-composting-chance-registry" },
+            "Expected CompostingChanceRegistry refusal, got: ${badRes.refusals}"
+        )
+    }
+
+    @Test
+    fun `unwraps parenthesized callback lambdas and infers untyped lambda param types from SAM casts without guessing unknown interfaces`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: parenthesized lambdas in HudRenderCallback, CommandRegistrationCallback, ServerMessageEvents + SAM cast (JsonSerializer<T>) inference
+        val okProj = tempDir.resolve("m12-enclosed-and-sam")
+        writeFabricProject(
+            okProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import com.google.gson.*;
+                    import net.fabricmc.api.ClientModInitializer;
+                    import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
+                    import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+                    import net.fabricmc.fabric.api.message.v1.ServerMessageEvents;
+                    import net.minecraft.item.Item;
+                    public class DemoMod implements ClientModInitializer {
+                        public Object serializer = (JsonSerializer<Item>) (item, typeOfSrc, ctx) -> item.getDefaultStack();
+                        public Object boxSerializer = (JsonSerializer<ItemBox>) (box, typeOfSrc, ctx) -> box.getItem().getDefaultStack();
+                        public Object unknownSerializer = (UnknownBoxIface<Item>) (item, typeOfSrc, ctx) -> item.getDefaultStack();
+                        @Override
+                        public void onInitializeClient() {
+                            HudRenderCallback.EVENT.register(((drawContext, tickCounter) -> { drawContext.toString(); }));
+                            CommandRegistrationCallback.EVENT.register(((dispatcher, registryAccess, env) -> { dispatcher.toString(); }));
+                            ServerMessageEvents.CHAT_MESSAGE.register(((msg, sender, params) -> { msg.decoratedContent().toString(); }));
+                        }
+                    }
+                """.trimIndent(),
+                "com/example/demo/ItemBox.java" to """
+                    package com.example.demo;
+                    import net.minecraft.item.Item;
+                    public class ItemBox {
+                        public Item getItem() { return null; }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val mapRes = FabricToNeoForge1211MappingPass(sdk).apply(okProj)
+        assertTrue(mapRes.refusals.isEmpty(), "Unexpected mapping refusals: ${mapRes.refusals}")
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+
+        val outJava = okProj.resolve("src/main/java/com/example/demo/DemoMod.java").readText(UTF_8)
+        assertTrue(outJava.contains("item.getDefaultInstance()"), "Expected JsonSerializer<Item> param to remap getDefaultStack -> getDefaultInstance:\n$outJava")
+        assertTrue(outJava.contains("box.getItem().getDefaultInstance()"), "Expected JsonSerializer<ItemBox> + project return type to remap getDefaultStack -> getDefaultInstance:\n$outJava")
+        assertTrue(outJava.contains("(UnknownBoxIface<Item>) (item, typeOfSrc, ctx) -> item.getDefaultStack()"), "Unknown SAM interface must NOT blindly remap:\n$outJava")
+        assertFalse(outJava.contains("final var _f2nCb"), "Parenthesized HudRenderCallback lambda must unwrap instead of falling into var _f2nCb:\n$outJava")
+        assertFalse(outJava.contains("addListener(RegisterCommandsEvent.class, (("), "Parenthesized CommandRegistrationCallback lambda must unwrap:\n$outJava")
+        assertTrue(outJava.contains("RenderGuiEvent.Post"), outJava)
+        assertTrue(outJava.contains("RegisterCommandsEvent _f2nEv"), outJava)
+        assertTrue(outJava.contains("ServerChatEvent"), outJava)
+        assertFalse(outJava.contains("net.fabricmc."), outJava)
+    }
+
+    @Test
+    fun `expands fabric mod json templates shifts top-level client mixins to client array and refuses direct ComposterBlock COMPOSTABLES mutations`() {
+        val sdkPair = createSyntheticSdkLock(tempDir)
+        val sdk = FabricToNeoForge1211SdkContext(sdkPair)
+
+        // Positive: top-level environment="client" shifts mixins -> client, and ${...} placeholders in contact/entrypoints/mixins expand from gradle.properties
+        val okProj = tempDir.resolve("m12-template-and-client-env")
+        writeFabricProject(
+            okProj,
+            extraProps = """
+                mod_homepage=https://example.org/demo
+                mod_issues=https://example.org/demo/issues
+                main_ep=com.example.demo.DemoClient
+                mixin_cfg=demo.mixins.json
+            """.trimIndent(),
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "demo",
+                  "version": "1.0.0",
+                  "name": "Demo",
+                  "license": "MIT",
+                  "environment": "client",
+                  "contact": {
+                    "homepage": "${'$'}{mod_homepage}",
+                    "issues": "${'$'}{mod_issues}"
+                  },
+                  "entrypoints": {
+                    "client": ["${'$'}{main_ep}"]
+                  },
+                  "mixins": ["${'$'}{mixin_cfg}"]
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/DemoClient.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ClientModInitializer;
+                    public class DemoClient implements ClientModInitializer {
+                        @Override public void onInitializeClient() {}
+                    }
+                """.trimIndent()
+            ),
+        )
+        okProj.resolve("src/main/resources/demo.mixins.json").writeText(
+            """{"required":true,"package":"com.example.demo.mixin","compatibilityLevel":"JAVA_21","mixins":["ClientOnlyMixin"],"client":[]}""",
+            UTF_8
+        )
+        val apiRes = FabricToNeoForge1211ApiPass(sdk).apply(okProj)
+        assertTrue(apiRes.refusals.isEmpty(), "Unexpected API refusals: ${apiRes.refusals}")
+        val gradleRes = FabricToNeoForge1211GradlePass(sdk).apply(okProj)
+        assertTrue(gradleRes.refusals.isEmpty(), "Unexpected Gradle refusals: ${gradleRes.refusals}")
+
+        val toml = okProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText(UTF_8)
+        assertTrue(toml.contains("issueTrackerURL=\"https://example.org/demo/issues\""), toml)
+        assertTrue(toml.contains("displayURL=\"https://example.org/demo\""), toml)
+        assertTrue(toml.contains("config=\"demo.mixins.json\""), toml)
+
+        val mixinJson = okProj.resolve("src/main/resources/demo.mixins.json").readText(UTF_8)
+        assertTrue(mixinJson.contains("\"client\""), mixinJson)
+        assertTrue(mixinJson.contains("ClientOnlyMixin"), mixinJson)
+        assertFalse(mixinJson.contains("\"mixins\""), "Top-level environment=client should move common mixins -> client:\n$mixinJson")
+
+        val clientJava = okProj.resolve("src/main/java/com/example/demo/DemoClient.java").readText(UTF_8)
+        assertTrue(clientJava.contains("@Mod("), "Resolved \${main_ep} should receive @Mod:\n$clientJava")
+
+        // Positive 2: server-only mod omits unreachable client-only mixin config from neoforge.mods.toml
+        val srvProj = tempDir.resolve("m12-server-only-omits-client-mixin")
+        writeFabricProject(
+            srvProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "srvdemo",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "environment": "server",
+                  "entrypoints": { "main": ["com.example.demo.SrvMod"] },
+                  "mixins": [
+                    "srvdemo.mixins.json",
+                    { "config": "srvdemo.client.mixins.json", "environment": "client" }
+                  ]
+                }
+            """.trimIndent(),
+            javaFiles = mapOf(
+                "com/example/demo/SrvMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    public class SrvMod implements ModInitializer {
+                        @Override public void onInitialize() {}
+                    }
+                """.trimIndent()
+            ),
+        )
+        srvProj.resolve("src/main/resources/srvdemo.mixins.json").writeText(
+            """{"required":true,"package":"com.example.demo.mixin","compatibilityLevel":"JAVA_21","mixins":["SrvMixin"]}""",
+            UTF_8
+        )
+        val srvGradRes = FabricToNeoForge1211GradlePass(sdk).apply(srvProj)
+        assertTrue(srvGradRes.refusals.isEmpty(), "Unexpected server-only gradle refusals: ${srvGradRes.refusals}")
+        val srvToml = srvProj.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText(UTF_8)
+        assertTrue(srvToml.contains("config=\"srvdemo.mixins.json\""), srvToml)
+        assertFalse(srvToml.contains("srvdemo.client.mixins.json"), "Server-only mod must omit unreachable client mixin config:\n$srvToml")
+
+        // Negative 1: direct ComposterBlock.COMPOSTABLES.put(...) MUST fail closed
+        val composterProj = tempDir.resolve("m12-composter-map-refusal")
+        writeFabricProject(
+            composterProj,
+            javaFiles = mapOf(
+                "com/example/demo/DemoMod.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.minecraft.world.level.block.ComposterBlock;
+                    public class DemoMod implements ModInitializer {
+                        @Override public void onInitialize() {
+                            ComposterBlock.COMPOSTABLES.put(null, 0.5f);
+                        }
+                    }
+                """.trimIndent()
+            ),
+        )
+        val composterRes = FabricToNeoForge1211ApiPass(sdk).apply(composterProj)
+        assertTrue(
+            composterRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-composting-chance-registry" },
+            "Expected direct ComposterBlock.COMPOSTABLES.put refusal, got: ${composterRes.refusals}"
+        )
+
+        // Negative 2: unresolved ${missing_ep} in entrypoints MUST fail closed in GradlePass
+        val badPlaceholderProj = tempDir.resolve("m12-unresolved-ep-refusal")
+        writeFabricProject(
+            badPlaceholderProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "demo",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "entrypoints": { "main": ["${'$'}{missing_ep}"] }
+                }
+            """.trimIndent(),
+            javaFiles = mapOf("com/example/demo/Dummy.java" to "package com.example.demo; public class Dummy {}"),
+        )
+        val badGradRes = FabricToNeoForge1211GradlePass(sdk).apply(badPlaceholderProj)
+        assertTrue(
+            badGradRes.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-missing-metadata" },
+            "Expected unresolved entrypoint placeholder refusal, got: ${badGradRes.refusals}"
+        )
+
+        // Negative 3: mixinextras.minVersion > 0.5.3 MUST fail closed (NeoForge 21.1.230 bundles 0.5.3)
+        val meBadProj = tempDir.resolve("m12-mixinextras-too-new")
+        writeFabricProject(
+            meBadProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "mebad",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "mixins": ["mebad.mixins.json"]
+                }
+            """.trimIndent(),
+            javaFiles = mapOf("com/example/demo/Dummy.java" to "package com.example.demo; public class Dummy {}"),
+        )
+        meBadProj.resolve("src/main/resources/mebad.mixins.json").writeText(
+            """{"required":true,"package":"com.example.demo.mixin","compatibilityLevel":"JAVA_21","mixins":[],"mixinextras":{"minVersion":"0.5.5"}}""",
+            UTF_8
+        )
+        val meBadRes = FabricToNeoForge1211GradlePass(sdk).apply(meBadProj)
+        assertTrue(
+            meBadRes.refusals.any { it.ruleId == "f2n.1211.gradle.refusal-unsupported-metadata" && it.reason.contains("MISSING_TARGET_SDK") },
+            "Expected MixinExtras >= 0.5.5 refusal, got: ${meBadRes.refusals}"
+        )
+
+        // Positive 3: mixinextras.minVersion == 0.5.3 is supported by NeoForge 21.1.230
+        val meOkProj = tempDir.resolve("m12-mixinextras-supported")
+        writeFabricProject(
+            meOkProj,
+            fabricModJson = """
+                {
+                  "schemaVersion": 1,
+                  "id": "meok",
+                  "version": "1.0.0",
+                  "license": "MIT",
+                  "mixins": ["meok.mixins.json"]
+                }
+            """.trimIndent(),
+            javaFiles = mapOf("com/example/demo/Dummy.java" to "package com.example.demo; public class Dummy {}"),
+        )
+        meOkProj.resolve("src/main/resources/meok.mixins.json").writeText(
+            """{"required":true,"package":"com.example.demo.mixin","compatibilityLevel":"JAVA_21","mixins":[],"mixinextras":{"minVersion":"0.5.3"}}""",
+            UTF_8
+        )
+        val meOkRes = FabricToNeoForge1211GradlePass(sdk).apply(meOkProj)
+        assertTrue(meOkRes.refusals.isEmpty(), "Expected MixinExtras 0.5.3 to pass, got: ${meOkRes.refusals}")
+
+        // Positive 4: @Overwrite Mixin method declaration remaps Yarn -> Mojang (and updates internal self-calls)
+        val owProj = tempDir.resolve("m12-mixin-overwrite")
+        writeFabricProject(
+            owProj,
+            javaFiles = mapOf(
+                "com/example/demo/ItemOverwriteMixin.java" to """
+                    package com.example.demo;
+                    import net.minecraft.item.Item;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.Overwrite;
+                    @Mixin(Item.class)
+                    public class ItemOverwriteMixin {
+                        @Overwrite
+                        public Item getDefaultStack() {
+                            return null;
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val owRes = FabricToNeoForge1211MappingPass(sdk).apply(owProj)
+        assertTrue(owRes.refusals.isEmpty(), "Unexpected @Overwrite mapping refusals: ${owRes.refusals}")
+        val owJava = owProj.resolve("src/main/java/com/example/demo/ItemOverwriteMixin.java").readText(UTF_8)
+        assertTrue(owJava.contains("public Item getDefaultInstance()"), "Expected @Overwrite getDefaultStack -> getDefaultInstance:\n$owJava")
+
+        // Positive 5: Bare @Inject target whose Yarn name collapses onto an overloaded Mojang method appends exact Mojang JVM descriptor
+        val hovProj = tempDir.resolve("m12-mixin-overload-collapse")
+        writeFabricProject(
+            hovProj,
+            javaFiles = mapOf(
+                "com/example/demo/HoverMixin.java" to """
+                    package com.example.demo;
+                    import net.minecraft.client.gui.HoverDemo;
+                    import org.spongepowered.asm.mixin.Mixin;
+                    import org.spongepowered.asm.mixin.injection.At;
+                    import org.spongepowered.asm.mixin.injection.Inject;
+                    @Mixin(HoverDemo.class)
+                    public class HoverMixin {
+                        @Inject(method = "pointInBox", at = @At("HEAD"))
+                        private void onBox() {}
+                        @Inject(method = "pointOverItem", at = @At("HEAD"))
+                        private void onItem() {}
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val hovRes = FabricToNeoForge1211MappingPass(sdk).apply(hovProj)
+        assertTrue(hovRes.refusals.isEmpty(), "Unexpected overload-collapse refusals: ${hovRes.refusals}")
+        val hovJava = hovProj.resolve("src/main/java/com/example/demo/HoverMixin.java").readText(UTF_8)
+        assertTrue(hovJava.contains("method = \"isHovering(II)Z\""), "Expected pointInBox -> isHovering(II)Z:\n$hovJava")
+        assertTrue(hovJava.contains("method = \"isHovering(Lnet/minecraft/world/item/Item;)Z\""), "Expected pointOverItem -> isHovering(Lnet/minecraft/world/item/Item;)Z:\n$hovJava")
+
+        // Positive 6 + Negative 4: Local FabricLoader variable rewrites cleanly when all uses are supported, and fails closed when escaped/unsupported
+        val flOkProj = tempDir.resolve("m12-local-fabric-loader-ok")
+        writeFabricProject(
+            flOkProj,
+            javaFiles = mapOf(
+                "com/example/demo/ConfigHelper.java" to """
+                    package com.example.demo;
+                    import java.nio.file.Path;
+                    import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    public class ConfigHelper {
+                        public static Path resolve() {
+                            FabricLoader loader = FabricLoader.getInstance();
+                            if (loader != null && loader.getConfigDir() != null) {
+                                return loader.getConfigDir().resolve("demo.json");
+                            }
+                            return Path.of("demo.json");
+                        }
+                        public static void reply(Object rawSrc, Object msg) {
+                            ((FabricClientCommandSource) rawSrc).sendFeedback(msg);
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val flOkRes = FabricToNeoForge1211ApiPass(sdk).apply(flOkProj)
+        assertTrue(flOkRes.refusals.isEmpty(), "Unexpected local FabricLoader refusals: ${flOkRes.refusals}")
+        val flOkJava = flOkProj.resolve("src/main/java/com/example/demo/ConfigHelper.java").readText(UTF_8)
+        assertTrue(flOkJava.contains("FMLPaths.CONFIGDIR.get().resolve(\"demo.json\")"), flOkJava)
+        assertTrue(flOkJava.contains("((CommandSourceStack) rawSrc).sendSystemMessage(msg)"), flOkJava)
+        assertFalse(flOkJava.contains("FabricLoader"), flOkJava)
+
+        val flBadProj = tempDir.resolve("m12-local-fabric-loader-bad")
+        writeFabricProject(
+            flBadProj,
+            javaFiles = mapOf(
+                "com/example/demo/BadConfigHelper.java" to """
+                    package com.example.demo;
+                    import net.fabricmc.loader.api.FabricLoader;
+                    public class BadConfigHelper {
+                        public static Object leak() {
+                            FabricLoader loader = FabricLoader.getInstance();
+                            return loader.getAllMods();
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val flBadRes = FabricToNeoForge1211ApiPass(sdk).apply(flBadProj)
+        assertTrue(
+            flBadRes.refusals.any { it.ruleId == "f2n.1211.api.refusal-residual-fabric-import" },
+            "Expected unsupported local FabricLoader.getAllMods() to refuse fail-closed, got: ${flBadRes.refusals}"
+        )
     }
 }

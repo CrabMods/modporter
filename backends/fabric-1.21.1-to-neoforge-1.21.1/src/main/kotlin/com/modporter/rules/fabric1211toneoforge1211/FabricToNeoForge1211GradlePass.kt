@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 
@@ -49,6 +50,7 @@ internal class FabricToNeoForge1211GradlePass(
         const val TARGET_GRADLE_SHA256 = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
         const val TARGET_MODDEV_VERSION = "2.0.140"
         const val TARGET_NEOFORGE_VERSION = "21.1.230"
+        const val TARGET_BUNDLED_MIXINEXTRAS_VERSION = "0.5.3"
         const val TARGET_JAVA = 21
 
         private val prettyJson = Json { prettyPrint = true }
@@ -187,11 +189,28 @@ internal class FabricToNeoForge1211GradlePass(
                 metaForCheck.serverEntrypoints +
                 metaForCheck.otherEntrypoints.values.flatten()
             for (ep in allEntrypoints) {
+                if (ep.contains("\${")) {
+                    exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                        .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder entrypoint '$ep' that is not defined in gradle.properties.")
+                    hasUnsupportedMetaOrDep = true
+                }
                 if (ep.contains("::")) {
                     exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
                         .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares method-reference entrypoint '$ep', which cannot be synthesized into a NeoForge @Mod class.")
                     hasUnsupportedMetaOrDep = true
                 }
+            }
+            for (mxName in metaForCheck.rawMixins) {
+                if (mxName.contains("\${")) {
+                    exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                        .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder mixin config '$mxName' that is not defined in gradle.properties.")
+                    hasUnsupportedMetaOrDep = true
+                }
+            }
+            if (metaForCheck.accessWidener?.contains("\${") == true) {
+                exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                    .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder accessWidener '${metaForCheck.accessWidener}' that is not defined in gradle.properties.")
+                hasUnsupportedMetaOrDep = true
             }
             for ((epKey, epVals) in metaForCheck.otherEntrypoints) {
                 if (epVals.isNotEmpty() && epKey !in ALLOWED_OTHER_ENTRYPOINTS) {
@@ -215,6 +234,17 @@ internal class FabricToNeoForge1211GradlePass(
             for (unmappedDep in findUnmappedGradleDependencies(buildGradleForCheck)) {
                 exec.match("f2n.1211.gradle.refusal-unsupported-dependency", buildFileAnchor, 1)
                     .refuse("UNSUPPORTED_LOADER_API: build.gradle declares unmapped dependency '$unmappedDep', which cannot be silently stripped.")
+                hasUnsupportedMetaOrDep = true
+            }
+        }
+        for (mx in info.mixinDeclarations) {
+            val cfgPath = mx.configPath ?: continue
+            val parsed = runCatching { Json.parseToJsonElement(sdk.readProjectText(cfgPath)).jsonObject }.getOrNull() ?: continue
+            val meObj = parsed["mixinextras"] as? JsonObject ?: continue
+            val minVer = meObj["minVersion"]?.jsonPrimitive?.content?.trim() ?: continue
+            if (isVersionGreaterThan(minVer, TARGET_BUNDLED_MIXINEXTRAS_VERSION)) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", cfgPath, 1)
+                    .refuse("MISSING_TARGET_SDK: Mixin config '${mx.configName}' requires MixinExtras >= $minVer, but target NeoForge $TARGET_NEOFORGE_VERSION bundles MixinExtras $TARGET_BUNDLED_MIXINEXTRAS_VERSION.")
                 hasUnsupportedMetaOrDep = true
             }
         }
@@ -397,12 +427,18 @@ internal class FabricToNeoForge1211GradlePass(
                 updatedMap["compatibilityLevel"] = JsonPrimitive("JAVA_21")
                 changed = true
             }
-            if (mx.environment == "client" && mx.commonMixins.isNotEmpty()) {
+            val effectiveEnv = when {
+                mx.environment != "*" -> mx.environment
+                info.metadata?.environment == "client" -> "client"
+                info.metadata?.environment == "server" -> "server"
+                else -> "*"
+            }
+            if (effectiveEnv == "client" && mx.commonMixins.isNotEmpty()) {
                 val mergedClient = (mx.clientMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
                 updatedMap["client"] = JsonArray(mergedClient)
                 updatedMap.remove("mixins")
                 changed = true
-            } else if (mx.environment == "server" && mx.commonMixins.isNotEmpty()) {
+            } else if (effectiveEnv == "server" && mx.commonMixins.isNotEmpty()) {
                 val mergedServer = (mx.serverMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
                 updatedMap["server"] = JsonArray(mergedServer)
                 updatedMap.remove("mixins")
@@ -608,6 +644,30 @@ internal class FabricToNeoForge1211GradlePass(
     private fun tomlEscape(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "\\n")
 
+    private fun isVersionGreaterThan(required: String, maxSupported: String): Boolean {
+        val reqCore = required.trim().substringBefore('-').substringBefore('+')
+        val maxCore = maxSupported.trim().substringBefore('-').substringBefore('+')
+        val reqParts = reqCore.split('.').map { it.toIntOrNull() ?: return true }
+        val maxParts = maxCore.split('.').map { it.toIntOrNull() ?: return true }
+        val len = maxOf(reqParts.size, maxParts.size)
+        for (i in 0 until len) {
+            val r = reqParts.getOrElse(i) { 0 }
+            val m = maxParts.getOrElse(i) { 0 }
+            if (r != m) return r > m
+        }
+        return false
+    }
+
+    private fun isValidHttpUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        if (trimmed.isEmpty() || trimmed.contains("\${")) return false
+        return runCatching {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase()
+            (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
     private fun buildNeoForgeModsToml(
         meta: FabricToNeoForge1211ProjectLayout.FabricMetadata,
         resolvedVersion: String,
@@ -623,8 +683,8 @@ internal class FabricToNeoForge1211GradlePass(
         appendLine("modLoader=\"${if (hasCodeEntrypoint) "javafml" else "lowcodefml"}\"")
         appendLine("loaderVersion=\"${if (hasCodeEntrypoint) "[4,)" else "[1,)"}\"")
         appendLine("license=\"${tomlEscape(resolvedLicense)}\"")
-        if (!meta.issues.isNullOrBlank()) {
-            appendLine("issueTrackerURL=\"${tomlEscape(meta.issues)}\"")
+        if (isValidHttpUrl(meta.issues)) {
+            appendLine("issueTrackerURL=\"${tomlEscape(meta.issues!!.trim())}\"")
         }
         appendLine()
         appendLine("[[mods]]")
@@ -637,11 +697,16 @@ internal class FabricToNeoForge1211GradlePass(
         if (meta.description.isNotBlank()) {
             appendLine("description='''${meta.description.replace("'''", "")}'''")
         }
-        if (!meta.homepage.isNullOrBlank()) {
-            appendLine("displayURL=\"${tomlEscape(meta.homepage)}\"")
+        if (isValidHttpUrl(meta.homepage)) {
+            appendLine("displayURL=\"${tomlEscape(meta.homepage!!.trim())}\"")
         }
         appendLine()
         for (mx in mixins) {
+            // Fabric Loader never loads a client-only mixin config for a server-only mod (or vice versa);
+            // omitting unreachable opposite-environment configs avoids NeoForge MixinInitialisationError on absent template files.
+            val unreachableOppositeEnv = (mx.environment == "client" && meta.environment == "server") ||
+                (mx.environment == "server" && meta.environment == "client")
+            if (unreachableOppositeEnv) continue
             appendLine("[[mixins]]")
             appendLine("config=\"${tomlEscape(mx.configName)}\"")
             appendLine()

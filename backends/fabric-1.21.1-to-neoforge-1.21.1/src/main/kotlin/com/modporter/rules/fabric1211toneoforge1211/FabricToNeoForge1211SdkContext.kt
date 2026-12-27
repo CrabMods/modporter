@@ -502,7 +502,33 @@ internal class FabricToNeoForge1211SdkContext(
                     }
                 }.toSet()
                 if (resolvedNames.size == 1) {
-                    val out = resolvedNames.single() + if (hasStar) "*" else ""
+                    val mojName = resolvedNames.single()
+                    // Disambiguate Yarn->Mojang overload collapse: when two distinct Yarn methods on a target
+                    // class collapse onto the same overloaded Mojang method name (e.g. HandledScreen.isPointWithinBounds
+                    // and isPointOverSlot -> AbstractContainerScreen.isHovering), emitting bare `mojName` causes Mixin
+                    // to bind the wrong overload at runtime. Emit `mojName + mojDesc` when `bare` has a unique descriptor.
+                    if (!hasStar && mixinTargetOwnersDot.size == 1) {
+                        val targetOwner = mixinTargetOwnersDot.single().replace('$', '.')
+                        val ancs = ancestorsOf(targetOwner)
+                        val bareMojDescs = linkedSetOf<String>()
+                        val allSameMojNameDescs = linkedSetOf<String>()
+                        for (anc in ancs) {
+                            val ownerMap = yarnMethodsByOwner[anc] ?: continue
+                            ownerMap[bare]?.forEach { sig ->
+                                if (sig.mojangName == mojName) bareMojDescs.add(remapJvmDescriptor(sig.yarnDesc))
+                            }
+                            for ((_, sigs) in ownerMap) {
+                                for (sig in sigs) {
+                                    if (sig.mojangName == mojName) allSameMojNameDescs.add(remapJvmDescriptor(sig.yarnDesc))
+                                }
+                            }
+                        }
+                        if (bareMojDescs.size == 1 && allSameMojNameDescs.size > 1) {
+                            val out = "$mojName${bareMojDescs.single()}"
+                            return if (out != trimmed) out else null
+                        }
+                    }
+                    val out = mojName + if (hasStar) "*" else ""
                     return if (out != trimmed) out else null
                 }
             }
