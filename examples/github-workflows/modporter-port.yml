@@ -1,22 +1,30 @@
-# Synced by scripts/update_release_readme.py for ModPorter v0.5.19.
-# Zero-install cloud routes: forge@1.20.1 -> neoforge@1.21.1, neoforge@1.21.1 -> forge@1.20.1, neoforge@1.21.1 -> neoforge@26.1.2, neoforge@26.1.2 -> neoforge@1.21.1, neoforge@26.2 -> neoforge@26.1.2.
-# SDK-locked experimental routes (forge@1.7.10 -> forge@1.8.9, forge@1.8.9 -> forge@1.12.2, forge@1.12.2 -> forge@1.16.5, forge@1.16.5 -> forge@1.18.2, forge@1.18.2 -> forge@1.19.2, forge@1.19.2 -> forge@1.20.1, fabric@1.20.1 -> fabric@1.21.1, forge@1.20.1 -> forge@1.19.2, fabric@1.21.1 -> neoforge@1.21.1, fabric@1.21.1 -> fabric@26.1.2) require prepared Forge development SDKs; see the SDK guides in README.md.
+# Synced by scripts/update_release_readme.py for ModPorter v0.5.20.
 name: ModPorter Source Migration
 
 on:
   workflow_dispatch:
     inputs:
       target_route:
-        description: Target pipeline without an SDK lock
+        description: Source and target loader versions
         required: true
         type: choice
-        default: neoforge@1.21.1
+        default: 'forge@1.20.1 -> neoforge@1.21.1'
         options:
-          - neoforge@1.21.1
-          - forge@1.20.1
-          - neoforge@26.1.2
-          - neoforge@1.21.1
-          - neoforge@26.1.2
+          - 'forge@1.7.10 -> forge@1.8.9'
+          - 'forge@1.8.9 -> forge@1.12.2'
+          - 'forge@1.12.2 -> forge@1.16.5'
+          - 'forge@1.16.5 -> forge@1.18.2'
+          - 'forge@1.18.2 -> forge@1.19.2'
+          - 'forge@1.19.2 -> forge@1.20.1'
+          - 'fabric@1.20.1 -> fabric@1.21.1'
+          - 'forge@1.20.1 -> forge@1.19.2'
+          - 'forge@1.20.1 -> neoforge@1.21.1'
+          - 'fabric@1.21.1 -> neoforge@1.21.1'
+          - 'fabric@1.21.1 -> fabric@26.1.2'
+          - 'neoforge@1.21.1 -> forge@1.20.1'
+          - 'neoforge@1.21.1 -> neoforge@26.1.2'
+          - 'neoforge@26.1.2 -> neoforge@1.21.1'
+          - 'neoforge@26.2 -> neoforge@26.1.2'
       source_subdir:
         description: Relative path to the mod project inside this repository
         required: false
@@ -29,39 +37,37 @@ permissions:
 jobs:
   port:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - name: Check out mod repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 21 (CLI & 1.21.1 classpath resolution)
-        uses: actions/setup-java@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: |
+            8
+            17
+            25
+            21
+      - name: Make toolchains available to the launcher
+        run: |
+          echo "MODPORTER_JAVA_8_HOME=$JAVA_HOME_8_X64" >> "$GITHUB_ENV"
+          echo "MODPORTER_JAVA_17_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "MODPORTER_JAVA_21_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+          echo "MODPORTER_JAVA_25_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
 
-      - name: Record Java 21 home
-        run: echo "MODPORTER_JAVA_21_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
-
-      - name: Set up Java 25 (unobfuscated target build)
-        if: inputs.target_route == 'neoforge@26.1.2' || inputs.target_route == 'neoforge@26.1.2'
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-
-      - name: Record Java 25 home
-        if: inputs.target_route == 'neoforge@26.1.2' || inputs.target_route == 'neoforge@26.1.2'
-        run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"
-
-      - name: Download and verify ModPorter v0.5.19
+      - name: Download and verify ModPorter v0.5.20
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.19/modporter-0.5.19-components.zip &&
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.19/modporter-0.5.19-components.zip.sha256 &&
-          sha256sum -c modporter-0.5.19-components.zip.sha256 &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip.sha256 &&
+          sha256sum -c modporter-0.5.20-components.zip.sha256 &&
           test ! -e ./modporter-cli &&
-          unzip -q modporter-0.5.19-components.zip -d ./modporter-cli &&
+          unzip -q modporter-0.5.20-components.zip -d ./modporter-cli &&
           ./modporter-cli/modporter routes
 
       - name: Inspect and port mod source
@@ -72,20 +78,33 @@ jobs:
           "$RUNNER_TEMP/modporter-cli/modporter" inspect --src "$SOURCE_DIR"
           EXTRA_ARGS=""
           case "$TARGET_ROUTE" in
-            forge@1.20.1|neoforge@26.1.2|neoforge@1.21.1|neoforge@26.1.2) EXTRA_ARGS="--experimental" ;;
+            'forge@1.7.10 -> forge@1.8.9') EXTRA_ARGS="--from forge@1.7.10 --to forge@1.8.9 --experimental" ;;
+            'forge@1.8.9 -> forge@1.12.2') EXTRA_ARGS="--from forge@1.8.9 --to forge@1.12.2 --experimental" ;;
+            'forge@1.12.2 -> forge@1.16.5') EXTRA_ARGS="--from forge@1.12.2 --to forge@1.16.5 --experimental" ;;
+            'forge@1.16.5 -> forge@1.18.2') EXTRA_ARGS="--from forge@1.16.5 --to forge@1.18.2 --experimental" ;;
+            'forge@1.18.2 -> forge@1.19.2') EXTRA_ARGS="--from forge@1.18.2 --to forge@1.19.2 --experimental" ;;
+            'forge@1.19.2 -> forge@1.20.1') EXTRA_ARGS="--from forge@1.19.2 --to forge@1.20.1 --experimental" ;;
+            'fabric@1.20.1 -> fabric@1.21.1') EXTRA_ARGS="--from fabric@1.20.1 --to fabric@1.21.1 --experimental" ;;
+            'forge@1.20.1 -> forge@1.19.2') EXTRA_ARGS="--from forge@1.20.1 --to forge@1.19.2 --experimental" ;;
+            'forge@1.20.1 -> neoforge@1.21.1') EXTRA_ARGS="--from forge@1.20.1 --to neoforge@1.21.1" ;;
+            'fabric@1.21.1 -> neoforge@1.21.1') EXTRA_ARGS="--from fabric@1.21.1 --to neoforge@1.21.1 --experimental" ;;
+            'fabric@1.21.1 -> fabric@26.1.2') EXTRA_ARGS="--from fabric@1.21.1 --to fabric@26.1.2 --experimental" ;;
+            'neoforge@1.21.1 -> forge@1.20.1') EXTRA_ARGS="--from neoforge@1.21.1 --to forge@1.20.1 --experimental" ;;
+            'neoforge@1.21.1 -> neoforge@26.1.2') EXTRA_ARGS="--from neoforge@1.21.1 --to neoforge@26.1.2 --experimental" ;;
+            'neoforge@26.1.2 -> neoforge@1.21.1') EXTRA_ARGS="--from neoforge@26.1.2 --to neoforge@1.21.1 --experimental" ;;
+            'neoforge@26.2 -> neoforge@26.1.2') EXTRA_ARGS="--from neoforge@26.2 --to neoforge@26.1.2 --experimental" ;;
+            *) echo "Unknown pipeline" >&2; exit 1 ;;
           esac
           "$RUNNER_TEMP/modporter-cli/modporter" port \
             --src "$SOURCE_DIR" \
             --out "$RUNNER_TEMP/ported-output" \
-            --from auto \
-            --to "$TARGET_ROUTE" \
             --report "$RUNNER_TEMP/ported-output-report.md" \
             $EXTRA_ARGS
 
       - name: Upload migrated project and report
         uses: actions/upload-artifact@v4
         with:
-          name: modporter-${{ inputs.target_route }}-candidate
+          name: modporter-candidate
           path: |
             ${{ runner.temp }}/ported-output
             ${{ runner.temp }}/ported-output-report.md

@@ -1,7 +1,7 @@
 {
-  "tag": "v0.5.19",
-  "archive": "modporter-0.5.19-components.zip",
-  "sha256": "a85c5f1a36a54e95b77a363343a3e73fb40efe20d3a5d2d677cdc0d5c44863a9",
+  "tag": "v0.5.20",
+  "archive": "modporter-0.5.20-components.zip",
+  "sha256": "45ec5f99e835fe480e6835a7944f82c00cf92a74f461b8011f8cc7d6d6f4229d",
   "pipelines": {
     "fabric-1.20.1-to-fabric-1.21.1": "backend-fabric-1201",
     "fabric-1.21.1-to-fabric-26.1.2": "backend-fabric-2612",
@@ -21,11 +21,11 @@
   },
   "coverage": {
     "schema": "modporter.coverage.v1",
-    "tag": "v0.5.19",
-    "archiveSha256": "a85c5f1a36a54e95b77a363343a3e73fb40efe20d3a5d2d677cdc0d5c44863a9",
-    "projectCount": 98,
+    "tag": "v0.5.20",
+    "archiveSha256": "45ec5f99e835fe480e6835a7944f82c00cf92a74f461b8011f8cc7d6d6f4229d",
+    "projectCount": 101,
     "strictProjectCount": 56,
-    "routeProjectCount": 120,
+    "routeProjectCount": 123,
     "thisReleaseCount": 4,
     "names": {
       "abyssalcraft": "AbyssalCraft",
@@ -34,6 +34,7 @@
       "angledparticles": "Angled Particles",
       "appleskin": "AppleSkin",
       "archmagus": "Archmagus",
+      "ardinyos-dishes": "Ardinyo\u2019s Dishes",
       "astikor-carts": "Astikor Carts",
       "atum2": "Atum 2",
       "automagy": "Automagy",
@@ -57,6 +58,7 @@
       "constructionwand": "Construction Wand",
       "constructsarmory": "Construct's Armory",
       "controllable": "Controllable",
+      "corpse": "Corpse",
       "cow_tools": "Cow Tools",
       "create": "Create",
       "cuchazships": "Cuchaz Ships",
@@ -109,6 +111,7 @@
       "rpg-gods": "RPG Gods",
       "rsgauges": "RSGauges",
       "sakura": "Sakura Mod",
+      "shizeesmod": "Shizee's Mod",
       "showercore": "ShowerCore",
       "splinecart": "Splinecart",
       "starmeowcraft": "StarMeowCraft",
@@ -171,12 +174,7 @@
           "threadtweak",
           "ultimatechattranslator"
         ],
-        "thisRelease": [
-          "breadity",
-          "communism",
-          "configurable-raids",
-          "ultimatechattranslator"
-        ],
+        "thisRelease": [],
         "reports": [
           {
             "tag": "v0.5.19",
@@ -631,12 +629,30 @@
       "neoforge-26.2-to-neoforge-26.1.2": {
         "projects": [
           "appleskin",
+          "ardinyos-dishes",
           "blocklets",
+          "corpse",
           "geore",
-          "natures-compass"
+          "natures-compass",
+          "shizeesmod"
         ],
-        "thisRelease": [],
+        "thisRelease": [
+          "appleskin",
+          "ardinyos-dishes",
+          "corpse",
+          "shizeesmod"
+        ],
         "reports": [
+          {
+            "tag": "v0.5.20",
+            "file": "verification-0.5.20-neoforge-262-to-2612.json",
+            "projects": {
+              "corpse": "observation",
+              "shizeesmod": "observation",
+              "ardinyos-dishes": "observation",
+              "appleskin": "observation"
+            }
+          },
           {
             "tag": "v0.5.18",
             "file": "verification-0.5.18-neoforge-262-to-2612.json",

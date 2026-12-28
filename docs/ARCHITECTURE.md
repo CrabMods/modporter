@@ -10,17 +10,17 @@ no language-model service participates in the registered execution path.
 ```text
 src/                                     CLI, route registry, planner, executor and provider API
 backends/
-  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, requires --sdk-lock)
-  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, requires --sdk-lock)
-  forge-1.12.2-to-forge-1.16.5/          forge@1.12.2 -> forge@1.16.5 (EXPERIMENTAL; Gradle subproject :backend-forge-1122, requires --sdk-lock)
-  forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, requires --sdk-lock)
-  forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, requires --sdk-lock)
-  forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, requires --sdk-lock)
-  fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, requires --sdk-lock)
-  forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, requires --sdk-lock)
+  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, automatic SDK setup)
+  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, automatic SDK setup)
+  forge-1.12.2-to-forge-1.16.5/          forge@1.12.2 -> forge@1.16.5 (EXPERIMENTAL; Gradle subproject :backend-forge-1122, automatic SDK setup)
+  forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, automatic SDK setup)
+  forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, automatic SDK setup)
+  forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, automatic SDK setup)
+  fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, automatic SDK setup)
+  forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, automatic SDK setup)
   forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
-  fabric-1.21.1-to-neoforge-1.21.1/      fabric@1.21.1 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-to-neoforge-1211, requires --sdk-lock)
-  fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, requires --sdk-lock)
+  fabric-1.21.1-to-neoforge-1.21.1/      fabric@1.21.1 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-to-neoforge-1211, automatic SDK setup)
+  fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, automatic SDK setup)
   neoforge-1.21.1-to-forge-1.20.1/       neoforge@1.21.1 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-1211-to-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
   neoforge-26.1.2-to-neoforge-1.21.1/    neoforge@26.1.2 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612-to-1211)
@@ -96,17 +96,17 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:start -->
 | Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |
 | --- | --- | --- | --- | --- | --- |
-| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental` · SDK setup required |
-| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental` · SDK setup required |
-| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental` · SDK setup required |
-| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental` · SDK setup required |
-| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental` · SDK setup required |
-| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental` · SDK setup required |
-| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental` · SDK setup required |
-| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental` · SDK setup required |
+| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental` |
+| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental` |
+| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental` |
+| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental` |
+| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental` |
+| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental` |
+| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental` |
+| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental` |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
-| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental` · SDK setup required |
-| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental` · SDK setup required |
+| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental` |
+| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental` |
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
@@ -330,7 +330,7 @@ historical evidence for its exact tool bytes; architecture tests do not refresh 
 - neoforge@1.21.1 → forge@1.20.1 · [v0.5.14](verification-0.5.14-neo1211-backport.json)
 - neoforge@1.21.1 → neoforge@26.1.2 · [v0.5.1](strict-0.5.1.json) · [v0.5.0](strict-0.5.0.json)
 - neoforge@26.1.2 → neoforge@1.21.1 · [v0.5.15](verification-0.5.15-neo2612-backport.json)
-- neoforge@26.2 → neoforge@26.1.2 · [v0.5.18](verification-0.5.18-neoforge-262-to-2612.json) · [v0.5.17](verification-0.5.17-neoforge-262-to-2612.json)
+- neoforge@26.2 → neoforge@26.1.2 · [v0.5.20](verification-0.5.20-neoforge-262-to-2612.json) · [v0.5.18](verification-0.5.18-neoforge-262-to-2612.json) · [v0.5.17](verification-0.5.17-neoforge-262-to-2612.json)
 <!-- modporter:auto:arch-validation:end -->
 
 Automatic multi-edge composition inside a single `port` invocation and
