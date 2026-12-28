@@ -97,7 +97,9 @@ def plan(changes, catalog, previous=None):
             scripts.update(("test_legacy_rule_scope.py", "test_strict_artifacts.py", "test_components.py"))
         elif path == "scripts/update_release_readme.py":
             scripts.add("test_update_release_readme.py")
-        elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
+        elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py",
+                      "scripts/release_coverage.py"}:
+            scripts.update(("test_release_coverage.py", "test_fabric_to_neoforge_1211_publication.py"))
             scripts.update(("test_ci_zip.py", "test_release_zip.py"))
             scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py",
                             "test_case_graph.py", "test_neo2612_backport_publication.py"))

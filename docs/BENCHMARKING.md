@@ -80,7 +80,11 @@ all enabled routes. A narrower review of a shared file must identify the base
 commit, candidate blob, affected routes and reason in `docs/releases/impact.json`.
 A changed blob invalidates the review. A downstream fixture may require an
 upstream conversion or SDK bootstrap. This prerequisite does not select the
-upstream native suite. A route-specific verifier change rechecks its evidence.
+upstream native suite. If the complete component declaration differs only in
+route help text, CI checks the installed route without repeating native tests
+for that text. Changes to code, providers, rule packs, profiles and other
+component fields still select their owners. A route-specific verifier change
+rechecks its evidence.
 Hosted CI uses public fixtures. Private native runs use the trusted local case
 manifest and the cache rules below.
 

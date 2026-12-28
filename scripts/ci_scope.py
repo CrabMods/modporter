@@ -39,7 +39,7 @@ def unchanged_package(paths):
                or check_components.validation_owners(p)
                or p in {"README.md", "AGENTS.md", "scripts/update_release_readme.py",
                         ".github/workflows/ci.yml", ".github/workflows/release.yml",
-                        "scripts/ci_zip.py", "scripts/release_zip.py",
+                        "scripts/ci_zip.py", "scripts/release_zip.py", "scripts/release_coverage.py",
                         "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
                         "scripts/export_unified_v2_shadow.py",
                         "scripts/standalone_release_gate.py", "scripts/release_scope.py",

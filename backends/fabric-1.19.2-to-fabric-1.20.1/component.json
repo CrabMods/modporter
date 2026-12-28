@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.20.1",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Yarn Fabric development SDKs."
+      "note": "Requires --experimental. The component ZIP prepares the 1.19.2 and 1.20.1 Yarn Fabric development SDKs automatically. A custom --sdk-lock is optional."
     }
   ],
   "packs": [

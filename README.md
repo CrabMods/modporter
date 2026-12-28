@@ -25,6 +25,7 @@ builds and resources before converting a copy of your project.
 | **Forge `1.12.2` -> Forge `1.16.5`** | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.9](docs/verification-0.5.9-forge1165.json) |
 | **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.8](docs/strict-0.5.8-forge1182.json) |
 | **Forge `1.18.2` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.11](docs/strict-0.5.11-forge1192.json) |
+| **Fabric `1.19.2` -> Fabric `1.20.1`** | Experimental (source only) | Fabric `0.16.10`, Java `17`, Gradle `8.10.2`, fabric-loom `1.8.13` | `--experimental` | Outside this release |
 | **Forge `1.19.2` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.13](docs/verification-0.5.13-forge1201.json) · [v0.5.10](docs/verification-0.5.10-forge1201.json) |
 | **Fabric `1.20.1` -> Fabric `1.21.1`** | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental` | [v0.5.12](docs/verification-0.5.12-fabric.json) |
 | **Forge `1.20.1` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.13](docs/verification-0.5.13-forge1192-backport.json) |

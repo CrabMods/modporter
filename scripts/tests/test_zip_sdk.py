@@ -1,3 +1,4 @@
+import copy
 import json
 import os
 from pathlib import Path
@@ -137,3 +138,51 @@ class PublicSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SDK mapping"):
                 sdk.cached_pair("fabric-1.21.1-to-neoforge-1.21.1",False,cache,"test")
             self.assertEqual(list(cache.iterdir()), [])
+
+    def test_zip_sdk_route_notes_forbid_mandatory_sdk_lock_prompts(self):
+        catalog = components.load(ROOT)
+        distribution.validate_sdk_route_notes(catalog)
+        for route in sorted(sdk.JDKS):
+            note = catalog.routes[route].get("note") or ""
+            self.assertIn("--experimental", note, route)
+            self.assertNotIn("Use --experimental and --sdk-lock", note, route)
+            self.assertIn("optional", note.lower(), route)
+
+        legacy_counterexamples = [
+            "Use --experimental and --sdk-lock with named 1.20.1 and 1.21.1 Yarn Fabric development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs.",
+            "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs.",
+            "Use --experimental and --sdk-lock with named Forge 1.12.2 and 1.16.5 development SDKs and classpaths.",
+            "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths.",
+            "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs.",
+            "Requires --experimental and --sdk-lock with local SDKs.",
+            "Pass --sdk-lock with named development SDKs.",
+            "--experimental and --sdk-lock are required.",
+            "Must provide --sdk-lock-map for this route.",
+            "Requires --experimental. Runs with --sdk-lock for development SDKs.",
+        ]
+        sample_route = next(iter(sdk.JDKS))
+        for bad_note in legacy_counterexamples:
+            mutated = copy.deepcopy(catalog)
+            mutated.routes[sample_route]["note"] = bad_note
+            with self.assertRaisesRegex(ValueError, "--sdk-lock", msg=bad_note):
+                distribution.validate_sdk_route_notes(mutated)
+
+        # Future newly onboarded route registered in zip_sdk.JDKS must also be checked.
+        future_route = "neoforge-26.2-to-neoforge-26.1.2"
+        with patch.dict(sdk.JDKS, {future_route: (25,)}):
+            bad_future = copy.deepcopy(catalog)
+            bad_future.routes[future_route]["note"] = "Use --experimental and --sdk-lock with NeoForge 26.2 SDKs."
+            with self.assertRaisesRegex(ValueError, future_route):
+                distribution.validate_sdk_route_notes(bad_future)
+
+            good_future = copy.deepcopy(catalog)
+            good_future.routes[future_route]["note"] = (
+                "Requires --experimental. The component ZIP prepares the NeoForge 26.2 SDKs automatically; "
+                "custom --sdk-lock is optional."
+            )
+            distribution.validate_sdk_route_notes(good_future)

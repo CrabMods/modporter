@@ -15,6 +15,7 @@ backends/
   forge-1.12.2-to-forge-1.16.5/          forge@1.12.2 -> forge@1.16.5 (EXPERIMENTAL; Gradle subproject :backend-forge-1122, automatic SDK setup)
   forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, automatic SDK setup)
   forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, automatic SDK setup)
+  fabric-1.19.2-to-fabric-1.20.1/        fabric@1.19.2 -> fabric@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1192, automatic SDK setup)
   forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, automatic SDK setup)
   fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, automatic SDK setup)
   forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, automatic SDK setup)
@@ -72,6 +73,7 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 | `forge@1.16.5` | Java `8` | `mcp-srg` | `36.2.42` | Gradle `6.8.3`, ForgeGradle `4.1.+` | data `6`, res `6` |
 | `forge@1.18.2` | Java `17` | `mojang-mapped` | `40.3.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `9`, res `8` |
 | `forge@1.19.2` | Java `17` | `mojang-mapped` | `43.5.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `10`, res `9` |
+| `fabric@1.19.2` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `10`, res `9` |
 | `forge@1.20.1` | Java `17` | `mojang-mapped` | `47.4.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `15`, res `15` |
 | `fabric@1.20.1` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `15`, res `15` |
 | `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
@@ -101,6 +103,7 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 | `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental` |
 | `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental` |
 | `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental` |
+| `fabric@1.19.2` | `fabric@1.20.1` | `EXPERIMENTAL` | `fabric1192-fabric1201` | `fabric-1.20.1` | `--experimental` |
 | `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental` |
 | `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental` |
 | `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental` |

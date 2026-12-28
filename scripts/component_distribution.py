@@ -5,6 +5,7 @@ import sys
 import json
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import zipfile
@@ -93,10 +94,41 @@ exec java -cp "$base/core/*:$base/lib/*:$base/components/*" com.modporter.cli.Ma
             archive.writestr(info, entries[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
 
 
+MANDATORY_SDK_LOCK_NOTE = re.compile(
+    r"(?:"
+    r"\b(?:use|pass|supply|provide|specify|requires?|needs?|must(?:\s+\w+){0,3})\b"
+    r"[^.;\n]*(?<![\w-])--sdk-lock(?:-[a-z]+)?\b"
+    r"|(?<![\w-])--sdk-lock(?:-[a-z]+)?\b[^.;\n]*\b(?:is\s+required|required|must\s+be\s+(?:supplied|provided|passed|set)|mandatory)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def validate_sdk_route_notes(catalog):
+    """Reject public route notes that instruct users to pass --sdk-lock manually for ZIP auto-SDK routes."""
+    for route in sorted(zip_sdk.JDKS):
+        edge = catalog.routes.get(route)
+        if not edge:
+            continue
+        note = (edge.get("note") or "").strip()
+        if not note:
+            continue
+        require(
+            not MANDATORY_SDK_LOCK_NOTE.search(note),
+            f"ZIP auto-SDK route {route} note must not require --sdk-lock: {note!r}",
+        )
+        if "--sdk-lock" in note.lower():
+            require(
+                re.search(r"\boptional\b", note, re.IGNORECASE),
+                f"ZIP auto-SDK route {route} note mentions --sdk-lock without stating it is optional: {note!r}",
+            )
+
+
 def sdk_files(catalog):
     sdk_routes = {r for r, edge in catalog.routes.items()
                   if any(catalog.packs[p].get("requiresSdkPair") for p in edge["rulePacks"])}
     require(sdk_routes == set(zip_sdk.JDKS), f"Missing or obsolete ZIP SDK recipe: {sdk_routes ^ set(zip_sdk.JDKS)}")
+    validate_sdk_route_notes(catalog)
     paths = {"scripts/" + name for name in (
         "zip_sdk.py", "prepare_legacy_sdk.py", "legacy_forge_standalone.py", "legacy_forge_inputs.json",
         "forge1122_standalone.py", "standalone_release_inputs.py", "prepare_forge1165_sdk.py",

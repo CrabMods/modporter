@@ -20,10 +20,11 @@ TITLES = {
     "super-circuit-maker-2": "Super Circuit Maker 2", "goblins-and-dungeons": "Goblins & Dungeons",
     "fog-looks-good-now": "Fog Looks Good Now", "illagers-plus": "Illagers Plus",
     "astikor-carts": "Astikor Carts", "ardinyos-dishes": "Ardinyo’s Dishes",
-    "engineers-decor": "Engineer’s Decor",
+    "engineers-decor": "Engineer’s Decor", "flint-tools": "Flint Tools", "cactusnerf": "CactusNerf",
 }
 REPORT = re.compile(r"(strict|verification)-(\d+\.\d+\.\d+)(?:-[a-zA-Z0-9_-]+)?\.json")
 OBSERVATIONS = {
+    "modporter.fabric1192-observations.v1": gate.verify_fabric1192_publication,
     "modporter.forge1165-observations.v1": gate.verify_forge1165_publication,
     "modporter.forge1201-observations.v1": gate.verify_forge1201_publication,
     "modporter.neo1211-backport-observations.v1": gate.verify_neo1211_backport_publication,

@@ -1,5 +1,6 @@
 """Cold ZIP decisions, evidence identity and release rejection controls."""
 import hashlib
+import copy
 import io
 import json
 import os
@@ -17,6 +18,25 @@ import release_scope as rs
 
 
 class ColdScope(unittest.TestCase):
+    def test_help_only_is_cold_checked_but_any_code_or_declaration_change_is_native(self):
+        catalog = ci.components.load(ROOT)
+        before = copy.deepcopy(catalog)
+        rid = "fabric-1.19.2-to-fabric-1.20.1"
+        folder = catalog.owners[rid]
+        path = folder + "/component.json"
+        before.routes[rid]["note"] = "Use --experimental and --sdk-lock"
+        def selected(paths):
+            with patch.object(rs, "git", return_value="\n".join(paths)):
+                return rs.select("a" * 40, "b" * 40, catalog=catalog, previous=before)
+        self.assertEqual(selected([path]), [])
+        self.assertEqual(rs.smoke_routes(catalog, [], [path]), [list(rs.FABRIC1192)])
+        self.assertEqual(selected([path, folder + "/src/main/X.kt"]), [list(rs.FABRIC1192)])
+        before.modules["backend-fabric-1192"][1]["version"] = "0.9.0"
+        self.assertEqual(selected([path]), [list(rs.FABRIC1192)])
+        before.modules["backend-fabric-1192"][1]["version"] = catalog.modules["backend-fabric-1192"][1]["version"]
+        before.packs["fabric1192-fabric1201"]["revision"] = 99
+        self.assertEqual(selected([path]), [list(rs.FABRIC1192)])
+
     def test_smoke_selection_and_prerequisites_are_independent_of_native(self):
         catalog = ci.components.load(ROOT)
         one = [list(rs.FABRIC_TO_NEO1211)]

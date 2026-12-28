@@ -25,6 +25,7 @@ FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
 FABRIC_TO_NEO1211 = ("fabric@1.21.1", "neoforge@1.21.1")
+FABRIC1192 = ("fabric@1.19.2", "fabric@1.20.1")
 NEOFORGE_262_TO_2612 = ("neoforge@26.2", "neoforge@26.1.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
 
@@ -49,6 +50,22 @@ def version_only(before, after):
             and version.sub("", before) == version.sub("", after))
 
 
+def note_only_changes(previous, catalog):
+    """Identify unchanged components whose only edits are user-facing route notes."""
+    def without_notes(spec):
+        rows = [{k: v for k, v in row.items() if k != "note"} for row in spec["routes"]]
+        return json.dumps(dict(spec, routes=rows), sort_keys=True)
+
+    paths, routes = set(), set()
+    if previous and catalog:
+        for module, (folder, spec) in catalog.modules.items():
+            old_folder, old = previous.modules.get(module, (None, None))
+            if folder == old_folder and old != spec and without_notes(old) == without_notes(spec):
+                paths.add(folder + "/component.json")
+                routes.update(row["id"] for row in spec["routes"])
+    return paths, routes
+
+
 def select(base, head, reviewed=None, *, catalog=None, previous=None):
     """Unknown shared production changes invalidate all active routes."""
     for commit in (base, head):
@@ -67,11 +84,12 @@ def select(base, head, reviewed=None, *, catalog=None, previous=None):
     paths = set(git("diff", "--no-renames", "--name-only", base, head, "--",
                     "backends", "src/main", "build.gradle.kts", "settings.gradle.kts",
                     "gradle", "gradle.properties", "buildSrc", "config", "engine", "shared", "scripts/components.py").splitlines())
+    note_paths, note_routes = note_only_changes(previous, catalog)
     selected = {name for name, edge in live.items()
-                if edge != prior.get(name)
+                if (edge != prior.get(name) and name not in note_routes)
                 or any(packs[p] != old_packs.get(p) for p in edge["rulePacks"])
                 or any(profiles[p] != old_profiles.get(p) for p in key(edge))}
-    shared = paths - {ROUTES, PACKS, PROFILES}
+    shared = paths - {ROUTES, PACKS, PROFILES} - note_paths
     for path in sorted(shared):
         if path == "build.gradle.kts" and version_only(
                 git("show", f"{base}:{path}"), git("show", f"{head}:{path}")):
@@ -114,6 +132,8 @@ def smoke_routes(catalog, affected, paths):
         if path.startswith(shared) or path.endswith("/prepare_sdk.py"):
             selected = set(catalog.smoke)
             break
+        if path.endswith("/component.json"):
+            selected.update(catalog.routes_for(path) & catalog.smoke.keys())
         if path.endswith("/validation/smoke_runner.py"):
             # Some runners also supply SDK code in the distributed ZIP.
             from component_distribution import sdk_files
@@ -704,7 +724,32 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
 
 
 def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
-    """Fail-closed release gate for the Fabric 1.21.1 -> NeoForge 1.21.1 cross-loader route."""
+    verify_fabric_observations(suite, producer, tag, FABRIC_TO_NEO1211,
+                               "modporter.fabric-to-neoforge-1211-observations.v1", "21.1.230", 21)
+
+
+def verify_fabric1192_publication(suite, producer, tag):
+    verify_fabric_observations(suite, producer, tag, FABRIC1192,
+                               "modporter.fabric1192-observations.v1", "0.16.10", 17)
+    check(suite["componentsZipSha256"] == producer, "Fabric observations require the accepted ZIP")
+    sources = {row["id"]: row["source"] for row in suite["cases"]}
+    check(sources.get("flint-tools") == "44fcbac0cbd6a711db45957e6b81d12f24a7fb43"
+          and sources.get("cactusnerf") == "c6374839b6ee8615e479bd16881f05d97c099445",
+          "Missing pinned Fabric 1.19.2 inputs")
+    refusals = {row["id"] for row in suite["refusals"]}
+    check({"negative-declaration", "skyblock-creator"} <= refusals and refusals.isdisjoint(sources),
+          "Missing or overlapping Fabric refusal controls")
+    rows = suite["cases"] + suite["refusals"]
+    for field in ("source", "reportSha256"):
+        check(len({r[field] for r in rows}) == len(rows), "Replayed Fabric input or report")
+    for field in ("jarSha256", "runtimeKey", "projectDigest", "builtPayload"):
+        check(len({r[field] for r in suite["cases"]}) == len(sources), "Replayed Fabric case evidence")
+    check(all(row["dependencyPayloads"] for row in suite["cases"]), "Missing Fabric runtime dependencies")
+
+
+def verify_fabric_observations(suite, producer, tag, pair, schema, loader_version, java_major):
+    """Check native Fabric inputs, the target platform control and each runtime stream."""
+    loader, minecraft = pair[1].split("@")
     def digest(value):
         return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{64}", value)) and value != "0" * 64
 
@@ -716,8 +761,8 @@ def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
         return not re.search(r"(?:[A-Za-z]:\\\\|/[Uu]sers/|/[Hh]ome/|/var/lib/mp-lane-)", raw)
 
     check(isinstance(suite, dict)
-          and suite.get("schema") == "modporter.fabric-to-neoforge-1211-observations.v1"
-          and key(suite) == FABRIC_TO_NEO1211
+          and suite.get("schema") == schema
+          and key(suite) == pair
           and suite.get("routeStatus") == "EXPERIMENTAL"
           and isinstance(tag, str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", tag))
           and suite.get("tag") == tag
@@ -729,22 +774,22 @@ def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
           and commit_sha(suite.get("producerCommit"))
           and type(suite.get("producerRun")) is int and suite["producerRun"] > 0
           and no_machine_paths(suite),
-          "Wrong Fabric 1.21.1 -> NeoForge 1.21.1 producer, schema, policy, host, or release metadata")
+          f"Wrong producer, schema, policy, host or release metadata for {pair}")
 
     bp = suite.get("baselineProof")
     check(isinstance(bp, dict)
           and bp.get("schema") == "modporter.baseline-control-proof.v1"
           and bp.get("origin") == "vanilla-sdk"
           and digest(bp.get("sha256"))
-          and bp.get("minecraft") == "1.21.1"
-          and bp.get("loader") == "neoforge"
-          and bp.get("loaderVersion") == "21.1.230"
-          and bp.get("javaMajor") == 21,
-          "Missing or invalid NeoForge 1.21.1 baseline control proof")
+          and bp.get("minecraft") == minecraft
+          and bp.get("loader") == loader
+          and bp.get("loaderVersion") == loader_version
+          and bp.get("javaMajor") == java_major,
+          f"Missing or invalid baseline control proof for {pair[1]}")
 
     raw_cases = suite.get("cases")
     check(isinstance(raw_cases, list) and len(raw_cases) > 0,
-          "Empty Fabric 1.21.1 -> NeoForge 1.21.1 observation suite")
+          f"Empty observation suite for {pair}")
     seen_ids = set()
     seen_logs = set()
     required_log_keys = {
@@ -791,7 +836,7 @@ def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
 
     refusals = suite.get("refusals")
     check(isinstance(refusals, list) and len(refusals) > 0,
-          "Expected explicit atomic refusal records for Fabric 1.21.1 -> NeoForge 1.21.1")
+          f"Expected explicit atomic refusal records for {pair}")
     seen_refusals = set()
     for r in refusals:
         check(isinstance(r, dict), "Invalid refusal record")
@@ -1241,6 +1286,11 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
         verify_neo2612_backport_publication(backport, digest, args.tag)
+    if list(FABRIC1192) in scope["affected"]:
+        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+        suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric1192.json").read_bytes(),
+                           object_pairs_hook=zip_consumer.unique)
+        verify_fabric1192_publication(suite, digest, args.tag)
     if list(FABRIC_TO_NEO1211) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         f2n = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric-to-neoforge-1211.json").read_bytes())
