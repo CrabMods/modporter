@@ -89,13 +89,16 @@ def plan(changes, catalog, previous=None):
             for directory, spec in catalog.modules.values():
                 if catalog.routes_for(directory + "/") & affected:
                     scripts.update(spec.get("pythonTests", []))
-        elif path in {".github/workflows/ci.yml", "scripts/case_graph.py"}:
+        elif path in {".github/workflows/ci.yml", ".github/workflows/release.yml",
+                      "scripts/ci_zip.py", "scripts/release_zip.py", "scripts/case_graph.py"}:
             scripts.update(("test_ci_scope.py", "test_components.py", "test_case_graph.py"))
+            scripts.update(("test_ci_zip.py", "test_release_zip.py"))
         elif path == "scripts/standalone_release_gate.py":
             scripts.update(("test_legacy_rule_scope.py", "test_strict_artifacts.py", "test_components.py"))
         elif path == "scripts/update_release_readme.py":
             scripts.add("test_update_release_readme.py")
         elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
+            scripts.update(("test_ci_zip.py", "test_release_zip.py"))
             scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py",
                             "test_case_graph.py", "test_neo2612_backport_publication.py"))
         elif path.startswith("scripts/"):

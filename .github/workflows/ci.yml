@@ -208,10 +208,11 @@ jobs:
           - id: windows
             os: windows-latest
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 70
+    timeout-minutes: 210
     steps:
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-java@v6
         with:
@@ -228,27 +229,57 @@ jobs:
         with:
           name: modporter-components-${{ matrix.id }}
           path: dist
-      - name: Migrate and build via an extracted ZIP with no supplied SDK or lock
+      - name: Compare with the published tag and check original cold ZIP evidence
+        id: cold
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/ci_zip.py plan --host ${{ matrix.id }}
+      - name: Reuse pinned raw Forge inputs
+        if: steps.cold.outputs.reused == 'false' && contains(steps.cold.outputs.scope, 'forge@1.8.9')
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/legacy-inputs
+          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
+      - name: Restore hash-pinned source and wrapper archives
+        if: steps.cold.outputs.reused == 'false' && steps.cold.outputs.archives == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/modporter-inputs
+          key: cold-archives-${{ runner.os }}-${{ hashFiles('scripts/standalone_release_inputs.py') }}
+      - name: Migrate and build affected routes from the extracted ZIP
+        if: steps.cold.outputs.reused == 'false'
         shell: pwsh
         env:
-          MODPORTER_RELEASE_SCOPE: '{"smoke":[["forge@1.16.5","forge@1.18.2"],["fabric@1.21.1","neoforge@1.21.1"],["neoforge@26.2","neoforge@26.1.2"]]}'
+          MODPORTER_RELEASE_SCOPE: ${{ steps.cold.outputs.scope }}
         run: |
           $ErrorActionPreference = "Stop"
+          if (!$env:MODPORTER_RELEASE_SCOPE) { throw "Missing cold ZIP plan" }
+          $options = @()
+          if ("${{ steps.cold.outputs.archives }}" -eq "true") {
+            $archives = Join-Path $env:RUNNER_TEMP "modporter-inputs"
+            python -B scripts/standalone_release_inputs.py $archives
+            if ($LASTEXITCODE -ne 0) { throw "Invalid pinned archive" }
+            $options += @("--inputs-dir", $archives)
+          }
           $files = @(Get-ChildItem "dist/modporter-*-components.zip" -File)
           if ($files.Count -ne 1) { throw "Missing unique component ZIP" }
           $zip = $files[0].FullName
           python -B scripts/standalone_release_gate.py `
-            --distribution $zip --checksums "$zip.sha256" --public-central-mirror `
+            --distribution $zip --checksums "$zip.sha256" --public-central-mirror @options `
             --work-dir (Join-Path $env:RUNNER_TEMP "zip-cold") `
-            --receipt (Join-Path $env:RUNNER_TEMP "zip-proof/${{ matrix.id }}.json") `
+            --receipt (Join-Path $env:RUNNER_TEMP "zip-cold.json") `
+            --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
             --java-8 $env:JAVA_HOME_8_X64 --java-17 $env:JAVA_HOME_17_X64 `
             --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
+          if ($LASTEXITCODE -ne 0) { throw "Cold migration or build failed" }
+          python -B scripts/ci_zip.py record --host ${{ matrix.id }}
       - name: Keep the ZIP verification receipt
         uses: actions/upload-artifact@v7
         with:
           name: zip-first-use-${{ matrix.id }}
           path: ${{ runner.temp }}/zip-proof/${{ matrix.id }}.json
           if-no-files-found: error
+          overwrite: true
       - name: Keep failed fixture logs
         if: failure()
         uses: actions/upload-artifact@v7

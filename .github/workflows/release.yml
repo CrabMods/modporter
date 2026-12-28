@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       release-tag:
-        description: Existing release tag to build and verify
+        description: Existing release tag to verify
         type: string
         required: true
       verify-published:
@@ -12,7 +12,7 @@ on:
         type: boolean
         default: false
       accepted-ci-run:
-        description: Successful CI run that produced the component ZIP used for strict acceptance
+        description: Successful package CI with cold ZIP receipts on the exact release commit
         type: string
         required: false
       accepted-zip-sha256:
@@ -51,30 +51,11 @@ jobs:
           python-version: "3.12"
       - name: Verify the accepted CI run
         id: verify
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}
           ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          if ($env:ACCEPTED_RUN -notmatch '^[1-9][0-9]*$' -or $env:ACCEPTED_SHA256 -cnotmatch '^[a-f0-9]{64}$') {
-            throw "Publication requires the CI run and ZIP SHA-256 used in strict acceptance"
-          }
-          $commit = (git rev-parse HEAD).Trim()
-          if ($LASTEXITCODE -ne 0) { throw "Could not read the release tag commit" }
-          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:ACCEPTED_RUN" | ConvertFrom-Json
-          if ($LASTEXITCODE -ne 0 -or $run.path -ne '.github/workflows/ci.yml' -or
-              $run.head_sha -cne $commit -or $run.event -ne 'workflow_dispatch' -or $run.conclusion -ne 'success') {
-            throw "The accepted CI run must pass on the exact tagged commit"
-          }
-          $base = gh release list --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName'
-          if ($LASTEXITCODE -ne 0 -or !$base) { throw "Missing published baseline" }
-          $scope = python -B scripts/release_scope.py --baseline $base
-          if ($LASTEXITCODE -ne 0 -or !$scope) { throw "Could not determine affected routes" }
-          Write-Host "Release scope $scope"
-          "scope=$scope" >> $env:GITHUB_OUTPUT
-          "commit=$commit" >> $env:GITHUB_OUTPUT
+        run: python -B scripts/ci_zip.py accept
 
   stage:
     name: Stage matching Windows and Ubuntu ZIPs in the release draft
@@ -111,219 +92,9 @@ jobs:
           BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: python -B scripts/release_zip.py stage
 
-      # The read-only runners cannot see drafts. Forward the verified download
-      # to the isolated runners without granting them repository write access.
-      - name: Share the files downloaded from the verified draft
-        uses: actions/upload-artifact@v7
-        with:
-          name: verified-draft-${{ github.run_id }}
-          path: |
-            dist/modporter-*-components.zip
-            dist/modporter-*-components.zip.sha256
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
-  inputs:
-    name: Prepare verified public archives
-    needs: candidate
-    if: ${{ !cancelled() && (needs.candidate.result == 'success' || inputs.verify-published == true) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    outputs:
-      artifact: ${{ steps.lookup.outputs.name }}
-      run-id: ${{ steps.prepare.outputs.run-id }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Find an existing bundle with the same input digests
-        id: lookup
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          name=$(python -B -c 'from scripts.standalone_release_inputs import artifact_name; print(artifact_name())')
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          if previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --method GET -f name="$name" \
-            --jq '[.artifacts[] | select(.expired == false)] | max_by(.created_at) | select(. != null) | [.workflow_run.id, .id] | @tsv'); then
-            if [[ -n "$previous" ]]; then
-              read -r run_id artifact_id <<< "$previous"
-              echo "run-id=$run_id" >> "$GITHUB_OUTPUT"
-              echo "artifact-id=$artifact_id" >> "$GITHUB_OUTPUT"
-            fi
-          fi
-
-      - name: Restore public archives from a previous run
-        id: restore
-        if: steps.lookup.outputs.artifact-id != ''
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ steps.lookup.outputs.artifact-id }}
-          run-id: ${{ steps.lookup.outputs.run-id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/modporter-inputs
-
-      - name: Check restored input archive bytes
-        id: verify-restored
-        if: steps.restore.outcome == 'success'
-        continue-on-error: true
-        shell: bash
-        run: python -B scripts/standalone_release_inputs.py "$RUNNER_TEMP/modporter-inputs" --verify-only
-
-      - name: Fetch pinned Gradle distributions
-        if: steps.verify-restored.outcome != 'success'
-        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
-        with:
-          mode: fetch
-          pipeline: modporter-release
-          directory: ${{ runner.temp }}/modporter-inputs
-
-      - name: Verify restored bytes and download any missing archives
-        id: prepare
-        shell: bash
-        env:
-          RESTORED_RUN_ID: ${{ steps.lookup.outputs.run-id }}
-          RESTORE_OUTCOME: ${{ steps.verify-restored.outcome }}
-        run: |
-          directory="$RUNNER_TEMP/modporter-inputs"
-          if [[ "$RESTORE_OUTCOME" == success ]]; then
-            echo "run-id=$RESTORED_RUN_ID" >> "$GITHUB_OUTPUT"
-          else
-            python -B scripts/standalone_release_inputs.py "$directory"
-            echo "run-id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
-            echo "upload=true" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Share verified archives with both runners and future releases
-        if: steps.prepare.outputs.upload == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: ${{ steps.lookup.outputs.name }}
-          path: ${{ runner.temp }}/modporter-inputs/*.zip
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
-  standalone:
-    name: Cold ZIP verification (${{ matrix.id }})
-    needs: [candidate, inputs, stage]
-    if: ${{ !cancelled() && needs.inputs.result == 'success' && (needs.stage.result == 'success' || inputs.verify-published == true) }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 210
-    permissions:
-      contents: read
-      actions: read
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - id: ubuntu
-            os: ubuntu-latest
-          - id: windows
-            os: windows-latest
-    steps:
-      # Pin the test harness to this workflow run. The launcher and SDK
-      # recipes must come from the independently verified release ZIP.
-      - name: Check out verification code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Set up public Java toolchains
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: |
-            8
-            17
-            21
-            25
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Reuse pinned raw Forge inputs
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/legacy-inputs
-          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
-
-      - name: Restore the exact draft download
-        if: inputs.verify-published != true
-        uses: actions/download-artifact@v8
-        with:
-          name: verified-draft-${{ github.run_id }}
-          path: dist
-
-      - name: Fetch public release files without credentials
-        if: inputs.verify-published == true
-        env:
-          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
-        run: python -B scripts/release_zip.py public
-
-      - name: Download the verified immutable inputs
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.inputs.outputs.artifact }}
-          run-id: ${{ needs.inputs.outputs.run-id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/modporter-inputs
-
-      - name: Prepare Maven sources for the isolated release build
-        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
-        with:
-          mode: init
-          pipeline: modporter-release
-          output: ${{ runner.temp }}/modporter-dependencies.init.gradle
-
-      - name: Run the extracted launcher with a cold user profile
-        shell: pwsh
-        env:
-          MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
-          ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $zip = "dist/modporter-$($env:MODPORTER_RELEASE_TAG.Substring(1))-components.zip"
-          if ($env:ACCEPTED_SHA256 -and (Get-FileHash $zip).Hash.ToLowerInvariant() -cne $env:ACCEPTED_SHA256) {
-            throw "The ZIP changed after the release download"
-          }
-          python -B scripts/standalone_release_gate.py `
-            --distribution $zip --checksums "$zip.sha256" `
-            --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
-            --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
-            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
-            --java-8 $env:JAVA_HOME_8_X64 --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
-            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
-            --maven-init-script (Join-Path $env:RUNNER_TEMP "modporter-dependencies.init.gradle")
-
-      - name: Upload standalone verification receipt
-        uses: actions/upload-artifact@v7
-        with:
-          name: standalone-release-${{ matrix.id }}
-          path: ${{ runner.temp }}/standalone-evidence/${{ matrix.id }}.json
-          if-no-files-found: error
-
-      - name: Upload cold verification logs
-        if: ${{ failure() }}
-        uses: actions/upload-artifact@v7
-        with:
-          name: standalone-logs-${{ matrix.id }}
-          path: ${{ runner.temp }}/modporter-cold/**/*.log
-          if-no-files-found: ignore
-
   release:
     name: Publish developer preview
-    needs: [candidate, standalone]
+    needs: [candidate, stage]
     if: inputs.verify-published != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -337,14 +108,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.release-tag || github.ref_name }}
-
-      - name: Download independent verification receipts
-        uses: actions/download-artifact@v8
-        with:
-          pattern: standalone-release-*
-          path: standalone-receipts
-          merge-multiple: true
+          ref: ${{ needs.candidate.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-python@v7
         with:
@@ -354,6 +120,7 @@ jobs:
         shell: bash
         env:
           MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
+          ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}
           ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
           BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: |
@@ -361,7 +128,7 @@ jobs:
           python -B scripts/release_zip.py draft
           zip="dist/modporter-${MODPORTER_RELEASE_TAG#v}-components.zip"
           python -B scripts/release_scope.py --scope "$MODPORTER_RELEASE_SCOPE" --tag "$MODPORTER_RELEASE_TAG" \
-            --components-zip "$zip" --receipts standalone-receipts
+            --components-zip "$zip" --ci-run "$ACCEPTED_RUN"
 
       - name: Intake the verified port commits from the release draft
         if: inputs.managed-port-bundle-sha256 != ''
@@ -392,22 +159,13 @@ jobs:
         run: python -B scripts/release_zip.py promote
 
   verify-public:
-    name: Public download and migration (${{ matrix.id }})
-    needs: [candidate, inputs, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 210
+    name: Public ZIP download, first port and build
+    needs: [candidate, release]
+    if: ${{ !cancelled() && (needs.release.result == 'success' || inputs.verify-published == true) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
     permissions:
       contents: read
-      actions: read
-    strategy:
-      fail-fast: true
-      matrix:
-        include:
-          - id: ubuntu
-            os: ubuntu-latest
-          - id: windows
-            os: windows-latest
     steps:
       # Pin the test harness to this workflow run. The launcher and SDK
       # recipes must come from the independently verified release ZIP.
@@ -432,36 +190,15 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Reuse pinned raw Forge inputs
-        uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/legacy-inputs
-          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
-
       - name: Fetch public release files without credentials
         env:
           ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
         run: python -B scripts/release_zip.py public
 
-      - name: Download the verified immutable inputs
-        uses: actions/download-artifact@v8
-        with:
-          name: ${{ needs.inputs.outputs.artifact }}
-          run-id: ${{ needs.inputs.outputs.run-id }}
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/modporter-inputs
-
-      - name: Prepare Maven sources for the isolated release build
-        uses: CrabMods/modporter-dependencies@3fcbb70b66a41482cbea13729066f19a61fad0a4
-        with:
-          mode: init
-          pipeline: modporter-release
-          output: ${{ runner.temp }}/modporter-dependencies.init.gradle
-
       - name: Run the extracted launcher with a cold user profile
         shell: pwsh
         env:
-          MODPORTER_RELEASE_SCOPE: ${{ needs.candidate.outputs.scope }}
+          MODPORTER_RELEASE_SCOPE: '{"smoke":[["fabric@1.21.1","neoforge@1.21.1"]]}'
           ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
         run: |
           $ErrorActionPreference = "Stop"
@@ -471,30 +208,30 @@ jobs:
           }
           python -B scripts/standalone_release_gate.py `
             --distribution $zip --checksums "$zip.sha256" `
-            --inputs-dir (Join-Path $env:RUNNER_TEMP "modporter-inputs") `
+            --public-central-mirror `
             --work-dir (Join-Path $env:RUNNER_TEMP "modporter-cold") `
-            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/${{ matrix.id }}.json") `
-            --java-8 $env:JAVA_HOME_8_X64 --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
-            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64 `
-            --maven-init-script (Join-Path $env:RUNNER_TEMP "modporter-dependencies.init.gradle")
+            --receipt (Join-Path $env:RUNNER_TEMP "standalone-evidence/ubuntu.json") `
+            --java-8 $env:JAVA_HOME_8_X64 `
+            --java-17 $env:JAVA_HOME_17_X64 --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
 
-      - name: Upload standalone verification receipt
+      - name: Upload public sample receipt
         uses: actions/upload-artifact@v7
         with:
-          name: public-release-${{ matrix.id }}
-          path: ${{ runner.temp }}/standalone-evidence/${{ matrix.id }}.json
+          name: public-release-ubuntu
+          path: ${{ runner.temp }}/standalone-evidence/ubuntu.json
           if-no-files-found: error
 
       - name: Upload cold verification logs
         if: ${{ failure() }}
         uses: actions/upload-artifact@v7
         with:
-          name: public-logs-${{ matrix.id }}
+          name: public-logs-ubuntu
           path: ${{ runner.temp }}/modporter-cold/**/*.log
           if-no-files-found: ignore
 
   sync-readme:
     name: Update README and docs for the published release
+    if: ${{ success() && inputs.verify-published != true }}
     needs: [candidate, release, verify-public]
     runs-on: ubuntu-latest
     timeout-minutes: 5

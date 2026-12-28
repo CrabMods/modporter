@@ -41,17 +41,34 @@ A native stage also needs `runtime` and `scenario`. Only list ordinary JAR
 input labels under `payloads` when the consumer accepts repackaging. Signed
 JARs use raw bytes. Changing one stage triggers a new downstream run only
 when an input to that run changes. Store original test receipts and artifacts
-together. These checks supplement the independent cold release gate.
+together. These checks supplement cold verification of the distributed ZIP in CI.
 
 ## Release scope and evidence reuse
 
 Use the SHA-256 of the original component ZIP as the producer identity.
-The release job checks the Ubuntu and Windows ZIPs, downloads the draft
-assets, extracts them in a fresh workspace and runs the shipped launcher.
-SDK preparation starts with an empty user cache. A second check must work
-offline with the generated cache. After publication the same checks use
-the public download URLs. The README and index update only after public
-verification succeeds. Preserve older observations under their original tags.
+On both Ubuntu and Windows, package CI extracts the ZIP and launches the
+affected migrations with empty user caches. It builds each result and checks
+offline reuse for every applicable SDK. Changes to the shared launcher,
+packaging or SDK preparation select every active route. An empty migration
+scope still checks the archive and the installed route list.
+
+Use the same branch for candidate and final CI. The previous published tag,
+including developer previews, determines the route scope. A successful branch
+CI can supply the original receipt when the ZIP digest, baseline, routes,
+verification code, fixtures, runner image, Python and JDKs match. Only the
+candidate commit may advance. The final job preserves the exact receipt with
+its original tested commit and run. Missing or stale evidence requires a
+fresh check on that host. Checks-only runs never supply release evidence.
+
+Give Release the successful package CI run on the exact tag commit and the
+accepted ZIP digest. Release verifies both hosts' receipts against the original
+CI artifacts, compares both ZIPs and checks the downloaded draft against that
+digest and all required Strict reports before promotion. Missing evidence
+blocks publication. After promotion one clean Ubuntu runner downloads both
+public files without credentials, ports Fabric 1.21.1 to NeoForge 1.21.1
+with the shipped launcher, builds the result and checks offline SDK reuse.
+The README and index update only after this succeeds. The verify-published
+option runs just that public sample and never promotes or syncs anything.
 
 Compare the candidate with the previous published tag. This policy applies to
 every migration route. Keep the canonical build, unit tests, archive checks

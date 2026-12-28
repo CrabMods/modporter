@@ -15,15 +15,20 @@ import component_distribution
 
 
 class DownloadTests(unittest.TestCase):
-    def test_cold_checks_use_the_workflow_harness_and_the_tagged_distribution(self):
+    def test_public_check_uses_workflow_harness_and_the_public_distribution(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        for job in ("standalone", "verify-public"):
-            start = workflow.index("\n  " + job + ":\n")
-            code = workflow[start:].split("      - name: Set up public Java toolchains", 1)[0]
-            self.assertIn("ref: ${{ github.sha }}", code)
-            self.assertIn("persist-credentials: false", code)
-        self.assertIn("ref: refs/tags/${{ inputs.release-tag }}", workflow.split("\n  stage:\n", 1)[0])
-        self.assertIn("ref: ${{ needs.candidate.outputs.commit }}", workflow.split("\n  stage:\n", 1)[1])
+        public = workflow.split("\n  verify-public:\n")[1].split("\n  sync-readme:\n")[0]
+        self.assertIn("ref: ${{ github.sha }}", public)
+        self.assertIn("persist-credentials: false", public)
+        self.assertNotIn("GH_TOKEN", public)
+        self.assertNotIn("matrix:", public)
+        self.assertNotIn("download-artifact", public)
+        self.assertIn("inputs.verify-published == true", public)
+        self.assertLess(public.index("scripts/release_zip.py public"), public.index("Get-FileHash $zip"))
+        self.assertLess(public.index("Get-FileHash $zip"), public.index("--distribution $zip --checksums"))
+        sample = json.loads(public.split("MODPORTER_RELEASE_SCOPE: '")[1].split("'")[0])
+        self.assertEqual(sample, {"smoke": [["fabric@1.21.1", "neoforge@1.21.1"]]})
+        self.assertIn("ref: refs/tags/${{ inputs.release-tag }}", workflow.split("\n  stage:\n")[0])
 
     def test_bigtrees_verifies_the_exact_file_it_extracts(self):
         from unittest.mock import patch
@@ -59,28 +64,24 @@ class DownloadTests(unittest.TestCase):
                 fetch.assert_called_once_with(root, name)
                 extract.assert_called_once_with(fixture, root / "upstream")
 
-    def test_read_only_runners_consume_the_verified_draft_download(self):
+    def test_release_validates_ci_before_staging_and_rechecks_exact_draft_before_promotion(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        stage = workflow.split("\n  stage:\n", 1)[1].split("\n  inputs:\n", 1)[0]
-        check = workflow.split("\n  standalone:\n", 1)[1].split("\n  release:\n", 1)[0]
-        bundle = "name: verified-draft-${{ github.run_id }}"
-        self.assertIn("contents: write", stage)
-        self.assertLess(stage.index("scripts/release_zip.py stage"), stage.index(bundle))
-        self.assertIn("dist/modporter-*-components.zip\n", stage)
-        self.assertIn("dist/modporter-*-components.zip.sha256", stage)
-        self.assertIn("contents: read", check)
-        self.assertNotIn("contents: write", check)
-        self.assertNotIn("GH_TOKEN:", check)
-        self.assertNotIn("scripts/release_zip.py draft", check)
-        self.assertIn("needs: [candidate, inputs, stage]", check)
-        self.assertIn(bundle + "\n          path: dist", check)
-        self.assertIn("if: inputs.verify-published == true", check)
-        self.assertIn("scripts/release_zip.py public", check)
-        self.assertLess(check.index(bundle), check.index("Get-FileHash $zip"))
-        self.assertLess(check.index("Get-FileHash $zip"), check.index("--distribution $zip --checksums"))
-        self.assertIn("scripts/release_zip.py draft", workflow.split("\n  release:\n", 1)[1])
+        before, public = workflow.split("\n  verify-public:\n")
+        self.assertNotIn("standalone_release_gate.py", before)
+        self.assertNotIn("verified-draft-", workflow)
+        self.assertNotIn("standalone-release-", workflow)
+        self.assertIn("needs: [candidate, stage]", before)
+        self.assertIn("needs: [candidate, release, verify-public]", public)
+        self.assertIn("success() && inputs.verify-published != true", public)
+        for host in ("ubuntu", "windows"):
+            self.assertIn("name: modporter-components-" + host, before)
+        steps = ["scripts/ci_zip.py accept", "scripts/release_zip.py stage", "scripts/release_zip.py draft",
+                 'scripts/release_scope.py --scope', '--ci-run "$ACCEPTED_RUN"', "scripts/release_zip.py promote"]
+        self.assertEqual(sorted(steps, key=before.index), steps)
+        self.assertIn("ref: ${{ needs.candidate.outputs.commit }}", before)
+        self.assertEqual(before.count("ACCEPTED_RUN: ${{ inputs.accepted-ci-run }}"), 2)
 
-    def test_draft_and_public_path_both_execute_the_launcher(self):
+    def test_only_ci_and_the_public_sample_execute_the_launcher(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertNotIn("all.jar", workflow)
         self.assertNotIn("modporter-package-", workflow)
@@ -88,9 +89,20 @@ class DownloadTests(unittest.TestCase):
         self.assertIn("needs: [candidate, release, verify-public]", workflow)
         self.assertIn("scripts/release_zip.py promote", workflow)
         self.assertIn("scripts/release_zip.py public", workflow)
-        self.assertEqual(2, workflow.count("--distribution $zip --checksums"))
+        self.assertEqual(1, workflow.count("--distribution $zip --checksums"))
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn("zip-first-use-", ci)
+        cold = ci.split("\n  installed-zip:\n")[1]
+        self.assertIn("zip-first-use-", cold)
+        self.assertIn("fetch-depth: 0", cold)
+        self.assertIn("!inputs.checks-only", cold)
+        self.assertNotIn('"smoke":', cold)
+        self.assertIn("MODPORTER_RELEASE_SCOPE: ${{ steps.cold.outputs.scope }}", cold)
+        self.assertEqual(cold.count("scripts/standalone_release_gate.py"), 1)
+        migrate = cold.split("- name: Migrate and build affected routes")[1].split("- name: Keep")[0]
+        self.assertIn("if: steps.cold.outputs.reused == 'false'", migrate)
+        self.assertNotIn("GH_TOKEN", migrate)
+        self.assertIn("scripts/standalone_release_gate.py", migrate)
+        self.assertIn("scripts/ci_zip.py record", migrate)
         self.assertNotIn("all.jar", ci)
         self.assertNotIn("modporter-package-", ci)
         for path in ROOT.glob("backends/*/validation/smoke_runner.py"):

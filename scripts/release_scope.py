@@ -103,6 +103,28 @@ def select(base, head, reviewed=None, *, catalog=None, previous=None):
     return [list(key(edge)) for name, edge in live.items() if name in selected]
 
 
+def smoke_routes(catalog, affected, paths):
+    """Keep distribution checks independent of the native Strict suite selection."""
+    shared = ("scripts/zip_sdk.py", "scripts/zip_consumer.py", "scripts/prepare_",
+              "scripts/legacy_forge_", "scripts/forge1122_standalone.py",
+              "scripts/component_distribution.py", "scripts/standalone_release_inputs.py",
+              "scripts/standalone_release_gate.py", "gradle/wrapper/")
+    selected = {r for r, edge in catalog.routes.items() if list(key(edge)) in affected}
+    for path in paths:
+        if path.startswith(shared) or path.endswith("/prepare_sdk.py"):
+            selected = set(catalog.smoke)
+            break
+        if path.endswith("/validation/smoke_runner.py"):
+            # Some runners also supply SDK code in the distributed ZIP.
+            from component_distribution import sdk_files
+            if path in sdk_files(catalog):
+                selected = set(catalog.smoke)
+                break
+            selected.update(catalog.routes_for(path) & catalog.smoke.keys())
+    ids = [r for r in catalog.routes if r in selected]
+    return [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
+
+
 def release_scope(base_tag, head):
     check(re.fullmatch(r"v\d+\.\d+\.\d+", base_tag), "Invalid baseline tag")
     base = git("rev-parse", f"refs/tags/{base_tag}^{{commit}}")
@@ -112,17 +134,8 @@ def release_scope(base_tag, head):
     catalog = components.at(git, head)
     affected = select(base, head, reviewed, catalog=catalog, previous=components.at(git, base))
     if catalog:
-        ids = [r for r, edge in catalog.routes.items() if list(key(edge)) in affected]
-        # A change in the user-facing distribution must exercise its actual entry points, even
-        # when the bytecode for a particular migration did not change.
-        sdk_inputs = ("scripts/zip_sdk.py", "scripts/zip_consumer.py", "scripts/prepare_",
-                      "scripts/legacy_forge_", "scripts/forge1122_standalone.py",
-                      "scripts/component_distribution.py", "gradle/wrapper/")
-        paths = git("diff", "--name-only", base, head).splitlines()
-        if any(p.startswith(sdk_inputs) or p.endswith(("/prepare_sdk.py", "/validation/smoke_runner.py"))
-               for p in paths):
-            ids = [r for r, e in catalog.routes.items() if e["status"] != "PLANNED"]
-        smoke = [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
+        paths = git("diff", "--no-renames", "--name-only", base, head).splitlines()
+        smoke = smoke_routes(catalog, affected, paths)
         return {"base": base, "head": head, "affected": affected, "smoke": smoke}
     # The NeoForge smoke consumes the generated 1.21.1 source from the preceding hop.
     smoke = list(affected)
@@ -161,6 +174,14 @@ def verify_receipt(proof, scope, digest):
             else:
                 from standalone_release_inputs import ARCHIVES, BIGTREES_ARCHIVE
                 check(row["fixtureSha256"] == ARCHIVES[BIGTREES_ARCHIVE][1], "Wrong migration fixture")
+
+
+def verify_zip_receipt(proof, scope, digest):
+    check(proof.get("distribution") == "components.zip", "Expected an extracted component ZIP receipt")
+    expected = sorted((a + "-to-" + b).replace("@", "-") for a, b in scope["smoke"]
+                      if (a + "-to-" + b).replace("@", "-") in zip_sdk.JDKS)
+    check(sorted(proof.get("sdkRoutes", [])) == expected, "Missing cold SDK or offline reuse check")
+    verify_receipt(proof, scope, digest)
 
 
 def verify_world_suite(suite, producer, endpoints, release):
@@ -1173,6 +1194,7 @@ def main():
     parser.add_argument("--tag")
     parser.add_argument("--components-zip", type=Path)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--ci-run", type=int)
     parser.add_argument("--verify-forge1192-suite", type=Path)
     args = parser.parse_args()
     if args.verify_forge1192_suite:
@@ -1241,13 +1263,14 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         report = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric.json").read_bytes())
         verify_fabric_publication(report, digest, args.tag, fabric)
-    for host in ("ubuntu", "windows"):
-        proof = json.loads((args.receipts / f"{host}.json").read_bytes())
-        check(proof.get("distribution") == "components.zip", "Expected an extracted component ZIP receipt")
-        expected = sorted((a + "-to-" + b).replace("@", "-") for a, b in scope["smoke"]
-                          if (a + "-to-" + b).replace("@", "-") in zip_sdk.JDKS)
-        check(sorted(proof.get("sdkRoutes", [])) == expected, "Missing cold SDK or offline reuse check")
-        verify_receipt(proof, scope, digest)
+    if args.ci_run is not None:
+        from ci_zip import accept
+        check(accept(args.ci_run, digest) == scope, "Release baseline or CI scope changed after staging")
+    else:
+        check(args.receipts is not None, "Missing verification receipts")
+        for host in ("ubuntu", "windows"):
+            proof = json.loads((args.receipts / f"{host}.json").read_bytes(), object_pairs_hook=zip_consumer.unique)
+            verify_zip_receipt(proof, scope, digest)
 
 
 if __name__ == "__main__":

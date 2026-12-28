@@ -139,11 +139,23 @@ class ScopeTest(unittest.TestCase):
             run.return_value.returncode = 1
             self.assertIsNone(ci.successful_ancestor([row], "org/repo", "feature", "HEAD"))
 
+    def test_checks_only_run_advances_unit_base_without_hiding_earlier_zip(self):
+        earlier = {"id": 1, "head_sha": "a" * 40}
+        checks_only = {"id": 2, "head_sha": "b" * 40}
+        with patch.object(ci, "git", return_value="c" * 40), \
+                patch.object(ci, "dispatches", return_value=[checks_only, earlier]), \
+                patch.object(ci, "successful_ancestor", side_effect=lambda rows, *_: next(rows, None)), \
+                patch.object(ci.subprocess, "check_output", return_value=b"docs/file.md\0") as diff, \
+                patch.object(ci, "restore", side_effect=[FileNotFoundError(), None]) as restore:
+            self.assertEqual(ci.select("ubuntu", "", "owner/repo", "release", True), ("b" * 40, False))
+            self.assertEqual([c.args[1] for c in restore.call_args_list], [2, 1])
+            self.assertEqual(diff.call_args.args[0][-2:], ["a" * 40, "c" * 40])
+
     def test_new_dispatch_uses_last_success_and_respects_checks_only(self):
         prior = {"id": 99, "head_sha": "a" * 40}
         with patch.object(ci, "git", return_value="b" * 40), \
-                patch.object(ci, "gh", return_value=b'{"workflow_runs":[]}'), \
-                patch.object(ci, "successful_ancestor", return_value=prior), \
+                patch.object(ci, "successful_ancestor", side_effect=lambda rows, *_: next(rows, None)), \
+                patch.object(ci, "dispatches", return_value=[prior]), \
                 patch.object(ci.subprocess, "check_output", return_value=b"docs/file.md\0") as diff, \
                 patch.object(ci, "restore") as restore:
             args = ("ubuntu", "", "org/repo", "feature", True)
