@@ -5,11 +5,10 @@ import json
 from pathlib import Path
 import re
 import subprocess
-import zipfile
 try:
-    from . import components
+    from . import components, zip_consumer, zip_sdk
 except ImportError:
-    import components
+    import components, zip_consumer, zip_sdk
 
 ROUTES = "src/main/resources/routes/migrations.json"
 PACKS = "src/main/resources/rules/packs.json"
@@ -104,6 +103,28 @@ def select(base, head, reviewed=None, *, catalog=None, previous=None):
     return [list(key(edge)) for name, edge in live.items() if name in selected]
 
 
+def smoke_routes(catalog, affected, paths):
+    """Keep distribution checks independent of the native Strict suite selection."""
+    shared = ("scripts/zip_sdk.py", "scripts/zip_consumer.py", "scripts/prepare_",
+              "scripts/legacy_forge_", "scripts/forge1122_standalone.py",
+              "scripts/component_distribution.py", "scripts/standalone_release_inputs.py",
+              "scripts/standalone_release_gate.py", "gradle/wrapper/")
+    selected = {r for r, edge in catalog.routes.items() if list(key(edge)) in affected}
+    for path in paths:
+        if path.startswith(shared) or path.endswith("/prepare_sdk.py"):
+            selected = set(catalog.smoke)
+            break
+        if path.endswith("/validation/smoke_runner.py"):
+            # Some runners also supply SDK code in the distributed ZIP.
+            from component_distribution import sdk_files
+            if path in sdk_files(catalog):
+                selected = set(catalog.smoke)
+                break
+            selected.update(catalog.routes_for(path) & catalog.smoke.keys())
+    ids = [r for r in catalog.routes if r in selected]
+    return [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
+
+
 def release_scope(base_tag, head):
     check(re.fullmatch(r"v\d+\.\d+\.\d+", base_tag), "Invalid baseline tag")
     base = git("rev-parse", f"refs/tags/{base_tag}^{{commit}}")
@@ -113,8 +134,8 @@ def release_scope(base_tag, head):
     catalog = components.at(git, head)
     affected = select(base, head, reviewed, catalog=catalog, previous=components.at(git, base))
     if catalog:
-        ids = [r for r, edge in catalog.routes.items() if list(key(edge)) in affected]
-        smoke = [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
+        paths = git("diff", "--no-renames", "--name-only", base, head).splitlines()
+        smoke = smoke_routes(catalog, affected, paths)
         return {"base": base, "head": head, "affected": affected, "smoke": smoke}
     # The NeoForge smoke consumes the generated 1.21.1 source from the preceding hop.
     smoke = list(affected)
@@ -153,6 +174,14 @@ def verify_receipt(proof, scope, digest):
             else:
                 from standalone_release_inputs import ARCHIVES, BIGTREES_ARCHIVE
                 check(row["fixtureSha256"] == ARCHIVES[BIGTREES_ARCHIVE][1], "Wrong migration fixture")
+
+
+def verify_zip_receipt(proof, scope, digest):
+    check(proof.get("distribution") == "components.zip", "Expected an extracted component ZIP receipt")
+    expected = sorted((a + "-to-" + b).replace("@", "-") for a, b in scope["smoke"]
+                      if (a + "-to-" + b).replace("@", "-") in zip_sdk.JDKS)
+    check(sorted(proof.get("sdkRoutes", [])) == expected, "Missing cold SDK or offline reuse check")
+    verify_receipt(proof, scope, digest)
 
 
 def verify_world_suite(suite, producer, endpoints, release):
@@ -1066,17 +1095,12 @@ def verify_forge1192_paired_suite(suite, producer, release=None):
           "Incorrect Forge 1.18.2->1.19.2 mod totals (expected 13+1=14)")
 
 
-def verify_forge1192_package_binding(suite_path, jar_path, components_zip=None):
-    """Verify the actual built JAR (and optional components ZIP) matches the 13+1 suite."""
-    with Path(jar_path).open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    with zipfile.ZipFile(jar_path) as jar:
-        active = {key(e) for e in json.loads(jar.read("routes/migrations.json")) if e["status"] != "PLANNED"}
-    check(FORGE1192 in active, "Packaged JAR does not expose active forge@1.18.2 -> forge@1.19.2 route")
-    if components_zip is not None:
-        with zipfile.ZipFile(components_zip) as zf:
-            lock = json.loads(zf.read("components.lock.json").decode("utf-8"))
-        check(lock.get("producerSha256") == digest, "components.lock.json producerSha256 mismatch")
+def verify_forge1192_package_binding(suite_path, components_zip):
+    """Bind the 13+1 suite to the exact public component ZIP."""
+    zip_consumer.inspect(components_zip)
+    digest = zip_consumer.digest(components_zip)
+    active = {key(e) for e in zip_consumer.routes(components_zip) if e["status"] != "PLANNED"}
+    check(FORGE1192 in active, "The ZIP does not expose forge@1.18.2 -> forge@1.19.2")
     suite = json.loads(Path(suite_path).read_bytes())
     verify_forge1192_paired_suite(suite, digest)
     return digest
@@ -1168,14 +1192,14 @@ def main():
     parser.add_argument("--baseline")
     parser.add_argument("--scope")
     parser.add_argument("--tag")
-    parser.add_argument("--jar", type=Path)
     parser.add_argument("--components-zip", type=Path)
     parser.add_argument("--receipts", type=Path)
+    parser.add_argument("--ci-run", type=int)
     parser.add_argument("--verify-forge1192-suite", type=Path)
     args = parser.parse_args()
     if args.verify_forge1192_suite:
-        check(args.jar is not None, "--jar is required with --verify-forge1192-suite")
-        digest = verify_forge1192_package_binding(args.verify_forge1192_suite, args.jar, args.components_zip)
+        check(args.components_zip is not None, "--components-zip is required with --verify-forge1192-suite")
+        digest = verify_forge1192_package_binding(args.verify_forge1192_suite, args.components_zip)
         print(json.dumps({"verified": True, "route": "forge-1.18.2-to-forge-1.19.2", "producerSha256": digest, "cases": 13, "libraryPrerequisites": 1}))
         return
     head = git("rev-parse", "HEAD")
@@ -1184,10 +1208,10 @@ def main():
         return
     scope = json.loads(args.scope)
     check(scope["head"] == head, "Receipt scope does not match the tag")
-    with args.jar.open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    with zipfile.ZipFile(args.jar) as jar:
-        active = {key(e) for e in json.loads(jar.read("routes/migrations.json")) if e["status"] != "PLANNED"}
+    check(args.components_zip is not None, "Release verification requires a component ZIP")
+    digest = zip_consumer.digest(args.components_zip)
+    zip_consumer.inspect(args.components_zip, args.tag.removeprefix("v"))
+    active = {key(e) for e in zip_consumer.routes(args.components_zip) if e["status"] != "PLANNED"}
     check({tuple(p) for p in scope["affected"]} <= {tuple(p) for p in scope["smoke"]} <= active,
           "Missing changed route")
     if list(FORGE1122) in scope["affected"]:
@@ -1224,6 +1248,7 @@ def main():
     if list(NEOFORGE_262_TO_2612) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         nf262 = json.loads(Path(f"docs/verification-{args.tag[1:]}-neoforge-262-to-2612.json").read_bytes())
+        check(nf262["componentsZipSha256"] == digest, "NeoForge receipt belongs to a different ZIP")
         verify_neoforge_262_to_2612_publication(nf262, digest, args.tag)
     if list(FORGE1182) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
@@ -1238,8 +1263,14 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         report = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric.json").read_bytes())
         verify_fabric_publication(report, digest, args.tag, fabric)
-    for host in ("ubuntu", "windows"):
-        verify_receipt(json.loads((args.receipts / f"{host}.json").read_bytes()), scope, digest)
+    if args.ci_run is not None:
+        from ci_zip import accept
+        check(accept(args.ci_run, digest) == scope, "Release baseline or CI scope changed after staging")
+    else:
+        check(args.receipts is not None, "Missing verification receipts")
+        for host in ("ubuntu", "windows"):
+            proof = json.loads((args.receipts / f"{host}.json").read_bytes(), object_pairs_hook=zip_consumer.unique)
+            verify_zip_receipt(proof, scope, digest)
 
 
 if __name__ == "__main__":

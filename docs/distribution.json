@@ -1,7 +1,7 @@
 {
-  "tag": "v0.5.18",
-  "archive": "modporter-0.5.18-components.zip",
-  "sha256": "f3b1df5e4e8f6917f79853bb2658dc771d5e019575c6b9cac4933496576e4f55",
+  "tag": "v0.5.20",
+  "archive": "modporter-0.5.20-components.zip",
+  "sha256": "45ec5f99e835fe480e6835a7944f82c00cf92a74f461b8011f8cc7d6d6f4229d",
   "pipelines": {
     "fabric-1.20.1-to-fabric-1.21.1": "backend-fabric-1201",
     "fabric-1.21.1-to-fabric-26.1.2": "backend-fabric-2612",
@@ -18,5 +18,663 @@
     "neoforge-1.21.1-to-neoforge-26.1.2": "backend-neoforge-2612",
     "neoforge-26.1.2-to-neoforge-1.21.1": "backend-neoforge-2612-to-1211",
     "neoforge-26.2-to-neoforge-26.1.2": "backend-neoforge-262-to-2612"
+  },
+  "coverage": {
+    "schema": "modporter.coverage.v1",
+    "tag": "v0.5.20",
+    "archiveSha256": "45ec5f99e835fe480e6835a7944f82c00cf92a74f461b8011f8cc7d6d6f4229d",
+    "projectCount": 101,
+    "strictProjectCount": 56,
+    "routeProjectCount": 123,
+    "thisReleaseCount": 4,
+    "names": {
+      "abyssalcraft": "AbyssalCraft",
+      "advancement-book": "Advancement Book",
+      "aether": "The Aether",
+      "angledparticles": "Angled Particles",
+      "appleskin": "AppleSkin",
+      "archmagus": "Archmagus",
+      "ardinyos-dishes": "Ardinyo\u2019s Dishes",
+      "astikor-carts": "Astikor Carts",
+      "atum2": "Atum 2",
+      "automagy": "Automagy",
+      "backpacked": "Backpacked",
+      "battlegear2": "Mine & Blade: Battlegear 2",
+      "betterdiving": "Better Diving",
+      "betterportals": "YUNG's Better Portals",
+      "betterstorage": "BetterStorage",
+      "betweenlands": "The Betweenlands",
+      "beyondtheveil": "Beyond the Veil",
+      "bigtrees": "BigTrees",
+      "black-hole-storage": "Black Hole Storage",
+      "blocklets": "Blocklets",
+      "breadity": "Breadity",
+      "buildcraftadditions": "BuildCraft Additions",
+      "chineseworkshop": "Chinese Workshop",
+      "chocolatequestrepoured": "Chocolate Quest Repoured",
+      "communism": "Communism",
+      "concrete": "Concrete",
+      "configurable-raids": "Configurable Raids",
+      "constructionwand": "Construction Wand",
+      "constructsarmory": "Construct's Armory",
+      "controllable": "Controllable",
+      "corpse": "Corpse",
+      "cow_tools": "Cow Tools",
+      "create": "Create",
+      "cuchazships": "Cuchaz Ships",
+      "davincisvessels": "Davinci's Vessels",
+      "dungeons-gear": "Dungeons Gear",
+      "dungeons-libraries": "Dungeons Libraries",
+      "dungeons-mobs": "Dungeons Mobs",
+      "elevator-mod": "Elevator Mod",
+      "engineers-decor": "Engineer\u2019s Decor",
+      "familiarfauna": "Familiar Fauna",
+      "fishsundead": "Fish's Undead Rising",
+      "fog-looks-good-now": "Fog Looks Good Now",
+      "geckolib": "GeckoLib",
+      "geore": "GeOre",
+      "goblins-and-dungeons": "Goblins & Dungeons",
+      "greek-fantasy": "Greek Fantasy",
+      "guard-villagers": "Guard Villagers",
+      "hotbath": "Hot Bath",
+      "hydraulicraft": "Hydraulicraft",
+      "illagers-plus": "Illagers Plus",
+      "infiniteinvo": "InfiniteInvo",
+      "instantworldmirror": "InstantWorldMirror",
+      "intangible": "Intangible",
+      "jobsplus": "Jobs+",
+      "k4lib": "K4Lib",
+      "lazier-ae2": "Lazier AE2",
+      "lookingglass": "LookingGlass",
+      "lootgames": "Loot Games",
+      "lootplusplus": "Loot++",
+      "lowtechcrafting": "Low Tech Crafting",
+      "mana-gear": "Mana Gear",
+      "map_album": "Map Album",
+      "mcmultipart": "MCMultiPart",
+      "movingworld": "MovingWorld",
+      "mrcrayfish-gun-mod": "MrCrayfish\u2019s Gun Mod",
+      "mystcraft": "Mystcraft",
+      "mysterious_mountain_lib": "Mysterious Mountain Lib",
+      "mystical-world": "Mystical World",
+      "natures-compass": "Nature\u2019s Compass",
+      "openblocks": "OpenBlocks",
+      "openmodslib": "OpenModsLib",
+      "ore-tweaker": "Ore Tweaker",
+      "otg": "Open Terrain Generator",
+      "paintthis": "Paint This!",
+      "player_presence_logger": "Player Presence Logger",
+      "projectblue": "Project Blue",
+      "randompatches": "RandomPatches",
+      "reputation": "Reputation",
+      "rfwindmills": "RF Windmills",
+      "rpg-gods": "RPG Gods",
+      "rsgauges": "RSGauges",
+      "sakura": "Sakura Mod",
+      "shizeesmod": "Shizee's Mod",
+      "showercore": "ShowerCore",
+      "splinecart": "Splinecart",
+      "starmeowcraft": "StarMeowCraft",
+      "stevesworkshop": "Steve's Workshop",
+      "super-circuit-maker-2": "Super Circuit Maker 2",
+      "telepads": "Telepads",
+      "thaumcraft": "Thaumcraft",
+      "threadtweak": "ThreadTweak",
+      "tklib": "TKLib",
+      "transport": "Transport",
+      "tubes": "Tubes",
+      "twilightforest": "Twilight Forest",
+      "ultimatechattranslator": "UltimateChatTranslator",
+      "warpdrive": "WarpDrive",
+      "worldedit": "WorldEdit (Forge)",
+      "zeldaswordskills": "Zelda Sword Skills",
+      "zen-summoning": "Zen Summoning"
+    },
+    "routes": {
+      "fabric-1.20.1-to-fabric-1.21.1": {
+        "projects": [
+          "appleskin"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.12",
+            "file": "verification-0.5.12-fabric.json",
+            "projects": {
+              "appleskin": "strict"
+            }
+          }
+        ]
+      },
+      "fabric-1.21.1-to-fabric-26.1.2": {
+        "projects": [
+          "appleskin",
+          "threadtweak"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.12",
+            "file": "verification-0.5.12-fabric.json",
+            "projects": {
+              "threadtweak": "strict",
+              "appleskin": "strict"
+            }
+          }
+        ]
+      },
+      "fabric-1.21.1-to-neoforge-1.21.1": {
+        "projects": [
+          "angledparticles",
+          "breadity",
+          "communism",
+          "configurable-raids",
+          "map_album",
+          "splinecart",
+          "threadtweak",
+          "ultimatechattranslator"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.19",
+            "file": "verification-0.5.19-fabric-to-neoforge-1211.json",
+            "projects": {
+              "communism": "observation",
+              "ultimatechattranslator": "observation",
+              "breadity": "observation",
+              "configurable-raids": "observation"
+            }
+          },
+          {
+            "tag": "v0.5.16",
+            "file": "verification-0.5.16-fabric-to-neoforge-1211.json",
+            "projects": {
+              "threadtweak": "observation",
+              "splinecart": "observation",
+              "map_album": "observation",
+              "angledparticles": "observation"
+            }
+          }
+        ]
+      },
+      "forge-1.12.2-to-forge-1.16.5": {
+        "projects": [
+          "abyssalcraft",
+          "betweenlands",
+          "chocolatequestrepoured",
+          "concrete",
+          "davincisvessels",
+          "familiarfauna",
+          "geckolib",
+          "lookingglass",
+          "movingworld",
+          "mystcraft",
+          "openblocks",
+          "openmodslib",
+          "warpdrive"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.9",
+            "file": "verification-0.5.9-forge1165.json",
+            "projects": {
+              "abyssalcraft": "observation",
+              "betweenlands": "observation",
+              "chocolatequestrepoured": "observation",
+              "concrete": "observation",
+              "davincisvessels": "observation",
+              "familiarfauna": "observation",
+              "geckolib": "observation",
+              "lookingglass": "observation",
+              "movingworld": "observation",
+              "openblocks": "observation",
+              "openmodslib": "observation",
+              "warpdrive": "observation",
+              "mystcraft": "prepared"
+            }
+          }
+        ]
+      },
+      "forge-1.16.5-to-forge-1.18.2": {
+        "projects": [
+          "atum2",
+          "betterdiving",
+          "betterportals",
+          "chineseworkshop",
+          "constructsarmory",
+          "fishsundead",
+          "lootgames",
+          "otg",
+          "randompatches",
+          "transport"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.8",
+            "file": "strict-0.5.8-forge1182.json",
+            "projects": {
+              "chineseworkshop": "strict",
+              "randompatches": "strict",
+              "betterdiving": "strict",
+              "lootgames": "strict",
+              "fishsundead": "strict",
+              "betterportals": "strict",
+              "atum2": "strict",
+              "constructsarmory": "strict",
+              "transport": "strict",
+              "otg": "strict"
+            }
+          }
+        ]
+      },
+      "forge-1.18.2-to-forge-1.19.2": {
+        "projects": [
+          "advancement-book",
+          "elevator-mod",
+          "goblins-and-dungeons",
+          "guard-villagers",
+          "illagers-plus",
+          "lazier-ae2",
+          "mana-gear",
+          "mystical-world",
+          "ore-tweaker",
+          "reputation",
+          "super-circuit-maker-2",
+          "tklib",
+          "zen-summoning"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.11",
+            "file": "strict-0.5.11-forge1192.json",
+            "projects": {
+              "advancement-book": "strict",
+              "illagers-plus": "strict",
+              "goblins-and-dungeons": "strict",
+              "ore-tweaker": "strict",
+              "tklib": "strict",
+              "super-circuit-maker-2": "strict",
+              "reputation": "strict",
+              "mystical-world": "strict",
+              "mana-gear": "strict",
+              "zen-summoning": "strict",
+              "lazier-ae2": "strict",
+              "guard-villagers": "strict",
+              "elevator-mod": "strict"
+            }
+          }
+        ]
+      },
+      "forge-1.19.2-to-forge-1.20.1": {
+        "projects": [
+          "astikor-carts",
+          "backpacked",
+          "black-hole-storage",
+          "controllable",
+          "dungeons-gear",
+          "dungeons-libraries",
+          "dungeons-mobs",
+          "engineers-decor",
+          "fog-looks-good-now",
+          "greek-fantasy",
+          "jobsplus",
+          "lowtechcrafting",
+          "mrcrayfish-gun-mod",
+          "rpg-gods",
+          "rsgauges",
+          "telepads"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.13",
+            "file": "verification-0.5.13-forge1201.json",
+            "projects": {
+              "astikor-carts": "observation",
+              "backpacked": "observation",
+              "black-hole-storage": "observation",
+              "controllable": "observation",
+              "dungeons-gear": "observation",
+              "dungeons-libraries": "observation",
+              "dungeons-mobs": "observation",
+              "engineers-decor": "observation",
+              "fog-looks-good-now": "observation",
+              "greek-fantasy": "observation",
+              "jobsplus": "observation",
+              "lowtechcrafting": "observation",
+              "mrcrayfish-gun-mod": "observation",
+              "rpg-gods": "observation",
+              "rsgauges": "observation",
+              "telepads": "observation"
+            }
+          },
+          {
+            "tag": "v0.5.10",
+            "file": "verification-0.5.10-forge1201.json",
+            "projects": {
+              "astikor-carts": "observation",
+              "backpacked": "observation",
+              "black-hole-storage": "observation",
+              "controllable": "observation",
+              "dungeons-gear": "observation",
+              "dungeons-libraries": "observation",
+              "dungeons-mobs": "observation",
+              "engineers-decor": "observation",
+              "fog-looks-good-now": "observation",
+              "greek-fantasy": "observation",
+              "jobsplus": "observation",
+              "lowtechcrafting": "observation",
+              "mrcrayfish-gun-mod": "observation",
+              "rpg-gods": "observation",
+              "rsgauges": "observation",
+              "telepads": "observation"
+            }
+          }
+        ]
+      },
+      "forge-1.20.1-to-forge-1.19.2": {
+        "projects": [
+          "astikor-carts",
+          "constructionwand",
+          "fog-looks-good-now",
+          "hotbath",
+          "lowtechcrafting",
+          "mysterious_mountain_lib",
+          "telepads"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.13",
+            "file": "verification-0.5.13-forge1192-backport.json",
+            "projects": {
+              "constructionwand": "observation",
+              "hotbath": "observation",
+              "mysterious_mountain_lib": "observation",
+              "astikor-carts": "observation",
+              "fog-looks-good-now": "observation",
+              "lowtechcrafting": "observation",
+              "telepads": "observation"
+            }
+          }
+        ]
+      },
+      "forge-1.20.1-to-neoforge-1.21.1": {
+        "projects": [
+          "aether",
+          "beyondtheveil",
+          "constructionwand",
+          "create",
+          "hotbath",
+          "instantworldmirror",
+          "sakura",
+          "showercore",
+          "starmeowcraft",
+          "twilightforest",
+          "worldedit"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.1",
+            "file": "strict-0.5.1.json",
+            "projects": {
+              "constructionwand": "strict",
+              "instantworldmirror": "strict",
+              "hotbath": "strict",
+              "showercore": "strict",
+              "sakura": "strict",
+              "twilightforest": "strict",
+              "aether": "strict",
+              "beyondtheveil": "strict",
+              "starmeowcraft": "strict",
+              "create": "strict",
+              "worldedit": "strict"
+            }
+          },
+          {
+            "tag": "v0.5.0",
+            "file": "strict-0.5.0.json",
+            "projects": {
+              "constructionwand": "strict",
+              "instantworldmirror": "strict",
+              "hotbath": "strict",
+              "showercore": "strict",
+              "sakura": "strict",
+              "twilightforest": "strict",
+              "aether": "strict",
+              "beyondtheveil": "strict",
+              "starmeowcraft": "strict",
+              "create": "strict",
+              "worldedit": "strict"
+            }
+          }
+        ]
+      },
+      "forge-1.7.10-to-forge-1.8.9": {
+        "projects": [
+          "betterstorage",
+          "buildcraftadditions",
+          "cuchazships",
+          "projectblue",
+          "rfwindmills",
+          "stevesworkshop",
+          "tubes"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.5",
+            "file": "strict-0.5.5.json",
+            "projects": {
+              "rfwindmills": "strict",
+              "stevesworkshop": "strict",
+              "betterstorage": "strict",
+              "tubes": "strict",
+              "buildcraftadditions": "strict",
+              "projectblue": "strict",
+              "cuchazships": "strict"
+            }
+          }
+        ]
+      },
+      "forge-1.8.9-to-forge-1.12.2": {
+        "projects": [
+          "archmagus",
+          "automagy",
+          "battlegear2",
+          "bigtrees",
+          "hydraulicraft",
+          "infiniteinvo",
+          "intangible",
+          "k4lib",
+          "lootplusplus",
+          "mcmultipart",
+          "paintthis",
+          "thaumcraft",
+          "zeldaswordskills"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.8",
+            "file": "strict-0.5.8.json",
+            "projects": {
+              "bigtrees": "strict",
+              "infiniteinvo": "strict",
+              "archmagus": "strict",
+              "paintthis": "strict",
+              "battlegear2": "strict",
+              "zeldaswordskills": "strict",
+              "k4lib": "strict",
+              "mcmultipart": "strict",
+              "hydraulicraft": "strict",
+              "lootplusplus": "strict",
+              "intangible": "strict",
+              "thaumcraft": "strict",
+              "automagy": "strict"
+            }
+          },
+          {
+            "tag": "v0.5.7",
+            "file": "strict-0.5.7.json",
+            "projects": {
+              "bigtrees": "strict",
+              "infiniteinvo": "strict",
+              "archmagus": "strict",
+              "paintthis": "strict",
+              "battlegear2": "strict",
+              "zeldaswordskills": "strict",
+              "k4lib": "strict",
+              "mcmultipart": "strict",
+              "hydraulicraft": "strict",
+              "lootplusplus": "strict",
+              "intangible": "strict",
+              "thaumcraft": "strict",
+              "automagy": "strict"
+            }
+          }
+        ]
+      },
+      "neoforge-1.21.1-to-forge-1.20.1": {
+        "projects": [
+          "cow_tools",
+          "player_presence_logger"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.14",
+            "file": "verification-0.5.14-neo1211-backport.json",
+            "projects": {
+              "player_presence_logger": "observation",
+              "cow_tools": "observation"
+            }
+          }
+        ]
+      },
+      "neoforge-1.21.1-to-neoforge-26.1.2": {
+        "projects": [
+          "aether",
+          "beyondtheveil",
+          "constructionwand",
+          "create",
+          "hotbath",
+          "instantworldmirror",
+          "sakura",
+          "showercore",
+          "starmeowcraft",
+          "twilightforest",
+          "worldedit"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.1",
+            "file": "strict-0.5.1.json",
+            "projects": {
+              "constructionwand": "strict",
+              "instantworldmirror": "strict",
+              "hotbath": "strict",
+              "showercore": "strict",
+              "sakura": "strict",
+              "twilightforest": "strict",
+              "aether": "strict",
+              "beyondtheveil": "strict",
+              "starmeowcraft": "strict",
+              "create": "strict",
+              "worldedit": "strict"
+            }
+          },
+          {
+            "tag": "v0.5.0",
+            "file": "strict-0.5.0.json",
+            "projects": {
+              "constructionwand": "strict",
+              "instantworldmirror": "strict",
+              "hotbath": "strict",
+              "showercore": "strict",
+              "sakura": "strict",
+              "twilightforest": "strict",
+              "aether": "strict",
+              "beyondtheveil": "strict",
+              "starmeowcraft": "strict",
+              "create": "strict",
+              "worldedit": "strict"
+            }
+          }
+        ]
+      },
+      "neoforge-26.1.2-to-neoforge-1.21.1": {
+        "projects": [
+          "cow_tools",
+          "player_presence_logger"
+        ],
+        "thisRelease": [],
+        "reports": [
+          {
+            "tag": "v0.5.15",
+            "file": "verification-0.5.15-neo2612-backport.json",
+            "projects": {
+              "cow_tools": "observation",
+              "player_presence_logger": "observation"
+            }
+          }
+        ]
+      },
+      "neoforge-26.2-to-neoforge-26.1.2": {
+        "projects": [
+          "appleskin",
+          "ardinyos-dishes",
+          "blocklets",
+          "corpse",
+          "geore",
+          "natures-compass",
+          "shizeesmod"
+        ],
+        "thisRelease": [
+          "appleskin",
+          "ardinyos-dishes",
+          "corpse",
+          "shizeesmod"
+        ],
+        "reports": [
+          {
+            "tag": "v0.5.20",
+            "file": "verification-0.5.20-neoforge-262-to-2612.json",
+            "projects": {
+              "corpse": "observation",
+              "shizeesmod": "observation",
+              "ardinyos-dishes": "observation",
+              "appleskin": "observation"
+            }
+          },
+          {
+            "tag": "v0.5.18",
+            "file": "verification-0.5.18-neoforge-262-to-2612.json",
+            "projects": {
+              "appleskin": "observation",
+              "natures-compass": "observation",
+              "blocklets": "observation",
+              "geore": "observation"
+            }
+          },
+          {
+            "tag": "v0.5.17",
+            "file": "verification-0.5.17-neoforge-262-to-2612.json",
+            "projects": {
+              "appleskin": "observation",
+              "natures-compass": "observation",
+              "blocklets": "observation",
+              "geore": "observation"
+            }
+          }
+        ]
+      }
+    }
   }
 }
