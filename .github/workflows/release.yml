@@ -229,10 +229,12 @@ jobs:
           - id: windows
             os: windows-latest
     steps:
+      # Pin the test harness to this workflow run. The launcher and SDK
+      # recipes must come from the independently verified release ZIP.
       - name: Check out verification code
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.release-tag }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up public Java toolchains
@@ -407,10 +409,12 @@ jobs:
           - id: windows
             os: windows-latest
     steps:
+      # Pin the test harness to this workflow run. The launcher and SDK
+      # recipes must come from the independently verified release ZIP.
       - name: Check out verification code
         uses: actions/checkout@v7
         with:
-          ref: refs/tags/${{ inputs.release-tag }}
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Set up public Java toolchains

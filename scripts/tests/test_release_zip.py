@@ -15,6 +15,50 @@ import component_distribution
 
 
 class DownloadTests(unittest.TestCase):
+    def test_cold_checks_use_the_workflow_harness_and_the_tagged_distribution(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        for job in ("standalone", "verify-public"):
+            start = workflow.index("\n  " + job + ":\n")
+            code = workflow[start:].split("      - name: Set up public Java toolchains", 1)[0]
+            self.assertIn("ref: ${{ github.sha }}", code)
+            self.assertIn("persist-credentials: false", code)
+        self.assertIn("ref: refs/tags/${{ inputs.release-tag }}", workflow.split("\n  stage:\n", 1)[0])
+        self.assertIn("ref: ${{ needs.candidate.outputs.commit }}", workflow.split("\n  stage:\n", 1)[1])
+
+    def test_bigtrees_verifies_the_exact_file_it_extracts(self):
+        from unittest.mock import patch
+        import forge1122_standalone as forge
+        import standalone_release_inputs as inputs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            name = inputs.BIGTREES_ARCHIVE
+            fixture = root / name
+            with zipfile.ZipFile(fixture, "w") as z:
+                z.writestr("fixture/build.gradle", "// fixture\n")
+            original = fixture.read_bytes()
+            pin = (inputs.ARCHIVES[name][0], hashlib.sha256(original).hexdigest())
+            args = (root, root, root, root / "components.zip", root, root, {})
+            with patch.dict(inputs.ARCHIVES, {name: pin}), patch.object(forge, "prepare_pair"), \
+                    patch.object(forge, "fetch_archive") as fetch, \
+                    patch.object(forge, "_extract_zip", side_effect=StopIteration) as extract:
+                with self.assertRaises(StopIteration):
+                    forge.run_forge1122(*args)
+                extract.assert_called_once_with(fixture, root / "upstream")
+                fetch.assert_not_called()
+                extract.reset_mock()
+                fixture.write_bytes(original + b"corrupt")
+                with self.assertRaisesRegex(RuntimeError, "Missing or invalid pinned archive"):
+                    forge.run_forge1122(*args)
+                fetch.assert_not_called()
+                extract.assert_not_called()
+                fixture.unlink()
+                fetch.side_effect = lambda directory, archive: (directory / archive).write_bytes(original)
+                with self.assertRaises(StopIteration):
+                    forge.run_forge1122(*args)
+                fetch.assert_called_once_with(root, name)
+                extract.assert_called_once_with(fixture, root / "upstream")
+
     def test_read_only_runners_consume_the_verified_draft_download(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         stage = workflow.split("\n  stage:\n", 1)[1].split("\n  inputs:\n", 1)[0]

@@ -145,11 +145,10 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     inputs_dir = inputs_dir.resolve()
     target_home = work / "gradle-1.12.2"
     clean_env = isolated_environment(work, env)
-    if not (inputs_dir / BIGTREES_ARCHIVE).is_file():
-        fetch_archive(inputs_dir, BIGTREES_ARCHIVE)
-    verify_archive(inputs_dir, BIGTREES_ARCHIVE)
-
     fixture_zip = inputs_dir / BIGTREES_ARCHIVE
+    if not fixture_zip.is_file():
+        fetch_archive(inputs_dir, BIGTREES_ARCHIVE)
+    verify_archive(fixture_zip, BIGTREES_ARCHIVE)
     _extract_zip(fixture_zip, work / "upstream")
     original, = (work / "upstream").iterdir()
     check((original / "build.gradle").is_file(), "Empty 1.8.9 source fixture")
