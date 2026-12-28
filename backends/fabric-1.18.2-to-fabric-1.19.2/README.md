@@ -1,8 +1,24 @@
 # Fabric 1.18.2 to 1.19.2
 
-This experimental route requires named Yarn SDKs for both versions. Its build,
-Java and resource passes share a proposed edit set. The last pass validates the
-proposed Java and publishes edits only after every pass has accepted the project.
+This experimental route migrates Yarn-mapped Fabric 1.18.2 projects to Fabric 1.19.2.
+Its build, Java and resource passes share a proposed edit set. The last pass validates
+the proposed Java and publishes edits only after every pass has accepted the project.
+
+## Component ZIP usage and automatic SDK setup
+
+- Run with `--experimental` from the extracted component ZIP:
+  `./modporter port --src <mod> --out <out> --from fabric@1.18.2 --to fabric@1.19.2 --experimental`
+- **Automatic SDK preparation**: on first run, the component ZIP downloads and caches
+  the pinned public 1.18.2 and 1.19.2 Yarn Fabric development SDKs automatically under
+  `MODPORTER_SDK_CACHE` (or the default user cache). No internal `sdk.json` or
+  `sdk.lock` files are required.
+- **Requirements**: Java 21 (CLI launcher), Python 3.11+ (ZIP SDK helper), and JDK 17
+  (Loom SDK export and Gradle 8.10.2 mod builds).
+- **Offline reuse**: after the cache is populated (or pre-warmed via
+  `./modporter sdk --from fabric@1.18.2 --to fabric@1.19.2`), pass `--offline` to reuse
+  the checksum-verified cache with zero network access.
+- **Optional custom `--sdk-lock`**: supplying an explicit `--sdk-lock <file>` remains
+  optional and continues to be strictly validated fail-closed.
 
 ## Java and resource safeguards
 

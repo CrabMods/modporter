@@ -184,27 +184,30 @@ task writeClasspath {
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=None)
     parser.add_argument("--dimension-fixture", action="store_true", help="Build the two-world isolation fixture for the paired runner")
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java8", type=Path, default=None)
     parser.add_argument("--gradle-user-home", type=Path, default=None)
     args = parser.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
 
     require(args.route == EXPECTED_ROUTE, f"Unsupported route {args.route!r}; expected {EXPECTED_ROUTE!r}")
-    jar = args.jar.resolve(strict=True)
-    producer_sha = sha256_file(jar)
+    producer_sha = sha256_file(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     result_path = args.result.resolve()
     require(not result_path.exists(), f"Refusing to overwrite existing smoke result: {result_path}")
 
     source_raw = args.source or (Path(os.environ["MODPORTER_FORGE1165_SMOKE_SOURCE"]) if os.environ.get("MODPORTER_FORGE1165_SMOKE_SOURCE") else None)
-    sdk_raw = args.sdk_lock or (Path(os.environ["MODPORTER_FORGE1165_SMOKE_SDK"]) if os.environ.get("MODPORTER_FORGE1165_SMOKE_SDK") else None)
     java8_raw = args.java8 or (Path(os.environ["MODPORTER_FORGE1165_SMOKE_JAVA8"]) if os.environ.get("MODPORTER_FORGE1165_SMOKE_JAVA8") else None)
     gradle_home_raw = args.gradle_user_home or (Path(os.environ["MODPORTER_FORGE1165_SMOKE_GRADLE_HOME"]) if os.environ.get("MODPORTER_FORGE1165_SMOKE_GRADLE_HOME") else None)
 
@@ -220,11 +223,11 @@ def main() -> int:
     require(not (args.dimension_fixture and source_raw), "Choose a source or the built-in dimension fixture")
     make_source = dimension_smoke_source if args.dimension_fixture else smoke_source
     source = source_raw.resolve(strict=True) if source_raw else make_source(work, repo_root)
-    sdk_lock = sdk_raw.resolve(strict=True) if sdk_raw else bootstrap(work, repo_root, java8, java17, env)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
     scope_script = (repo_root / "scripts/verify_forge1165_rule_scope.py").resolve(strict=True)
 
     run_step(
-        [sys.executable, "-B", str(scope_script), "--repo", str(repo_root), "--jar", str(jar)],
+        [sys.executable, "-B", str(scope_script), "--repo", str(repo_root), "--jar", str(component)],
         cwd=work,
         env=os.environ.copy(),
         log=work / "scope-jar.log",
@@ -233,14 +236,10 @@ def main() -> int:
     converted = work / "converted"
     report = work / "rules.json"
     port_cmd = [
-        str(java17),
-        "-jar", str(jar),
-        "port",
-        "--offline",
+        cli, "port",
         "--experimental",
         "--from", "forge@1.12.2",
         "--to", "forge@1.16.5",
-        "--sdk-lock", str(sdk_lock),
         "--src", str(source),
         "--out", str(converted),
         "--rule-report", str(report),
@@ -263,7 +262,7 @@ def main() -> int:
         [
             sys.executable, "-B", str(scope_script),
             "--repo", str(repo_root),
-            "--jar", str(jar),
+            "--jar", str(component),
             "--upstream", str(source),
             "--converted", str(converted),
         ],
@@ -277,8 +276,6 @@ def main() -> int:
     build_cmd = [str(java17), "-cp", str(wrapper), "org.gradle.wrapper.GradleWrapperMain",
                  "assemble", "--no-daemon", "--max-workers=3", "--console=plain",
                  f"-Dorg.gradle.java.installations.paths={java8.parent.parent},{java17.parent.parent}"]
-    if sdk_raw:
-        build_cmd.append("--offline")
     run_step(build_cmd, cwd=converted, env=build_env, log=work / "build.log")
 
     products = [
@@ -292,11 +289,12 @@ def main() -> int:
                 archive.testzip() is None and any(name.endswith(".class") for name in archive.namelist()),
                 f"Invalid or empty mod JAR: {product.name}",
             )
-    require(sha256_file(jar) == producer_sha, "Producer JAR changed during smoke run")
+    require(sha256_file(distribution) == producer_sha, "Distribution ZIP changed during smoke run")
 
     payload = {
         "passed": True,
         "producer": producer_sha,
+        "sdkLock": sha256_file(sdk_lock),
         "report": report.relative_to(work).as_posix(),
         "project": converted.relative_to(work).as_posix(),
         "built": [p.relative_to(work).as_posix() for p in products],

@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.19.2",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Yarn Fabric development SDKs."
+      "note": "Requires --experimental. The component ZIP prepares and caches the 1.18.2 and 1.19.2 Yarn Fabric development SDKs automatically with Java 21, Python 3.11+, and JDK 17 (no internal sdk.json/sdk.lock files needed; pass --offline after caching). A custom --sdk-lock is optional and strictly validated."
     }
   ],
   "packs": [

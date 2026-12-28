@@ -8,7 +8,7 @@
     ],
     "validationProfile": "forge-1.8.9-legacy-strict7",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths."
+    "note": "Requires --experimental. The component ZIP prepares the 1.7.10 and 1.8.9 Forge development SDKs and source/target classpaths automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.8.9-to-forge-1.12.2",
@@ -19,7 +19,7 @@
     ],
     "validationProfile": "forge-1.12.2-strict10",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.8.9 and 1.12.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.12.2-to-forge-1.16.5",
@@ -30,7 +30,7 @@
     ],
     "validationProfile": "forge-1.16.5-experimental-strict",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named Forge 1.12.2 and 1.16.5 development SDKs and classpaths."
+    "note": "Requires --experimental. The component ZIP prepares the Forge 1.12.2 and 1.16.5 development SDKs and classpaths automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.16.5-to-forge-1.18.2",
@@ -41,7 +41,18 @@
     ],
     "validationProfile": "forge-1.18.2-strict10",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.16.5 and 1.18.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
+  },
+  {
+    "id": "fabric-1.18.2-to-fabric-1.19.2",
+    "from": "fabric@1.18.2",
+    "to": "fabric@1.19.2",
+    "rulePacks": [
+      "fabric1182-fabric1192"
+    ],
+    "validationProfile": "fabric-1.19.2",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares and caches the 1.18.2 and 1.19.2 Yarn Fabric development SDKs automatically with Java 21, Python 3.11+, and JDK 17 (no internal sdk.json/sdk.lock files needed; pass --offline after caching). A custom --sdk-lock is optional and strictly validated."
   },
   {
     "id": "forge-1.18.2-to-forge-1.19.2",
@@ -52,7 +63,18 @@
     ],
     "validationProfile": "forge-1.19.2-strict10",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Forge development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.18.2 and 1.19.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
+  },
+  {
+    "id": "fabric-1.19.2-to-fabric-1.20.1",
+    "from": "fabric@1.19.2",
+    "to": "fabric@1.20.1",
+    "rulePacks": [
+      "fabric1192-fabric1201"
+    ],
+    "validationProfile": "fabric-1.20.1",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares the 1.19.2 and 1.20.1 Yarn Fabric development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.19.2-to-forge-1.20.1",
@@ -63,7 +85,7 @@
     ],
     "validationProfile": "forge-1.20.1-strict12",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.19.2 and 1.20.1 Forge development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "fabric-1.20.1-to-fabric-1.21.1",
@@ -74,7 +96,7 @@
     ],
     "validationProfile": "fabric-1.21.1",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.21.1 Yarn Fabric development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.20.1 and 1.21.1 Yarn Fabric development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.20.1-to-forge-1.19.2",
@@ -85,7 +107,7 @@
     ],
     "validationProfile": "forge-1.19.2-strict11",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Forge development SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.20.1 and 1.19.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "forge-1.20.1-to-neoforge-1.21.1",
@@ -109,7 +131,7 @@
     ],
     "validationProfile": "neoforge-1.21.1-fabric-port",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "fabric-1.21.1-to-fabric-26.1.2",
@@ -120,7 +142,7 @@
     ],
     "validationProfile": "fabric-26.1.2",
     "status": "EXPERIMENTAL",
-    "note": "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs."
+    "note": "Requires --experimental. The component ZIP prepares the 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs automatically. A custom --sdk-lock is optional."
   },
   {
     "id": "neoforge-1.21.1-to-forge-1.20.1",

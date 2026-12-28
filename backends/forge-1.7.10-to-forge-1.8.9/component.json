@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.8.9-legacy-strict7",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths."
+      "note": "Requires --experimental. The component ZIP prepares the 1.7.10 and 1.8.9 Forge development SDKs and source/target classpaths automatically. A custom --sdk-lock is optional."
     }
   ],
   "packs": [

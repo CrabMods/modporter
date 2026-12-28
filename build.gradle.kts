@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.19"
+version = "0.5.22"
 
 repositories {
     mavenCentral()
@@ -343,30 +343,27 @@ tasks.withType<Jar>().configureEach {
     }
 }
 
-tasks.shadowJar {
-    archiveClassifier.set("all")
-    mergeServiceFiles()
-}
+// Component backends may still isolate their own libraries. The application
+// itself ships and is accepted only as a ZIP.
+tasks.shadowJar { enabled = false }
 
-// The all-in-one JAR remains the default. This ZIP contains the same resolved
-// runtime as separate, versioned component JARs and a content lock.
 val componentZip by tasks.registering(Exec::class) {
     val main = tasks.jar.flatMap { it.archiveFile }
     val runtime = configurations.runtimeClasspath.get()
-    val producer = tasks.shadowJar.flatMap { it.archiveFile }
     val out = layout.buildDirectory.file("distributions/modporter-$version-components.zip")
-    dependsOn(tasks.jar, tasks.shadowJar, runtime)
-    inputs.file(producer)
+    dependsOn(tasks.jar, runtime)
     inputs.file(main)
     inputs.files(runtime)
-    inputs.files("scripts/component_distribution.py", "scripts/components.py", "LICENSE", "NOTICE")
+    inputs.files("LICENSE", "NOTICE", "gradle/wrapper/gradle-wrapper.jar")
+    inputs.files(fileTree("scripts") { include("*.py", "legacy_forge_inputs.json") })
+    inputs.files(fileTree("backends") { include("*/validation/*.py") })
     inputs.files(fileTree("backends") { include("*/component.json") })
     inputs.property("version", project.version.toString())
     outputs.file(out)
     doFirst {
         commandLine(listOf("python", "-B", "scripts/component_distribution.py",
             "--version", project.version.toString(), "--out", out.get().asFile.absolutePath,
-            "--producer", producer.get().asFile.absolutePath, "--main", main.get().asFile.absolutePath) + runtime.files.map { it.absolutePath })
+            "--main", main.get().asFile.absolutePath) + runtime.files.map { it.absolutePath })
     }
 }
 

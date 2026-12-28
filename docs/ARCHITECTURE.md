@@ -10,17 +10,19 @@ no language-model service participates in the registered execution path.
 ```text
 src/                                     CLI, route registry, planner, executor and provider API
 backends/
-  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, requires --sdk-lock)
-  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, requires --sdk-lock)
-  forge-1.12.2-to-forge-1.16.5/          forge@1.12.2 -> forge@1.16.5 (EXPERIMENTAL; Gradle subproject :backend-forge-1122, requires --sdk-lock)
-  forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, requires --sdk-lock)
-  forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, requires --sdk-lock)
-  forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, requires --sdk-lock)
-  fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, requires --sdk-lock)
-  forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, requires --sdk-lock)
+  forge-1.7.10-to-forge-1.8.9/           forge@1.7.10 -> forge@1.8.9 (EXPERIMENTAL; Gradle subproject :backend-forge-1710, automatic SDK setup)
+  forge-1.8.9-to-forge-1.12.2/           forge@1.8.9 -> forge@1.12.2 (EXPERIMENTAL; Gradle subproject :backend-forge-189, automatic SDK setup)
+  forge-1.12.2-to-forge-1.16.5/          forge@1.12.2 -> forge@1.16.5 (EXPERIMENTAL; Gradle subproject :backend-forge-1122, automatic SDK setup)
+  forge-1.16.5-to-forge-1.18.2/          forge@1.16.5 -> forge@1.18.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1165, automatic SDK setup)
+  fabric-1.18.2-to-fabric-1.19.2/        fabric@1.18.2 -> fabric@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-1182, automatic SDK setup)
+  forge-1.18.2-to-forge-1.19.2/          forge@1.18.2 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1182, automatic SDK setup)
+  fabric-1.19.2-to-fabric-1.20.1/        fabric@1.19.2 -> fabric@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1192, automatic SDK setup)
+  forge-1.19.2-to-forge-1.20.1/          forge@1.19.2 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-forge-1192, automatic SDK setup)
+  fabric-1.20.1-to-fabric-1.21.1/        fabric@1.20.1 -> fabric@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-1201, automatic SDK setup)
+  forge-1.20.1-to-forge-1.19.2/          forge@1.20.1 -> forge@1.19.2 (EXPERIMENTAL; Gradle subproject :backend-forge-1201-to-1192, automatic SDK setup)
   forge-1.20.1-to-neoforge-1.21.1/       forge@1.20.1 -> neoforge@1.21.1 (AVAILABLE; Gradle subproject :backend-forge-1201)
-  fabric-1.21.1-to-neoforge-1.21.1/      fabric@1.21.1 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-to-neoforge-1211, requires --sdk-lock)
-  fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, requires --sdk-lock)
+  fabric-1.21.1-to-neoforge-1.21.1/      fabric@1.21.1 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-fabric-to-neoforge-1211, automatic SDK setup)
+  fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, automatic SDK setup)
   neoforge-1.21.1-to-forge-1.20.1/       neoforge@1.21.1 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-1211-to-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
   neoforge-26.1.2-to-neoforge-1.21.1/    neoforge@26.1.2 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612-to-1211)
@@ -44,7 +46,7 @@ The following JSON paths refer to generated resources inside the application.
 | `rules/packs.json` | Rule-pack revision, exact applicability, SDK lock requirement, mapping namespace |
 | `backends/forge-1.20.1-to-neoforge-1.21.1/src/main/resources/mappings/forge2neo/` | Existing accepted mapping data, scoped to the Forge 1.20.1 -> NeoForge 1.21.1 route |
 | Local `--port-catalog` | Exact generated dependency artifacts, provenance and receipt hashes |
-| Local `--sdk-lock` | Pinned source and target Forge development SDK and library checksums for SDK-locked routes |
+| Local `--sdk-lock` | Optional override for projects with a custom development classpath. The ZIP launcher prepares base SDKs automatically |
 | Kotlin rule implementations | Semantic analysis, source rewriting and explicit refusal |
 
 Descriptors select semantic code. They do not turn structured migrations into
@@ -71,7 +73,9 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 | `forge@1.12.2` | Java `8` | `mcp-srg` | `14.23.5.2860` | Gradle `4.9`, ForgeGradle `3.0.197` | res `3` |
 | `forge@1.16.5` | Java `8` | `mcp-srg` | `36.2.42` | Gradle `6.8.3`, ForgeGradle `4.1.+` | data `6`, res `6` |
 | `forge@1.18.2` | Java `17` | `mojang-mapped` | `40.3.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `9`, res `8` |
+| `fabric@1.18.2` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `9`, res `8` |
 | `forge@1.19.2` | Java `17` | `mojang-mapped` | `43.5.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `10`, res `9` |
+| `fabric@1.19.2` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `10`, res `9` |
 | `forge@1.20.1` | Java `17` | `mojang-mapped` | `47.4.0` | Gradle `8.8`, ForgeGradle `[6.0,6.2)` | data `15`, res `15` |
 | `fabric@1.20.1` | Java `17` | `yarn` | `0.16.10` | Gradle `8.10.2`, fabric-loom `1.8.13` | data `15`, res `15` |
 | `neoforge@1.21.1` | Java `21` | `mojang-mapped` | `21.1.230` | Gradle `8.14.4`, ModDevGradle `2.0.140` | data `48`, res `34` |
@@ -96,17 +100,19 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:start -->
 | Source | Target | Status | Rule Packs | Validation Profile | CLI Flags |
 | --- | --- | --- | --- | --- | --- |
-| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `forge@1.7.10` | `forge@1.8.9` | `EXPERIMENTAL` | `forge1710-forge189` | `forge-1.8.9-legacy-strict7` | `--experimental` |
+| `forge@1.8.9` | `forge@1.12.2` | `EXPERIMENTAL` | `forge189-forge1122` | `forge-1.12.2-strict10` | `--experimental` |
+| `forge@1.12.2` | `forge@1.16.5` | `EXPERIMENTAL` | `forge1122-forge1165` | `forge-1.16.5-experimental-strict` | `--experimental` |
+| `forge@1.16.5` | `forge@1.18.2` | `EXPERIMENTAL` | `forge1165-forge1182` | `forge-1.18.2-strict10` | `--experimental` |
+| `fabric@1.18.2` | `fabric@1.19.2` | `EXPERIMENTAL` | `fabric1182-fabric1192` | `fabric-1.19.2` | `--experimental` |
+| `forge@1.18.2` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1182-forge1192` | `forge-1.19.2-strict10` | `--experimental` |
+| `fabric@1.19.2` | `fabric@1.20.1` | `EXPERIMENTAL` | `fabric1192-fabric1201` | `fabric-1.20.1` | `--experimental` |
+| `forge@1.19.2` | `forge@1.20.1` | `EXPERIMENTAL` | `forge1192-forge1201` | `forge-1.20.1-strict12` | `--experimental` |
+| `fabric@1.20.1` | `fabric@1.21.1` | `EXPERIMENTAL` | `fabric1201-fabric1211` | `fabric-1.21.1` | `--experimental` |
+| `forge@1.20.1` | `forge@1.19.2` | `EXPERIMENTAL` | `forge1201-forge1192` | `forge-1.19.2-strict11` | `--experimental` |
 | `forge@1.20.1` | `neoforge@1.21.1` | `AVAILABLE` | `forge1201-neoforge1211` | `neoforge-1.21.1-strict11` | *(default)* |
-| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental --offline --sdk-lock ./sdk.json` |
-| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental --offline --sdk-lock ./sdk.json` |
+| `fabric@1.21.1` | `neoforge@1.21.1` | `EXPERIMENTAL` | `fabric1211-neoforge1211` | `neoforge-1.21.1-fabric-port` | `--experimental` |
+| `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental` |
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
@@ -114,12 +120,11 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 <!-- modporter:auto:arch-routes:end -->
 
 `plan` can show planned or experimental edges, without modifying a project.
-`port` and `analyze` require `--experimental` for experimental routes (and
-`--sdk-lock <sdk.json>` for routes whose rule pack declares `requiresSdkPair`);
-planned routes never execute. Graph search considers registered edges only and prefers executable
-paths. A path being present does not prove composition: the current executor
-accepts one registered enabled edge, and refuses multi-edge execution until
-an intermediate-artifact executor and separate composition gates are added.
+`port` and `analyze` require `--experimental` for experimental routes.
+For a route that declares `requiresSdkPair`, the ZIP launcher prepares and
+verifies the required SDK pair automatically. An explicit lock takes precedence.
+Planned routes never execute. A single `port` call converts exactly one edge.
+Use `compose` to pass the actual output of an adjacent step to the next one.
 
 `MigrationContext` binds the route to exact source/target profiles and detection
 evidence. Rule packs reject mismatched endpoints before creating passes. The
@@ -182,11 +187,12 @@ and its adjacent `.sha256` file. A pipeline on main can precede its first
 release. Only bundled routes get installation examples for the published ZIP.
 
 For a local component distribution run `./mod-build.ps1 gradle :componentZip`.
-It produces the existing all-in-one JAR and a ZIP under `build/distributions/`.
-Use `.\modporter.cmd routes` on Windows or `./modporter routes` on Unix after
-extracting the archive. Use Java 17 or newer. The lock records the producer
-hash, API level, component versions, route owners and per-file hashes. Only
-assemble the set verified together. The ZIP and JAR use the same catalogs.
+It produces the component ZIP under `build/distributions/`. Extract the entire archive
+and run `.\modporter.cmd routes` on Windows or `./modporter routes` on Unix.
+The ZIP checksum identifies the release. Its lock binds the API level, component
+versions, route owners and hashes of the launchers, libraries and SDK helpers.
+The launcher prepares missing SDKs in a separate user cache. It verifies each
+entry before reuse. Explicit locks remain available for custom classpaths.
 
 ## Frontend isolation and semantic source facts
 
@@ -194,8 +200,7 @@ The Forge backend's `api-surfaces.json` lists source files relative to its
 backend directory.
 
 Each Forge module uses JavaParser 3.26.4. The 26.1.2 backend relocates
-JavaParser 3.28.2, Javassist and Guava into private packages. The fat JAR
-merges service records. The 26.1.2 route checks the exact canonical helpers
+JavaParser 3.28.2, Javassist and Guava into private packages. Each backend JAR carries its own service record. The 26.1.2 route checks the exact canonical helpers
 from the shared templates before transporting generated source.
 
 The NeoForge classpath producer runs before build/source changes. It resolves
@@ -315,24 +320,24 @@ checks remain the canonical build gate. The frozen 0.4.0 strict record remains
 historical evidence for its exact tool bytes; architecture tests do not refresh it.
 
 <!-- modporter:auto:arch-validation:start -->
-Current strict coverage across **15** registered routes (**41** mods in [tested-mods.json](tested-mods.json), milestone `v0.5.8`):
+[Search tested mods by name](https://crabmods.com/tools/modporter/mods)
 
-- `forge@1.7.10 -> forge@1.8.9` (`EXPERIMENTAL`): **7** mods ([v0.5.5](strict-0.5.5.json): `7/7`, `46` blocks, `114` items, `2` creatures)
-- `forge@1.8.9 -> forge@1.12.2` (`EXPERIMENTAL`): **13** mods ([v0.5.8](strict-0.5.8.json): `13/13`, `230` blocks, `385` items, `75` creatures)
-- `forge@1.12.2 -> forge@1.16.5` (`EXPERIMENTAL`): [World checks · 12 upstream + 1 prepared](forge1165-world-validation.md#verification-scope)
-- `forge@1.16.5 -> forge@1.18.2` (`EXPERIMENTAL`): **10** mods ([v0.5.8](strict-0.5.8-forge1182.json): `10/10`, `624` blocks, `1057` items, `68` creatures)
-- `forge@1.18.2 -> forge@1.19.2` (`EXPERIMENTAL`): **13** mods ([v0.5.11](strict-0.5.11-forge1192.json): `13/13`, `274` blocks, `502` items, `36` creatures)
-- `forge@1.19.2 -> forge@1.20.1` (`EXPERIMENTAL`): [World checks · 16 projects and limits](forge1201-world-validation.md#verification-scope)
-- `fabric@1.20.1 -> fabric@1.21.1` (`EXPERIMENTAL`): 1 native ([v0.5.12](verification-0.5.12-fabric.json), 6 checks)
-- `forge@1.20.1 -> forge@1.19.2` (`EXPERIMENTAL`): [World checks · scope and limits](forge1192-backport-world-validation.md#verification-scope)
-- `forge@1.20.1 -> neoforge@1.21.1` (`AVAILABLE`): **11** mods ([v0.5.1](strict-0.5.1.json): `11/11`, `274` GameTests)
-- `fabric@1.21.1 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
-- `fabric@1.21.1 -> fabric@26.1.2` (`EXPERIMENTAL`): 1 native + 1 chained ([v0.5.12](verification-0.5.12-fabric.json), 10 checks)
-- `neoforge@1.21.1 -> forge@1.20.1` (`EXPERIMENTAL`): Pending strict suite
-- `neoforge@1.21.1 -> neoforge@26.1.2` (`EXPERIMENTAL`): **11** mods (2 two-hop, 9 prepared; [v0.5.1](strict-0.5.1.json): `33` lanes)
-- `neoforge@26.1.2 -> neoforge@1.21.1` (`EXPERIMENTAL`): Pending strict suite
-- `neoforge@26.2 -> neoforge@26.1.2` (`EXPERIMENTAL`): Pending strict suite
-- Sequential multi-hop `1.20.1 -> 26.1.2`: verified end-to-end on Construction Wand, InstantWorldMirror.
+- forge@1.7.10 → forge@1.8.9 · [v0.5.5](strict-0.5.5.json)
+- forge@1.8.9 → forge@1.12.2 · [v0.5.8](strict-0.5.8.json) · [v0.5.7](strict-0.5.7.json)
+- forge@1.12.2 → forge@1.16.5 · [v0.5.9](verification-0.5.9-forge1165.json)
+- forge@1.16.5 → forge@1.18.2 · [v0.5.8](strict-0.5.8-forge1182.json)
+- forge@1.18.2 → forge@1.19.2 · [v0.5.11](strict-0.5.11-forge1192.json)
+- fabric@1.19.2 → fabric@1.20.1 · [v0.5.21](verification-0.5.21-fabric1192.json)
+- forge@1.19.2 → forge@1.20.1 · [v0.5.13](verification-0.5.13-forge1201.json) · [v0.5.10](verification-0.5.10-forge1201.json)
+- fabric@1.20.1 → fabric@1.21.1 · [v0.5.12](verification-0.5.12-fabric.json)
+- forge@1.20.1 → forge@1.19.2 · [v0.5.13](verification-0.5.13-forge1192-backport.json)
+- forge@1.20.1 → neoforge@1.21.1 · [v0.5.1](strict-0.5.1.json) · [v0.5.0](strict-0.5.0.json)
+- fabric@1.21.1 → neoforge@1.21.1 · [v0.5.19](verification-0.5.19-fabric-to-neoforge-1211.json) · [v0.5.16](verification-0.5.16-fabric-to-neoforge-1211.json)
+- fabric@1.21.1 → fabric@26.1.2 · [v0.5.12](verification-0.5.12-fabric.json)
+- neoforge@1.21.1 → forge@1.20.1 · [v0.5.14](verification-0.5.14-neo1211-backport.json)
+- neoforge@1.21.1 → neoforge@26.1.2 · [v0.5.1](strict-0.5.1.json) · [v0.5.0](strict-0.5.0.json)
+- neoforge@26.1.2 → neoforge@1.21.1 · [v0.5.15](verification-0.5.15-neo2612-backport.json)
+- neoforge@26.2 → neoforge@26.1.2 · [v0.5.20](verification-0.5.20-neoforge-262-to-2612.json) · [v0.5.18](verification-0.5.18-neoforge-262-to-2612.json) · [v0.5.17](verification-0.5.17-neoforge-262-to-2612.json)
 <!-- modporter:auto:arch-validation:end -->
 
 Automatic multi-edge composition inside a single `port` invocation and
