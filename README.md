@@ -5,8 +5,8 @@ pipelines. Choose a source and target to preview changes to Java code, Gradle
 builds and resources before converting a copy of your project.
 
 <!-- modporter:auto:header-links:start -->
-**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip)** ·
-**[Download v0.5.20](https://github.com/CrabMods/modporter/releases/tag/v0.5.20)** ·
+**[Component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip)** ·
+**[Download v0.5.21](https://github.com/CrabMods/modporter/releases/tag/v0.5.21)** ·
 **[Interactive Showcase](https://crabmods.com/tools/modporter)** ·
 **[Tested mods](#tested-mods)** ·
 **[Architecture](docs/ARCHITECTURE.md)** ·
@@ -25,7 +25,7 @@ builds and resources before converting a copy of your project.
 | **Forge `1.12.2` -> Forge `1.16.5`** | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.9](docs/verification-0.5.9-forge1165.json) |
 | **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.8](docs/strict-0.5.8-forge1182.json) |
 | **Forge `1.18.2` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.11](docs/strict-0.5.11-forge1192.json) |
-| **Fabric `1.19.2` -> Fabric `1.20.1`** | Experimental (source only) | Fabric `0.16.10`, Java `17`, Gradle `8.10.2`, fabric-loom `1.8.13` | `--experimental` | Outside this release |
+| **Fabric `1.19.2` -> Fabric `1.20.1`** | Experimental | Fabric `0.16.10`, Java `17`, Gradle `8.10.2`, fabric-loom `1.8.13` | `--experimental` | [v0.5.21](docs/verification-0.5.21-fabric1192.json) |
 | **Forge `1.19.2` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.13](docs/verification-0.5.13-forge1201.json) · [v0.5.10](docs/verification-0.5.10-forge1201.json) |
 | **Fabric `1.20.1` -> Fabric `1.21.1`** | Experimental | Fabric `0.18.4`, Java `21`, Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | `--experimental` | [v0.5.12](docs/verification-0.5.12-fabric.json) |
 | **Forge `1.20.1` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.13](docs/verification-0.5.13-forge1192-backport.json) |
@@ -43,7 +43,7 @@ builds and resources before converting a copy of your project.
 ## Quick Start
 
 <!-- modporter:auto:quickstart:start -->
-Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip) for all **15** bundled migration pipelines. Install **Java 21** and **Python 3.11+**, then choose one route below.
+Download one [component ZIP](https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip) for all **16** bundled migration pipelines. Install **Java 21** and **Python 3.11+**, then choose one route below.
 Keep `core/`, `lib/`, `components/`, `sdk/` and `components.lock.json` together. The launcher loads the pipeline selected by `--from` and `--to`.
 Extract each release into a new directory to avoid mixing component versions.
 
@@ -59,8 +59,8 @@ To prepare for offline use, run `./modporter-cli/modporter sdk --from forge@1.16
 
 ```powershell
 $ErrorActionPreference = 'Stop'
-$zip = 'modporter-0.5.20-components.zip'
-$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.20/' + $zip
+$zip = 'modporter-0.5.21-components.zip'
+$url = 'https://github.com/CrabMods/modporter/releases/download/v0.5.21/' + $zip
 Invoke-WebRequest $url -OutFile $zip
 Invoke-WebRequest "$url.sha256" -OutFile "$zip.sha256"
 $expected = (Get-Content -Raw "$zip.sha256").Split(" ")[0]
@@ -77,12 +77,12 @@ Use `.\modporter-cli\modporter.cmd` in place of `./modporter-cli/modporter` in t
 On macOS, replace `sha256sum -c` with `shasum -a 256 -c`. Stop if any installation step fails.
 
 ```sh
-# 1. Download, verify and extract v0.5.20 in a fresh directory
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip &&
-curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.20/modporter-0.5.20-components.zip.sha256 &&
-sha256sum -c modporter-0.5.20-components.zip.sha256 &&
+# 1. Download, verify and extract v0.5.21 in a fresh directory
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip &&
+curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip.sha256 &&
+sha256sum -c modporter-0.5.21-components.zip.sha256 &&
 test ! -e ./modporter-cli &&
-unzip -q modporter-0.5.20-components.zip -d ./modporter-cli &&
+unzip -q modporter-0.5.21-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter routes
 
 # 2. Inspect the project and preview a pipeline
@@ -111,49 +111,53 @@ unzip -q modporter-0.5.20-components.zip -d ./modporter-cli &&
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.19.2 \
   --from forge@1.18.2 --to forge@1.19.2 --experimental
 
-# 3f. Forge 1.19.2 -> Forge 1.20.1 (automatic SDK setup with JDK 17)
+# 3f. Fabric 1.19.2 -> Fabric 1.20.1 (automatic SDK setup with JDK 17)
+./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-1.20.1 \
+  --from fabric@1.19.2 --to fabric@1.20.1 --experimental
+
+# 3g. Forge 1.19.2 -> Forge 1.20.1 (automatic SDK setup with JDK 17)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.20.1 \
   --from forge@1.19.2 --to forge@1.20.1 --experimental
 
-# 3g. Fabric 1.20.1 -> Fabric 1.21.1 (automatic SDK setup with JDK 17, JDK 25)
+# 3h. Fabric 1.20.1 -> Fabric 1.21.1 (automatic SDK setup with JDK 17, JDK 25)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-1.21.1 \
   --from fabric@1.20.1 --to fabric@1.21.1 --experimental
 
-# 3h. Forge 1.20.1 -> Forge 1.19.2 (automatic SDK setup with JDK 17)
+# 3i. Forge 1.20.1 -> Forge 1.19.2 (automatic SDK setup with JDK 17)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.19.2 \
   --from forge@1.20.1 --to forge@1.19.2 --experimental
 
-# 3i. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
+# 3j. Forge 1.20.1 -> NeoForge 1.21.1 (Java 21; auto-resolves SDKs)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.21.1 \
   --from forge@1.20.1 --to neoforge@1.21.1
 
-# 3j. Fabric 1.21.1 -> NeoForge 1.21.1 (automatic SDK setup with JDK 21)
+# 3k. Fabric 1.21.1 -> NeoForge 1.21.1 (automatic SDK setup with JDK 21)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-1.21.1 \
   --from fabric@1.21.1 --to neoforge@1.21.1 --experimental
 
-# 3k. Fabric 1.21.1 -> Fabric 26.1.2 (automatic SDK setup with JDK 25)
+# 3l. Fabric 1.21.1 -> Fabric 26.1.2 (automatic SDK setup with JDK 25)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-fabric-26.1.2 \
   --from fabric@1.21.1 --to fabric@26.1.2 --experimental
 
-# 3l. NeoForge 1.21.1 -> Forge 1.20.1 (Experimental; JDK 21 source -> Java 17 / Gradle 8.8)
+# 3m. NeoForge 1.21.1 -> Forge 1.20.1 (Experimental; JDK 21 source -> Java 17 / Gradle 8.8)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.20.1 \
   --from neoforge@1.21.1 --to forge@1.20.1 --experimental
 
-# 3m. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
+# 3n. NeoForge 1.21.1 -> NeoForge 26.1.2 (Experimental; JDK 21 source -> Java 25 / Gradle 9.2.1)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-26.1.2 \
   --from neoforge@1.21.1 --to neoforge@26.1.2 --experimental
 
-# 3n. NeoForge 26.1.2 -> NeoForge 1.21.1 (Experimental; JDK 25 source -> Java 21 / Gradle 8.14.4)
+# 3o. NeoForge 26.1.2 -> NeoForge 1.21.1 (Experimental; JDK 25 source -> Java 21 / Gradle 8.14.4)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-1.21.1 \
   --from neoforge@26.1.2 --to neoforge@1.21.1 --experimental
 
-# 3o. NeoForge 26.2 -> NeoForge 26.1.2 (Experimental; JDK 25 source -> Java 25 / Gradle 9.2.1)
+# 3p. NeoForge 26.2 -> NeoForge 26.1.2 (Experimental; JDK 25 source -> Java 25 / Gradle 9.2.1)
 ./modporter-cli/modporter port --src ./my-mod --out ./out-26.1.2 \
   --from neoforge@26.2 --to neoforge@26.1.2 --experimental
 ```
 
 - Set `MODPORTER_JAVA_21_HOME` / `MODPORTER_JAVA_25_HOME` when those JDKs are not your active `JAVA_HOME`. Keep `--out` outside `--src`.
-- For mapping details and project-specific dependencies, see [forge@1.7.10 -> forge@1.8.9](docs/legacy-world-validation.md), [forge@1.8.9 -> forge@1.12.2](docs/forge1122-world-validation.md), [forge@1.12.2 -> forge@1.16.5](docs/forge1165-world-validation.md), [forge@1.16.5 -> forge@1.18.2](docs/forge1182-world-validation.md), [forge@1.18.2 -> forge@1.19.2](docs/forge1192-world-validation.md), [forge@1.19.2 -> forge@1.20.1](docs/forge1201-world-validation.md), [fabric@1.20.1 -> fabric@1.21.1](docs/fabric-world-validation.md), [forge@1.20.1 -> forge@1.19.2](docs/forge1192-backport-world-validation.md), `fabric@1.21.1 -> neoforge@1.21.1`, [fabric@1.21.1 -> fabric@26.1.2](docs/fabric-world-validation.md).
+- For mapping details and project-specific dependencies, see [forge@1.7.10 -> forge@1.8.9](docs/legacy-world-validation.md), [forge@1.8.9 -> forge@1.12.2](docs/forge1122-world-validation.md), [forge@1.12.2 -> forge@1.16.5](docs/forge1165-world-validation.md), [forge@1.16.5 -> forge@1.18.2](docs/forge1182-world-validation.md), [forge@1.18.2 -> forge@1.19.2](docs/forge1192-world-validation.md), [fabric@1.19.2 -> fabric@1.20.1](docs/fabric-world-validation.md), [forge@1.19.2 -> forge@1.20.1](docs/forge1201-world-validation.md), [fabric@1.20.1 -> fabric@1.21.1](docs/fabric-world-validation.md), [forge@1.20.1 -> forge@1.19.2](docs/forge1192-backport-world-validation.md), `fabric@1.21.1 -> neoforge@1.21.1`, [fabric@1.21.1 -> fabric@26.1.2](docs/fabric-world-validation.md).
 - Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.
 <!-- modporter:auto:quickstart:end -->
 
@@ -182,6 +186,7 @@ unzip -q modporter-0.5.20-components.zip -d ./modporter-cli &&
 | Blocklets | [neoforge@26.2 → neoforge@26.1.2](docs/verification-0.5.18-neoforge-262-to-2612.json) |
 | Breadity | [fabric@1.21.1 → neoforge@1.21.1](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
 | [BuildCraft Additions](https://github.com/AEnterprise/Buildcraft-Additions/tree/63e9ab1ca223a3e14dba203ef661c08309f6410e) | [forge@1.7.10 → forge@1.8.9](docs/strict-0.5.5.json) |
+| CactusNerf | [fabric@1.19.2 → fabric@1.20.1](docs/verification-0.5.21-fabric1192.json) |
 | [Chinese Workshop](https://github.com/574448121/ChineseWorkshop/tree/4688446c3bf5a604911a3230f57162533cf76d15) | [forge@1.16.5 → forge@1.18.2](docs/strict-0.5.8-forge1182.json) |
 | Chocolate Quest Repoured | [forge@1.12.2 → forge@1.16.5](docs/verification-0.5.9-forge1165.json) |
 | Communism | [fabric@1.21.1 → neoforge@1.21.1](docs/verification-0.5.19-fabric-to-neoforge-1211.json) |
@@ -202,6 +207,7 @@ unzip -q modporter-0.5.20-components.zip -d ./modporter-cli &&
 | Engineer’s Decor | [forge@1.19.2 → forge@1.20.1](docs/verification-0.5.13-forge1201.json) |
 | Familiar Fauna | [forge@1.12.2 → forge@1.16.5](docs/verification-0.5.9-forge1165.json) |
 | [Fish's Undead Rising](https://github.com/FuGu0416/Fishs_Undead_Rising/tree/22e08f0a03a65c1dcdc1f5ef06b4728597d12251) | [forge@1.16.5 → forge@1.18.2](docs/strict-0.5.8-forge1182.json) |
+| Flint Tools | [fabric@1.19.2 → fabric@1.20.1](docs/verification-0.5.21-fabric1192.json) |
 | Fog Looks Good Now | [forge@1.19.2 → forge@1.20.1](docs/verification-0.5.13-forge1201.json)<br>[forge@1.20.1 → forge@1.19.2](docs/verification-0.5.13-forge1192-backport.json) |
 | GeckoLib | [forge@1.12.2 → forge@1.16.5](docs/verification-0.5.9-forge1165.json) |
 | GeOre | [neoforge@26.2 → neoforge@26.1.2](docs/verification-0.5.18-neoforge-262-to-2612.json) |
