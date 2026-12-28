@@ -15,6 +15,27 @@ import component_distribution
 
 
 class DownloadTests(unittest.TestCase):
+    def test_read_only_runners_consume_the_verified_draft_download(self):
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        stage = workflow.split("\n  stage:\n", 1)[1].split("\n  inputs:\n", 1)[0]
+        check = workflow.split("\n  standalone:\n", 1)[1].split("\n  release:\n", 1)[0]
+        bundle = "name: verified-draft-${{ github.run_id }}"
+        self.assertIn("contents: write", stage)
+        self.assertLess(stage.index("scripts/release_zip.py stage"), stage.index(bundle))
+        self.assertIn("dist/modporter-*-components.zip\n", stage)
+        self.assertIn("dist/modporter-*-components.zip.sha256", stage)
+        self.assertIn("contents: read", check)
+        self.assertNotIn("contents: write", check)
+        self.assertNotIn("GH_TOKEN:", check)
+        self.assertNotIn("scripts/release_zip.py draft", check)
+        self.assertIn("needs: [candidate, inputs, stage]", check)
+        self.assertIn(bundle + "\n          path: dist", check)
+        self.assertIn("if: inputs.verify-published == true", check)
+        self.assertIn("scripts/release_zip.py public", check)
+        self.assertLess(check.index(bundle), check.index("Get-FileHash $zip"))
+        self.assertLess(check.index("Get-FileHash $zip"), check.index("--distribution $zip --checksums"))
+        self.assertIn("scripts/release_zip.py draft", workflow.split("\n  release:\n", 1)[1])
+
     def test_draft_and_public_path_both_execute_the_launcher(self):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertNotIn("all.jar", workflow)

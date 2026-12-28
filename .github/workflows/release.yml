@@ -111,6 +111,19 @@ jobs:
           BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
         run: python -B scripts/release_zip.py stage
 
+      # The read-only runners cannot see drafts. Forward the verified download
+      # to the isolated runners without granting them repository write access.
+      - name: Share the files downloaded from the verified draft
+        uses: actions/upload-artifact@v7
+        with:
+          name: verified-draft-${{ github.run_id }}
+          path: |
+            dist/modporter-*-components.zip
+            dist/modporter-*-components.zip.sha256
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
   inputs:
     name: Prepare verified public archives
     needs: candidate
@@ -243,12 +256,18 @@ jobs:
           path: ${{ runner.temp }}/legacy-inputs
           key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
 
-      - name: Fetch exact release assets
+      - name: Restore the exact draft download
+        if: inputs.verify-published != true
+        uses: actions/download-artifact@v8
+        with:
+          name: verified-draft-${{ github.run_id }}
+          path: dist
+
+      - name: Fetch public release files without credentials
+        if: inputs.verify-published == true
         env:
-          GH_TOKEN: ${{ github.token }}
           ACCEPTED_SHA256: ${{ inputs.accepted-zip-sha256 }}
-          BUNDLE_SHA: ${{ inputs.managed-port-bundle-sha256 }}
-        run: python -B scripts/release_zip.py ${{ inputs.verify-published && 'public' || 'draft' }}
+        run: python -B scripts/release_zip.py public
 
       - name: Download the verified immutable inputs
         uses: actions/download-artifact@v8
