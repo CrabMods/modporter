@@ -966,6 +966,9 @@ neoForge {
 java {
     toolchain.languageVersion.set(JavaLanguageVersion.of($TARGET_JAVA))
 }
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set($TARGET_JAVA)
+}
 """
             } else {
                 """
@@ -989,6 +992,9 @@ neoForge {
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = $TARGET_JAVA
+}
 """
             }
             updated = updated + newline + neoBlock.trimStart().replace("\n", newline)
@@ -1193,7 +1199,23 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         if (meta.contributors.isNotEmpty()) {
             sb.appendLine("credits = \"${escToml(meta.contributors.joinToString(", "))}\"")
         }
-        sb.appendLine("description = \"${escToml(meta.description)}\"")
+        val normDesc = meta.description.replace("\r\n", "\n").replace("\r", "\n")
+        if ('\n' in normDesc) {
+            if ("'''" !in normDesc && '\\' !in normDesc && !normDesc.endsWith("'")) {
+                sb.appendLine("description = '''")
+                sb.append(normDesc)
+                if (!normDesc.endsWith("\n")) sb.appendLine()
+                sb.appendLine("'''")
+            } else {
+                val safeMulti = normDesc.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"")
+                sb.appendLine("description = \"\"\"")
+                sb.append(safeMulti)
+                if (!safeMulti.endsWith("\n")) sb.appendLine()
+                sb.appendLine("\"\"\"")
+            }
+        } else {
+            sb.appendLine("description = \"${escToml(normDesc)}\"")
+        }
 
         for (mixin in info.mixinDeclarations) {
             sb.appendLine()

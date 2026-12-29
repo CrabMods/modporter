@@ -2376,6 +2376,48 @@ class FabricToNeo262MigrationTest {
     }
 
     @Test
+    fun `migrates nested Fabric API calls inside event lambdas and emits TOML multiline description`() {
+        val root = tempDir.resolve("nested-lambda-multiline")
+        writeFabric262Project(
+            root,
+            entrypointsJson = """{"main": ["demo.NestedMod"]}""",
+            javaFiles = mapOf(
+                "demo/NestedMod.java" to """
+                    package demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.event.player.UseEntityCallback;
+                    import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+                    import net.minecraft.server.level.ServerPlayer;
+                    import net.minecraft.world.InteractionResult;
+                    public class NestedMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            UseEntityCallback.EVENT.register((player, world, hand, entity, hit) -> {
+                                if (player instanceof ServerPlayer sp && ServerPlayNetworking.canSend(sp, DemoPayload.TYPE)) {
+                                    ServerPlayNetworking.send(sp, new DemoPayload());
+                                }
+                                return InteractionResult.PASS;
+                            });
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        val fmj = root.resolve("src/main/resources/fabric.mod.json")
+        fmj.writeText(fmj.readText().replace(""""description": "Test",""", """"description": "Line one\n\nLine two\n","""))
+        val res = stagedPipeline().run(root)
+        assertEquals(0, res.totalErrors, res.passResults.flatMap { it.refusals }.toString())
+        val javaOut = root.resolve("src/main/java/demo/NestedMod.java").readText()
+        assertFalse("net.fabricmc." in javaOut, javaOut)
+        assertTrue("ModporterInteractions.useEntity(" in javaOut, javaOut)
+        assertTrue("PacketDistributor.sendToPlayer(" in javaOut, javaOut)
+        assertTrue("sp.connection.hasChannel(DemoPayload.TYPE)" in javaOut, javaOut)
+        val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("description = '''\nLine one\n\nLine two\n'''" in toml, toml)
+        assertTrue("it.options.release = 25" in root.resolve("build.gradle").readText())
+    }
+
+    @Test
     fun `jvm classfile parser reads fields and methods from compiled bytecode`() {
         val bytes = FabricToNeo262ContractsMarker::class.java.getResourceAsStream(
             "/com/modporter/rules/fabric262toneoforge262/FabricToNeo262MigrationTest\$FabricToNeo262ContractsMarker.class"

@@ -353,8 +353,20 @@ internal class FabricToNeo262ApiPass(
                 )
             }
 
-            // 4. Walk a snapshot and skip subtrees detached by earlier replacements.
-            for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+            // 4. Walk a snapshot deepest-lambda-first (preserving pre-order within the same lambda
+            // nesting level so chained calls like FabricLoader.getInstance().isModLoaded(...) still
+            // visit outer before inner, while nested API calls inside event lambdas migrate before
+            // the enclosing event registration wraps the lambda).
+            fun lambdaDepth(node: com.github.javaparser.ast.Node): Int {
+                var depth = 0
+                var cur = node.parentNode.orElse(null)
+                while (cur != null) {
+                    if (cur is LambdaExpr) depth++
+                    cur = cur.parentNode.orElse(null)
+                }
+                return depth
+            }
+            for (call in cu.findAll(MethodCallExpr::class.java).sortedByDescending(::lambdaDepth)) {
                 if (!call.findCompilationUnit().isPresent) continue
                 val line = call.begin.map { it.line }.orElse(1)
                 val scope = call.scope.orElse(null)
