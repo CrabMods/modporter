@@ -126,6 +126,9 @@ class Fabric1211PublicationTest {
                 }
                 assertTrue(directResults.any { it.refusals.isNotEmpty() }, directResults.toString())
                 assertEquals(0, directResults.sumOf { it.changeCount })
+                assertTrue(directResults.flatMap { it.ruleOutcomes() }.all {
+                    it.accepted == 0 && it.changes == 0 && it.hiddenChanges == 0
+                })
                 assertEquals(before, tree(root))
             } else {
                 refused(root)
