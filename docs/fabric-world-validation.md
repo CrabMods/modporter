@@ -5,7 +5,27 @@ The two experimental routes share a runtime verifier. Each route can start
 from a native project at its own source version. For a two-step migration,
 build and test the 1.21.1 project before using it as the next input.
 
-## Prepare SDK locks
+## Run a single step
+
+The examples assume an extracted component ZIP at `./tool`, with Java 21
+and Python 3.11+ available. The first online run prepares the SDKs automatically. The first step uses JDK 17 and 25, and the second uses JDK 25. Use `modporter.cmd` on Windows. Keep the project
+copy, SDK directories and destination separate.
+
+~~~sh
+./tool/modporter port --src ./source-1201 --out ./converted-1211 \
+  --from fabric@1.20.1 --to fabric@1.21.1 --experimental \
+  --report ./report-1211.md
+./tool/modporter port --src ./source-1211 --out ./converted-2612 \
+  --from fabric@1.21.1 --to fabric@26.1.2 --experimental \
+  --report ./report-2612.md
+~~~
+
+The first step uses Yarn names and targets Java 21. The second step can
+read Yarn or official names and targets unobfuscated Minecraft 26.1.2
+on Java 25. To chain the two commands, replace `./source-1211` with
+`./converted-1211` after checking the intermediate project.
+
+## Optional custom SDK locks
 
 Use the source distribution at the same tag as the tool. From its root, set
 `JDK17` and `JDK25` to your local JDK homes. The first preparation downloads
@@ -24,26 +44,6 @@ The scripts prepare the base SDKs. If the project uses optional APIs, provide
 the matching dependency JARs in the ordered SDK classpaths and pin their
 SHA-256 values. Preserve the API integrations when building the converted
 mod. The tool distribution does not include game assets or dependency mods.
-
-## Run a single step
-
-The examples assume an extracted component ZIP at `./tool`, with Java 21
-available to the launcher. Use `modporter.cmd` on Windows. Keep the project
-copy, SDK directories and destination separate.
-
-~~~sh
-./tool/modporter port --src ./source-1201 --out ./converted-1211 \
-  --from fabric@1.20.1 --to fabric@1.21.1 --experimental --offline \
-  --sdk-lock ./sdk-1201/sdk-lock.json --report ./report-1211.md
-./tool/modporter port --src ./source-1211 --out ./converted-2612 \
-  --from fabric@1.21.1 --to fabric@26.1.2 --experimental --offline \
-  --sdk-lock ./sdk-1211/sdk-lock.json --report ./report-2612.md
-~~~
-
-The first step uses Yarn names and targets Java 21. The second step can
-read Yarn or official names and targets unobfuscated Minecraft 26.1.2
-on Java 25. To chain the two commands, replace `./source-1211` with
-`./converted-1211` after checking the intermediate project.
 
 ## Verification scope
 

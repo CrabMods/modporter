@@ -152,58 +152,31 @@ jobs:
           python -B scripts/check_components.py @options
           if ($LASTEXITCODE -ne 0) { throw "Component checks failed" }
 
-      - name: Create artifact checksum
+      - name: Verify component ZIP and write its checksum
         if: github.event_name != 'pull_request' && !inputs.checks-only
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $jars = @(Get-ChildItem "build/libs/modporter-*-all.jar" -File)
-          if ($jars.Count -ne 1) {
-            throw "Expected exactly one ModPorter fat JAR, found $($jars.Count)"
-          }
-          python -B scripts/verify_legacy_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Legacy backend archive scope failed" }
-          python -B scripts/verify_forge1122_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.12.2 backend archive scope failed" }
-          python -B scripts/verify_forge1182_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.16.5->1.18.2 backend archive scope failed" }
-          python -B scripts/verify_forge1192_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.18.2->1.19.2 backend archive scope failed" }
-          python -B scripts/verify_forge1165_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.12.2->1.16.5 backend archive scope failed" }
-          python -B scripts/verify_forge1201_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.19.2->1.20.1 backend archive scope failed" }
-          python -B scripts/verify_forge1192_backport_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "Forge 1.20.1->1.19.2 backend archive scope failed" }
-          python -B scripts/verify_neo1211_backport_rule_scope.py --jar $jars[0].FullName
-          if ($LASTEXITCODE -ne 0) { throw "NeoForge 1.21.1->Forge 1.20.1 backend archive scope failed" }
+          $files = @(Get-ChildItem "build/distributions/modporter-*-components.zip" -File)
+          if ($files.Count -ne 1) { throw "Expected exactly one distributable ZIP" }
+          $zip = $files[0]
+          $version = $zip.Name -replace '^modporter-', '' -replace '-components\.zip$', ''
           if ("${{ steps.scope.outputs.package }}" -eq "false") {
-            $version = $jars[0].Name -replace '^modporter-', '' -replace '-all.jar$', ''
-            python -B scripts/component_distribution.py --out "build/distributions/modporter-$version-components.zip" --producer $jars[0].FullName --version $version
+            python -B scripts/component_distribution.py --out $zip.FullName --version $version
             if ($LASTEXITCODE -ne 0) { throw "Restored component verification failed" }
           }
-          $hash = (Get-FileHash $jars[0] -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  $($jars[0].Name)" |
-            Set-Content "build/libs/SHA256SUMS" -Encoding ascii
-
-      - name: Upload package
-        if: github.event_name != 'pull_request' && !inputs.checks-only
-        uses: actions/upload-artifact@v7
-        with:
-          name: modporter-package-${{ matrix.id }}
-          path: |
-            build/libs/modporter-*-all.jar
-            build/libs/SHA256SUMS
-          if-no-files-found: error
-          retention-days: 14
-          overwrite: true
+          $hash = (Get-FileHash $zip.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText($zip.FullName + ".sha256", "$hash  $($zip.Name)" + [char]10, [Text.Encoding]::ASCII)
+          Write-Host "Verified component ZIP $hash"
 
       - name: Upload component distribution
         if: github.event_name != 'pull_request' && !inputs.checks-only
         uses: actions/upload-artifact@v7
         with:
           name: modporter-components-${{ matrix.id }}
-          path: build/distributions/modporter-*-components.zip
+          path: |
+            build/distributions/modporter-*-components.zip
+            build/distributions/modporter-*-components.zip.sha256
           if-no-files-found: error
           retention-days: 14
           overwrite: true
@@ -220,3 +193,97 @@ jobs:
             build/reports/jacoco/**
           if-no-files-found: warn
           retention-days: 7
+
+  installed-zip:
+    name: First use from ZIP (${{ matrix.id }})
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && !inputs.checks-only
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - id: ubuntu
+            os: ubuntu-latest
+          - id: windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: |
+            8
+            17
+            25
+            21
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v8
+        with:
+          name: modporter-components-${{ matrix.id }}
+          path: dist
+      - name: Compare with the published tag and check original cold ZIP evidence
+        id: cold
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/ci_zip.py plan --host ${{ matrix.id }}
+      - name: Reuse pinned raw Forge inputs
+        if: steps.cold.outputs.reused == 'false' && contains(steps.cold.outputs.scope, 'forge@1.8.9')
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/legacy-inputs
+          key: forge-raw-v1-${{ matrix.id }}-${{ hashFiles('scripts/legacy_forge_inputs.json') }}
+      - name: Restore hash-pinned source and wrapper archives
+        if: steps.cold.outputs.reused == 'false' && steps.cold.outputs.archives == 'true'
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/modporter-inputs
+          key: cold-archives-${{ runner.os }}-${{ hashFiles('scripts/standalone_release_inputs.py') }}
+      - name: Migrate and build affected routes from the extracted ZIP
+        if: steps.cold.outputs.reused == 'false'
+        shell: pwsh
+        env:
+          MODPORTER_RELEASE_SCOPE: ${{ steps.cold.outputs.scope }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (!$env:MODPORTER_RELEASE_SCOPE) { throw "Missing cold ZIP plan" }
+          $options = @()
+          if ("${{ steps.cold.outputs.archives }}" -eq "true") {
+            $archives = Join-Path $env:RUNNER_TEMP "modporter-inputs"
+            python -B scripts/standalone_release_inputs.py $archives
+            if ($LASTEXITCODE -ne 0) { throw "Invalid pinned archive" }
+            $options += @("--inputs-dir", $archives)
+          }
+          $files = @(Get-ChildItem "dist/modporter-*-components.zip" -File)
+          if ($files.Count -ne 1) { throw "Missing unique component ZIP" }
+          $zip = $files[0].FullName
+          python -B scripts/standalone_release_gate.py `
+            --distribution $zip --checksums "$zip.sha256" --public-central-mirror @options `
+            --work-dir (Join-Path $env:RUNNER_TEMP "zip-cold") `
+            --receipt (Join-Path $env:RUNNER_TEMP "zip-cold.json") `
+            --legacy-cache (Join-Path $env:RUNNER_TEMP "legacy-inputs") `
+            --java-8 $env:JAVA_HOME_8_X64 --java-17 $env:JAVA_HOME_17_X64 `
+            --java-21 $env:JAVA_HOME_21_X64 --java-25 $env:JAVA_HOME_25_X64
+          if ($LASTEXITCODE -ne 0) { throw "Cold migration or build failed" }
+          python -B scripts/ci_zip.py record --host ${{ matrix.id }}
+      - name: Keep the ZIP verification receipt
+        uses: actions/upload-artifact@v7
+        with:
+          name: zip-first-use-${{ matrix.id }}
+          path: ${{ runner.temp }}/zip-proof/${{ matrix.id }}.json
+          if-no-files-found: error
+          overwrite: true
+      - name: Keep failed fixture logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: zip-failure-${{ matrix.id }}
+          path: ${{ runner.temp }}/zip-cold/**/*.log
+          if-no-files-found: ignore

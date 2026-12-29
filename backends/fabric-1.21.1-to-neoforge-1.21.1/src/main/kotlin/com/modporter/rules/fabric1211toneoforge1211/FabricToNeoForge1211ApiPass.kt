@@ -11,6 +11,8 @@ import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
@@ -21,10 +23,13 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
+import com.github.javaparser.ast.expr.NullLiteralExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
+import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -33,6 +38,7 @@ import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.Type
 import com.github.javaparser.ast.type.VarType
+import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -43,7 +49,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.isDirectory
 
 /**
  * Cross-loader Fabric API 1.21.1 -> NeoForge 1.21.1 AST pass.
@@ -69,6 +74,7 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.fabric-loader-dev-env",
         "f2n.1211.api.fabric-loader-mod-container",
         "f2n.1211.api.command-registration",
+        Fabric1211ArrayEvent.RULE,
         "f2n.1211.api.client-command-registration",
         "f2n.1211.api.server-lifecycle-events",
         "f2n.1211.api.server-tick-events",
@@ -76,10 +82,19 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.server-chunk-events",
         "f2n.1211.api.server-world-events",
         "f2n.1211.api.server-living-entity-events",
+        "f2n.1211.api.server-player-events",
+        "f2n.1211.api.server-entity-world-change-events",
+        "f2n.1211.api.server-message-events",
+        "f2n.1211.api.entity-sleep-events",
         "f2n.1211.api.server-play-connection-events",
         "f2n.1211.api.attack-entity-callback",
+        "f2n.1211.api.attack-block-callback",
         "f2n.1211.api.use-block-callback",
         "f2n.1211.api.use-entity-callback",
+        "f2n.1211.api.use-item-callback",
+        "f2n.1211.api.player-block-break-events",
+        "f2n.1211.api.fabric-particle-types",
+        "f2n.1211.api.particle-factory-registry",
         "f2n.1211.api.client-tick-events",
         "f2n.1211.api.client-play-connection-events",
         "f2n.1211.api.hud-render-callback",
@@ -100,6 +115,10 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.entity-data-serializer",
         "f2n.1211.api.entity-builder-build-null",
         "f2n.1211.api.fuel-registry",
+        "f2n.1211.api.flammable-block-registry",
+        "f2n.1211.api.strippable-block-registry",
+        "f2n.1211.api.trade-offer-helper",
+        "f2n.1211.api.builtin-resource-pack",
         "f2n.1211.api.gamerule-registry",
         "f2n.1211.api.keybinding-helper",
         "f2n.1211.api.networking-send",
@@ -110,18 +129,38 @@ internal class FabricToNeoForge1211ApiPass(
         "f2n.1211.api.refusal-server-play-packet-sender",
         "f2n.1211.api.refusal-payload-networking",
         "f2n.1211.api.refusal-server-living-entity-events",
+        "f2n.1211.api.refusal-server-player-events",
+        "f2n.1211.api.refusal-server-entity-world-change-events",
+        "f2n.1211.api.refusal-server-message-events",
+        "f2n.1211.api.refusal-entity-sleep-events",
         "f2n.1211.api.refusal-fuel-registry",
+        "f2n.1211.api.refusal-composting-chance-registry",
+        "f2n.1211.api.refusal-flammable-block-registry",
+        "f2n.1211.api.refusal-strippable-block-registry",
+        "f2n.1211.api.refusal-trade-offer-helper",
+        "f2n.1211.api.refusal-resource-manager-helper",
+        "f2n.1211.api.refusal-item-group-events",
         "f2n.1211.api.refusal-loot-table-events",
+        "f2n.1211.api.refusal-player-block-break-events",
+        "f2n.1211.api.refusal-particle-registry",
         "f2n.1211.api.refusal-menu-screens-no-owner",
         "f2n.1211.api.refusal-entrypoint-constructor",
         "f2n.1211.api.refusal-eager-registry-use",
         "f2n.1211.api.refusal-missing-mod-id",
         "f2n.1211.api.refusal-unsupported-api",
+        Fabric1211AccessWidener.RULE,
         "f2n.1211.api.refusal-access-widener",
         "f2n.1211.api.refusal-residual-fabric-import",
     )
 
     companion object {
+        private const val BLOCK = "net.minecraft.world.level.block.Block"
+
+        private fun freshLocal(cu: CompilationUnit, stem: String): String {
+            val used = cu.findAll(SimpleName::class.java).mapTo(hashSetOf()) { it.identifier }
+            return generateSequence(stem) { it + "_" }.first { it !in used }
+        }
+
         private val java21Parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
@@ -190,12 +229,21 @@ internal class FabricToNeoForge1211ApiPass(
             "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to (setOf("register") to "f2n.1211.api.command-registration"),
             "net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallback" to (setOf("register") to "f2n.1211.api.client-command-registration"),
             "net.fabricmc.fabric.api.event.player.AttackEntityCallback" to (setOf("interact") to "f2n.1211.api.attack-entity-callback"),
+            "net.fabricmc.fabric.api.event.player.AttackBlockCallback" to (setOf("interact") to "f2n.1211.api.attack-block-callback"),
             "net.fabricmc.fabric.api.event.player.UseBlockCallback" to (setOf("interact") to "f2n.1211.api.use-block-callback"),
             "net.fabricmc.fabric.api.event.player.UseEntityCallback" to (setOf("interact") to "f2n.1211.api.use-entity-callback"),
+            "net.fabricmc.fabric.api.event.player.UseItemCallback" to (setOf("interact") to "f2n.1211.api.use-item-callback"),
+            "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.Before" to (setOf("beforeBlockBreak") to "f2n.1211.api.player-block-break-events"),
+            "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents.Canceled" to (setOf("onBlockBreakCanceled") to "f2n.1211.api.player-block-break-events"),
             "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to (setOf("getTooltip") to "f2n.1211.api.item-tooltip-callback"),
             "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AfterDeath" to (setOf("afterDeath") to "f2n.1211.api.server-living-entity-events"),
             "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AllowDamage" to (setOf("allowDamage") to "f2n.1211.api.server-living-entity-events"),
             "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AfterDamage" to (setOf("afterDamage") to "f2n.1211.api.server-living-entity-events"),
+            "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.CopyFrom" to (setOf("copyFromPlayer") to "f2n.1211.api.server-player-events"),
+            "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.Join" to (setOf("onJoin") to "f2n.1211.api.server-player-events"),
+            "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.Leave" to (setOf("onLeave") to "f2n.1211.api.server-player-events"),
+            "net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents.AfterPlayerChange" to (setOf("afterChangeWorld") to "f2n.1211.api.server-entity-world-change-events"),
+            "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents.AllowSleeping" to (setOf("allowSleep") to "f2n.1211.api.entity-sleep-events"),
             "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.Disconnect" to (setOf("onPlayDisconnect") to "f2n.1211.api.server-play-connection-events"),
         )
     }
@@ -212,9 +260,11 @@ internal class FabricToNeoForge1211ApiPass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
-        val info = FabricToNeoForge1211ProjectLayout.inspect(root)
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.runPass(this, projectDir, write, last = false, ::plan)
+
+    private fun plan(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): PassResult {
+        val root = info.root
         val changes = mutableListOf<Change>()
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
@@ -223,8 +273,20 @@ internal class FabricToNeoForge1211ApiPass(
 
         val aw = info.metadata?.accessWidener
         if (!aw.isNullOrBlank()) {
-            exec.match("f2n.1211.api.refusal-access-widener", info.fabricModJson ?: root.resolve("src/main/resources/fabric.mod.json"), 1)
-                .refuse("NON_LOSSLESS_FEATURE: Access widener '$aw' has no automatic lossless NeoForge access transformer mapping.")
+            val plan = runCatching { Fabric1211AccessWidener.plan(info, sdk, aw) }
+            plan.onSuccess { translated ->
+                val rule = Fabric1211AccessWidener.RULE
+                sdk.stageWrite(translated.output, translated.text)
+                sdk.stageDelete(translated.input)
+                changes.add(Change(translated.output, 1, "Convert named class and method access directives",
+                    aw, translated.text, Confidence.HIGH, rule))
+                exec.match(rule, translated.input, 1).accept()
+            }.onFailure { error ->
+                exec.match("f2n.1211.api.refusal-access-widener",
+                    info.fabricModJson ?: root.resolve("src/main/resources/fabric.mod.json"), 1)
+                    .refuse("NON_LOSSLESS_FEATURE: Access widener '$aw' cannot be mapped safely: " +
+                            if (error is java.io.IOException) "Project or SDK read failed" else error.message)
+            }
         }
 
         val parser = JavaParser(
@@ -238,9 +300,14 @@ internal class FabricToNeoForge1211ApiPass(
         val serverEpSet = info.metadata?.serverEntrypoints?.toSet().orEmpty()
         val modMenuEpSet = info.metadata?.otherEntrypoints?.get("modmenu")?.toSet().orEmpty()
 
+        // The mapping pass has already translated Minecraft names to the target namespace.
+        val targetResolver by lazy { sdk.createTargetSolver(info)?.let { JavaSymbolSolver(it) } }
         val parsedFiles = linkedMapOf<Path, CompilationUnit>()
-        for (javaFile in info.allJavaFiles) {
+        val javaFiles = info.allJavaFiles
+        var completeParse = true
+        for (javaFile in javaFiles) {
             val res = parser.parse(sdk.readProjectText(javaFile))
+            if (!res.isSuccessful) completeParse = false
             val cu = res.result.orElse(null) ?: continue
             parsedFiles[javaFile] = cu
         }
@@ -281,6 +348,9 @@ internal class FabricToNeoForge1211ApiPass(
         var needsClientItemColorQueue = false
         var needsClientBlockColorQueue = false
         var needsClientMenuScreenQueue = false
+        var needsClientParticleProviderQueue = false
+        var needsModBusBuiltinPackQueue = false
+        var needsModBusFlammableQueue = false
         var needsModBusPayloadHelper = false
         val strippedEmptyDatagenFqns = linkedSetOf<String>()
         val modifiedFiles = linkedSetOf<Path>()
@@ -298,6 +368,20 @@ internal class FabricToNeoForge1211ApiPass(
                 if (!senderUsed) {
                     safeServerJoinClasses.add(cls.nameAsString)
                 }
+            }
+        }
+
+        // Check all consumers against the original AST before editing any callback declaration.
+        if (completeParse && parsedFiles.size == javaFiles.size) {
+            val plans = parsedFiles.mapNotNull { (path, cu) ->
+                Fabric1211ArrayEvent.plan(cu, parsedFiles.values)?.let { path to it }
+            }
+            for ((path, plan) in plans) {
+                plan.apply(java21Parser)
+                modifiedFiles.add(path)
+                changes.add(Change(path, plan.line, "Preserve default-phase array callback dispatch",
+                    "EventFactory.createArrayBacked", "typed listener snapshots", Confidence.HIGH, Fabric1211ArrayEvent.RULE))
+                exec.match(Fabric1211ArrayEvent.RULE, path, plan.line).accept()
             }
         }
 
@@ -414,56 +498,124 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
-            // 3. Transform FabricLoader.getInstance() utility calls
+            // 3. Transform FabricLoader.getInstance() utility calls (both chained and un-reassigned local FabricLoader variables)
             val hasFabricLoaderImport = cu.imports.any { it.nameAsString == "net.fabricmc.loader.api.FabricLoader" }
             if (hasFabricLoaderImport) {
+                fun isSupportedFabricLoaderCall(call: MethodCallExpr): Boolean = when (call.nameAsString) {
+                    "isModLoaded", "getModContainer" -> call.arguments.size == 1
+                    "getConfigDir", "getGameDir", "getEnvironmentType", "isDevelopmentEnvironment" -> call.arguments.isEmpty()
+                    else -> false
+                }
+                fun rewriteFabricLoaderCall(call: MethodCallExpr): Boolean {
+                    val line = call.begin.map { it.line }.orElse(1)
+                    return when (call.nameAsString) {
+                        "isModLoaded" -> if (call.arguments.size == 1) {
+                            call.replace(parseExpr("ModList.get().isLoaded(${call.arguments.joinToString(", ")})"))
+                            cu.addImport("net.neoforged.fml.ModList")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.isModLoaded with ModList.get().isLoaded", "FabricLoader.isModLoaded(...)", "ModList.get().isLoaded(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-is-mod-loaded"))
+                            exec.match("f2n.1211.api.fabric-loader-is-mod-loaded", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        "getConfigDir" -> if (call.arguments.isEmpty()) {
+                            call.replace(parseExpr("FMLPaths.CONFIGDIR.get()"))
+                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getConfigDir() with FMLPaths.CONFIGDIR.get()", "FabricLoader.getConfigDir()", "FMLPaths.CONFIGDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-config-dir"))
+                            exec.match("f2n.1211.api.fabric-loader-config-dir", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        "getGameDir" -> if (call.arguments.isEmpty()) {
+                            call.replace(parseExpr("FMLPaths.GAMEDIR.get()"))
+                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getGameDir() with FMLPaths.GAMEDIR.get()", "FabricLoader.getGameDir()", "FMLPaths.GAMEDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-game-dir"))
+                            exec.match("f2n.1211.api.fabric-loader-game-dir", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        "getEnvironmentType" -> if (call.arguments.isEmpty()) {
+                            call.replace(parseExpr("FMLEnvironment.dist"))
+                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getEnvironmentType() with FMLEnvironment.dist", "FabricLoader.getEnvironmentType()", "FMLEnvironment.dist", Confidence.HIGH, "f2n.1211.api.fabric-loader-env-type"))
+                            exec.match("f2n.1211.api.fabric-loader-env-type", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        "isDevelopmentEnvironment" -> if (call.arguments.isEmpty()) {
+                            call.replace(parseExpr("(!FMLEnvironment.production)"))
+                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.isDevelopmentEnvironment() with (!FMLEnvironment.production)", "FabricLoader.isDevelopmentEnvironment()", "(!FMLEnvironment.production)", Confidence.HIGH, "f2n.1211.api.fabric-loader-dev-env"))
+                            exec.match("f2n.1211.api.fabric-loader-dev-env", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        "getModContainer" -> if (call.arguments.size == 1) {
+                            call.replace(parseExpr("ModList.get().getModContainerById(${call.arguments.joinToString(", ")})"))
+                            cu.addImport("net.neoforged.fml.ModList")
+                            changes.add(Change(javaFile, line, "Replace FabricLoader.getModContainer with ModList.get().getModContainerById", "FabricLoader.getModContainer(...)", "ModList.get().getModContainerById(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-mod-container"))
+                            exec.match("f2n.1211.api.fabric-loader-mod-container", javaFile, line).accept()
+                            modified = true
+                            true
+                        } else false
+                        else -> false
+                    }
+                }
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     val scope = call.scope.orElse(null) as? MethodCallExpr ?: continue
                     val isFabricGetInstance = scope.nameAsString == "getInstance" &&
-                        scope.scope.map { it.toString() == "FabricLoader" }.orElse(false)
+                        scope.arguments.isEmpty() &&
+                        scope.scope.map { it.toString() == "FabricLoader" || it.toString() == "net.fabricmc.loader.api.FabricLoader" }.orElse(false)
                     if (!isFabricGetInstance) continue
-                    val line = call.begin.map { it.line }.orElse(1)
-                    when (call.nameAsString) {
-                        "isModLoaded" -> {
-                            call.replace(parseExpr("ModList.get().isLoaded(${call.arguments.joinToString(", ")})"))
-                            cu.addImport("net.neoforged.fml.ModList")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().isModLoaded with ModList.get().isLoaded", "FabricLoader.getInstance().isModLoaded(...)", "ModList.get().isLoaded(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-is-mod-loaded"))
-                            exec.match("f2n.1211.api.fabric-loader-is-mod-loaded", javaFile, line).accept()
-                            modified = true
+                    rewriteFabricLoaderCall(call)
+                }
+                // 3b. Local un-reassigned `FabricLoader loader = FabricLoader.getInstance();` variables used exclusively for supported calls / null checks
+                for (blk in cu.findAll(BlockStmt::class.java).toList()) {
+                    val stmts = blk.statements.toList()
+                    for ((idx, stmt) in stmts.withIndex()) {
+                        val exprStmt = stmt as? ExpressionStmt ?: continue
+                        val vde = exprStmt.expression as? VariableDeclarationExpr ?: continue
+                        if (vde.variables.size != 1) continue
+                        val vd = vde.variables[0]
+                        val typeOk = vd.type is VarType ||
+                            vd.typeAsString == "FabricLoader" ||
+                            vd.typeAsString == "net.fabricmc.loader.api.FabricLoader"
+                        if (!typeOk) continue
+                        val init = vd.initializer.orElse(null)?.let { unwrapEnclosed(it) } as? MethodCallExpr ?: continue
+                        val isGetInst = init.nameAsString == "getInstance" &&
+                            init.arguments.isEmpty() &&
+                            init.scope.map { it.toString() == "FabricLoader" || it.toString() == "net.fabricmc.loader.api.FabricLoader" }.orElse(false)
+                        if (!isGetInst) continue
+                        val varName = vd.nameAsString
+                        val followingStmts = stmts.subList(idx + 1, stmts.size)
+                        val uses = followingStmts.flatMap { s -> s.findAll(NameExpr::class.java) }
+                            .filter { ne -> ne.nameAsString == varName && ne.lexicalBinding() === vd }
+                        val callsToRewrite = mutableListOf<MethodCallExpr>()
+                        val nullChecksToRewrite = mutableListOf<Pair<BinaryExpr, Boolean>>()
+                        var allSafe = true
+                        for (ne in uses) {
+                            val p = ne.parentNode.orElse(null)
+                            if (p is AssignExpr && p.target === ne) {
+                                allSafe = false
+                                break
+                            }
+                            if (p is MethodCallExpr && p.scope.orElse(null) === ne && isSupportedFabricLoaderCall(p)) {
+                                callsToRewrite.add(p)
+                            } else if (p is BinaryExpr &&
+                                (p.operator == BinaryExpr.Operator.EQUALS || p.operator == BinaryExpr.Operator.NOT_EQUALS) &&
+                                ((p.left === ne && p.right is NullLiteralExpr) || (p.right === ne && p.left is NullLiteralExpr))
+                            ) {
+                                nullChecksToRewrite.add(p to (p.operator == BinaryExpr.Operator.NOT_EQUALS))
+                            } else {
+                                allSafe = false
+                                break
+                            }
                         }
-                        "getConfigDir" -> {
-                            call.replace(parseExpr("FMLPaths.CONFIGDIR.get()"))
-                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getConfigDir() with FMLPaths.CONFIGDIR.get()", "FabricLoader.getInstance().getConfigDir()", "FMLPaths.CONFIGDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-config-dir"))
-                            exec.match("f2n.1211.api.fabric-loader-config-dir", javaFile, line).accept()
-                            modified = true
-                        }
-                        "getGameDir" -> {
-                            call.replace(parseExpr("FMLPaths.GAMEDIR.get()"))
-                            cu.addImport("net.neoforged.fml.loading.FMLPaths")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getGameDir() with FMLPaths.GAMEDIR.get()", "FabricLoader.getInstance().getGameDir()", "FMLPaths.GAMEDIR.get()", Confidence.HIGH, "f2n.1211.api.fabric-loader-game-dir"))
-                            exec.match("f2n.1211.api.fabric-loader-game-dir", javaFile, line).accept()
-                            modified = true
-                        }
-                        "getEnvironmentType" -> {
-                            call.replace(parseExpr("FMLEnvironment.dist"))
-                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getEnvironmentType() with FMLEnvironment.dist", "FabricLoader.getInstance().getEnvironmentType()", "FMLEnvironment.dist", Confidence.HIGH, "f2n.1211.api.fabric-loader-env-type"))
-                            exec.match("f2n.1211.api.fabric-loader-env-type", javaFile, line).accept()
-                            modified = true
-                        }
-                        "isDevelopmentEnvironment" -> {
-                            call.replace(parseExpr("(!FMLEnvironment.production)"))
-                            cu.addImport("net.neoforged.fml.loading.FMLEnvironment")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().isDevelopmentEnvironment() with (!FMLEnvironment.production)", "FabricLoader.getInstance().isDevelopmentEnvironment()", "(!FMLEnvironment.production)", Confidence.HIGH, "f2n.1211.api.fabric-loader-dev-env"))
-                            exec.match("f2n.1211.api.fabric-loader-dev-env", javaFile, line).accept()
-                            modified = true
-                        }
-                        "getModContainer" -> {
-                            call.replace(parseExpr("ModList.get().getModContainerById(${call.arguments.joinToString(", ")})"))
-                            cu.addImport("net.neoforged.fml.ModList")
-                            changes.add(Change(javaFile, line, "Replace FabricLoader.getInstance().getModContainer with ModList.get().getModContainerById", "FabricLoader.getInstance().getModContainer(...)", "ModList.get().getModContainerById(...)", Confidence.HIGH, "f2n.1211.api.fabric-loader-mod-container"))
-                            exec.match("f2n.1211.api.fabric-loader-mod-container", javaFile, line).accept()
+                        if (allSafe && callsToRewrite.isNotEmpty()) {
+                            for (c in callsToRewrite) rewriteFabricLoaderCall(c)
+                            for ((be, isNonNull) in nullChecksToRewrite) {
+                                be.replace(parseExpr(if (isNonNull) "true" else "false"))
+                            }
+                            stmt.remove()
                             modified = true
                         }
                     }
@@ -481,7 +633,7 @@ internal class FabricToNeoForge1211ApiPass(
                         val line = md.begin.map { it.line }.orElse(1)
                         var rewroteReturn = false
                         for (ret in md.findAll(ReturnStmt::class.java)) {
-                            val expr = ret.expression.orElse(null)
+                            val expr = ret.expression.orElse(null)?.let { unwrapEnclosed(it) }
                             if (expr is LambdaExpr && expr.parameters.size == 3) {
                                 val p0 = expr.parameters[0].nameAsString
                                 val p1 = expr.parameters[1].nameAsString
@@ -508,7 +660,7 @@ internal class FabricToNeoForge1211ApiPass(
                     if (call.nameAsString != "register" || call.arguments.size != 1) continue
                     val scopeStr = call.scope.map { it.toString() }.orElse("")
                     if (scopeStr != "CommandRegistrationCallback.EVENT") continue
-                    val arg = call.arguments[0]
+                    val arg = unwrapEnclosed(call.arguments[0])
                     val line = call.begin.map { it.line }.orElse(1)
                     val listenerExpr = when (arg) {
                         is LambdaExpr -> if (arg.parameters.size == 3) {
@@ -555,7 +707,7 @@ internal class FabricToNeoForge1211ApiPass(
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.nameAsString != "register" || call.arguments.size != 1) continue
                     if (call.scope.map { it.toString() }.orElse("") != "ClientCommandRegistrationCallback.EVENT") continue
-                    val arg = call.arguments[0]
+                    val arg = unwrapEnclosed(call.arguments[0])
                     val line = call.begin.map { it.line }.orElse(1)
                     val listenerExpr = when (arg) {
                         is LambdaExpr -> if (arg.parameters.size == 2) {
@@ -577,7 +729,7 @@ internal class FabricToNeoForge1211ApiPass(
                     }
                 }
             }
-            if (hasClientCmdSrc) {
+            if (hasClientCmdSrc || hasClientCmdReg || hasClientCmdMgr) {
                 val clientCmdSrcVars = cu.findAll(com.github.javaparser.ast.body.Parameter::class.java)
                     .filter { it.typeAsString == "FabricClientCommandSource" }
                     .map { it.nameAsString }
@@ -588,9 +740,10 @@ internal class FabricToNeoForge1211ApiPass(
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call.arguments.size != 1) continue
                     if (call.nameAsString != "sendFeedback" && call.nameAsString != "sendError") continue
-                    val sc = call.scope.orElse(null) ?: continue
+                    val sc = call.scope.orElse(null)?.let { unwrapEnclosed(it) } ?: continue
                     val isClientSrcReceiver = (sc is NameExpr && sc.nameAsString in clientCmdSrcVars) ||
-                        (sc is MethodCallExpr && sc.nameAsString == "getSource" && sc.arguments.isEmpty())
+                        (sc is MethodCallExpr && sc.nameAsString == "getSource" && sc.arguments.isEmpty()) ||
+                        (sc is com.github.javaparser.ast.expr.CastExpr && sc.typeAsString.substringAfterLast('.') == "FabricClientCommandSource")
                     if (!isClientSrcReceiver) continue
                     val oldName = call.nameAsString
                     val newName = if (oldName == "sendFeedback") "sendSystemMessage" else "sendFailure"
@@ -886,7 +1039,7 @@ internal class FabricToNeoForge1211ApiPass(
                         cu.addImport("net.neoforged.neoforge.event.entity.player.AttackEntityEvent")
                         cu.addImport("net.minecraft.world.InteractionHand")
                         cu.addImport("net.minecraft.world.InteractionResult")
-                        if (arg is LambdaExpr) cu.addImport("net.minecraft.world.phys.EntityHitResult")
+                        if (unwrapEnclosed(arg) is LambdaExpr) cu.addImport("net.minecraft.world.phys.EntityHitResult")
                         changes.add(Change(javaFile, line, "Convert AttackEntityCallback to NeoForge AttackEntityEvent", "AttackEntityCallback.EVENT.register(...)", "AttackEntityEvent", Confidence.HIGH, "f2n.1211.api.attack-entity-callback"))
                         exec.match("f2n.1211.api.attack-entity-callback", javaFile, line).accept()
                         modified = true
@@ -966,10 +1119,523 @@ internal class FabricToNeoForge1211ApiPass(
                         cu.addImport("net.neoforged.neoforge.common.NeoForge")
                         cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
                         cu.addImport("net.minecraft.world.InteractionResult")
-                        if (arg is LambdaExpr) cu.addImport("net.minecraft.world.phys.EntityHitResult")
+                        if (unwrapEnclosed(arg) is LambdaExpr) cu.addImport("net.minecraft.world.phys.EntityHitResult")
                         changes.add(Change(javaFile, line, "Convert UseEntityCallback to NeoForge PlayerInteractEvent.EntityInteract", "UseEntityCallback.EVENT.register(...)", "PlayerInteractEvent.EntityInteract", Confidence.HIGH, "f2n.1211.api.use-entity-callback"))
                         exec.match("f2n.1211.api.use-entity-callback", javaFile, line).accept()
                         modified = true
+                    }
+                }
+            }
+
+            // 6h. AttackBlockCallback.EVENT.register(...) -> NeoForge PlayerInteractEvent.LeftClickBlock
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.event.player.AttackBlockCallback" } ||
+                "net.fabricmc.fabric.api.event.player.AttackBlockCallback" in activeCallbackIfaces
+            ) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    if (call.scope.map { it.toString() }.orElse("") != "AttackBlockCallback.EVENT") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val replaced = replaceEventRegistration(
+                        call = call,
+                        arg = arg,
+                        lambdaHandler = { lam ->
+                            if (lam.parameters.size == 5) {
+                                val p0 = lam.parameters[0].nameAsString
+                                val p1 = lam.parameters[1].nameAsString
+                                val p2 = lam.parameters[2].nameAsString
+                                val p3 = lam.parameters[3].nameAsString
+                                val p4 = lam.parameters[4].nameAsString
+                                "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock _f2nEv) -> { if (_f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START && _f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.CLIENT_HOLD) return; var _f2nRes = ((java.util.function.Supplier<InteractionResult>) () -> { var $p0 = _f2nEv.getEntity(); var $p1 = _f2nEv.getLevel(); var $p2 = _f2nEv.getHand(); var $p3 = _f2nEv.getPos(); var $p4 = _f2nEv.getFace(); ${wrapLambdaBodyAsReturnBlock(lam)} }).get(); if (_f2nRes != InteractionResult.PASS) { _f2nEv.setCanceled(true); } })"
+                            } else null
+                        },
+                        methodRefHandler = { mr ->
+                            "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock _f2nEv) -> { if (_f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START && _f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.CLIENT_HOLD) return; var _f2nRes = ${mr.scope}.${mr.identifier}(_f2nEv.getEntity(), _f2nEv.getLevel(), _f2nEv.getHand(), _f2nEv.getPos(), _f2nEv.getFace()); if (_f2nRes != InteractionResult.PASS) { _f2nEv.setCanceled(true); } })"
+                        },
+                        callbackObjHandler = { cbVar ->
+                            "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock _f2nEv) -> { if (_f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START && _f2nEv.getAction() != PlayerInteractEvent.LeftClickBlock.Action.CLIENT_HOLD) return; var _f2nRes = $cbVar.interact(_f2nEv.getEntity(), _f2nEv.getLevel(), _f2nEv.getHand(), _f2nEv.getPos(), _f2nEv.getFace()); if (_f2nRes != InteractionResult.PASS) { _f2nEv.setCanceled(true); } })"
+                        }
+                    )
+                    if (replaced) {
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+                        cu.addImport("net.minecraft.world.InteractionResult")
+                        changes.add(Change(javaFile, line, "Convert AttackBlockCallback to NeoForge PlayerInteractEvent.LeftClickBlock", "AttackBlockCallback.EVENT.register(...)", "PlayerInteractEvent.LeftClickBlock", Confidence.HIGH, "f2n.1211.api.attack-block-callback"))
+                        exec.match("f2n.1211.api.attack-block-callback", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 6i. UseItemCallback.EVENT.register(...) -> NeoForge PlayerInteractEvent.RightClickItem
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.event.player.UseItemCallback" } ||
+                "net.fabricmc.fabric.api.event.player.UseItemCallback" in activeCallbackIfaces
+            ) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    if (call.scope.map { it.toString() }.orElse("") != "UseItemCallback.EVENT") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val replaced = replaceEventRegistration(
+                        call = call,
+                        arg = arg,
+                        lambdaHandler = { lam ->
+                            if (lam.parameters.size == 3) {
+                                val p0 = lam.parameters[0].nameAsString
+                                val p1 = lam.parameters[1].nameAsString
+                                val p2 = lam.parameters[2].nameAsString
+                                "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem _f2nEv) -> { var _f2nRes = ((java.util.function.Supplier<net.minecraft.world.InteractionResultHolder<net.minecraft.world.item.ItemStack>>) () -> { var $p0 = _f2nEv.getEntity(); var $p1 = _f2nEv.getLevel(); var $p2 = _f2nEv.getHand(); ${wrapLambdaBodyAsReturnBlock(lam)} }).get(); if (_f2nRes.getResult() != InteractionResult.PASS) { if (_f2nRes.getResult().consumesAction() && _f2nRes.getObject() != null && _f2nRes.getObject() != _f2nEv.getEntity().getItemInHand(_f2nEv.getHand())) { _f2nEv.getEntity().setItemInHand(_f2nEv.getHand(), _f2nRes.getObject()); } _f2nEv.setCancellationResult(_f2nRes.getResult()); _f2nEv.setCanceled(true); } })"
+                            } else null
+                        },
+                        methodRefHandler = { mr ->
+                            "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem _f2nEv) -> { var _f2nRes = ${mr.scope}.${mr.identifier}(_f2nEv.getEntity(), _f2nEv.getLevel(), _f2nEv.getHand()); if (_f2nRes.getResult() != InteractionResult.PASS) { if (_f2nRes.getResult().consumesAction() && _f2nRes.getObject() != null && _f2nRes.getObject() != _f2nEv.getEntity().getItemInHand(_f2nEv.getHand())) { _f2nEv.getEntity().setItemInHand(_f2nEv.getHand(), _f2nRes.getObject()); } _f2nEv.setCancellationResult(_f2nRes.getResult()); _f2nEv.setCanceled(true); } })"
+                        },
+                        callbackObjHandler = { cbVar ->
+                            "NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem _f2nEv) -> { var _f2nRes = $cbVar.interact(_f2nEv.getEntity(), _f2nEv.getLevel(), _f2nEv.getHand()); if (_f2nRes.getResult() != InteractionResult.PASS) { if (_f2nRes.getResult().consumesAction() && _f2nRes.getObject() != null && _f2nRes.getObject() != _f2nEv.getEntity().getItemInHand(_f2nEv.getHand())) { _f2nEv.getEntity().setItemInHand(_f2nEv.getHand(), _f2nRes.getObject()); } _f2nEv.setCancellationResult(_f2nRes.getResult()); _f2nEv.setCanceled(true); } })"
+                        }
+                    )
+                    if (replaced) {
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerInteractEvent")
+                        cu.addImport("net.minecraft.world.InteractionResult")
+                        changes.add(Change(javaFile, line, "Convert UseItemCallback to NeoForge PlayerInteractEvent.RightClickItem", "UseItemCallback.EVENT.register(...)", "PlayerInteractEvent.RightClickItem", Confidence.HIGH, "f2n.1211.api.use-item-callback"))
+                        exec.match("f2n.1211.api.use-item-callback", javaFile, line).accept()
+                        modified = true
+                    }
+                }
+            }
+
+            // 6j. PlayerBlockBreakEvents.BEFORE / AFTER / CANCELED -> NeoForge BlockEvent.BreakEvent
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (scope.scope.toString() != "PlayerBlockBreakEvents") continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val evArgs = "((net.minecraft.world.level.Level) _f2nEv.getLevel()), _f2nEv.getPlayer(), _f2nEv.getPos(), _f2nEv.getState(), _f2nEv.getLevel().getBlockEntity(_f2nEv.getPos())"
+                    when (scope.nameAsString) {
+                        "BEFORE" -> {
+                            val replaced = replaceEventRegistration(
+                                call = call,
+                                arg = arg,
+                                lambdaHandler = { lam ->
+                                    if (lam.parameters.size == 5) {
+                                        val p0 = lam.parameters[0].nameAsString
+                                        val p1 = lam.parameters[1].nameAsString
+                                        val p2 = lam.parameters[2].nameAsString
+                                        val p3 = lam.parameters[3].nameAsString
+                                        val p4 = lam.parameters[4].nameAsString
+                                        "NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent _f2nEv) -> { boolean _f2nAllow = ((java.util.function.BooleanSupplier) () -> { net.minecraft.world.level.Level $p0 = (net.minecraft.world.level.Level) _f2nEv.getLevel(); var $p1 = _f2nEv.getPlayer(); var $p2 = _f2nEv.getPos(); var $p3 = _f2nEv.getState(); var $p4 = _f2nEv.getLevel().getBlockEntity(_f2nEv.getPos()); ${wrapLambdaBodyAsReturnBlock(lam)} }).getAsBoolean(); if (!_f2nAllow) { _f2nEv.setCanceled(true); } })"
+                                    } else null
+                                },
+                                methodRefHandler = { mr ->
+                                    "NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent _f2nEv) -> { if (!${mr.scope}.${mr.identifier}($evArgs)) { _f2nEv.setCanceled(true); } })"
+                                },
+                                callbackObjHandler = { cbVar ->
+                                    "NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent _f2nEv) -> { if (!$cbVar.beforeBlockBreak($evArgs)) { _f2nEv.setCanceled(true); } })"
+                                }
+                            )
+                            if (replaced) {
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.level.BlockEvent")
+                                changes.add(Change(javaFile, line, "Convert PlayerBlockBreakEvents.BEFORE to NeoForge BlockEvent.BreakEvent", "PlayerBlockBreakEvents.BEFORE.register(...)", "BlockEvent.BreakEvent", Confidence.HIGH, "f2n.1211.api.player-block-break-events"))
+                                exec.match("f2n.1211.api.player-block-break-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        "AFTER" -> {
+                            val unsafeAfterBreakMethods = setOf(
+                                "setBlock", "setBlockAndUpdate", "setBlockState",
+                                "removeBlock", "destroyBlock",
+                                "getBlockState", "getBlockEntity", "getFluidState", "isEmptyBlock",
+                            )
+                            val lam = arg as? LambdaExpr
+                            if (lam == null || lam.parameters.size != 5) {
+                                exec.match("f2n.1211.api.refusal-player-block-break-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: Non-inline PlayerBlockBreakEvents.AFTER handler cannot be statically verified as free of post-break block-state queries/mutations on NeoForge pre-break BlockEvent.BreakEvent.")
+                                continue
+                            }
+                            val unsafeCall = lam.body.findAll(MethodCallExpr::class.java).firstOrNull { mc ->
+                                mc.nameAsString in unsafeAfterBreakMethods
+                            }?.nameAsString ?: lam.body.findAll(MethodReferenceExpr::class.java).firstOrNull { mr ->
+                                mr.identifier in unsafeAfterBreakMethods
+                            }?.identifier
+                            if (unsafeCall != null) {
+                                exec.match("f2n.1211.api.refusal-player-block-break-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: PlayerBlockBreakEvents.AFTER calls '$unsafeCall(...)', which observes/mutates post-break block state and cannot be mapped losslessly onto pre-break NeoForge BlockEvent.BreakEvent.")
+                                continue
+                            }
+                            val p0 = lam.parameters[0].nameAsString
+                            val p1 = lam.parameters[1].nameAsString
+                            val p2 = lam.parameters[2].nameAsString
+                            val p3 = lam.parameters[3].nameAsString
+                            val p4 = lam.parameters[4].nameAsString
+                            call.replace(
+                                parseExpr(
+                                    "NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, BlockEvent.BreakEvent.class, _f2nEv -> { net.minecraft.world.level.Level $p0 = (net.minecraft.world.level.Level) _f2nEv.getLevel(); var $p1 = _f2nEv.getPlayer(); var $p2 = _f2nEv.getPos(); var $p3 = _f2nEv.getState(); var $p4 = _f2nEv.getLevel().getBlockEntity(_f2nEv.getPos()); ${wrapLambdaBodyAsBlock(lam)} })"
+                                )
+                            )
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.level.BlockEvent")
+                            cu.addImport("net.neoforged.bus.api.EventPriority")
+                            changes.add(Change(javaFile, line, "Convert PlayerBlockBreakEvents.AFTER to NeoForge BlockEvent.BreakEvent (LOWEST, non-canceled)", "PlayerBlockBreakEvents.AFTER.register(...)", "BlockEvent.BreakEvent", Confidence.HIGH, "f2n.1211.api.player-block-break-events"))
+                            exec.match("f2n.1211.api.player-block-break-events", javaFile, line).accept()
+                            modified = true
+                        }
+                        "CANCELED" -> {
+                            val replaced = replaceEventRegistration(
+                                call = call,
+                                arg = arg,
+                                lambdaHandler = { lam ->
+                                    if (lam.parameters.size == 5) {
+                                        val p0 = lam.parameters[0].nameAsString
+                                        val p1 = lam.parameters[1].nameAsString
+                                        val p2 = lam.parameters[2].nameAsString
+                                        val p3 = lam.parameters[3].nameAsString
+                                        val p4 = lam.parameters[4].nameAsString
+                                        "NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, true, BlockEvent.BreakEvent.class, _f2nEv -> { if (_f2nEv.isCanceled()) { net.minecraft.world.level.Level $p0 = (net.minecraft.world.level.Level) _f2nEv.getLevel(); var $p1 = _f2nEv.getPlayer(); var $p2 = _f2nEv.getPos(); var $p3 = _f2nEv.getState(); var $p4 = _f2nEv.getLevel().getBlockEntity(_f2nEv.getPos()); ${wrapLambdaBodyAsBlock(lam)} } })"
+                                    } else null
+                                },
+                                methodRefHandler = { mr ->
+                                    "NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, true, BlockEvent.BreakEvent.class, _f2nEv -> { if (_f2nEv.isCanceled()) ${mr.scope}.${mr.identifier}($evArgs); })"
+                                },
+                                callbackObjHandler = { cbVar ->
+                                    "NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, true, BlockEvent.BreakEvent.class, _f2nEv -> { if (_f2nEv.isCanceled()) $cbVar.onBlockBreakCanceled($evArgs); })"
+                                }
+                            )
+                            if (replaced) {
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.level.BlockEvent")
+                                cu.addImport("net.neoforged.bus.api.EventPriority")
+                                changes.add(Change(javaFile, line, "Convert PlayerBlockBreakEvents.CANCELED to NeoForge BlockEvent.BreakEvent (LOWEST, receiveCanceled)", "PlayerBlockBreakEvents.CANCELED.register(...)", "BlockEvent.BreakEvent", Confidence.HIGH, "f2n.1211.api.player-block-break-events"))
+                                exec.match("f2n.1211.api.player-block-break-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        else -> {
+                            exec.match("f2n.1211.api.refusal-player-block-break-events", javaFile, line)
+                                .refuse("UNSUPPORTED_LOADER_API: PlayerBlockBreakEvents.${scope.nameAsString} has no automated lossless NeoForge BlockEvent.BreakEvent equivalent.")
+                        }
+                    }
+                }
+            }
+
+            // 6k. ServerPlayerEvents.COPY_FROM / AFTER_RESPAWN / JOIN / LEAVE -> PlayerEvent.Clone / PlayerRespawnEvent / PlayerLoggedInEvent / PlayerLoggedOutEvent
+            run {
+                val hasSpeImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    val ownerStr = scope.scope.toString()
+                    val isSpe = ownerStr == "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents" ||
+                        (hasSpeImport && ownerStr == "ServerPlayerEvents")
+                    if (!isSpe) continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    when (scope.nameAsString) {
+                        "COPY_FROM" -> {
+                            val replaced = replaceEventRegistration(
+                                call = call,
+                                arg = arg,
+                                lambdaHandler = { lam ->
+                                    if (lam.parameters.size == 3) {
+                                        val p0 = lam.parameters[0].nameAsString
+                                        val p1 = lam.parameters[1].nameAsString
+                                        val p2 = lam.parameters[2].nameAsString
+                                        "NeoForge.EVENT_BUS.addListener((PlayerEvent.Clone _f2nEv) -> { if (_f2nEv.getOriginal() instanceof net.minecraft.server.level.ServerPlayer $p0 && _f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer $p1) { boolean $p2 = !_f2nEv.isWasDeath(); ${wrapLambdaBodyAsBlock(lam)} } })"
+                                    } else null
+                                },
+                                methodRefHandler = { mr ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.Clone _f2nEv) -> { if (_f2nEv.getOriginal() instanceof net.minecraft.server.level.ServerPlayer _f2nOld && _f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nNew) { ${mr.scope}.${mr.identifier}(_f2nOld, _f2nNew, !_f2nEv.isWasDeath()); } })"
+                                },
+                                callbackObjHandler = { cbVar ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.Clone _f2nEv) -> { if (_f2nEv.getOriginal() instanceof net.minecraft.server.level.ServerPlayer _f2nOld && _f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nNew) { $cbVar.copyFromPlayer(_f2nOld, _f2nNew, !_f2nEv.isWasDeath()); } })"
+                                }
+                            )
+                            if (replaced) {
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                                changes.add(Change(javaFile, line, "Convert ServerPlayerEvents.COPY_FROM to NeoForge PlayerEvent.Clone", "ServerPlayerEvents.COPY_FROM.register(...)", "PlayerEvent.Clone", Confidence.HIGH, "f2n.1211.api.server-player-events"))
+                                exec.match("f2n.1211.api.server-player-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        "AFTER_RESPAWN" -> {
+                            val lam = arg as? LambdaExpr
+                            if (lam == null || lam.parameters.size != 3) {
+                                exec.match("f2n.1211.api.refusal-server-player-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: Non-inline ServerPlayerEvents.AFTER_RESPAWN handler cannot be statically verified as not using oldPlayer on NeoForge PlayerEvent.PlayerRespawnEvent.")
+                                continue
+                            }
+                            val p0 = lam.parameters[0].nameAsString
+                            val p1 = lam.parameters[1].nameAsString
+                            val p2 = lam.parameters[2].nameAsString
+                            if (lam.body.findAll(NameExpr::class.java).any { it.nameAsString == p0 }) {
+                                exec.match("f2n.1211.api.refusal-server-player-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: ServerPlayerEvents.AFTER_RESPAWN references oldPlayer ('$p0'), which NeoForge PlayerEvent.PlayerRespawnEvent does not expose.")
+                                continue
+                            }
+                            call.replace(
+                                parseExpr(
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerRespawnEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer $p1) { boolean $p2 = _f2nEv.isEndConquered(); ${wrapLambdaBodyAsBlock(lam)} } })"
+                                )
+                            )
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                            changes.add(Change(javaFile, line, "Convert ServerPlayerEvents.AFTER_RESPAWN (unused oldPlayer) to NeoForge PlayerEvent.PlayerRespawnEvent", "ServerPlayerEvents.AFTER_RESPAWN.register(...)", "PlayerEvent.PlayerRespawnEvent", Confidence.HIGH, "f2n.1211.api.server-player-events"))
+                            exec.match("f2n.1211.api.server-player-events", javaFile, line).accept()
+                            modified = true
+                        }
+                        "JOIN" -> {
+                            val replaced = replaceEventRegistration(
+                                call = call,
+                                arg = arg,
+                                lambdaHandler = { lam ->
+                                    if (lam.parameters.size == 1) {
+                                        val p0 = lam.parameters[0].nameAsString
+                                        "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer $p0) { ${wrapLambdaBodyAsBlock(lam)} } })"
+                                    } else null
+                                },
+                                methodRefHandler = { mr ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp) { ${mr.scope}.${mr.identifier}(_f2nSp); } })"
+                                },
+                                callbackObjHandler = { cbVar ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedInEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp) { $cbVar.onJoin(_f2nSp); } })"
+                                }
+                            )
+                            if (replaced) {
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                                changes.add(Change(javaFile, line, "Convert ServerPlayerEvents.JOIN to NeoForge PlayerEvent.PlayerLoggedInEvent", "ServerPlayerEvents.JOIN.register(...)", "PlayerEvent.PlayerLoggedInEvent", Confidence.HIGH, "f2n.1211.api.server-player-events"))
+                                exec.match("f2n.1211.api.server-player-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        "LEAVE" -> {
+                            val replaced = replaceEventRegistration(
+                                call = call,
+                                arg = arg,
+                                lambdaHandler = { lam ->
+                                    if (lam.parameters.size == 1) {
+                                        val p0 = lam.parameters[0].nameAsString
+                                        "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer $p0) { ${wrapLambdaBodyAsBlock(lam)} } })"
+                                    } else null
+                                },
+                                methodRefHandler = { mr ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp) { ${mr.scope}.${mr.identifier}(_f2nSp); } })"
+                                },
+                                callbackObjHandler = { cbVar ->
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerLoggedOutEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp) { $cbVar.onLeave(_f2nSp); } })"
+                                }
+                            )
+                            if (replaced) {
+                                cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                                cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                                changes.add(Change(javaFile, line, "Convert ServerPlayerEvents.LEAVE to NeoForge PlayerEvent.PlayerLoggedOutEvent", "ServerPlayerEvents.LEAVE.register(...)", "PlayerEvent.PlayerLoggedOutEvent", Confidence.HIGH, "f2n.1211.api.server-player-events"))
+                                exec.match("f2n.1211.api.server-player-events", javaFile, line).accept()
+                                modified = true
+                            }
+                        }
+                        else -> {
+                            exec.match("f2n.1211.api.refusal-server-player-events", javaFile, line)
+                                .refuse("UNSUPPORTED_LOADER_API: ServerPlayerEvents.${scope.nameAsString} has no automated lossless NeoForge PlayerEvent equivalent.")
+                        }
+                    }
+                }
+            }
+
+            // 6l. ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD -> PlayerEvent.PlayerChangedDimensionEvent
+            run {
+                val hasSewcImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    val ownerStr = scope.scope.toString()
+                    val isSewc = ownerStr == "net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents" ||
+                        (hasSewcImport && ownerStr == "ServerEntityWorldChangeEvents")
+                    if (!isSewc) continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (scope.nameAsString == "AFTER_PLAYER_CHANGE_WORLD") {
+                        val replaced = replaceEventRegistration(
+                            call = call,
+                            arg = arg,
+                            lambdaHandler = { lam ->
+                                if (lam.parameters.size == 3) {
+                                    val p0 = lam.parameters[0].nameAsString
+                                    val p1 = lam.parameters[1].nameAsString
+                                    val p2 = lam.parameters[2].nameAsString
+                                    "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer $p0 && $p0.getServer() != null) { net.minecraft.server.level.ServerLevel $p1 = $p0.getServer().getLevel(_f2nEv.getFrom()); net.minecraft.server.level.ServerLevel $p2 = $p0.getServer().getLevel(_f2nEv.getTo()); if ($p1 != null && $p2 != null) { ${wrapLambdaBodyAsBlock(lam)} } } })"
+                                } else null
+                            },
+                            methodRefHandler = { mr ->
+                                "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp && _f2nSp.getServer() != null) { net.minecraft.server.level.ServerLevel _f2nFrom = _f2nSp.getServer().getLevel(_f2nEv.getFrom()); net.minecraft.server.level.ServerLevel _f2nTo = _f2nSp.getServer().getLevel(_f2nEv.getTo()); if (_f2nFrom != null && _f2nTo != null) { ${mr.scope}.${mr.identifier}(_f2nSp, _f2nFrom, _f2nTo); } } })"
+                            },
+                            callbackObjHandler = { cbVar ->
+                                "NeoForge.EVENT_BUS.addListener((PlayerEvent.PlayerChangedDimensionEvent _f2nEv) -> { if (_f2nEv.getEntity() instanceof net.minecraft.server.level.ServerPlayer _f2nSp && _f2nSp.getServer() != null) { net.minecraft.server.level.ServerLevel _f2nFrom = _f2nSp.getServer().getLevel(_f2nEv.getFrom()); net.minecraft.server.level.ServerLevel _f2nTo = _f2nSp.getServer().getLevel(_f2nEv.getTo()); if (_f2nFrom != null && _f2nTo != null) { $cbVar.afterChangeWorld(_f2nSp, _f2nFrom, _f2nTo); } } })"
+                            }
+                        )
+                        if (replaced) {
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.entity.player.PlayerEvent")
+                            changes.add(Change(javaFile, line, "Convert ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD to NeoForge PlayerEvent.PlayerChangedDimensionEvent", "ServerEntityWorldChangeEvents.AFTER_PLAYER_CHANGE_WORLD.register(...)", "PlayerEvent.PlayerChangedDimensionEvent", Confidence.HIGH, "f2n.1211.api.server-entity-world-change-events"))
+                            exec.match("f2n.1211.api.server-entity-world-change-events", javaFile, line).accept()
+                            modified = true
+                        }
+                    } else {
+                        exec.match("f2n.1211.api.refusal-server-entity-world-change-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: ServerEntityWorldChangeEvents.${scope.nameAsString} has no automated lossless post-transfer NeoForge event equivalent.")
+                    }
+                }
+            }
+
+            // 6m. ServerMessageEvents.ALLOW_CHAT_MESSAGE / CHAT_MESSAGE -> NeoForge ServerChatEvent (inline lambda only, params unused, msg restricted to decoratedContent/signedContent)
+            run {
+                val hasSmeImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.message.v1.ServerMessageEvents") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.message.v1")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    val ownerStr = scope.scope.toString()
+                    val isSme = ownerStr == "net.fabricmc.fabric.api.message.v1.ServerMessageEvents" ||
+                        (hasSmeImport && ownerStr == "ServerMessageEvents")
+                    if (!isSme) continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (scope.nameAsString != "ALLOW_CHAT_MESSAGE" && scope.nameAsString != "CHAT_MESSAGE") {
+                        exec.match("f2n.1211.api.refusal-server-message-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: ServerMessageEvents.${scope.nameAsString} has no automated lossless NeoForge ServerChatEvent equivalent.")
+                        continue
+                    }
+                    val lam = unwrapEnclosed(arg) as? LambdaExpr
+                    if (lam == null || lam.parameters.size != 3) {
+                        exec.match("f2n.1211.api.refusal-server-message-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: Non-inline ServerMessageEvents.${scope.nameAsString} handler cannot be statically verified as not using signed PlayerChatMessage / ChatType.Bound on NeoForge ServerChatEvent.")
+                        continue
+                    }
+                    val pMsg = lam.parameters[0].nameAsString
+                    val pSender = lam.parameters[1].nameAsString
+                    val pParams = lam.parameters[2].nameAsString
+                    val clonedLam = lam.clone()
+                    if (clonedLam.body.findAll(NameExpr::class.java).any { it.nameAsString == pParams }) {
+                        exec.match("f2n.1211.api.refusal-server-message-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: ServerMessageEvents.${scope.nameAsString} uses ChatType.Bound ('$pParams'), which NeoForge ServerChatEvent does not expose.")
+                        continue
+                    }
+                    val msgUses = clonedLam.body.findAll(NameExpr::class.java).filter { it.nameAsString == pMsg }
+                    val msgAllSafe = msgUses.all { ne ->
+                        val mc = ne.parentNode.orElse(null) as? MethodCallExpr
+                        mc != null && mc.scope.orElse(null) === ne && mc.arguments.isEmpty() &&
+                            (mc.nameAsString == "decoratedContent" || mc.nameAsString == "signedContent")
+                    }
+                    if (!msgAllSafe) {
+                        exec.match("f2n.1211.api.refusal-server-message-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: ServerMessageEvents.${scope.nameAsString} uses PlayerChatMessage ('$pMsg') beyond decoratedContent()/signedContent(), which NeoForge ServerChatEvent does not expose.")
+                        continue
+                    }
+                    for (ne in msgUses.toList()) {
+                        val mc = ne.parentNode.orElse(null) as MethodCallExpr
+                        val rep = if (mc.nameAsString == "decoratedContent") "_f2nEv.getMessage()" else "_f2nEv.getRawText()"
+                        mc.replace(parseExpr(rep))
+                    }
+                    val senderDecl = if (clonedLam.body.findAll(NameExpr::class.java).any { it.nameAsString == pSender }) {
+                        "net.minecraft.server.level.ServerPlayer $pSender = _f2nEv.getPlayer(); "
+                    } else ""
+                    if (scope.nameAsString == "ALLOW_CHAT_MESSAGE") {
+                        call.replace(
+                            parseExpr(
+                                "NeoForge.EVENT_BUS.addListener((ServerChatEvent _f2nEv) -> { boolean _f2nAllow = ((java.util.function.BooleanSupplier) () -> { $senderDecl${wrapLambdaBodyAsReturnBlock(clonedLam)} }).getAsBoolean(); if (!_f2nAllow) { _f2nEv.setCanceled(true); } })"
+                            )
+                        )
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.ServerChatEvent")
+                    } else {
+                        call.replace(
+                            parseExpr(
+                                "NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ServerChatEvent.class, _f2nEv -> { $senderDecl${wrapLambdaBodyAsBlock(clonedLam)} })"
+                            )
+                        )
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.ServerChatEvent")
+                        cu.addImport("net.neoforged.bus.api.EventPriority")
+                    }
+                    changes.add(Change(javaFile, line, "Convert ServerMessageEvents.${scope.nameAsString} to NeoForge ServerChatEvent", "ServerMessageEvents.${scope.nameAsString}.register(...)", "ServerChatEvent", Confidence.HIGH, "f2n.1211.api.server-message-events"))
+                    exec.match("f2n.1211.api.server-message-events", javaFile, line).accept()
+                    modified = true
+                }
+            }
+
+            // 6n. EntitySleepEvents.ALLOW_SLEEPING -> NeoForge CanPlayerSleepEvent (all other sleep events fail closed!)
+            run {
+                val hasEseImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.entity.event.v1")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.nameAsString != "register" || call.arguments.size != 1) continue
+                    val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    val ownerStr = scope.scope.toString()
+                    val isEse = ownerStr == "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents" ||
+                        (hasEseImport && ownerStr == "EntitySleepEvents")
+                    if (!isEse) continue
+                    val arg = call.arguments[0]
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (scope.nameAsString == "ALLOW_SLEEPING") {
+                        val callback = unwrapEnclosed(arg)
+                        val stmt = call.parentNode.orElse(null) as? ExpressionStmt
+                        if (stmt == null || (callback is LambdaExpr && callback.parameters.size != 2)) {
+                            exec.match("f2n.1211.api.refusal-entity-sleep-events", javaFile, line)
+                                .refuse("EVALUATION_ORDER_UNSAFE: ALLOW_SLEEPING needs a standalone registration and a two-argument callback.")
+                            continue
+                        }
+                        val cb = freshLocal(cu, "_f2nSleep")
+                        val event = freshLocal(cu, "_f2nEv")
+                        val problem = freshLocal(cu, "_f2nProb")
+                        // Target-type the reference here for eager null checks and selection of
+                        // the Player overload even if the event supplies a ServerPlayer.
+                        val functional = callback is MethodReferenceExpr || callback is LambdaExpr
+                        val type = if (functional) {
+                            "java.util.function.BiFunction<net.minecraft.world.entity.player.Player, net.minecraft.core.BlockPos, net.minecraft.world.entity.player.Player.BedSleepingProblem>"
+                        } else "var"
+                        val invoke = if (functional) "apply" else "allowSleep"
+                        val replaced = stmt.replace(parseBlk("""
+                            {
+                                final $type $cb = $arg;
+                                NeoForge.EVENT_BUS.addListener((CanPlayerSleepEvent $event) -> {
+                                    if ($event.getProblem() == null) {
+                                        var $problem = $cb.$invoke($event.getEntity(), $event.getPos());
+                                        if ($problem != null) $event.setProblem($problem);
+                                    }
+                                });
+                            }
+                        """.trimIndent()))
+                        if (replaced) {
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.entity.player.CanPlayerSleepEvent")
+                            changes.add(Change(javaFile, line, "Convert EntitySleepEvents.ALLOW_SLEEPING to NeoForge CanPlayerSleepEvent", "EntitySleepEvents.ALLOW_SLEEPING.register(...)", "CanPlayerSleepEvent", Confidence.HIGH, "f2n.1211.api.entity-sleep-events"))
+                            exec.match("f2n.1211.api.entity-sleep-events", javaFile, line).accept()
+                            modified = true
+                        }
+                    } else {
+                        exec.match("f2n.1211.api.refusal-entity-sleep-events", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: EntitySleepEvents.${scope.nameAsString} has no automated lossless NeoForge 1.21.1 sleep event equivalent.")
                     }
                 }
             }
@@ -1100,7 +1766,7 @@ internal class FabricToNeoForge1211ApiPass(
                     if (call.nameAsString != "register" || call.arguments.size != 1) continue
                     val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
                     if (scope.scope.toString() != "ClientPlayConnectionEvents") continue
-                    val arg = call.arguments[0]
+                    val arg = unwrapEnclosed(call.arguments[0])
                     val line = call.begin.map { it.line }.orElse(1)
                     when (scope.nameAsString) {
                         "JOIN" -> {
@@ -1238,16 +1904,17 @@ internal class FabricToNeoForge1211ApiPass(
                             }
                         }
                         "ALLOW_DEATH" -> {
-                            if (arg is LambdaExpr && arg.parameters.size == 3) {
-                                val p0 = arg.parameters[0].nameAsString
-                                val p1 = arg.parameters[1].nameAsString
-                                val p2 = arg.parameters[2].nameAsString
-                                val amountUsed = arg.body.findAll(NameExpr::class.java).any { it.nameAsString == p2 }
+                            val unwrappedArg = unwrapEnclosed(arg)
+                            if (unwrappedArg is LambdaExpr && unwrappedArg.parameters.size == 3) {
+                                val p0 = unwrappedArg.parameters[0].nameAsString
+                                val p1 = unwrappedArg.parameters[1].nameAsString
+                                val p2 = unwrappedArg.parameters[2].nameAsString
+                                val amountUsed = unwrappedArg.body.findAll(NameExpr::class.java).any { it.nameAsString == p2 }
                                 if (amountUsed) {
                                     exec.match("f2n.1211.api.refusal-server-living-entity-events", javaFile, line)
                                         .refuse("NON_LOSSLESS_FEATURE: ServerLivingEntityEvents.ALLOW_DEATH references damageAmount '$p2', which NeoForge LivingDeathEvent does not expose.")
                                 } else {
-                                    val bodyRet = wrapLambdaBodyAsReturnBlock(arg)
+                                    val bodyRet = wrapLambdaBodyAsReturnBlock(unwrappedArg)
                                     call.replace(
                                         parseExpr("NeoForge.EVENT_BUS.addListener((LivingDeathEvent _f2nEv) -> { var $p0 = _f2nEv.getEntity(); var $p1 = _f2nEv.getSource(); java.util.function.BooleanSupplier _f2nFn = () -> { $bodyRet }; if (!_f2nFn.getAsBoolean()) _f2nEv.setCanceled(true); })")
                                     )
@@ -1355,7 +2022,7 @@ internal class FabricToNeoForge1211ApiPass(
                     if (call.nameAsString != "register" || call.arguments.size != 1) continue
                     val scope = call.scope.orElse(null) as? FieldAccessExpr ?: continue
                     if (scope.scope.toString() != "ServerPlayConnectionEvents") continue
-                    val arg = call.arguments[0]
+                    val arg = unwrapEnclosed(call.arguments[0])
                     val line = call.begin.map { it.line }.orElse(1)
                     when (scope.nameAsString) {
                         "JOIN" -> {
@@ -1432,24 +2099,106 @@ internal class FabricToNeoForge1211ApiPass(
             }
 
             // 9. ItemGroupEvents.modifyEntriesEvent(tabKey).register(...) + FabricItemGroupEntries
+            fun rewriteCreativeTabEntries(scopeNode: Node, entriesParamName: String): Boolean {
+                var ok = true
+                for (mc in scopeNode.findAll(MethodCallExpr::class.java).toList()) {
+                    if (!mc.scope.map { it.toString() == entriesParamName }.orElse(false)) continue
+                    val line = mc.begin.map { it.line }.orElse(1)
+                    when (mc.nameAsString) {
+                        "add" -> {
+                            mc.setName("accept")
+                        }
+                        "addAfter", "addBefore" -> {
+                            val stmt = mc.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                            if (stmt == null || mc.arguments.size < 2 || mc.arguments[0] is LambdaExpr || mc.arguments[0] is MethodReferenceExpr) {
+                                exec.match("f2n.1211.api.refusal-item-group-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: FabricItemGroupEntries.${mc.nameAsString}(...) with predicate/non-statement form has no automated lossless NeoForge BuildCreativeModeTabContentsEvent mapping.")
+                                ok = false
+                                continue
+                            }
+                            val anchorExpr = mc.arguments[0].toString()
+                            val restArgs = mc.arguments.drop(1).joinToString(", ") { it.toString() }
+                            val isAfter = mc.nameAsString == "addAfter"
+                            val insertMethod = if (isAfter) "insertAfter" else "insertBefore"
+                            val advanceAnchor = if (isAfter) "_f2nAnchor = _f2nSt;" else ""
+                            val blockCode = """
+                                {
+                                    Object _f2nAnchorRaw = $anchorExpr;
+                                    var _f2nAnchor = (_f2nAnchorRaw instanceof net.minecraft.world.item.ItemStack _f2nAs ? _f2nAs : ((net.minecraft.world.level.ItemLike) _f2nAnchorRaw).asItem().getDefaultInstance());
+                                    var _f2nVis = net.minecraft.world.item.CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS;
+                                    Object[] _f2nRawArgs = new Object[]{ $restArgs };
+                                    int _f2nLen = _f2nRawArgs.length;
+                                    if (_f2nLen > 1 && _f2nRawArgs[_f2nLen - 1] instanceof net.minecraft.world.item.CreativeModeTab.TabVisibility _f2nTv) {
+                                        _f2nVis = _f2nTv;
+                                        _f2nLen--;
+                                    }
+                                    for (int _f2nI = 0; _f2nI < _f2nLen; _f2nI++) {
+                                        Object _f2nRaw = _f2nRawArgs[_f2nI];
+                                        java.lang.Iterable<?> _f2nItems = (_f2nRaw instanceof java.util.Collection<?> _f2nCol) ? _f2nCol : java.util.List.of(_f2nRaw);
+                                        for (Object _f2nEl : _f2nItems) {
+                                            var _f2nSt = (_f2nEl instanceof net.minecraft.world.item.ItemStack _f2nIs ? _f2nIs : ((net.minecraft.world.level.ItemLike) _f2nEl).asItem().getDefaultInstance());
+                                            $entriesParamName.$insertMethod(_f2nAnchor, _f2nSt, _f2nVis);
+                                            $advanceAnchor
+                                        }
+                                    }
+                                }
+                            """.trimIndent()
+                            stmt.replace(parseBlk(blockCode))
+                        }
+                        "prepend" -> {
+                            val stmt = mc.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                            if (stmt == null || mc.arguments.isEmpty()) {
+                                exec.match("f2n.1211.api.refusal-item-group-events", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: FabricItemGroupEntries.prepend(...) has no automated lossless NeoForge BuildCreativeModeTabContentsEvent mapping.")
+                                ok = false
+                                continue
+                            }
+                            val allArgs = mc.arguments.joinToString(", ") { it.toString() }
+                            val blockCode = """
+                                {
+                                    var _f2nVis = net.minecraft.world.item.CreativeModeTab.TabVisibility.PARENT_AND_SEARCH_TABS;
+                                    Object[] _f2nRawArgs = new Object[]{ $allArgs };
+                                    int _f2nLen = _f2nRawArgs.length;
+                                    if (_f2nLen > 1 && _f2nRawArgs[_f2nLen - 1] instanceof net.minecraft.world.item.CreativeModeTab.TabVisibility _f2nTv) {
+                                        _f2nVis = _f2nTv;
+                                        _f2nLen--;
+                                    }
+                                    var _f2nList = new java.util.ArrayList<net.minecraft.world.item.ItemStack>();
+                                    for (int _f2nI = 0; _f2nI < _f2nLen; _f2nI++) {
+                                        Object _f2nRaw = _f2nRawArgs[_f2nI];
+                                        java.lang.Iterable<?> _f2nItems = (_f2nRaw instanceof java.util.Collection<?> _f2nCol) ? _f2nCol : java.util.List.of(_f2nRaw);
+                                        for (Object _f2nEl : _f2nItems) {
+                                            _f2nList.add(_f2nEl instanceof net.minecraft.world.item.ItemStack _f2nIs ? _f2nIs : ((net.minecraft.world.level.ItemLike) _f2nEl).asItem().getDefaultInstance());
+                                        }
+                                    }
+                                    for (int _f2nIdx = _f2nList.size() - 1; _f2nIdx >= 0; _f2nIdx--) {
+                                        $entriesParamName.insertFirst(_f2nList.get(_f2nIdx), _f2nVis);
+                                    }
+                                }
+                            """.trimIndent()
+                            stmt.replace(parseBlk(blockCode))
+                        }
+                    }
+                }
+                return ok
+            }
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroupEntries" }) {
                 for (md in cu.findAll(MethodDeclaration::class.java)) {
                     val entryParams = md.parameters.filter { it.typeAsString == "FabricItemGroupEntries" }
                     if (entryParams.isNotEmpty()) {
+                        var allOk = true
                         for (p in entryParams) {
                             val pName = p.nameAsString
                             p.setType(parseTyp("BuildCreativeModeTabContentsEvent"))
-                            for (mc in md.findAll(MethodCallExpr::class.java)) {
-                                if (mc.scope.map { it.toString() == pName }.orElse(false) && mc.nameAsString == "add") {
-                                    mc.setName("accept")
-                                }
-                            }
+                            if (!rewriteCreativeTabEntries(md, pName)) allOk = false
                         }
-                        cu.addImport("net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent")
-                        val line = md.begin.map { it.line }.orElse(1)
-                        changes.add(Change(javaFile, line, "Convert FabricItemGroupEntries parameter to BuildCreativeModeTabContentsEvent", "FabricItemGroupEntries", "BuildCreativeModeTabContentsEvent", Confidence.HIGH, "f2n.1211.api.item-group-events"))
-                        exec.match("f2n.1211.api.item-group-events", javaFile, line).accept()
-                        modified = true
+                        if (allOk) {
+                            cu.addImport("net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent")
+                            val line = md.begin.map { it.line }.orElse(1)
+                            changes.add(Change(javaFile, line, "Convert FabricItemGroupEntries parameter to BuildCreativeModeTabContentsEvent", "FabricItemGroupEntries", "BuildCreativeModeTabContentsEvent", Confidence.HIGH, "f2n.1211.api.item-group-events"))
+                            exec.match("f2n.1211.api.item-group-events", javaFile, line).accept()
+                            modified = true
+                        }
                     }
                 }
             }
@@ -1460,18 +2209,15 @@ internal class FabricToNeoForge1211ApiPass(
                     if (scope.nameAsString != "modifyEntriesEvent" || scope.arguments.size != 1) continue
                     if (scope.scope.map { it.toString() }.orElse("") != "ItemGroupEvents") continue
                     val tabKeyExpr = scope.arguments[0].toString()
-                    val arg = call.arguments[0]
+                    val arg = unwrapEnclosed(call.arguments[0])
                     val line = call.begin.map { it.line }.orElse(1)
                     val exprStr = when (arg) {
                         is LambdaExpr -> if (arg.parameters.size == 1) {
                             val p0 = arg.parameters[0].nameAsString
                             val clonedBody = arg.clone()
-                            for (mc in clonedBody.findAll(MethodCallExpr::class.java)) {
-                                if (mc.scope.map { it.toString() == p0 }.orElse(false) && mc.nameAsString == "add") {
-                                    mc.setName("accept")
-                                }
-                            }
-                            "$primaryMainFqn.f2nRegisterCreativeTab($tabKeyExpr, ($p0) -> { ${wrapLambdaBodyAsBlock(clonedBody)} })"
+                            if (rewriteCreativeTabEntries(clonedBody, p0)) {
+                                "$primaryMainFqn.f2nRegisterCreativeTab($tabKeyExpr, ($p0) -> { ${wrapLambdaBodyAsBlock(clonedBody)} })"
+                            } else null
                         } else null
                         is MethodReferenceExpr ->
                             "$primaryMainFqn.f2nRegisterCreativeTab($tabKeyExpr, ${arg.scope}::${arg.identifier})"
@@ -1674,6 +2420,50 @@ internal class FabricToNeoForge1211ApiPass(
                 }
             }
 
+            // 9e3b. FabricParticleTypes.simple([alwaysShow]) -> new SimpleParticleType(false/alwaysShow)
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.particle.v1.FabricParticleTypes" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    if (call.scope.map { it.toString() != "FabricParticleTypes" }.orElse(true)) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (call.nameAsString == "simple" && call.arguments.size in 0..1) {
+                        val alwaysShow = call.arguments.firstOrNull()?.toString() ?: "false"
+                        call.replace(parseExpr("new SimpleParticleType($alwaysShow)"))
+                        cu.addImport("net.minecraft.core.particles.SimpleParticleType")
+                        changes.add(Change(javaFile, line, "Convert FabricParticleTypes.simple to NeoForge public SimpleParticleType constructor", "FabricParticleTypes.simple(...)", "new SimpleParticleType($alwaysShow)", Confidence.HIGH, "f2n.1211.api.fabric-particle-types"))
+                        exec.match("f2n.1211.api.fabric-particle-types", javaFile, line).accept()
+                        modified = true
+                    } else {
+                        exec.match("f2n.1211.api.refusal-particle-registry", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: FabricParticleTypes.${call.nameAsString}(...) has no automated lossless NeoForge particle type rule.")
+                    }
+                }
+            }
+
+            // 9e3c. ParticleFactoryRegistry.getInstance().register(type, factory) -> RegisterParticleProvidersEvent (Dist.CLIENT entrypoint required for Dedicated Server side isolation!)
+            if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry" }) {
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val inner = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                    if (inner.nameAsString != "getInstance" || inner.arguments.isNotEmpty()) continue
+                    if (inner.scope.map { it.toString() != "ParticleFactoryRegistry" }.orElse(true)) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (call.nameAsString == "register" && call.arguments.size == 2) {
+                        if (primaryClientFqn != null) {
+                            call.replace(parseExpr("$primaryClientFqn.f2nRegisterParticleProvider(() -> ${call.arguments[0]}, ${call.arguments[1]})"))
+                            needsClientParticleProviderQueue = true
+                            changes.add(Change(javaFile, line, "Convert ParticleFactoryRegistry.getInstance().register to RegisterParticleProvidersEvent", "ParticleFactoryRegistry.getInstance().register(...)", "f2nRegisterParticleProvider(...)", Confidence.HIGH, "f2n.1211.api.particle-factory-registry"))
+                            exec.match("f2n.1211.api.particle-factory-registry", javaFile, line).accept()
+                            modified = true
+                        } else {
+                            exec.match("f2n.1211.api.refusal-particle-registry", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: ParticleFactoryRegistry.getInstance().register(...) requires a dedicated client entrypoint (Dist.CLIENT @Mod) to isolate RegisterParticleProvidersEvent from Dedicated Server classloading.")
+                        }
+                    } else {
+                        exec.match("f2n.1211.api.refusal-particle-registry", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: ParticleFactoryRegistry.getInstance().${call.nameAsString}(...) has no automated lossless NeoForge RegisterParticleProvidersEvent equivalent.")
+                    }
+                }
+            }
+
             // 9e4. LootTableEvents.MODIFY.register((key, tableBuilder, source, registries) -> ...) -> LootTableLoadEvent
             val hasLootTableEvents = cu.imports.any {
                 it.nameAsString == "net.fabricmc.fabric.api.loot.v3.LootTableEvents" ||
@@ -1751,7 +2541,7 @@ internal class FabricToNeoForge1211ApiPass(
             if (cu.imports.any { it.nameAsString == "net.fabricmc.fabric.api.datagen.v1.DataGeneratorEntrypoint" }) {
                 val hasGeneratedFiles = listOf("src/main/generated", "src/generated/resources").any { rel ->
                     val genDir = root.resolve(rel)
-                    genDir.isDirectory() && Files.walk(genDir).use { s -> s.anyMatch { Files.isRegularFile(it) } }
+                    sdk.files.directory(genDir) && Files.walk(genDir).use { s -> s.anyMatch { Files.isRegularFile(it) } }
                 }
                 val hasCustomDatagenConfig = hasCustomConfigureDataGeneration(info.buildGradleText)
                 val dgPkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -1862,6 +2652,345 @@ internal class FabricToNeoForge1211ApiPass(
                     } else {
                         exec.match("f2n.1211.api.refusal-fuel-registry", javaFile, line)
                             .refuse("UNSUPPORTED_LOADER_API: FuelRegistry.${call.nameAsString}(...) has no automated lossless NeoForge FurnaceFuelBurnTimeEvent equivalent.")
+                    }
+                }
+            }
+
+            // 9e6. TradeOfferHelper.registerVillagerOffers / registerWanderingTraderOffers -> VillagerTradesEvent / WandererTradesEvent
+            run {
+                val hasTohImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.object.builder.v1.trade.TradeOfferHelper") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.object.builder.v1.trade")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = call.scope.map { it.toString() }.orElse("")
+                    val isToh = sc == "net.fabricmc.fabric.api.object.builder.v1.trade.TradeOfferHelper" ||
+                        (hasTohImport && sc == "TradeOfferHelper")
+                    if (!isToh) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    val stmt = call.parentNode.orElse(null) as? com.github.javaparser.ast.stmt.ExpressionStmt
+                    when {
+                        call.nameAsString == "registerVillagerOffers" && call.arguments.size == 3 && stmt != null -> {
+                            val profExpr = call.arguments[0].toString()
+                            val levelArg = call.arguments[1]
+                            val factoryArg = unwrapEnclosed(call.arguments[2])
+                            if (factoryArg is LambdaExpr && factoryArg.parameters.size != 1) {
+                                exec.match("f2n.1211.api.refusal-trade-offer-helper", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: 2-arg TradeOfferHelper.VillagerOffersAdder (rebalanced flag) has no automated lossless NeoForge VillagerTradesEvent equivalent.")
+                                continue
+                            }
+                            val literalLevel = when (levelArg) {
+                                is com.github.javaparser.ast.expr.IntegerLiteralExpr -> levelArg.asNumber().toInt()
+                                is com.github.javaparser.ast.expr.UnaryExpr -> if (levelArg.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS) -1 else null
+                                else -> null
+                            }
+                            if (literalLevel != null && literalLevel !in 1..5) {
+                                exec.match("f2n.1211.api.refusal-trade-offer-helper", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: TradeOfferHelper.registerVillagerOffers level '$literalLevel' is outside valid range 1..5.")
+                                continue
+                            }
+                            val blockCode = """
+                                {
+                                    final net.minecraft.world.entity.npc.VillagerProfession _f2nProf = $profExpr;
+                                    final int _f2nLevel = $levelArg;
+                                    if (_f2nLevel < 1 || _f2nLevel > 5) throw new IllegalArgumentException("Villager trade level must be 1..5: " + _f2nLevel);
+                                    final java.util.function.Consumer<java.util.List<net.minecraft.world.entity.npc.VillagerTrades.ItemListing>> _f2nFactory = $factoryArg;
+                                    NeoForge.EVENT_BUS.addListener((VillagerTradesEvent _f2nEv) -> {
+                                        if (_f2nEv.getType() == _f2nProf) {
+                                            var _f2nTrades = _f2nEv.getTrades().get(_f2nLevel);
+                                            if (_f2nTrades != null) {
+                                                _f2nFactory.accept(_f2nTrades);
+                                            }
+                                        }
+                                    });
+                                }
+                            """.trimIndent()
+                            stmt.replace(parseBlk(blockCode))
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.village.VillagerTradesEvent")
+                            changes.add(Change(javaFile, line, "Convert TradeOfferHelper.registerVillagerOffers to NeoForge VillagerTradesEvent", "TradeOfferHelper.registerVillagerOffers(...)", "VillagerTradesEvent", Confidence.HIGH, "f2n.1211.api.trade-offer-helper"))
+                            exec.match("f2n.1211.api.trade-offer-helper", javaFile, line).accept()
+                            modified = true
+                        }
+                        call.nameAsString == "registerWanderingTraderOffers" && call.arguments.size == 2 && stmt != null -> {
+                            val poolArg = call.arguments[0]
+                            val factoryArg = unwrapEnclosed(call.arguments[1])
+                            if (factoryArg is LambdaExpr && factoryArg.parameters.size != 1) {
+                                exec.match("f2n.1211.api.refusal-trade-offer-helper", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: TradeOfferHelper.registerWanderingTraderOffers requires a 1-arg Consumer<List<ItemListing>>.")
+                                continue
+                            }
+                            val literalPool = when (poolArg) {
+                                is com.github.javaparser.ast.expr.IntegerLiteralExpr -> poolArg.asNumber().toInt()
+                                is com.github.javaparser.ast.expr.UnaryExpr -> if (poolArg.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS) -1 else null
+                                else -> null
+                            }
+                            if (literalPool != null && literalPool !in 1..2) {
+                                exec.match("f2n.1211.api.refusal-trade-offer-helper", javaFile, line)
+                                    .refuse("NON_LOSSLESS_FEATURE: TradeOfferHelper.registerWanderingTraderOffers pool '$literalPool' must be 1 (generic) or 2 (rare).")
+                                continue
+                            }
+                            val blockCode = """
+                                {
+                                    final int _f2nPool = $poolArg;
+                                    if (_f2nPool != 1 && _f2nPool != 2) throw new IllegalArgumentException("Wandering trader pool must be 1 or 2: " + _f2nPool);
+                                    final java.util.function.Consumer<java.util.List<net.minecraft.world.entity.npc.VillagerTrades.ItemListing>> _f2nFactory = $factoryArg;
+                                    NeoForge.EVENT_BUS.addListener((WandererTradesEvent _f2nEv) -> {
+                                        _f2nFactory.accept(_f2nPool == 1 ? _f2nEv.getGenericTrades() : _f2nEv.getRareTrades());
+                                    });
+                                }
+                            """.trimIndent()
+                            stmt.replace(parseBlk(blockCode))
+                            cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                            cu.addImport("net.neoforged.neoforge.event.village.WandererTradesEvent")
+                            changes.add(Change(javaFile, line, "Convert TradeOfferHelper.registerWanderingTraderOffers to NeoForge WandererTradesEvent", "TradeOfferHelper.registerWanderingTraderOffers(...)", "WandererTradesEvent", Confidence.HIGH, "f2n.1211.api.trade-offer-helper"))
+                            exec.match("f2n.1211.api.trade-offer-helper", javaFile, line).accept()
+                            modified = true
+                        }
+                        else -> {
+                            exec.match("f2n.1211.api.refusal-trade-offer-helper", javaFile, line)
+                                .refuse("UNSUPPORTED_LOADER_API: TradeOfferHelper.${call.nameAsString}(...) has no automated lossless NeoForge VillagerTradesEvent/WandererTradesEvent equivalent.")
+                        }
+                    }
+                }
+            }
+
+            // 9e7. ResourceManagerHelper.registerBuiltinResourcePack(...) -> NeoForge AddPackFindersEvent
+            run {
+                val hasRmhImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.resource.ResourceManagerHelper") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.resource")
+                        )
+                }
+                val hasRpatImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.resource.ResourcePackActivationType") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.resource")
+                        )
+                }
+                val hasStaticRpat = cu.imports.any { imp ->
+                    imp.isStatic && imp.nameAsString.startsWith("net.fabricmc.fabric.api.resource.ResourcePackActivationType")
+                }
+                fun resolveActivationMode(expr: Expression): Int? {
+                    val s = expr.toString().trim()
+                    return when {
+                        s == "net.fabricmc.fabric.api.resource.ResourcePackActivationType.NORMAL" || (hasRpatImport && s == "ResourcePackActivationType.NORMAL") || (hasStaticRpat && s == "NORMAL") -> 0
+                        s == "net.fabricmc.fabric.api.resource.ResourcePackActivationType.DEFAULT_ENABLED" || (hasRpatImport && s == "ResourcePackActivationType.DEFAULT_ENABLED") || (hasStaticRpat && s == "DEFAULT_ENABLED") -> 1
+                        s == "net.fabricmc.fabric.api.resource.ResourcePackActivationType.ALWAYS_ENABLED" || (hasRpatImport && s == "ResourcePackActivationType.ALWAYS_ENABLED") || (hasStaticRpat && s == "ALWAYS_ENABLED") -> 2
+                        else -> null
+                    }
+                }
+                val resourcepacksDir = root.resolve("src/main/resources/resourcepacks")
+                fun defaultEnabledHasClientAssets(packIdExpr: Expression): Boolean {
+                    if (!sdk.files.directory(resourcepacksDir)) return true
+                    val literalPath = (packIdExpr as? MethodCallExpr)
+                        ?.arguments
+                        ?.lastOrNull()
+                        ?.let { it as? com.github.javaparser.ast.expr.StringLiteralExpr }
+                        ?.asString()
+                    if (!literalPath.isNullOrBlank()) {
+                        val specificDir = sdk.files.child(resourcepacksDir, literalPath)
+                        if (sdk.files.directory(specificDir)) {
+                            return sdk.files.directory(specificDir.resolve("assets"))
+                        }
+                    }
+                    return Files.list(resourcepacksDir).use { stream ->
+                        stream.anyMatch { sdk.files.directory(it.resolve("assets")) }
+                    }
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = call.scope.map { it.toString() }.orElse("")
+                    val isRmh = sc == "net.fabricmc.fabric.api.resource.ResourceManagerHelper" ||
+                        (hasRmhImport && sc == "ResourceManagerHelper")
+                    if (!isRmh) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (call.nameAsString == "registerBuiltinResourcePack" && call.arguments.size in 3..4) {
+                        val activationMode = resolveActivationMode(call.arguments.last())
+                        if (activationMode == null) {
+                            exec.match("f2n.1211.api.refusal-resource-manager-helper", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: ResourceManagerHelper.registerBuiltinResourcePack requires a static ResourcePackActivationType constant (NORMAL, DEFAULT_ENABLED, or ALWAYS_ENABLED).")
+                            continue
+                        }
+                        if (primaryMainFqn == null) {
+                            exec.match("f2n.1211.api.refusal-resource-manager-helper", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: ResourceManagerHelper.registerBuiltinResourcePack requires a primary @Mod entrypoint to host NeoForge AddPackFindersEvent.")
+                            continue
+                        }
+                        if (activationMode == 1 && defaultEnabledHasClientAssets(call.arguments[0])) {
+                            exec.match("f2n.1211.api.refusal-resource-manager-helper", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: ResourcePackActivationType.DEFAULT_ENABLED cannot be losslessly preserved for client assets/ resource packs (or missing src/main/resources/resourcepacks/) on NeoForge 1.21.1 AddPackFindersEvent.")
+                            continue
+                        }
+                        val replacementCode = if (call.arguments.size == 3) {
+                            "$primaryMainFqn.f2nRegisterBuiltinResourcePack(${call.arguments[0]}, ${call.arguments[1]}, $activationMode)"
+                        } else {
+                            "$primaryMainFqn.f2nRegisterBuiltinResourcePack(${call.arguments[0]}, ${call.arguments[1]}, ${call.arguments[2]}, $activationMode)"
+                        }
+                        call.replace(parseExpr(replacementCode))
+                        needsModBusBuiltinPackQueue = true
+                        changes.add(Change(javaFile, line, "Convert ResourceManagerHelper.registerBuiltinResourcePack to NeoForge AddPackFindersEvent", "ResourceManagerHelper.registerBuiltinResourcePack(...)", "f2nRegisterBuiltinResourcePack(...)", Confidence.HIGH, "f2n.1211.api.builtin-resource-pack"))
+                        exec.match("f2n.1211.api.builtin-resource-pack", javaFile, line).accept()
+                        modified = true
+                    } else {
+                        exec.match("f2n.1211.api.refusal-resource-manager-helper", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: ResourceManagerHelper.${call.nameAsString}(...) has no automated lossless NeoForge equivalent.")
+                    }
+                }
+            }
+
+            // 9e8. StrippableBlockRegistry.register(input, stripped) -> NeoForge BlockEvent.BlockToolModificationEvent (ItemAbilities.AXE_STRIP)
+            run {
+                val hasSbrImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry.StrippableBlockRegistry") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val sc = call.scope.map { it.toString() }.orElse("")
+                    val isSbr = sc == "net.fabricmc.fabric.api.registry.StrippableBlockRegistry" ||
+                        (hasSbrImport && sc == "StrippableBlockRegistry")
+                    if (!isSbr) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (call.nameAsString == "register" && call.arguments.size == 2) {
+                        val stmt = call.parentNode.orElse(null) as? ExpressionStmt
+                        if (stmt == null) {
+                            exec.match("f2n.1211.api.refusal-strippable-block-registry", javaFile, line)
+                                .refuse("EVALUATION_ORDER_UNSAFE: StrippableBlockRegistry.register requires a standalone registration.")
+                            continue
+                        }
+                        val input = freshLocal(cu, "_f2nIn")
+                        val output = freshLocal(cu, "_f2nOut")
+                        val event = freshLocal(cu, "_f2nEv")
+                        val result = freshLocal(cu, "_f2nRes")
+                        stmt.replace(parseBlk("""
+                            {
+                                final net.minecraft.world.level.block.Block $input = ${call.arguments[0]};
+                                final net.minecraft.world.level.block.Block $output = ${call.arguments[1]};
+                                NeoForge.EVENT_BUS.addListener((BlockEvent.BlockToolModificationEvent $event) -> {
+                                    if ($event.getItemAbility() == net.neoforged.neoforge.common.ItemAbilities.AXE_STRIP && $event.getState().is($input)) {
+                                        net.minecraft.world.level.block.state.BlockState $result = $output.defaultBlockState();
+                                        if ($event.getState().hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS) && $result.hasProperty(net.minecraft.world.level.block.RotatedPillarBlock.AXIS)) {
+                                            $result = $result.setValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS, $event.getState().getValue(net.minecraft.world.level.block.RotatedPillarBlock.AXIS));
+                                        }
+                                        $event.setFinalState($result);
+                                    }
+                                });
+                            }
+                        """.trimIndent()))
+                        cu.addImport("net.neoforged.neoforge.common.NeoForge")
+                        cu.addImport("net.neoforged.neoforge.event.level.BlockEvent")
+                        changes.add(Change(javaFile, line, "Convert StrippableBlockRegistry.register to NeoForge BlockEvent.BlockToolModificationEvent (AXE_STRIP)", "StrippableBlockRegistry.register(...)", "BlockEvent.BlockToolModificationEvent", Confidence.HIGH, "f2n.1211.api.strippable-block-registry"))
+                        exec.match("f2n.1211.api.strippable-block-registry", javaFile, line).accept()
+                        modified = true
+                    } else {
+                        exec.match("f2n.1211.api.refusal-strippable-block-registry", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: StrippableBlockRegistry.${call.nameAsString}(...) has no automated lossless NeoForge BlockToolModificationEvent equivalent.")
+                    }
+                }
+            }
+
+            // 9e9. FlammableBlockRegistry.getDefaultInstance().add(block, burn, spread) -> FMLCommonSetupEvent + FireBlock.setFlammable(block, burn, spread)
+            run {
+                val hasFbrImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry.FlammableBlockRegistry") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry")
+                        )
+                }
+                for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
+                    val inner = call.scope.orElse(null) as? MethodCallExpr ?: continue
+                    val innerOwner = inner.scope.map { it.toString() }.orElse("")
+                    val isFbr = innerOwner == "net.fabricmc.fabric.api.registry.FlammableBlockRegistry" ||
+                        (hasFbrImport && innerOwner == "FlammableBlockRegistry")
+                    if (!isFbr) continue
+                    val line = call.begin.map { it.line }.orElse(1)
+                    if (inner.nameAsString != "getDefaultInstance" || inner.arguments.isNotEmpty()) {
+                        exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: FlammableBlockRegistry.${inner.nameAsString}(...) targeting custom FireBlock instances has no automated lossless NeoForge equivalent.")
+                        continue
+                    }
+                    if (call.nameAsString == "add" && call.arguments.size == 3) {
+                        val blkArg = call.arguments[0]
+                        val blkStr = blkArg.toString()
+                        val burnArg = call.arguments[1]
+                        val spreadArg = call.arguments[2]
+                        val negBurn = (burnArg as? com.github.javaparser.ast.expr.UnaryExpr)?.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS
+                        val negSpread = (spreadArg as? com.github.javaparser.ast.expr.UnaryExpr)?.operator == com.github.javaparser.ast.expr.UnaryExpr.Operator.MINUS
+                        if (negBurn || negSpread) {
+                            exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: FlammableBlockRegistry.add(...) with negative burn/spread chance is invalid.")
+                            continue
+                        }
+                        // Only the first formal distinguishes add(Block,int,int) from
+                        // add(TagKey<Block>,int,int). Require positive assignability proof.
+                        val blockOverload = runCatching {
+                            val resolver = targetResolver ?: return@runCatching false
+                            resolver.inject(cu)
+                            val type = blkArg.calculateResolvedType()
+                            type.isReferenceType && type.asReferenceType().let { ref ->
+                                ref.qualifiedName == BLOCK || ref.getAllAncestors().any { it.qualifiedName == BLOCK }
+                            }
+                        }.getOrDefault(false)
+                        if (!blockOverload) {
+                            exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: Cannot prove FlammableBlockRegistry.add(Block, int, int). TagKey<Block> rules require dynamic reload support.")
+                            continue
+                        }
+                        if (primaryMainFqn == null) {
+                            exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: FlammableBlockRegistry.getDefaultInstance().add(...) requires a primary @Mod entrypoint to host FMLCommonSetupEvent.")
+                            continue
+                        }
+                        call.replace(parseExpr("$primaryMainFqn.f2nRegisterFlammable($blkStr, $burnArg, $spreadArg)"))
+                        needsModBusFlammableQueue = true
+                        changes.add(Change(javaFile, line, "Convert FlammableBlockRegistry.getDefaultInstance().add to FMLCommonSetupEvent FireBlock.setFlammable", "FlammableBlockRegistry.getDefaultInstance().add(...)", "f2nRegisterFlammable(...)", Confidence.HIGH, "f2n.1211.api.flammable-block-registry"))
+                        exec.match("f2n.1211.api.flammable-block-registry", javaFile, line).accept()
+                        modified = true
+                    } else {
+                        exec.match("f2n.1211.api.refusal-flammable-block-registry", javaFile, line)
+                            .refuse("UNSUPPORTED_LOADER_API: FlammableBlockRegistry.getDefaultInstance().${call.nameAsString}(...) has no automated lossless NeoForge FireBlock.setFlammable equivalent.")
+                    }
+                }
+            }
+
+            // 9e10. CompostingChanceRegistry & direct ComposterBlock.COMPOSTABLES mutations -> EXPLICIT FAIL-CLOSED REFUSAL (NeoForge 1.21.1 ComposterBlock.getValue exclusively reads NeoForgeDataMaps.COMPOSTABLES JSON data maps!)
+            run {
+                val hasCcrImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry.CompostingChanceRegistry") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.fabricmc.fabric.api.registry")
+                        )
+                }
+                for (fa in cu.findAll(FieldAccessExpr::class.java)) {
+                    val sc = fa.scope.toString()
+                    if (sc == "net.fabricmc.fabric.api.registry.CompostingChanceRegistry" || (hasCcrImport && sc == "CompostingChanceRegistry")) {
+                        val line = fa.begin.map { it.line }.orElse(1)
+                        exec.match("f2n.1211.api.refusal-composting-chance-registry", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: CompostingChanceRegistry has no imperative runtime API on NeoForge 1.21.1 (ComposterBlock.getValue exclusively queries NeoForgeDataMaps.COMPOSTABLES at data/neoforge/data_maps/item/compostables.json).")
+                    }
+                }
+                val hasComposterImport = cu.imports.any { imp ->
+                    !imp.isStatic && (
+                        (!imp.isAsterisk && imp.nameAsString == "net.minecraft.world.level.block.ComposterBlock") ||
+                            (imp.isAsterisk && imp.nameAsString == "net.minecraft.world.level.block")
+                        )
+                }
+                val composterMutators = setOf("put", "putAll", "remove", "removeFloat", "clear", "compute", "computeIfAbsent", "computeIfPresent", "merge")
+                for (call in cu.findAll(MethodCallExpr::class.java)) {
+                    if (call.nameAsString !in composterMutators) continue
+                    val sc = call.scope.orElse(null) as? FieldAccessExpr ?: continue
+                    if (sc.nameAsString != "COMPOSTABLES") continue
+                    val ownerStr = sc.scope.toString()
+                    val isComposter = ownerStr == "net.minecraft.world.level.block.ComposterBlock" ||
+                        (hasComposterImport && ownerStr == "ComposterBlock")
+                    if (isComposter) {
+                        val line = call.begin.map { it.line }.orElse(1)
+                        exec.match("f2n.1211.api.refusal-composting-chance-registry", javaFile, line)
+                            .refuse("NON_LOSSLESS_FEATURE: Direct mutation ComposterBlock.COMPOSTABLES.${call.nameAsString}(...) is ignored on NeoForge 1.21.1 (ComposterBlock.getValue exclusively queries NeoForgeDataMaps.COMPOSTABLES at data/neoforge/data_maps/item/compostables.json).")
                     }
                 }
             }
@@ -2053,7 +3182,7 @@ internal class FabricToNeoForge1211ApiPass(
                             continue
                         }
                         val idArg = call.arguments[0]
-                        val handlerArg = call.arguments[1]
+                        val handlerArg = unwrapEnclosed(call.arguments[1])
                         if (handlerArg is LambdaExpr && handlerArg.parameters.size == 2) {
                             val ctxName = handlerArg.parameters[1].nameAsString
                             if (rewritePayloadContextCalls(handlerArg.body, ctxName, isClient = false, anchorLine = line)) {
@@ -2080,7 +3209,7 @@ internal class FabricToNeoForge1211ApiPass(
                             continue
                         }
                         val idArg = call.arguments[0]
-                        val handlerArg = call.arguments[1]
+                        val handlerArg = unwrapEnclosed(call.arguments[1])
                         if (handlerArg is LambdaExpr && handlerArg.parameters.size == 2) {
                             val ctxName = handlerArg.parameters[1].nameAsString
                             if (rewritePayloadContextCalls(handlerArg.body, ctxName, isClient = true, anchorLine = line)) {
@@ -2157,7 +3286,7 @@ internal class FabricToNeoForge1211ApiPass(
 
                 for (call in cu.findAll(MethodCallExpr::class.java).toList()) {
                     if (call in consumedRegistryCalls) continue
-                    if (call.nameAsString != "register" || call.arguments.size != 3) continue
+                    if ((call.nameAsString != "register" && call.nameAsString != "registerForHolder") || call.arguments.size != 3) continue
                     if (call.scope.map { it.toString() }.orElse("") != "Registry") continue
                     val regArg = call.arguments[0].toString()
                     if (!regArg.startsWith("BuiltInRegistries.") && !regArg.startsWith("net.minecraft.core.registries.BuiltInRegistries.")) continue
@@ -2165,6 +3294,44 @@ internal class FabricToNeoForge1211ApiPass(
                     val idArg = call.arguments[1].toString()
                     val valArg = call.arguments[2].toString()
                     val line = call.begin.map { it.line }.orElse(1)
+
+                    // Case 0: Registry.registerForHolder(BuiltInRegistries.*, idOrKey, value) -> DeferredHolder<R, T>
+                    if (call.nameAsString == "registerForHolder") {
+                        val parentNode = call.parentNode.orElse(null)
+                        val expectsHolderRef = when (parentNode) {
+                            is VariableDeclarator -> parentNode.typeAsString.contains("Reference")
+                            is com.github.javaparser.ast.stmt.ReturnStmt -> {
+                                val md = call.findAncestor(MethodDeclaration::class.java).orElse(null)
+                                md != null && md.typeAsString.contains("Reference")
+                            }
+                            is com.github.javaparser.ast.expr.CastExpr -> parentNode.typeAsString.contains("Reference")
+                            else -> false
+                        }
+                        if (expectsHolderRef) {
+                            exec.match("f2n.1211.api.refusal-eager-registry-use", javaFile, line)
+                                .refuse("NON_LOSSLESS_FEATURE: Registry.registerForHolder($regArg, ...) typed as Holder.Reference<T> cannot be mapped to NeoForge DeferredHolder<T> (implements Holder<T>, not Holder.Reference<T>).")
+                            continue
+                        }
+                        if (regShortName in intrusiveRegistries) {
+                            if (call.arguments[2] is com.github.javaparser.ast.expr.ObjectCreationExpr) {
+                                call.replace(parseExpr("$primaryMainFqn.f2nRegisterDeferredHolderLazy($regArg, $idArg, () -> $valArg)"))
+                                needsModBusRegistrationHelper = true
+                                changes.add(Change(javaFile, line, "Defer intrusive Registry.registerForHolder($regArg, ...) to lazy NeoForge DeferredHolder", "Registry.registerForHolder(...)", "f2nRegisterDeferredHolderLazy(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                                exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                                modified = true
+                            } else {
+                                exec.match("f2n.1211.api.refusal-eager-registry-use", javaFile, line)
+                                    .refuse("EVALUATION_ORDER_UNSAFE: Eager intrusive value passed to Registry.registerForHolder($regArg, ...) cannot construct intrusive holders before NeoForge RegisterEvent.")
+                            }
+                            continue
+                        }
+                        call.replace(parseExpr("$primaryMainFqn.f2nRegisterDeferredHolder($regArg, $idArg, $valArg)"))
+                        needsModBusRegistrationHelper = true
+                        changes.add(Change(javaFile, line, "Defer Registry.registerForHolder($regArg, ...) to NeoForge DeferredHolder + RegisterEvent", "Registry.registerForHolder(...)", "f2nRegisterDeferredHolder(...)", Confidence.HIGH, "f2n.1211.api.registry-register-deferred"))
+                        exec.match("f2n.1211.api.registry-register-deferred", javaFile, line).accept()
+                        modified = true
+                        continue
+                    }
 
                     val parent = call.parentNode.orElse(null)
                     // Case A: Static field initializer: `public static final T FIELD = Registry.register(...);`
@@ -2482,13 +3649,27 @@ internal class FabricToNeoForge1211ApiPass(
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents" to "ServerChunkEvents",
                 "net.fabricmc.fabric.api.event.lifecycle.v1.ServerWorldEvents" to "ServerWorldEvents",
                 "net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents" to "ServerLivingEntityEvents",
+                "net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents" to "ServerPlayerEvents",
+                "net.fabricmc.fabric.api.entity.event.v1.ServerEntityWorldChangeEvents" to "ServerEntityWorldChangeEvents",
+                "net.fabricmc.fabric.api.message.v1.ServerMessageEvents" to "ServerMessageEvents",
+                "net.fabricmc.fabric.api.entity.event.v1.EntitySleepEvents" to "EntitySleepEvents",
                 "net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents" to "ServerPlayConnectionEvents",
                 "net.fabricmc.fabric.api.networking.v1.PacketSender" to "PacketSender",
                 "net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry" to "PayloadTypeRegistry",
                 "net.fabricmc.fabric.api.registry.FuelRegistry" to "FuelRegistry",
+                "net.fabricmc.fabric.api.registry.StrippableBlockRegistry" to "StrippableBlockRegistry",
+                "net.fabricmc.fabric.api.registry.FlammableBlockRegistry" to "FlammableBlockRegistry",
+                "net.fabricmc.fabric.api.object.builder.v1.trade.TradeOfferHelper" to "TradeOfferHelper",
+                "net.fabricmc.fabric.api.resource.ResourceManagerHelper" to "ResourceManagerHelper",
+                "net.fabricmc.fabric.api.resource.ResourcePackActivationType" to "ResourcePackActivationType",
                 "net.fabricmc.fabric.api.event.player.AttackEntityCallback" to "AttackEntityCallback",
+                "net.fabricmc.fabric.api.event.player.AttackBlockCallback" to "AttackBlockCallback",
                 "net.fabricmc.fabric.api.event.player.UseBlockCallback" to "UseBlockCallback",
                 "net.fabricmc.fabric.api.event.player.UseEntityCallback" to "UseEntityCallback",
+                "net.fabricmc.fabric.api.event.player.UseItemCallback" to "UseItemCallback",
+                "net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents" to "PlayerBlockBreakEvents",
+                "net.fabricmc.fabric.api.particle.v1.FabricParticleTypes" to "FabricParticleTypes",
+                "net.fabricmc.fabric.api.client.particle.v1.ParticleFactoryRegistry" to "ParticleFactoryRegistry",
                 "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" to "ClientTickEvents",
                 "net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents" to "ClientPlayConnectionEvents",
                 "net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback" to "HudRenderCallback",
@@ -2757,7 +3938,7 @@ internal class FabricToNeoForge1211ApiPass(
         // Inject mod-bus registration helpers onto primary @Mod / @Mod(dist=CLIENT) classes ONLY when used
         val needsMainModBusHelper = primaryMainFqn != null && (
             needsModBusRegistrationHelper || needsModBusCreativeTabQueue ||
-                needsEntityDataSerializerQueue || needsEntityAttributesQueue || needsModBusPayloadHelper ||
+                needsEntityDataSerializerQueue || needsEntityAttributesQueue || needsModBusBuiltinPackQueue || needsModBusFlammableQueue || needsModBusPayloadHelper ||
                 (needsClientKeyMappingQueue && primaryClientFqn == null) ||
                 (needsClientEntityRendererQueue && primaryClientFqn == null) ||
                 (needsClientBlockEntityRendererQueue && primaryClientFqn == null) ||
@@ -2771,7 +3952,8 @@ internal class FabricToNeoForge1211ApiPass(
             (needsModBusPayloadHelper && primaryMainFqn == null) ||
                 needsClientKeyMappingQueue || needsClientEntityRendererQueue ||
                 needsClientBlockEntityRendererQueue || needsClientModelLayerQueue || needsClientRenderLayerQueue ||
-                needsClientItemColorQueue || needsClientBlockColorQueue || needsClientMenuScreenQueue
+                needsClientItemColorQueue || needsClientBlockColorQueue || needsClientMenuScreenQueue ||
+                needsClientParticleProviderQueue
             )
 
         if (needsMainModBusHelper || needsClientModBusHelper) {
@@ -2789,6 +3971,8 @@ internal class FabricToNeoForge1211ApiPass(
                         addCreativeTabs = needsModBusCreativeTabQueue,
                         addEntityDataSerializers = needsEntityDataSerializerQueue,
                         addEntityAttributes = needsEntityAttributesQueue,
+                        addBuiltinPacks = needsModBusBuiltinPackQueue,
+                        addFlammables = needsModBusFlammableQueue,
                         addPayloadNetworking = needsModBusPayloadHelper,
                         addKeyMappings = needsClientKeyMappingQueue && primaryClientFqn == null,
                         addEntityRenderers = needsClientEntityRendererQueue && primaryClientFqn == null,
@@ -2798,6 +3982,7 @@ internal class FabricToNeoForge1211ApiPass(
                         addItemColors = needsClientItemColorQueue && primaryClientFqn == null,
                         addBlockColors = needsClientBlockColorQueue && primaryClientFqn == null,
                         addMenuScreens = needsClientMenuScreenQueue && primaryClientFqn == null,
+                        addParticleProviders = false,
                         modifiedFiles = modifiedFiles,
                     )
                 }
@@ -2810,6 +3995,8 @@ internal class FabricToNeoForge1211ApiPass(
                         addCreativeTabs = false,
                         addEntityDataSerializers = false,
                         addEntityAttributes = false,
+                        addBuiltinPacks = false,
+                        addFlammables = false,
                         addPayloadNetworking = needsModBusPayloadHelper && primaryMainFqn == null,
                         addKeyMappings = needsClientKeyMappingQueue,
                         addEntityRenderers = needsClientEntityRendererQueue,
@@ -2819,6 +4006,7 @@ internal class FabricToNeoForge1211ApiPass(
                         addItemColors = needsClientItemColorQueue,
                         addBlockColors = needsClientBlockColorQueue,
                         addMenuScreens = needsClientMenuScreenQueue,
+                        addParticleProviders = needsClientParticleProviderQueue,
                         modifiedFiles = modifiedFiles,
                     )
                 }
@@ -2838,12 +4026,6 @@ internal class FabricToNeoForge1211ApiPass(
                 registeredRuleIds = registeredRuleIds,
             )
         )
-        if (result.refusals.isNotEmpty()) {
-            sdk.recordRefusal()
-        }
-        if (!sdk.stagedPipeline) {
-            sdk.flushOrDiscard(write = write, clearModFlag = false)
-        }
         return result
     }
 
@@ -2855,6 +4037,12 @@ internal class FabricToNeoForge1211ApiPass(
      *   replaces the enclosing ExpressionStmt with `{ final var _f2nCb = arg; NeoForge.EVENT_BUS.addListener(...); }`
      *   so `arg` is evaluated exactly once at registration time.
      */
+    private fun unwrapEnclosed(expr: Expression): Expression {
+        var cur = expr
+        while (cur is EnclosedExpr) cur = cur.inner
+        return cur
+    }
+
     private fun replaceEventRegistration(
         call: MethodCallExpr,
         arg: Expression,
@@ -2862,20 +4050,20 @@ internal class FabricToNeoForge1211ApiPass(
         methodRefHandler: (MethodReferenceExpr) -> String,
         callbackObjHandler: (String) -> String,
     ): Boolean {
-        when (arg) {
+        when (val rawArg = unwrapEnclosed(arg)) {
             is LambdaExpr -> {
-                val expr = lambdaHandler(arg) ?: return false
+                val expr = lambdaHandler(rawArg) ?: return false
                 call.replace(parseExpr(expr))
                 return true
             }
             is MethodReferenceExpr -> {
-                call.replace(parseExpr(methodRefHandler(arg)))
+                call.replace(parseExpr(methodRefHandler(rawArg)))
                 return true
             }
             else -> {
                 val stmt = call.parentNode.orElse(null) as? ExpressionStmt ?: return false
                 val block = parseBlk(
-                    "{ final var _f2nCb = $arg; ${callbackObjHandler("_f2nCb")}; }"
+                    "{ final var _f2nCb = $rawArg; ${callbackObjHandler("_f2nCb")}; }"
                 )
                 stmt.replace(block)
                 return true
@@ -2891,6 +4079,8 @@ internal class FabricToNeoForge1211ApiPass(
         addCreativeTabs: Boolean,
         addEntityDataSerializers: Boolean,
         addEntityAttributes: Boolean,
+        addBuiltinPacks: Boolean,
+        addFlammables: Boolean,
         addPayloadNetworking: Boolean,
         addKeyMappings: Boolean,
         addEntityRenderers: Boolean,
@@ -2900,6 +4090,7 @@ internal class FabricToNeoForge1211ApiPass(
         addItemColors: Boolean,
         addBlockColors: Boolean,
         addMenuScreens: Boolean,
+        addParticleProviders: Boolean,
         modifiedFiles: MutableSet<Path>,
     ) {
         if (targetFqn == null) return
@@ -2976,6 +4167,46 @@ internal class FabricToNeoForge1211ApiPass(
                         public static <V, T extends V> T f2nRegisterDeferred(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceKey<V> key, T value) {
                             f2nRegisterDeferredLazy(registry, () -> key, () -> value);
                             return value;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> net.minecraft.core.Holder<V> f2nRegisterDeferredHolder(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceLocation id, T value) {
+                            f2nRegisterDeferredLazy(registry, () -> id, () -> value);
+                            return net.neoforged.neoforge.registries.DeferredHolder.create(registry.key(), id);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> net.minecraft.core.Holder<V> f2nRegisterDeferredHolder(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceKey<V> key, T value) {
+                            f2nRegisterDeferredLazy(registry, () -> key, () -> value);
+                            return net.neoforged.neoforge.registries.DeferredHolder.create(key);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> net.minecraft.core.Holder<V> f2nRegisterDeferredHolderLazy(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceLocation id, java.util.function.Supplier<T> valueSupplier) {
+                            f2nRegisterDeferredLazy(registry, () -> id, valueSupplier);
+                            return net.neoforged.neoforge.registries.DeferredHolder.create(registry.key(), id);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <V, T extends V> net.minecraft.core.Holder<V> f2nRegisterDeferredHolderLazy(net.minecraft.core.Registry<V> registry, net.minecraft.resources.ResourceKey<V> key, java.util.function.Supplier<T> valueSupplier) {
+                            f2nRegisterDeferredLazy(registry, () -> key, valueSupplier);
+                            return net.neoforged.neoforge.registries.DeferredHolder.create(key);
                         }
                         """.trimIndent()
                     )
@@ -3214,6 +4445,115 @@ internal class FabricToNeoForge1211ApiPass(
                 )
                 ctor.body.addStatement(
                     parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.RegisterMenuScreensEvent _ev) -> { if (F2N_MENU_SCREENS != null) { for (var _fn : F2N_MENU_SCREENS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addParticleProviders) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent>> F2N_PARTICLE_PROVIDERS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <T extends net.minecraft.core.particles.ParticleOptions> void f2nRegisterParticleProvider(java.util.function.Supplier<? extends net.minecraft.core.particles.ParticleType<T>> typeSupplier, net.minecraft.client.particle.ParticleEngine.SpriteParticleRegistration<T> factory) {
+                            if (F2N_PARTICLE_PROVIDERS == null) F2N_PARTICLE_PROVIDERS = new java.util.ArrayList<>();
+                            F2N_PARTICLE_PROVIDERS.add(event -> event.registerSpriteSet(typeSupplier.get(), factory));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static <T extends net.minecraft.core.particles.ParticleOptions> void f2nRegisterParticleProvider(java.util.function.Supplier<? extends net.minecraft.core.particles.ParticleType<T>> typeSupplier, net.minecraft.client.particle.ParticleProvider<T> provider) {
+                            if (F2N_PARTICLE_PROVIDERS == null) F2N_PARTICLE_PROVIDERS = new java.util.ArrayList<>();
+                            F2N_PARTICLE_PROVIDERS.add(event -> event.registerSpecial(typeSupplier.get(), provider));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.client.event.RegisterParticleProvidersEvent _ev) -> { if (F2N_PARTICLE_PROVIDERS != null) { for (var _fn : F2N_PARTICLE_PROVIDERS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addBuiltinPacks) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<java.util.function.Consumer<net.neoforged.neoforge.event.AddPackFindersEvent>> F2N_BUILTIN_PACKS;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static boolean f2nRegisterBuiltinResourcePack(net.minecraft.resources.ResourceLocation packId, net.neoforged.fml.ModContainer container, int activationMode) {
+                            return f2nRegisterBuiltinResourcePack(packId, container, net.minecraft.network.chat.Component.literal(packId.toString()), activationMode);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static boolean f2nRegisterBuiltinResourcePack(net.minecraft.resources.ResourceLocation packId, net.neoforged.fml.ModContainer container, String displayName, int activationMode) {
+                            return f2nRegisterBuiltinResourcePack(packId, container, net.minecraft.network.chat.Component.literal(displayName), activationMode);
+                        }
+                        """.trimIndent()
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static boolean f2nRegisterBuiltinResourcePack(net.minecraft.resources.ResourceLocation packId, net.neoforged.fml.ModContainer container, net.minecraft.network.chat.Component displayName, int activationMode) {
+                            if (F2N_BUILTIN_PACKS == null) F2N_BUILTIN_PACKS = new java.util.ArrayList<>();
+                            final var _f2nLoc = net.minecraft.resources.ResourceLocation.fromNamespaceAndPath(container.getModId(), "resourcepacks/" + packId.getPath());
+                            final var _f2nRoot = container.getModInfo().getOwningFile().getFile().findResource(_f2nLoc.getPath());
+                            final boolean _f2nHasData = java.nio.file.Files.isDirectory(_f2nRoot.resolve("data"));
+                            final boolean _f2nHasAssets = java.nio.file.Files.isDirectory(_f2nRoot.resolve("assets"));
+                            if (activationMode == 1 && _f2nHasAssets) {
+                                throw new UnsupportedOperationException("DEFAULT_ENABLED client resource packs are not supported on NeoForge 1.21.1: " + packId);
+                            }
+                            final var _f2nSrc = activationMode == 0
+                                ? net.minecraft.server.packs.repository.PackSource.create(net.minecraft.server.packs.repository.PackSource.BUILT_IN::decorate, false)
+                                : net.minecraft.server.packs.repository.PackSource.BUILT_IN;
+                            final boolean _f2nAlways = activationMode == 2;
+                            if (_f2nHasData) {
+                                F2N_BUILTIN_PACKS.add(event -> event.addPackFinders(_f2nLoc, net.minecraft.server.packs.PackType.SERVER_DATA, displayName, _f2nSrc, _f2nAlways, net.minecraft.server.packs.repository.Pack.Position.TOP));
+                            }
+                            if (_f2nHasAssets) {
+                                F2N_BUILTIN_PACKS.add(event -> event.addPackFinders(_f2nLoc, net.minecraft.server.packs.PackType.CLIENT_RESOURCES, displayName, _f2nSrc, _f2nAlways, net.minecraft.server.packs.repository.Pack.Position.TOP));
+                            }
+                            return _f2nHasData || _f2nHasAssets;
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.neoforge.event.AddPackFindersEvent _ev) -> { if (F2N_BUILTIN_PACKS != null) { for (var _fn : F2N_BUILTIN_PACKS) { _fn.accept(_ev); } } });")
+                )
+            }
+            if (addFlammables) {
+                cls.members.add(
+                    0,
+                    parseDecl(
+                        "private static java.util.List<Runnable> F2N_FLAMMABLES;"
+                    )
+                )
+                cls.addMember(
+                    parseDecl(
+                        """
+                        public static void f2nRegisterFlammable(net.minecraft.world.level.block.Block block, int burnChance, int spreadChance) {
+                            if (burnChance < 0 || spreadChance < 0) throw new IllegalArgumentException("Flammable burn/spread chances must be non-negative: " + burnChance + ", " + spreadChance);
+                            if (F2N_FLAMMABLES == null) F2N_FLAMMABLES = new java.util.ArrayList<>();
+                            F2N_FLAMMABLES.add(() -> ((net.minecraft.world.level.block.FireBlock) net.minecraft.world.level.block.Blocks.FIRE).setFlammable(block, burnChance, spreadChance));
+                        }
+                        """.trimIndent()
+                    )
+                )
+                ctor.body.addStatement(
+                    parseStmt("$busParam.addListener((net.neoforged.fml.event.lifecycle.FMLCommonSetupEvent _ev) -> _ev.enqueueWork(() -> { if (F2N_FLAMMABLES != null) { for (var _fn : F2N_FLAMMABLES) { _fn.run(); } } }));")
                 )
             }
             if (addPayloadNetworking) {
