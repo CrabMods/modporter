@@ -9,14 +9,10 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 internal data class Forge1165ModInfo(
     val modId: String,
@@ -45,149 +41,103 @@ internal class Forge1165To1122MetadataPass(
         const val RULE_MCMOD_INFO = "forge1165-1122.mcmod-info"
         private val prettyJson = Json { prettyPrint = true }
 
-        internal fun parseModsToml(project: Path, text: String): Forge1165ModInfo {
-            val props = readForge1165GradleProperties(project)
-            val buildFile = project.resolve("build.gradle")
-            val buildClean = if (buildFile.isRegularFile(NOFOLLOW_LINKS)) {
-                stripGroovyComments(buildFile.readText(UTF_8))
-            } else {
-                ""
-            }
-            val provenVersion = runCatching { proveProjectVersion(buildClean, props) }.getOrNull()
-
-            var license = ""
-            var modBlocks = 0
-            var inMods = false
-            var inDep = false
-            var depModId: String? = null
-            var depMandatory: Boolean? = null
+        internal fun parseModsToml(workspace: Forge1165To1122StagedWorkspace, text: String): Forge1165ModInfo {
+            val props = workspace.properties()
+            val header = linkedMapOf<String, String>()
             val fields = linkedMapOf<String, String>()
-            val unsupportedDeps = mutableListOf<String>()
-
-            val lines = text.split(Regex("\r?\n"))
-            var idx = 0
-            while (idx < lines.size) {
-                val rawLine = lines[idx]
-                val trimmed = rawLine.trim()
-                if (trimmed.isEmpty() || trimmed.startsWith('#')) {
-                    idx++
-                    continue
-                }
-                if (trimmed.startsWith("[[mixins]]")) {
-                    throw IllegalArgumentException("Unsupported [[mixins]] entry in META-INF/mods.toml")
-                }
-                if (Regex("""^\[\[mods\]\]\s*(?:#.*)?$""").matches(trimmed)) {
-                    if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
-                        unsupportedDeps += depModId
-                    }
-                    modBlocks++
-                    if (modBlocks > 1) {
-                        throw IllegalArgumentException("Multiple [[mods]] entries in META-INF/mods.toml are unsupported")
-                    }
-                    inMods = true
-                    inDep = false
-                    depModId = null
-                    depMandatory = null
-                    idx++
-                    continue
-                }
-                if (Regex("""^\[\[dependencies\.[^\]]+\]\]\s*(?:#.*)?$""").matches(trimmed)) {
-                    if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
-                        unsupportedDeps += depModId
-                    }
-                    inMods = false
-                    inDep = true
-                    depModId = null
-                    depMandatory = null
-                    idx++
-                    continue
-                }
-                if (trimmed.startsWith("[")) {
-                    if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
-                        unsupportedDeps += depModId
-                    }
-                    inMods = false
-                    inDep = false
-                    depModId = null
-                    depMandatory = null
-                    idx++
-                    continue
-                }
-
-                // Multi-line triple-quoted string support ('''...''' or """..."""), allowing trailing comments
-                val kvMulti = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*('''|\"\"\")(.*)$""").matchEntire(trimmed)
-                if (kvMulti != null) {
-                    val key = kvMulti.groupValues[1]
-                    val delim = kvMulti.groupValues[2]
-                    val rest = kvMulti.groupValues[3]
-                    val buf = StringBuilder()
-                    val inlineEnd = rest.indexOf(delim)
-                    if (inlineEnd >= 0) {
-                        buf.append(rest.substring(0, inlineEnd))
+            val dependencies = mutableListOf<Pair<String, MutableMap<String, String>>>()
+            var section: MutableMap<String, String> = header
+            val dependencyKeys = setOf("modId", "mandatory", "versionRange", "ordering", "side")
+            val modKeys = setOf("modId", "version", "displayName", "authors", "description", "credits", "displayURL")
+            val lines = text.lines().iterator()
+            while (lines.hasNext()) {
+                val line = lines.next().trim()
+                if (line.isEmpty() || line.startsWith('#')) continue
+                if (line.startsWith('[')) {
+                    val table = line.substringBefore('#').trim()
+                    if (table == "[[mods]]") {
+                        require(section === header) { "Duplicate [[mods]] table" }
+                        section = fields
                     } else {
-                        if (rest.isNotEmpty()) buf.append(rest).append('\n')
-                        idx++
-                        var closed = false
-                        while (idx < lines.size) {
-                            val l = lines[idx]
-                            val endPos = l.indexOf(delim)
-                            if (endPos >= 0) {
-                                buf.append(l.substring(0, endPos))
-                                closed = true
-                                break
-                            }
-                            buf.append(l).append('\n')
-                            idx++
-                        }
-                        require(closed) { "Unterminated multi-line TOML string for '$key'" }
+                        val owner = requireNotNull(Regex("""\[\[dependencies\.([a-z][a-z0-9_-]*)]]""").matchEntire(table)) {
+                            "Unsupported TOML section: $table"
+                        }.groupValues[1]
+                        require(section !== header) { "Dependency before [[mods]]" }
+                        section = linkedMapOf()
+                        dependencies.add(owner to section)
                     }
-                    if (inMods) fields[key] = buf.toString().trim()
-                    idx++
                     continue
                 }
-
-                val kv = Regex("""^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+?)\s*(?:#.*)?$""").matchEntire(trimmed)
-                if (kv != null) {
-                    val key = kv.groupValues[1]
-                    val rawVal = kv.groupValues[2].trim()
-                    val unquoted = if ((rawVal.startsWith("\"") && rawVal.endsWith("\"")) ||
-                        (rawVal.startsWith("'") && rawVal.endsWith("'"))
-                    ) {
-                        rawVal.substring(1, rawVal.length - 1)
-                    } else {
-                        rawVal
-                    }
-                    when {
-                        !inMods && !inDep && key == "license" -> license = unquoted
-                        inMods -> fields[key] = unquoted
-                        inDep && key == "modId" -> depModId = unquoted.lowercase(Locale.ROOT)
-                        inDep && key == "mandatory" -> depMandatory = unquoted.equals("true", ignoreCase = true)
-                    }
+                val key = line.substringBefore('=').trim()
+                val allowed = when {
+                    section === header -> setOf("modLoader", "loaderVersion", "license")
+                    section === fields -> modKeys
+                    else -> dependencyKeys
                 }
-                idx++
+                require('=' in line && key in allowed && key !in section) { "Unknown or duplicate TOML key: $key" }
+                val raw = line.substringAfter('=').trimStart()
+                if (key == "mandatory") {
+                    val flag = raw.substringBefore('#').trim()
+                    require(flag == "true" || flag == "false") { "mandatory must be an unquoted TOML boolean" }
+                    section[key] = flag
+                    continue
+                }
+                val quote = raw.firstOrNull()
+                require(quote == '"' || quote == '\'') { "Expected quoted TOML string for $key" }
+                val triple = raw.startsWith(quote.toString().repeat(3))
+                require(!triple || key == "description") { "Unsupported multiline $key" }
+                val delim = quote.toString().repeat(if (triple) 3 else 1)
+                var rest = raw.drop(delim.length)
+                val value = StringBuilder()
+                while (true) {
+                    val end = rest.indexOf(delim)
+                    if (end >= 0) {
+                        val tail = rest.substring(end + delim.length).trimStart()
+                        require(tail.isEmpty() || tail.startsWith('#')) { "Trailing TOML syntax for $key" }
+                        value.append(rest.substring(0, end))
+                        break
+                    }
+                    require(triple && lines.hasNext()) { "Unterminated TOML string for $key" }
+                    value.append(rest).append('\n')
+                    rest = lines.next()
+                }
+                require(quote != '"' || '\\' !in value) { "Unsupported TOML escape in $key" }
+                require(value.none { it.code < 32 && it != '\n' && it != '\t' }) { "Control character in $key" }
+                section[key] = value.toString()
             }
-            if (inDep && depModId != null && depMandatory == true && depModId !in setOf("forge", "minecraft")) {
-                unsupportedDeps += depModId
+            require(header["modLoader"] == "javafml" && header["loaderVersion"] == "[36,)") {
+                "Unreviewed Forge loader declaration"
             }
-            require(modBlocks == 1) { "META-INF/mods.toml must declare exactly one [[mods]] block" }
-            require(unsupportedDeps.isEmpty()) {
-                "META-INF/mods.toml declares required third-party mod dependencies with no verified Forge 1.12.2 mapping: ${unsupportedDeps.joinToString(", ")}"
+            val license = requireNotNull(header["license"]) { "Missing license" }
+            val provenVersion by lazy {
+                val build = requireNotNull(workspace.readInput(workspace.resolve("build.gradle"))) { "Missing build version" }
+                ForgeBuildModel(build, props).required("version")
             }
-
             fun resolve(raw: String?): String {
                 if (raw == null) return ""
-                var current = raw
-                if (provenVersion != null) {
-                    current = current
-                        .replace("\${file.jarVersion}", provenVersion)
-                        .replace("\${version}", provenVersion)
+                val expanded = if ("\${file.jarVersion}" in raw || "\${version}" in raw) {
+                    raw.replace("\${file.jarVersion}", provenVersion).replace("\${version}", provenVersion)
+                } else raw
+                return expandPlaceholders(expanded, props).also {
+                    require(!hasUnresolvedPlaceholder(it)) { "Unresolved metadata placeholder: $it" }
                 }
-                return expandPlaceholders(current, props)
             }
-
-            val modId = resolve(fields["modId"]).trim()
-            require(modId.isNotEmpty() && !hasUnresolvedPlaceholder(modId)) {
-                "Cannot prove modId in META-INF/mods.toml (got '${fields["modId"].orEmpty()}')"
+            val modId = resolve(fields["modId"])
+            require(modId.matches(Regex("[a-z][a-z0-9_-]{1,63}"))) { "Cannot prove modId: $modId" }
+            val seen = mutableSetOf<String>()
+            for ((owner, dep) in dependencies) {
+                require(owner == modId && dep.keys == dependencyKeys) { "Invalid dependency owner or missing fields: $owner" }
+                val id = dep.getValue("modId")
+                require(seen.add(id)) { "Duplicate or conflicting dependency: $id" }
+                require(dep["mandatory"] == "true" && dep["ordering"] == "NONE" && dep["side"] == "BOTH") {
+                    "Unsupported optional, ordered or sided dependency: $id"
+                }
+                val ranges = when (id) {
+                    "forge" -> setOf("[36,)", "[36.2.42,)", "[36.2.42]")
+                    "minecraft" -> setOf("[1.16.5,1.17)", "[1.16.5]")
+                    else -> throw IllegalArgumentException("Unmapped third-party dependency: $id")
+                }
+                require(dep["versionRange"] in ranges) { "Unreviewed dependency range: $id" }
             }
             val version = resolve(fields["version"]).trim()
             require(version.isNotEmpty() && !hasUnresolvedPlaceholder(version)) {
@@ -229,37 +179,36 @@ internal class Forge1165To1122MetadataPass(
     override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
 
-    private fun run(project: Path, apply: Boolean): PassResult {
+    private val workspace = staging ?: Forge1165To1122StagedWorkspace()
+
+    private fun run(project: Path, apply: Boolean): PassResult = try {
+        workspace.bind(project, reset = staging == null)
+        inspect(project, apply)
+    } catch (error: IllegalArgumentException) {
+        workspace.markFailed()
+        PassResult(name, emptyList(), listOf("$name: ${error.message}"))
+    }
+
+    private fun inspect(project: Path, apply: Boolean): PassResult {
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
-        val modsToml = project.resolve("src/main/resources/META-INF/mods.toml")
+        val modsToml = workspace.resolve("src/main/resources/META-INF/mods.toml")
         if (!modsToml.isRegularFile(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
 
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         try {
-            val before = modsToml.readText(UTF_8)
-            val info = parseModsToml(project, before)
-            val mcmodInfo = project.resolve("src/main/resources/mcmod.info")
-            if (Files.exists(mcmodInfo, NOFOLLOW_LINKS)) {
-                val existingModId = runCatching {
-                    val arr = Json.parseToJsonElement(mcmodInfo.readText(UTF_8))
-                    val first = (arr as? JsonArray)?.singleOrNull() as? kotlinx.serialization.json.JsonObject
-                    (first?.get("modid") as? JsonPrimitive)?.content
-                }.getOrNull()
-                require(existingModId == info.modId) {
-                    "Target src/main/resources/mcmod.info already exists with conflicting modid '${existingModId ?: "<unparseable>"}'; refusing overwrite"
-                }
-            }
+            val before = requireNotNull(workspace.readInput(modsToml))
+            val info = parseModsToml(workspace, before)
+            val mcmodInfo = workspace.resolve("src/main/resources/mcmod.info")
             val after = renderMcmodInfo(info)
+            val existing = workspace.readInput(mcmodInfo)
+            require(existing == null || existing == after) {
+                "Target mcmod.info has a conflicting modid or authored content, refusing overwrite"
+            }
             if (apply) {
-                if (staging != null) {
-                    staging.stageWrite(mcmodInfo, after)
-                    staging.stageDelete(modsToml)
-                } else {
-                    Files.createDirectories(mcmodInfo.parent)
-                    Files.writeString(mcmodInfo, after, UTF_8)
-                    Files.delete(modsToml)
-                }
+                if (existing == null) workspace.stageWrite(mcmodInfo, after)
+                workspace.stageDelete(modsToml)
+                if (staging == null) workspace.commitIfClean()
             }
             changes += Change(
                 mcmodInfo,
@@ -274,7 +223,7 @@ internal class Forge1165To1122MetadataPass(
             errors += "src/main/resources/META-INF/mods.toml: ${e.message}"
         }
         if (errors.isNotEmpty()) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
         return PassResult(name, changes, errors)

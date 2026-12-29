@@ -48,7 +48,6 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * AST-backed Java API backport pass for Forge 1.16.5 (MCP snapshot_20210309-1.16.5)
@@ -347,26 +346,36 @@ internal class Forge1165To1122TypedApiPass(
     override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
 
-    private fun run(project: Path, apply: Boolean): PassResult {
+    private val workspace = staging ?: Forge1165To1122StagedWorkspace()
+
+    private fun run(project: Path, apply: Boolean): PassResult = try {
+        workspace.bind(project, reset = staging == null)
+        inspect(project, apply)
+    } catch (error: IllegalArgumentException) {
+        workspace.markFailed()
+        PassResult(name, emptyList(), listOf("$name: ${error.message}"))
+    }
+
+    private fun inspect(project: Path, apply: Boolean): PassResult {
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
-        val javaRoot = project.resolve("src/main/java")
+        val javaRoot = workspace.resolve("src/main/java")
         if (!javaRoot.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
 
         val javaFiles = Files.walk(javaRoot).use { s ->
-            s.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }
+            s.filter { workspace.checked(it).isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }
                 .sorted()
                 .toList()
         }
         if (javaFiles.isEmpty()) return PassResult(name, emptyList())
 
-        val modMeta = loadProvenModInfo(project)
+        val modMeta = loadProvenModInfo()
         val changes = mutableListOf<Change>()
         val shimSources = javaFiles.mapNotNull { file ->
-            verifiedForwardShim(javaRoot, file)?.let { file to it }
+            verifiedForwardShim(javaRoot, file, requireNotNull(workspace.readInput(file)))?.let { file to it }
         }.toMap()
         val shimCandidates = shimSources.keys
         val nonShimFiles = javaFiles.filter { it !in shimCandidates }
-        val nonShimTexts = nonShimFiles.associateWith { it.readText(UTF_8) }
+        val nonShimTexts = nonShimFiles.associateWith { requireNotNull(workspace.readInput(it)) }
         val nonShimRestored = nonShimTexts.mapValues { (_, txt) -> stripNativeRestorableShimRefs(txt) }
         val deadShimFiles = shimCandidates.filter { shim ->
             val simpleName = shim.fileName.toString().removeSuffix(".java")
@@ -378,7 +387,7 @@ internal class Forge1165To1122TypedApiPass(
             val shimErrors = liveShimFiles.map { live ->
                 "${project.relativize(live)}: Forward-route compatibility shim '${live.fileName}' still has un-restored references and cannot be backported to Forge 1.12.2"
             }
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), shimErrors)
         }
         for (dead in deadShimFiles) {
@@ -398,7 +407,7 @@ internal class Forge1165To1122TypedApiPass(
         val parsed = linkedMapOf<Path, Pair<String, CompilationUnit>>()
         val errors = mutableListOf<String>()
         for (file in activeJavaFiles) {
-            val text = nonShimTexts[file] ?: file.readText(UTF_8)
+            val text = nonShimTexts[file] ?: requireNotNull(workspace.readInput(file))
             val res = parser.parse(text)
             if (!res.isSuccessful || !res.result.isPresent) {
                 errors += "${project.relativize(file)}: Failed to parse Java source: ${res.problems.firstOrNull()?.message}"
@@ -407,7 +416,7 @@ internal class Forge1165To1122TypedApiPass(
             parsed[file] = text to res.result.get()
         }
         if (errors.isNotEmpty()) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
 
@@ -424,7 +433,7 @@ internal class Forge1165To1122TypedApiPass(
             }
         }
         if (errors.isNotEmpty()) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
 
@@ -432,7 +441,7 @@ internal class Forge1165To1122TypedApiPass(
         val provenLifecycleHelpers = try {
             collectProvenProxyLifecyclePhases(parsed)
         } catch (e: IllegalArgumentException) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), listOf("Lifecycle analysis: " + e.message))
         }
 
@@ -486,49 +495,46 @@ internal class Forge1165To1122TypedApiPass(
             }
         }
         if (errors.isNotEmpty()) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
 
         if (apply) {
-            if (staging != null) {
-                for (dead in deadShimFiles) staging.stageShimDelete(dead, shimSources.getValue(dead))
-                for ((file, rewritten) in pendingWrites) staging.stageWrite(file, rewritten)
-            } else {
-                if (shimSources.any { (path, expected) -> !matchesShimSnapshot(path, expected) }) {
-                    return PassResult(name, emptyList(), listOf("Generated shim changed during backport"))
-                }
-                for (dead in deadShimFiles) Files.delete(dead)
-                for ((file, rewritten) in pendingWrites) Files.writeString(file, rewritten, UTF_8)
-            }
+            for (dead in deadShimFiles) workspace.stageShimDelete(dead, shimSources.getValue(dead))
+            for ((file, rewritten) in pendingWrites) workspace.stageWrite(file, rewritten)
+            if (staging == null) workspace.commitIfClean()
         }
 
         return PassResult(name, changes, errors)
     }
 
-    private fun loadProvenModInfo(project: Path): Forge1165ModInfo? {
-        val toml = project.resolve("src/main/resources/META-INF/mods.toml")
-        val tomlText = staging?.readCurrentText(toml) ?: if (toml.isRegularFile(NOFOLLOW_LINKS)) toml.readText(UTF_8) else null
+    private fun loadProvenModInfo(): Forge1165ModInfo? {
+        val toml = workspace.resolve("src/main/resources/META-INF/mods.toml")
+        val tomlText = workspace.readCurrentText(toml)
         if (tomlText != null) {
-            return runCatching { Forge1165To1122MetadataPass.parseModsToml(project, tomlText) }.getOrNull()
+            return Forge1165To1122MetadataPass.parseModsToml(workspace, tomlText)
         }
-        val mcmod = project.resolve("src/main/resources/mcmod.info")
-        val mcmodText = staging?.readCurrentText(mcmod) ?: if (mcmod.isRegularFile(NOFOLLOW_LINKS)) mcmod.readText(UTF_8) else null
+        val mcmod = workspace.resolve("src/main/resources/mcmod.info")
+        val mcmodText = workspace.readCurrentText(mcmod)
         if (mcmodText != null) {
-            return runCatching {
-                val arr = Json.parseToJsonElement(mcmodText).jsonArray
-                val obj = arr.first().jsonObject
-                Forge1165ModInfo(
-                    modId = obj["modid"]!!.jsonPrimitive.content,
-                    displayName = obj["name"]!!.jsonPrimitive.content,
-                    version = obj["version"]!!.jsonPrimitive.content,
-                    description = obj["description"]?.jsonPrimitive?.content.orEmpty(),
-                    authors = emptyList(),
-                    credits = "",
-                    url = "",
-                    license = "",
-                )
-            }.getOrNull()
+            val obj = requireNotNull(Json.parseToJsonElement(mcmodText).jsonArray.singleOrNull()) {
+                "Expected a single mcmod.info entry"
+            }.jsonObject
+            fun field(key: String): String {
+                val value = requireNotNull(obj[key]).jsonPrimitive
+                require(value.isString) { "Expected a string for mcmod.info $key" }
+                return value.content
+            }
+            return Forge1165ModInfo(
+                modId = field("modid"),
+                displayName = field("name"),
+                version = field("version"),
+                description = obj["description"]?.jsonPrimitive?.content.orEmpty(),
+                authors = emptyList(),
+                credits = "",
+                url = "",
+                license = "",
+            )
         }
         return null
     }

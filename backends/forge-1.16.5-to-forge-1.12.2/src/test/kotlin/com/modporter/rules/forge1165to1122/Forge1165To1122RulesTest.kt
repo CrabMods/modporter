@@ -463,16 +463,10 @@ class Forge1165To1122RulesTest {
     }
 
     @Test
-    fun `handles Forge MDK publishing repo block, inline TOML comments, and 1_16_x pack_format 4 to 6`() {
+    fun `handles inline Forge MDK TOML comments, and 1_16_x pack_format 4 to 6`() {
         val (dir, res) = runPipeline(
             mapOf(
-                "build.gradle" to baseBuildGradle() + """
-                    publishing {
-                        repositories {
-                            maven { url "file://${'$'}{project.projectDir}/mcmodsrepo" }
-                        }
-                    }
-                """.trimIndent(),
+                "build.gradle" to baseBuildGradle(),
                 "src/main/resources/META-INF/mods.toml" to """
                     modLoader="javafml" #mandatory
                     loaderVersion="[36,)" #mandatory
@@ -591,7 +585,9 @@ class Forge1165To1122RulesTest {
             mapOf(
                 "build.gradle" to baseBuildGradle(),
                 "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "rtmod"),
-                "src/main/resources/mcmod.info" to """[{"modid":"rtmod","name":"RT","version":"1.0","mcversion":"1.12.2"}]""",
+                "src/main/resources/mcmod.info" to Forge1165To1122MetadataPass.renderMcmodInfo(
+                    Forge1165ModInfo("rtmod", "Sample Mod", "1.2.3", "Sample Forge 1.16.5 mod", listOf("ModAuthor"), "", "", "MIT")
+                ),
                 "src/main/resources/META-INF/accesstransformer.cfg" to "public net.minecraft.entity.Entity field_70146_Z # rand\n",
                 "src/main/java/org/acme/rt/ModporterLegacyLoader.java" to forwardShim("org.acme.rt", "Loader"),
                 "src/main/java/org/acme/rt/ModporterLegacyWorldCompat.java" to forwardShim("org.acme.rt", "WorldCompat"),
@@ -2326,7 +2322,7 @@ class Forge1165To1122RulesTest {
         Files.createDirectories(path.parent)
         val original = forwardShim("demo", "Loader")
         Files.writeString(path, original)
-        val staged = Forge1165To1122StagedWorkspace()
+        val staged = Forge1165To1122StagedWorkspace().also { it.bind(temp) }
         staged.stageShimDelete(path, assertNotNull(verifiedForwardShim(temp, path)))
         staged.stageWrite(temp.resolve("new.java"), "class New {}")
         Files.writeString(path, original + "// authored\n")
@@ -2617,6 +2613,177 @@ class Forge1165To1122RulesTest {
         assertEquals(0, compiler.run(null, null, null, "--release", "8", "-d", dir.toString(), stub.toString(), example.toString()))
         java.net.URLClassLoader(arrayOf(dir.toUri().toURL())).use { loader ->
             (loader.loadClass("demo.Example").getDeclaredConstructor().newInstance() as Runnable).run()
+        }
+    }
+
+    private fun faultAt(fault: String) {
+        val root = Files.createTempDirectory(temp, "rollback")
+        val files = listOf("first", "obsolete", "last").map { Files.writeString(root.resolve(it), it) }
+        fun identities() = files.map {
+            Files.readAttributes(it, java.nio.file.attribute.BasicFileAttributes::class.java).fileKey()
+        }
+        val original = identities()
+        val visited = mutableListOf<String>()
+        val plan = Forge1165To1122StagedWorkspace {
+            visited += it.fileName.toString()
+            if (visited.last() == fault) throw java.io.IOException("fault $fault")
+        }
+        plan.bind(root)
+        plan.stageWrite(files[0], "changed")
+        plan.stageWrite(root.resolve("new/second"), "new")
+        plan.stageDelete(files[1])
+        plan.stageDelete(files[2])
+        val error = assertFailsWith<java.io.IOException> { plan.commitIfClean() }
+        assertEquals("fault $fault", error.message)
+        assertTrue(error.suppressed.isEmpty())
+        assertEquals(if (fault == "second") 2 else 4, visited.size)
+        assertEquals(original, identities())
+        assertEquals(files.toSet(), Files.list(root).use { it.toList().toSet() })
+        for (file in files) assertEquals(file.fileName.toString(), file.readText())
+    }
+
+    @Test
+    fun rollbackOnSecondWriteRestoresIdentity() = faultAt("second")
+
+    @Test
+    fun rollbackOnFinalDeletionRestoresWritesParentsAndDeletes() = faultAt("last")
+
+    @Test
+    fun rollbackRefusesChangedOccupantAndRetainsOriginalJournal() {
+        val first = Files.writeString(temp.resolve("first"), "original")
+        val plan = Forge1165To1122StagedWorkspace {
+            if (it.fileName.toString() == "second") {
+                Files.writeString(first, "concurrent edit")
+                throw java.io.IOException("second")
+            }
+        }
+        plan.bind(temp)
+        plan.stageWrite(first, "staged")
+        plan.stageWrite(temp.resolve("second"), "new")
+        val error = assertFailsWith<java.io.IOException> { plan.commitIfClean() }
+        assertTrue(error.suppressed.any { "Journal retained" in it.message.orEmpty() })
+        assertEquals("concurrent edit", first.readText())
+        val journal = Files.list(temp).use { paths -> paths.filter { it.fileName.toString().startsWith(".mp-journal-") }.toList().single() }
+        assertEquals("original", journal.resolve("original-0").readText())
+    }
+
+    @Test
+    fun readSetAndAbsentTargetsAreRecheckedBeforeCommit() {
+        val input = Files.writeString(temp.resolve("input"), "input")
+        val output = temp.resolve("output")
+        val plan = Forge1165To1122StagedWorkspace { error("must not publish") }
+        plan.bind(temp)
+        assertEquals("input", plan.readInput(input))
+        plan.stageWrite(output, "result")
+        Files.writeString(input, "changed")
+        assertFailsWith<IllegalArgumentException> { plan.commitIfClean() }
+        assertFalse(output.exists())
+        val second = Forge1165To1122StagedWorkspace()
+        second.bind(temp)
+        second.stageWrite(output, "ours")
+        Files.writeString(output, "theirs")
+        assertFailsWith<IllegalArgumentException> { second.commitIfClean() }
+        assertEquals("theirs", output.readText())
+    }
+
+    @Test
+    fun linkedWrapperDestinationAndAncestorsCannotTouchSentinels() {
+        val outside = Files.createDirectory(temp.resolve("outside"))
+        val sentinel = Files.writeString(outside.resolve("gradle-wrapper.properties"), "sentinel")
+        for (parent in listOf(false, true)) {
+            val root = Files.createTempDirectory(temp, "linked")
+            val wrapper = root.resolve("gradle/wrapper")
+            Files.createDirectories(wrapper.parent)
+            if (parent) Files.createSymbolicLink(wrapper, outside)
+            else Files.createSymbolicLink(Files.createDirectory(wrapper).resolve(sentinel.fileName), sentinel)
+            Files.writeString(root.resolve("build.gradle"), baseBuildGradle())
+            val toml = Files.createDirectories(root.resolve("src/main/resources/META-INF")).resolve("mods.toml")
+            Files.writeString(toml, baseModsToml())
+            val result = Forge1165To1122GradleBuildPass().apply(root)
+            assertTrue(result.errors.isNotEmpty())
+            assertEquals(baseBuildGradle(), root.resolve("build.gradle").readText())
+            assertEquals("sentinel", sentinel.readText())
+            Files.createSymbolicLink(root.resolve("src/main/resources/mcmod.info"), sentinel)
+            assertTrue(Forge1165To1122MetadataPass().apply(root).errors.isNotEmpty())
+            assertEquals(baseModsToml(), toml.readText())
+            assertEquals("sentinel", sentinel.readText())
+            val plan = Forge1165To1122StagedWorkspace()
+            plan.bind(root)
+            assertFailsWith<IllegalArgumentException> { plan.stageDelete(root.resolve("../outside/gradle-wrapper.properties")) }
+        }
+    }
+
+    @Test
+    fun lateLinkedParentRestoresEarlierWrite() {
+        val root = Files.createDirectory(temp.resolve("project"))
+        val external = Files.createDirectory(temp.resolve("external"))
+        val first = Files.writeString(root.resolve("first"), "original")
+        val plan = Forge1165To1122StagedWorkspace {
+            if (it.fileName.toString() == "next") Files.createSymbolicLink(root.resolve("generated"), external)
+        }
+        plan.bind(root)
+        plan.stageWrite(first, "modified")
+        plan.stageWrite(root.resolve("generated/next"), "unsafe")
+        assertFailsWith<IllegalArgumentException> { plan.commitIfClean() }
+        assertFalse(external.resolve("next").exists())
+        assertEquals("original", first.readText())
+    }
+
+    @Test
+    fun refuseUnclassifiedGradleOwnersAndGeneratedFilesBeforeWriting() {
+        val build = baseBuildGradle()
+        val settings = "rootProject.name = 'distinct-project'\n"
+        val wrapper = "gradle/wrapper/gradle-wrapper.properties"
+        val inputs = mapOf("build.gradle" to build, "settings.gradle" to settings,
+            "src/main/resources/META-INF/mods.toml" to baseModsToml())
+        val cases = listOf(
+            "settings.gradle" to settings + "include ':another'",
+            "settings.gradle" to settings + "rootProject.name = 'other'",
+            "build.gradle" to build + "\nversion = 'different'",
+            "build.gradle" to build + "\ntasks.register('extra') { doLast { println 'owned' } }",
+            "build.gradle" to build + "\npublishing { repositories { maven { url 'file:repo' } } }",
+            "build.gradle" to build.replace("group = 'org.acme.samplemod'", "ext { group = 'wrong' }"),
+            "build.gradle" to build.replace("archivesBaseName = 'samplemod'", "// archivesBaseName = 'ignored'"),
+            "build.gradle" to build.replace("mavenCentral()", "mavenCentral() { content { includeGroup 'x' } }"),
+            wrapper to "distributionUrl=https://example.invalid/custom.zip\n",
+            "src/main/resources/mcmod.info" to """[{"modid":"samplemod","name":"authored"}]""",
+        )
+        for (case in cases) {
+            val (dir, result) = runPipeline(inputs + case)
+            assertTrue(result.totalErrors > 0, case.toString())
+            for ((path, text) in inputs + case) assertEquals(text, dir.resolve(path).readText())
+            if (case.first != wrapper) assertFalse(dir.resolve(wrapper).exists())
+        }
+        val (dir, result) = runPipeline(inputs)
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.toString())
+        assertEquals(settings, dir.resolve("settings.gradle").readText())
+        assertTrue("archivesBaseName = 'samplemod'" in dir.resolve("build.gradle").readText())
+    }
+
+    @Test
+    fun rejectUntypedDuplicateUnknownOrOptionalTomlDependencies() {
+        val input = baseModsToml()
+        val toml = "src/main/resources/META-INF/mods.toml"
+        val cases = listOf(
+            input.replace("mandatory=true", "mandatory=\"true\""),
+            input.replace("mandatory=true", "mandatory=false"),
+            input.replace("mandatory=true", "mandatory=true\nmandatory=false"),
+            input.replace("mandatory=true", "mandatory=true\ncustom=true"),
+            input.replace("mandatory=true", ""),
+            input.replace("side=\"BOTH\"", "side=\"SERVER\""),
+            input.replace("dependencies.samplemod", "dependencies.other"),
+            input.replace("modId=\"forge\"", "modId=\"external\""),
+            input.replace("modId=\"minecraft\"", "modId=\"forge\""),
+            input.replace("license=\"MIT\"", "license=\"MIT\"\nlicense=\"Other\""),
+            input + "\n[unreviewed]\nflag=true",
+            input + "\n[[dependencies.samplemod]]\nmodId=\"forge\"\nmandatory=false",
+        )
+        for (source in cases) {
+            val (dir, result) = runPipeline(mapOf("build.gradle" to baseBuildGradle(), toml to source))
+            assertTrue(result.totalErrors > 0, source)
+            assertEquals(source, dir.resolve(toml).readText())
+            assertFalse(dir.resolve("src/main/resources/mcmod.info").exists())
+            assertFalse(dir.resolve("gradle/wrapper/gradle-wrapper.properties").exists())
         }
     }
 }

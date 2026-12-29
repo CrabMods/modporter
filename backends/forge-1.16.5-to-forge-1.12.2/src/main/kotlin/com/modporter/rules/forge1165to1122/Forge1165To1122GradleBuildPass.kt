@@ -9,17 +9,18 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import java.nio.charset.StandardCharsets.UTF_8
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslToken
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.util.Locale
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
- * Rewrites Forge 1.16.5 Gradle projects (FG4/FG5/FG6, Gradle 6.8.3+) to Forge 1.12.2-14.23.5.2860
+ * Rewrites classified Forge 1.16.5 Gradle projects (FG4/FG5) to Forge 1.12.2-14.23.5.2860
  * (ForgeGradle 3.0.197, Gradle 4.9, MCP stable_39-1.12, Java 8).
  *
  * Fail-closed contracts:
@@ -49,15 +50,6 @@ internal class Forge1165To1122GradleBuildPass(
         const val TARGET_GRADLE_URL = "https\\://services.gradle.org/distributions/gradle-4.9-bin.zip"
         const val TARGET_GRADLE_SHA256 = "e66e69dce8173dd2004b39ba93586a184628bc6c28461bc771d6835f7f9b0d28"
 
-        private val allowedRepoUrls = setOf(
-            "https://maven.minecraftforge.net",
-            "https://files.minecraftforge.net/maven",
-            "https://repo.maven.apache.org/maven2",
-            "https://repo1.maven.org/maven2",
-            "https://plugins.gradle.org/m2",
-            "https://libraries.minecraft.net",
-        )
-
         // Exact boilerplate access transformer lines emitted exclusively by forward route forge-1.12.2-to-forge-1.16.5
         // for its ModporterLegacy* 1.16.5 compatibility shims.
         private val knownForwardBridgeAtSignatures = setOf(
@@ -83,21 +75,21 @@ internal class Forge1165To1122GradleBuildPass(
         )
     }
 
-    private fun isDeadForwardBridgeAt(project: Path, atFile: Path): Boolean {
-        val rawLines = atFile.readText(UTF_8).lineSequence()
+    private fun isDeadForwardBridgeAt(atFile: Path): Boolean {
+        val rawLines = requireNotNull(workspace.readInput(atFile)).lineSequence()
             .map { it.substringBefore('#').trim() }
             .filter { it.isNotEmpty() }
             .toList()
         if (rawLines.isEmpty() || !rawLines.all { it in knownForwardBridgeAtSignatures }) return false
-        val javaRoot = project.resolve("src/main/java")
+        val javaRoot = workspace.resolve("src/main/java")
         if (!javaRoot.isDirectory(NOFOLLOW_LINKS)) return false
         val javaFiles = Files.walk(javaRoot).use { s ->
-            s.filter { it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
+            s.filter { workspace.checked(it).isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".java") }.toList()
         }
-        val shims = javaFiles.filter { verifiedForwardShim(javaRoot, it) != null }
+        val shims = javaFiles.filter { verifiedForwardShim(javaRoot, it, requireNotNull(workspace.readInput(it))) != null }
         if (shims.isEmpty()) return false
         val shimNames = shims.map { it.fileName.toString().removeSuffix(".java") }
-        val nonShimSources = javaFiles.filter { it !in shims }.map { stripNativeRestorableShimRefs(it.readText(UTF_8)) }
+        val nonShimSources = javaFiles.filter { it !in shims }.map { stripNativeRestorableShimRefs(requireNotNull(workspace.readInput(it))) }
         return shimNames.none { name ->
             val re = Regex("""\b${Regex.escape(name)}\b""")
             nonShimSources.any { re.containsMatchIn(it) }
@@ -107,41 +99,51 @@ internal class Forge1165To1122GradleBuildPass(
     override fun analyze(projectDir: Path): PassResult = run(projectDir, apply = false)
     override fun apply(projectDir: Path): PassResult = run(projectDir, apply = true)
 
-    private fun run(project: Path, apply: Boolean): PassResult {
-        staging?.reset()
+    private val workspace = staging ?: Forge1165To1122StagedWorkspace()
+
+    private fun run(project: Path, apply: Boolean): PassResult = try {
+        workspace.bind(project, reset = true)
+        inspect(project, apply)
+    } catch (error: IllegalArgumentException) {
+        workspace.markFailed()
+        PassResult(name, emptyList(), listOf("$name: ${error.message}"))
+    }
+
+    private fun inspect(project: Path, apply: Boolean): PassResult {
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
 
-        val buildKts = project.resolve("build.gradle.kts")
-        val settingsKts = project.resolve("settings.gradle.kts")
-        if (buildKts.isRegularFile(NOFOLLOW_LINKS) || settingsKts.isRegularFile(NOFOLLOW_LINKS)) {
+        val buildKts = workspace.resolve("build.gradle.kts")
+        val settingsKts = workspace.resolve("settings.gradle.kts")
+        if (workspace.existsInOverlay(buildKts) || workspace.existsInOverlay(settingsKts)) {
             val which = if (buildKts.isRegularFile(NOFOLLOW_LINKS)) "build.gradle.kts" else "settings.gradle.kts"
             errors += "$which: Kotlin DSL Gradle projects are unsupported by Forge 1.16.5 -> 1.12.2 backport; refusing partial rewrite"
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
 
-        val buildFile = project.resolve("build.gradle")
-        if (!buildFile.isRegularFile(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
+        val buildFile = workspace.resolve("build.gradle")
+        if (workspace.readInput(buildFile) == null) {
+            require(workspace.readInput(workspace.resolve("settings.gradle")) == null) {
+                "Cannot classify settings.gradle without a root build.gradle"
+            }
+            return PassResult(name, emptyList())
+        }
 
-        val settingsFile = project.resolve("settings.gradle")
-        val propsFile = project.resolve("gradle.properties")
-        val wrapperProps = project.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val settingsFile = workspace.resolve("settings.gradle")
+        val propsFile = workspace.resolve("gradle.properties")
+        val wrapperProps = workspace.resolve("gradle/wrapper/gradle-wrapper.properties")
 
         try {
-            val bgBefore = buildFile.readText(UTF_8)
-            val bgClean = stripGroovyComments(bgBefore)
-            val props = readForge1165GradleProperties(project)
-
-            if ("org.spongepowered.mixin" in bgClean || Regex("""\bmixin\s*\{""").containsMatchIn(bgClean)) {
-                throw IllegalArgumentException("MixinGradle build configuration has no verified automatic Forge 1.12.2 backport")
-            }
-            val atFile = project.resolve("src/main/resources/META-INF/accesstransformer.cfg")
+            val bgBefore = requireNotNull(workspace.readInput(buildFile))
+            val props = workspace.properties()
+            val model = ForgeBuildModel(bgBefore, props)
+            val atFile = workspace.resolve("src/main/resources/META-INF/accesstransformer.cfg")
             var deleteDeadAt = false
-            if (atFile.isRegularFile(NOFOLLOW_LINKS)) {
-                if (isDeadForwardBridgeAt(project, atFile)) {
-                    val atBefore = atFile.readText(UTF_8)
+            if (workspace.existsInOverlay(atFile)) {
+                if (isDeadForwardBridgeAt(atFile)) {
+                    val atBefore = requireNotNull(workspace.readInput(atFile))
                     deleteDeadAt = true
                     changes += Change(
                         atFile,
@@ -157,28 +159,24 @@ internal class Forge1165To1122GradleBuildPass(
                 }
             }
 
-            // Validate settings.gradle pluginManagement repositories if present
-            if (settingsFile.isRegularFile(NOFOLLOW_LINKS)) {
-                val settingsClean = stripGroovyComments(settingsFile.readText(UTF_8))
-                validateRepositories(settingsClean, props, "settings.gradle")
-            }
-
-            // Validate build.gradle repositories & dependencies (fail closed on unmapped third-party entries)
-            val preserveMavenLocal = validateRepositories(bgClean, props, "build.gradle")
-            val preservedTestDeps = validateDependencies(bgClean, props)
-
-            // Strictly prove group, version, modId, archivesBaseName (NEVER guess defaults)
-            val groupVal = proveProjectGroup(bgClean, props)
-            val versionVal = proveProjectVersion(bgClean, props)
-            val modId = proveModId(project, bgClean, props)
-            val archivesName = proveArchivesName(bgClean, props, modId)
+            val settingsBefore = workspace.readInput(settingsFile)
+            val projectName = settingsBefore?.let { model.settings(it) }
+            val groupVal = model.required("group")
+            val versionVal = model.required("version")
+            val archivesName = model.required("archivesBaseName")
+            model.validate()
+            val toml = workspace.readInput(workspace.resolve("src/main/resources/META-INF/mods.toml"))
+            val modId = Forge1165To1122MetadataPass.parseModsToml(workspace, requireNotNull(toml) {
+                "Cannot prove mod_id without META-INF/mods.toml"
+            }).modId
+            require(listOfNotNull(props["mod_id"], props["modid"]).all { it == modId }) { "Conflicting mod IDs" }
             validatePackagedRecipes(project)
 
             val localWrites = mutableListOf<Pair<Path, String>>()
 
             // 1. gradle-wrapper.properties -> Gradle 4.9
             val desiredWrapper = renderWrapperProperties()
-            val wrapperBefore = if (wrapperProps.isRegularFile(NOFOLLOW_LINKS)) wrapperProps.readText(UTF_8) else ""
+            val wrapperBefore = workspace.readInput(wrapperProps)?.also(::validateWrapper) ?: ""
             if (wrapperBefore != desiredWrapper) {
                 localWrites += wrapperProps to desiredWrapper
                 changes += Change(
@@ -194,7 +192,7 @@ internal class Forge1165To1122GradleBuildPass(
 
             // 2. gradle.properties (only update existing properties file if present)
             if (propsFile.isRegularFile(NOFOLLOW_LINKS)) {
-                val propsBefore = propsFile.readText(UTF_8)
+                val propsBefore = requireNotNull(workspace.readInput(propsFile))
                 val propsAfter = rewriteGradleProperties(propsBefore)
                 if (propsAfter != propsBefore) {
                     localWrites += propsFile to propsAfter
@@ -211,9 +209,8 @@ internal class Forge1165To1122GradleBuildPass(
             }
 
             // 3. settings.gradle (strip Gradle 6+ pluginManagement ForgeGradle blocks incompatible with Gradle 4.9)
-            if (settingsFile.isRegularFile(NOFOLLOW_LINKS)) {
-                val settingsBefore = settingsFile.readText(UTF_8)
-                val settingsAfter = "rootProject.name = '$archivesName'\n"
+            if (settingsBefore != null && projectName != null) {
+                val settingsAfter = "rootProject.name = '$projectName'\n"
                 if (settingsBefore != settingsAfter) {
                     localWrites += settingsFile to settingsAfter
                     changes += Change(
@@ -234,8 +231,8 @@ internal class Forge1165To1122GradleBuildPass(
                 versionVal = versionVal,
                 archivesName = archivesName,
                 modId = modId,
-                preserveMavenLocal = preserveMavenLocal,
-                testDeps = preservedTestDeps,
+                preserveMavenLocal = model.mavenLocal,
+                testDeps = model.testDependencies,
             )
             if (bgAfter != bgBefore) {
                 localWrites += buildFile to bgAfter
@@ -251,66 +248,25 @@ internal class Forge1165To1122GradleBuildPass(
             }
 
             if (apply) {
-                if (staging != null) {
-                    if (deleteDeadAt) staging.stageDelete(atFile)
-                    for ((dst, content) in localWrites) staging.stageWrite(dst, content)
-                } else {
-                    if (deleteDeadAt) Files.deleteIfExists(atFile)
-                    for ((dst, content) in localWrites) {
-                        dst.parent?.let { Files.createDirectories(it) }
-                        Files.writeString(dst, content, UTF_8)
-                    }
-                }
+                if (deleteDeadAt) workspace.stageDelete(atFile)
+                for ((dst, content) in localWrites) workspace.stageWrite(dst, content)
+                if (staging == null) workspace.commitIfClean()
             }
         } catch (e: IllegalArgumentException) {
             errors += "build.gradle: ${e.message}"
         }
 
         if (errors.isNotEmpty()) {
-            staging?.markFailed()
+            workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
         return PassResult(name, changes, errors)
     }
 
-    private fun validateRepositories(cleanText: String, props: Map<String, String>, fileLabel: String): Boolean {
-        var hasMavenLocal = false
-        val depRepoScope = removeNamedBlocks(cleanText, "publishing")
-        for (block in extractNamedBlocks(depRepoScope, "repositories")) {
-            for (stmt in splitGroovyBlockStatements(block, "$fileLabel repositories")) {
-                when {
-                    stmt in setOf("mavenCentral()", "mavenCentral", "jcenter()", "jcenter", "gradlePluginPortal()", "gradlePluginPortal") -> Unit
-                    stmt == "mavenLocal()" || stmt == "mavenLocal" -> hasMavenLocal = true
-                    Regex("""^maven\s*\{.*\}$""", setOf(RegexOption.DOT_MATCHES_ALL)).matches(stmt) -> {
-                        val open = stmt.indexOf('{')
-                        val mavenBody = stmt.substring(open + 1, stmt.lastIndex)
-                        val urlMatch = Regex(
-                            """(?:url\s*(?:=|\s)\s*(?:uri\s*\(\s*)?|setUrl\s*\(\s*(?:uri\s*\(\s*)?)['"]([^'"]+)['"]"""
-                        ).find(mavenBody)
-                            ?: throw IllegalArgumentException(
-                                "Unrecognized maven repository block in $fileLabel without static URL"
-                            )
-                        val rawUrl = expandPlaceholders(urlMatch.groupValues[1], props).trim().trimEnd('/')
-                        if (rawUrl.lowercase(Locale.ROOT) !in allowedRepoUrls) {
-                            throw IllegalArgumentException(
-                                "Unmapped third-party repository in $fileLabel: '$rawUrl'"
-                            )
-                        }
-                    }
-                    Regex("""^flatDir\s*\{""").containsMatchIn(stmt) || Regex("""^ivy\s*\{""").containsMatchIn(stmt) ->
-                        throw IllegalArgumentException("Unsupported flatDir/ivy repository in $fileLabel")
-                    else ->
-                        throw IllegalArgumentException("Unmapped third-party repository in $fileLabel: '$stmt'")
-                }
-            }
-        }
-        return hasMavenLocal
-    }
-
     // The target build packages relocated recipes verbatim. A flattened dye needs
     // a legacy item AND a metadata value, so relocation alone would ship a broken JAR.
     private fun validatePackagedRecipes(project: Path) {
-        val root = project.resolve("src/main/resources/data")
+        val root = workspace.resolve("src/main/resources/data")
         if (!root.isDirectory(NOFOLLOW_LINKS)) return
         val flattenedDyes = setOf(
             "ink_sac", "red_dye", "green_dye", "cocoa_beans", "lapis_lazuli", "purple_dye", "cyan_dye",
@@ -333,56 +289,13 @@ internal class Forge1165To1122GradleBuildPass(
         }
         Files.walk(root).use { paths ->
             paths.filter {
-                it.isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".json") &&
+                workspace.checked(it).isRegularFile(NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".json") &&
                     root.relativize(it).let { rel -> rel.nameCount >= 3 && rel.getName(1).toString() == "recipes" }
             }.sorted().forEach { file ->
-                val recipe = Json.parseToJsonElement(file.readText(UTF_8)) as? JsonObject ?: return@forEach
+                val recipe = Json.parseToJsonElement(requireNotNull(workspace.readInput(file))) as? JsonObject ?: return@forEach
                 for (key in listOf("key", "ingredients", "result")) recipe[key]?.let { checkItem(it, file) }
             }
         }
-    }
-
-    private fun validateDependencies(cleanText: String, props: Map<String, String>): List<String> {
-        val testDeps = mutableListOf<String>()
-        // Strip buildscript { ... } before scanning project dependencies { ... }
-        val withoutBuildscript = removeNamedBlocks(cleanText, "buildscript")
-        for (block in extractNamedBlocks(withoutBuildscript, "dependencies")) {
-            for (stmt in splitGroovyBlockStatements(block, "build.gradle dependencies")) {
-                val parsed = parseAllowlistedDependencyStmt(stmt, props)
-                if (parsed == null) {
-                    if (Regex("""\b(?:files|fileTree|project)\s*\(""").containsMatchIn(stmt)) {
-                        throw IllegalArgumentException(
-                            "Unsupported local/project dependency in build.gradle: $stmt"
-                        )
-                    }
-                    throw IllegalArgumentException(
-                        "Unmapped third-party dependency in build.gradle (no verified Forge 1.12.2 mapping): $stmt"
-                    )
-                }
-                val (cfg, coord) = parsed
-                if (cfg == "minecraft") {
-                    require(coord.startsWith("net.minecraftforge:forge:1.16.")) {
-                        "Unexpected minecraft dependency coordinate in build.gradle: '$coord'"
-                    }
-                    continue
-                }
-                if (cfg in setOf("testImplementation", "testCompile") &&
-                    (coord.startsWith("junit:junit:") || coord.startsWith("org.junit."))
-                ) {
-                    testDeps += "    testCompile '$coord'"
-                    continue
-                }
-                if (cfg == "shade" && coord == "javax.vecmath:vecmath:1.5.2") {
-                    // Forge 1.12.2 already provides java3d:vecmath:1.5.2 on its standard SDK compile/runtime classpath;
-                    // forward route forge-1.12.2-to-forge-1.16.5 adds `shade 'javax.vecmath:vecmath:1.5.2'` strictly as a 1.16.5 polyfill.
-                    continue
-                }
-                throw IllegalArgumentException(
-                    "Unmapped third-party dependency in build.gradle (no verified Forge 1.12.2 mapping): $stmt ($coord)"
-                )
-            }
-        }
-        return testDeps
     }
 
     private fun renderWrapperProperties(): String =
@@ -487,309 +400,6 @@ jar.finalizedBy('reobfJar')
     }
 }
 
-internal fun readForge1165GradleProperties(project: Path): Map<String, String> {
-    val file = project.resolve("gradle.properties")
-    if (!file.isRegularFile(NOFOLLOW_LINKS)) return emptyMap()
-    val map = linkedMapOf<String, String>()
-    val re = Regex("""^[ \t]*([A-Za-z_][A-Za-z_0-9.-]*)[ \t]*=[ \t]*(.*?)[ \t]*$""")
-    file.readText(UTF_8).lineSequence().forEach { line ->
-        if (line.trimStart().startsWith('#')) return@forEach
-        re.matchEntire(line)?.let { map[it.groupValues[1]] = it.groupValues[2] }
-    }
-    return map
-}
-
-internal fun stripGroovyComments(src: String): String {
-    val out = StringBuilder(src.length)
-    var i = 0
-    // 0 = code, 1 = '...', 2 = "...", 3 = '''...''', 4 = """..."""
-    var mode = 0
-    while (i < src.length) {
-        val c = src[i]
-        val next = src.getOrNull(i + 1)
-        val next2 = src.getOrNull(i + 2)
-        if (mode == 0) {
-            if (c == '/' && next == '/') {
-                while (i < src.length && src[i] != '\n') i++
-                continue
-            }
-            if (c == '/' && next == '*') {
-                i += 2
-                while (i + 1 < src.length && !(src[i] == '*' && src[i + 1] == '/')) {
-                    if (src[i] == '\n') out.append('\n')
-                    i++
-                }
-                out.append(' ')
-                i = (i + 2).coerceAtMost(src.length)
-                continue
-            }
-            if (c == '\'' && next == '\'' && next2 == '\'') {
-                mode = 3
-                out.append("'''")
-                i += 3
-                continue
-            }
-            if (c == '"' && next == '"' && next2 == '"') {
-                mode = 4
-                out.append("\"\"\"")
-                i += 3
-                continue
-            }
-            if (c == '\'') {
-                mode = 1
-                out.append(c)
-                i++
-                continue
-            }
-            if (c == '"') {
-                mode = 2
-                out.append(c)
-                i++
-                continue
-            }
-            out.append(c)
-            i++
-        } else {
-            if (c == '\\' && i + 1 < src.length) {
-                out.append(c)
-                out.append(src[i + 1])
-                i += 2
-                continue
-            }
-            if (mode == 3 && c == '\'' && next == '\'' && next2 == '\'') {
-                mode = 0
-                out.append("'''")
-                i += 3
-                continue
-            }
-            if (mode == 4 && c == '"' && next == '"' && next2 == '"') {
-                mode = 0
-                out.append("\"\"\"")
-                i += 3
-                continue
-            }
-            if (mode == 1 && c == '\'') mode = 0
-            if (mode == 2 && c == '"') mode = 0
-            out.append(c)
-            i++
-        }
-    }
-    return out.toString()
-}
-
-private fun advanceGroovyString(src: String, start: Int): Int {
-    val c = src[start]
-    val triple = start + 2 < src.length && src[start + 1] == c && src[start + 2] == c
-    var i = start + if (triple) 3 else 1
-    while (i < src.length) {
-        val ch = src[i]
-        if (ch == '\\') {
-            i += 2
-            continue
-        }
-        if (triple) {
-            if (i + 2 < src.length && ch == c && src[i + 1] == c && src[i + 2] == c) return i + 3
-        } else {
-            if (ch == c) return i + 1
-        }
-        i++
-    }
-    throw IllegalArgumentException("Unterminated string literal in Groovy build script")
-}
-
-private fun findMatchingBrace(src: String, openBrace: Int, blockLabel: String): Int {
-    var depth = 1
-    var i = openBrace + 1
-    while (i < src.length && depth > 0) {
-        when (src[i]) {
-            '\'', '"' -> {
-                i = advanceGroovyString(src, i)
-                continue
-            }
-            '{' -> depth++
-            '}' -> depth--
-        }
-        i++
-    }
-    if (depth != 0) throw IllegalArgumentException("Unclosed Groovy block '$blockLabel'")
-    return i - 1
-}
-
-private fun findTopLevelNamedBlockSpans(src: String, name: String): List<Pair<Int, Int>> {
-    val spans = mutableListOf<Pair<Int, Int>>()
-    var i = 0
-    while (i < src.length) {
-        val c = src[i]
-        if (c == '\'' || c == '"') {
-            i = advanceGroovyString(src, i)
-            continue
-        }
-        if (src.startsWith(name, i)) {
-            val prevOk = i == 0 || !src[i - 1].isLetterOrDigit() && src[i - 1] != '_' && src[i - 1] != '.'
-            val afterName = i + name.length
-            val nextOk = afterName < src.length && !src[afterName].isLetterOrDigit() && src[afterName] != '_'
-            if (prevOk && nextOk) {
-                var j = afterName
-                while (j < src.length && src[j].isWhitespace()) j++
-                if (j < src.length && src[j] == '{') {
-                    val close = findMatchingBrace(src, j, name)
-                    spans += i to close
-                    i = close + 1
-                    continue
-                }
-            }
-        }
-        i++
-    }
-    return spans
-}
-
-internal fun splitGroovyBlockStatements(blockBody: String, blockLabel: String): List<String> {
-    val stmts = mutableListOf<String>()
-    val cur = StringBuilder()
-    var i = 0
-    var parenDepth = 0
-    var bracketDepth = 0
-    var braceDepth = 0
-    while (i < blockBody.length) {
-        val c = blockBody[i]
-        if (c == '\'' || c == '"') {
-            val end = advanceGroovyString(blockBody, i)
-            cur.append(blockBody, i, end)
-            i = end
-            continue
-        }
-        when (c) {
-            '(' -> { parenDepth++; cur.append(c) }
-            ')' -> {
-                parenDepth--
-                if (parenDepth < 0) throw IllegalArgumentException("Unbalanced ')' in $blockLabel")
-                cur.append(c)
-            }
-            '[' -> { bracketDepth++; cur.append(c) }
-            ']' -> {
-                bracketDepth--
-                if (bracketDepth < 0) throw IllegalArgumentException("Unbalanced ']' in $blockLabel")
-                cur.append(c)
-            }
-            '{' -> { braceDepth++; cur.append(c) }
-            '}' -> {
-                braceDepth--
-                if (braceDepth < 0) throw IllegalArgumentException("Unbalanced '}' in $blockLabel")
-                cur.append(c)
-            }
-            '\n', ';' -> {
-                if (parenDepth == 0 && bracketDepth == 0 && braceDepth == 0) {
-                    val trimmed = cur.toString().trim()
-                    if (trimmed.isNotEmpty()) stmts += trimmed
-                    cur.setLength(0)
-                } else {
-                    cur.append(c)
-                }
-            }
-            else -> cur.append(c)
-        }
-        i++
-    }
-    if (parenDepth != 0 || bracketDepth != 0 || braceDepth != 0) {
-        throw IllegalArgumentException("Unclosed delimiter in $blockLabel")
-    }
-    val tail = cur.toString().trim()
-    if (tail.isNotEmpty()) stmts += tail
-    return stmts
-}
-
-private fun parseAllowlistedDependencyStmt(stmt: String, props: Map<String, String>): Pair<String, String>? {
-    val s = stmt.trim().removeSuffix(";").trim()
-    val identMatch = Regex("""^([A-Za-z_][A-Za-z0-9_]*)""").find(s) ?: return null
-    val cfg = identMatch.groupValues[1]
-    if (cfg !in setOf("minecraft", "testImplementation", "testCompile", "shade")) return null
-    val rest = s.substring(identMatch.range.last + 1).trimStart()
-    if (rest.isEmpty()) return null
-    val argExpr = if (rest.startsWith('(')) {
-        // Verify opening '(' matches the very last character ')' (no trailing closure or extra tokens!)
-        var depth = 0
-        var i = 0
-        var closeIdx = -1
-        while (i < rest.length) {
-            val c = rest[i]
-            if (c == '\'' || c == '"') {
-                i = advanceGroovyString(rest, i)
-                continue
-            }
-            if (c == '(') depth++
-            else if (c == ')') {
-                depth--
-                if (depth == 0) {
-                    closeIdx = i
-                    break
-                }
-            }
-            i++
-        }
-        if (closeIdx != rest.lastIndex) return null
-        rest.substring(1, closeIdx).trim()
-    } else {
-        // Unparenthesized form must have whitespace between cfg and arg
-        if (s.length == identMatch.range.last + 1 || !s[identMatch.range.last + 1].isWhitespace()) return null
-        rest
-    }
-    val coord = parseStaticGroovyStringCoord(argExpr, props) ?: return null
-    return cfg to coord
-}
-
-private fun parseStaticGroovyStringCoord(expr: String, props: Map<String, String>): String? {
-    val trimmed = expr.trim()
-    if (trimmed.isEmpty()) return null
-    // Split on top-level '+' only (supports `"net.minecraftforge:forge:" + mc_version + "-" + forge_version`
-    // while strictly rejecting map notation `group: 'a'`, method calls `fg.deobf(...)`, closures `{ ... }`, or unknown vars)
-    val parts = mutableListOf<String>()
-    val cur = StringBuilder()
-    var i = 0
-    while (i < trimmed.length) {
-        val c = trimmed[i]
-        if (c == '\'' || c == '"') {
-            val end = advanceGroovyString(trimmed, i)
-            cur.append(trimmed, i, end)
-            i = end
-            continue
-        }
-        if (c == '+') {
-            parts += cur.toString().trim()
-            cur.setLength(0)
-            i++
-            continue
-        }
-        cur.append(c)
-        i++
-    }
-    parts += cur.toString().trim()
-    if (parts.any { it.isEmpty() }) return null
-
-    val out = StringBuilder()
-    for (part in parts) {
-        if ((part.startsWith('\'') && part.endsWith('\'')) || (part.startsWith('"') && part.endsWith('"'))) {
-            val end = advanceGroovyString(part, 0)
-            if (end != part.length) return null
-            val triple = part.length >= 6 && part.startsWith(part.substring(0, 3)) && part.endsWith(part.substring(0, 3))
-            val inner = if (triple) part.substring(3, part.length - 3) else part.substring(1, part.length - 1)
-            val expanded = if (part[0] == '"') expandPlaceholders(inner, props) else inner
-            if (hasUnresolvedPlaceholder(expanded)) return null
-            out.append(expanded)
-        } else {
-            val propRef = Regex("""^(?:(?:project|rootProject)\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(part)
-            val propKey = propRef?.groupValues?.get(1)
-                ?: Regex("""^(?:project|rootProject)\.property\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*\)$""").matchEntire(part)?.groupValues?.get(1)
-                ?: return null
-            val valStr = props[propKey]?.let { expandPlaceholders(it, props) } ?: return null
-            if (hasUnresolvedPlaceholder(valStr)) return null
-            out.append(valStr)
-        }
-    }
-    val result = out.toString()
-    return if (result.isNotBlank() && !hasUnresolvedPlaceholder(result)) result else null
-}
-
 internal fun expandPlaceholders(raw: String, props: Map<String, String>): String {
     val re = Regex("""\$\{(?:(?:project|rootProject)\.)?([A-Za-z0-9_.-]+)\}""")
     var current = raw
@@ -803,86 +413,205 @@ internal fun expandPlaceholders(raw: String, props: Map<String, String>): String
 
 internal fun hasUnresolvedPlaceholder(s: String): Boolean = "\${" in s
 
-internal fun proveProjectGroup(bgClean: String, props: Map<String, String>): String {
-    val assign = Regex("""(?m)^\s*group\s*=\s*(.+?)\s*$""").find(bgClean)
-    if (assign != null) {
-        val resolved = resolveGroovyScalar(assign.groupValues[1], props)
-        if (resolved != null && resolved.isNotBlank() && !hasUnresolvedPlaceholder(resolved)) return resolved
-    }
-    val fromProp = props["mod_group_id"] ?: props["group"] ?: props["maven_group"]
-    if (fromProp != null) {
-        val expanded = expandPlaceholders(fromProp, props).trim()
-        if (expanded.isNotBlank() && !hasUnresolvedPlaceholder(expanded)) return expanded
-    }
-    throw IllegalArgumentException("Cannot prove project group from build.gradle or gradle.properties (refusing guessed default)")
-}
 
-internal fun proveProjectVersion(bgClean: String, props: Map<String, String>): String {
-    val assign = Regex("""(?m)^\s*version\s*=\s*(.+?)\s*$""").find(bgClean)
-    if (assign != null) {
-        val resolved = resolveGroovyScalar(assign.groupValues[1], props)
-        if (resolved != null && resolved.isNotBlank() && !hasUnresolvedPlaceholder(resolved)) return resolved
-    }
-    val fromProp = props["mod_version"] ?: props["version"]
-    if (fromProp != null) {
-        val expanded = expandPlaceholders(fromProp, props).trim()
-        if (expanded.isNotBlank() && !hasUnresolvedPlaceholder(expanded)) return expanded
-    }
-    throw IllegalArgumentException("Cannot prove project version from build.gradle or gradle.properties (refusing guessed default)")
-}
-
-internal fun proveModId(project: Path, bgClean: String, props: Map<String, String>): String {
-    val fromProp = props["mod_id"] ?: props["modid"]
-    if (fromProp != null) {
-        val expanded = expandPlaceholders(fromProp, props).trim()
-        if (expanded.isNotBlank() && !hasUnresolvedPlaceholder(expanded)) return expanded
-    }
-    val toml = project.resolve("src/main/resources/META-INF/mods.toml")
-    if (toml.isRegularFile(NOFOLLOW_LINKS)) {
-        val m = Regex("""(?m)^\s*modId\s*=\s*['"]([a-z0-9_-]+)['"]""").find(toml.readText(UTF_8))
-        if (m != null) return m.groupValues[1]
-    }
-    val archivesMatch = Regex("""(?m)^\s*archivesBaseName\s*=\s*['"]([A-Za-z0-9_-]+)['"]""").find(bgClean)
-    if (archivesMatch != null) return archivesMatch.groupValues[1].lowercase(Locale.ROOT)
-    throw IllegalArgumentException("Cannot prove mod_id from gradle.properties, META-INF/mods.toml, or build.gradle")
-}
-
-internal fun proveArchivesName(bgClean: String, props: Map<String, String>, modId: String): String {
-    val assign = Regex("""(?m)^\s*archivesBaseName\s*=\s*(.+?)\s*$""").find(bgClean)
-    if (assign != null) {
-        val resolved = resolveGroovyScalar(assign.groupValues[1], props)
-        if (resolved != null && resolved.isNotBlank() && !hasUnresolvedPlaceholder(resolved)) return resolved
-    }
-    return modId
-}
-
-internal fun resolveGroovyScalar(expr: String, props: Map<String, String>): String? {
-    val t = expr.trim().removeSuffix(";")
-    val quoted = Regex("""^(['"])(.*)\1$""").matchEntire(t)
-    if (quoted != null) return expandPlaceholders(quoted.groupValues[2], props)
-    val propRef = Regex("""^(?:(?:project|rootProject)\.)?([A-Za-z_][A-Za-z0-9_]*)$""").matchEntire(t)
-    if (propRef != null) return props[propRef.groupValues[1]]?.let { expandPlaceholders(it, props) }
-    val findProp = Regex("""^(?:project|rootProject)\.property\(\s*['"]([A-Za-z0-9_.-]+)['"]\s*\)$""").matchEntire(t)
-    if (findProp != null) return props[findProp.groupValues[1]]?.let { expandPlaceholders(it, props) }
-    return null
-}
-
-internal fun extractNamedBlocks(src: String, name: String): List<String> {
-    return findTopLevelNamedBlockSpans(src, name).map { (start, close) ->
-        val open = src.indexOf('{', start + name.length)
-        src.substring(open + 1, close)
+private fun propertyEntries(text: String): Map<String, String> = buildMap {
+    for (line in text.lineSequence().map { it.trim() }) {
+        if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
+        val key = line.substringBefore('=').trim()
+        require('=' in line && key.matches(Regex("[A-Za-z_][A-Za-z0-9_.-]*")) && !line.endsWith('\\')) {
+            "Unsupported Gradle property: $key"
+        }
+        require(put(key, line.substringAfter('=').trim()) == null) { "Duplicate Gradle property: $key" }
     }
 }
 
-internal fun removeNamedBlocks(src: String, name: String): String {
-    val spans = findTopLevelNamedBlockSpans(src, name)
-    if (spans.isEmpty()) return src
-    val out = StringBuilder(src.length)
-    var cursor = 0
-    for ((start, close) in spans) {
-        out.append(src, cursor, start)
-        cursor = close + 1
+internal fun Forge1165To1122StagedWorkspace.properties(): Map<String, String> =
+    readInput(resolve("gradle.properties"))?.let(::propertyEntries).orEmpty()
+
+private fun validateWrapper(text: String) {
+    val entries = propertyEntries(text)
+    val standard = mapOf("distributionBase" to "GRADLE_USER_HOME", "distributionPath" to "wrapper/dists",
+        "zipStoreBase" to "GRADLE_USER_HOME", "zipStorePath" to "wrapper/dists")
+    require(entries.all { (key, value) ->
+        when (key) {
+            "distributionUrl" -> value.replace("\\:", ":").matches(
+                Regex("""https://services\.gradle\.org/distributions/gradle-[678]\.\d+(?:\.\d+)?-(?:bin|all)\.zip"""))
+            "distributionSha256Sum" -> value.matches(Regex("[a-fA-F0-9]{64}"))
+            else -> standard[key] == value
+        }
+    } && "distributionUrl" in entries) { "Unrecognized or customized Gradle wrapper configuration" }
+}
+
+/** Only consume complete statements under their actual DSL owners. Unknown behavior blocks regeneration. */
+internal class ForgeBuildModel(text: String, private val props: Map<String, String>) {
+    private val root = statements(text)
+    var mavenLocal = false
+        private set
+    val testDependencies = mutableListOf<String>()
+    private var minecraft = 0
+    private var plugin = 0
+    private var classpath = 0
+    private var applied = 0
+    private val safeName = Regex("[A-Za-z0-9_][A-Za-z0-9_.+-]*")
+
+    private fun statements(source: String): List<GradleDslStatement> {
+        val doc = GradleDslParser.parse(source, GradleDslDialect.GROOVY)
+        require(doc.diagnostics.isEmpty()) { "Malformed Gradle script: ${doc.diagnostics}" }
+        return doc.topLevelStatements
     }
-    out.append(src, cursor, src.length)
-    return out.toString()
+
+    private fun GradleDslStatement.block(name: String): List<GradleDslStatement> {
+        val body = requireNotNull(trailingBlock) { "Expected $name block" }
+        require(tokens.singleOrNull()?.text == name && body.closureParameters.isEmpty()) { "Unclassified $name header" }
+        return body.statements
+    }
+
+    private fun GradleDslToken.literal() = unquotedLiteralOrNull(GradleDslDialect.GROOVY)
+
+    private fun scalar(tokens: List<GradleDslToken>): String {
+        val words = tokens.map { it.text }
+        val only = tokens.singleOrNull()
+        val value = when {
+            only?.kind == com.modporter.core.pipeline.GradleDslTokenKind.IDENTIFIER -> props[only.text]
+            only != null -> only.literal()
+            words.size == 3 && words[0] == "project" && words[1] == "." -> props[words[2]]
+            words.size == 6 && words.take(4) == listOf("project", ".", "property", "(") && words.last() == ")" ->
+                tokens[4].literal()?.let { props[it] }
+            else -> null
+        }
+        return requireNotNull(value) { "Unproven Gradle scalar: $words" }
+    }
+
+    private fun assignment(stmt: GradleDslStatement): String {
+        require(stmt.trailingBlock == null && stmt.assignmentTarget != null)
+        val value = scalar(stmt.tokens.dropWhile { it.text != "=" }.drop(1))
+        require(safeName.matches(value)) { "Unsafe Gradle declaration: ${stmt.assignmentTarget}" }
+        return value
+    }
+
+    fun required(key: String): String = assignment(requireNotNull(root.singleOrNull { it.assignmentTarget == key }) {
+        "Cannot prove unique root $key declaration"
+    })
+
+    fun settings(text: String): String {
+        val entries = statements(text)
+        val name = requireNotNull(entries.singleOrNull { it.assignmentTarget == "rootProject.name" }) {
+            "Expected exactly one rootProject.name in settings.gradle"
+        }
+        for (stmt in entries) {
+            if (stmt === name) continue
+            require(stmt.tokens.singleOrNull()?.text == "pluginManagement") {
+                "Unsupported settings.gradle statement: ${stmt.rawText}"
+            }
+            val repos = requireNotNull(stmt.block("pluginManagement").singleOrNull()) { "Expected only repositories in pluginManagement" }
+            repositories(repos, "settings")
+        }
+        require(entries.size <= 2) { "Duplicate pluginManagement" }
+        return assignment(name)
+    }
+
+    private fun repositories(stmt: GradleDslStatement, owner: String) {
+        for (repo in stmt.block("repositories")) {
+            val words = repo.tokens.map { it.text }
+            val valid = when {
+                repo.trailingBlock == null && words == listOf("mavenCentral", "(", ")") -> true
+                repo.trailingBlock == null && words == listOf("gradlePluginPortal", "(", ")") -> owner == "settings"
+                repo.trailingBlock == null && words == listOf("mavenLocal", "(", ")") && owner == "project" -> {
+                    mavenLocal = true
+                    true
+                }
+                words == listOf("maven") && repo.trailingBlock != null -> {
+                    val url = repo.block("maven").singleOrNull()
+                    url != null && url.trailingBlock == null &&
+                        url.tokens.dropLast(1).map { it.text } in listOf(listOf("url"), listOf("url", "=")) &&
+                        url.tokens.last().literal()?.trimEnd('/') == "https://maven.minecraftforge.net"
+                }
+                else -> false
+            }
+            require(valid) { "Unmapped third-party repository: ${repo.rawText}" }
+        }
+    }
+
+    private fun dependency(stmt: GradleDslStatement) {
+        val failure = "Unmapped third-party dependency: ${stmt.rawText}"
+        val config = stmt.tokens.first().text
+        require(stmt.trailingBlock == null && config in setOf("minecraft", "testImplementation", "testCompile", "shade")) { failure }
+        val args = stmt.tokens.drop(1)
+        val expr = if (args.firstOrNull()?.text == "(" && args.lastOrNull()?.text == ")") args.drop(1).dropLast(1) else args
+        val coord = if (expr.size > 2 && expr[1].text == "+") {
+            requireNotNull(expr.first().literal()) { failure } + scalar(expr.drop(2))
+        } else requireNotNull(expr.singleOrNull()?.literal()) { failure }
+        when (config) {
+            "minecraft" -> require(coord.matches(Regex("""net\.minecraftforge:forge:1\.16\.5-36\.\d+\.\d+""")) && ++minecraft == 1) {
+                "Unmapped third-party dependency or duplicate Minecraft coordinate: $coord"
+            }
+            "shade" -> require(coord == "javax.vecmath:vecmath:1.5.2") { failure }
+            else -> {
+                require(coord.matches(Regex("""junit:junit:4\.\d+(?:\.\d+)?"""))) { failure }
+                testDependencies += "    testCompile '$coord'"
+            }
+        }
+    }
+
+    private fun buildscript(stmt: GradleDslStatement) {
+        for (child in stmt.block("buildscript")) {
+            if (child.tokens.singleOrNull()?.text == "repositories") {
+                repositories(child, "buildscript")
+                continue
+            }
+            for (entry in child.block("dependencies")) {
+                val tokens = entry.tokens
+                val words = tokens.map { it.text }
+                val valid = (words.size == 2 && words.first() == "classpath" &&
+                    tokens[1].literal() == "net.minecraftforge.gradle:ForgeGradle:4.1.+") ||
+                    (words.size == 16 && words == listOf("classpath", "group", ":", words[3], ",", "name", ":",
+                        words[7], ",", "version", ":", words[11], ",", "changing", ":", "true") &&
+                        tokens[3].literal() == "net.minecraftforge.gradle" && tokens[7].literal() == "ForgeGradle" &&
+                        tokens[11].literal() == "4.1.+")
+                require(entry.trailingBlock == null && valid && ++classpath == 1) { "Unsupported buildscript dependency" }
+            }
+        }
+    }
+
+    fun validate() {
+        val blocks = mutableSetOf<String>()
+        for (stmt in root) {
+            val tokens = stmt.tokens
+            val words = tokens.map { it.text }
+            if (stmt.assignmentTarget in setOf("group", "version", "archivesBaseName")) {
+                assignment(stmt)
+                continue
+            }
+            if (stmt.trailingBlock == null) {
+                require(words.size == 4 && words.take(3) == listOf("apply", "plugin", ":") &&
+                    tokens[3].literal() == "net.minecraftforge.gradle" && ++applied == 1) {
+                    "Unclassified build.gradle statement: ${stmt.rawText}"
+                }
+                continue
+            }
+            val name = words.singleOrNull()
+            require(name != null && blocks.add(name)) { "Duplicate or unsupported block: $words" }
+            when (name) {
+                "buildscript" -> buildscript(stmt)
+                "repositories" -> repositories(stmt, "project")
+                "dependencies" -> stmt.block(name).forEach(::dependency)
+                "plugins" -> {
+                    val id = requireNotNull(stmt.block(name).singleOrNull())
+                    require(id.trailingBlock == null && id.tokens.size == 4 && id.tokens[0].text == "id" &&
+                        id.tokens[1].literal() == "net.minecraftforge.gradle" && id.tokens[2].text == "version" &&
+                        id.tokens[3].literal() in setOf("5.1.+", "4.1.+")) { "Unsupported Gradle plugin" }
+                    plugin++
+                }
+                "minecraft" -> {
+                    val mapping = requireNotNull(stmt.block(name).singleOrNull())
+                    val m = mapping.tokens
+                    require(mapping.trailingBlock == null && m.size == 8 &&
+                        m.map { it.text } == listOf("mappings", "channel", ":", m[3].text, ",", "version", ":", m[7].text) &&
+                        m[3].literal() == "snapshot" && m[7].literal() == "20210309-1.16.5") { "Unsupported minecraft configuration" }
+                }
+                else -> throw IllegalArgumentException("Unclassified executable block: $name")
+            }
+        }
+        require(minecraft == 1 && plugin + applied == 1 && classpath == applied) { "Unproven Forge plugin or Minecraft dependency" }
+    }
 }

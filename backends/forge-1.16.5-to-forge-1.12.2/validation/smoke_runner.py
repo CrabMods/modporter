@@ -150,7 +150,7 @@ public class Smoke1165Mod {
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", default=ROUTE_ID)
     parser.add_argument("--work", type=Path, default=None)
     parser.add_argument("--result", type=Path, default=None)
@@ -162,9 +162,14 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
     repo_root = Path(__file__).resolve().parents[3]
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
-    jdk17 = _resolve_jdk("17", "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME_17_X64", "JAVA_HOME")
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
+    producer_sha = _sha256(distribution)
     jdk8 = _resolve_jdk("8", "MODPORTER_JAVA_8_HOME", "MODPORTER_GATE_JAVA_8_HOME", "JAVA_HOME_8_X64")
     exe = "java.exe" if os.name == "nt" else "java"
 
@@ -183,19 +188,19 @@ def main(argv: list[str] | None = None) -> int:
         if args.source is None:
             write_fixture(src, repo_root)
 
-        env17 = os.environ.copy()
-        env17["JAVA_HOME"] = str(jdk17)
-        existing_tool_opts17 = env17.get("JAVA_TOOL_OPTIONS", "").strip()
+        env_cli = os.environ.copy()
+        existing_tool_opts = env_cli.get("JAVA_TOOL_OPTIONS", "").strip()
         extra_opts = "-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8"
-        env17["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts17} {extra_opts}".strip()
+        env_cli["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} {extra_opts}".strip()
+        port_cmd = [
+            cli, "port",
+            "--src", str(src), "--out", str(out),
+            "--from", "forge@1.16.5", "--to", "forge@1.12.2",
+            "--experimental", "--report", str(rep),
+        ]
         res = subprocess.run(
-            [
-                str(jdk17 / "bin" / exe), "-jar", str(jar_path),
-                "port", "--src", str(src), "--out", str(out),
-                "--from", "forge@1.16.5", "--to", "forge@1.12.2",
-                "--experimental", "--report", str(rep),
-            ],
-            env=env17, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800,
+            port_cmd,
+            env=env_cli, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800,
         )
         if res.returncode != 0:
             print(res.stdout)
@@ -220,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
         if rule_scope.is_file():
             subprocess.run(
                 [sys.executable, "-B", str(rule_scope), "--repo", str(repo_root),
-                 "--jar", str(jar_path), "--upstream", str(src), "--converted", str(out)],
+                 "--jar", str(component), "--upstream", str(src), "--converted", str(out)],
                 check=True, timeout=300,
             )
 
@@ -228,9 +233,9 @@ def main(argv: list[str] | None = None) -> int:
         env8 = os.environ.copy()
         env8["JAVA_HOME"] = str(jdk8)
         env8["PATH"] = f"{jdk8 / 'bin'}{os.pathsep}{env8.get('PATH', '')}"
-        existing_tool_opts = env8.get("JAVA_TOOL_OPTIONS", "").strip()
-        extra_opts = "-Duser.language=en -Duser.country=US -Dfile.encoding=UTF-8"
-        env8["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts} {extra_opts}".strip()
+        existing_tool_opts8 = env8.get("JAVA_TOOL_OPTIONS", "").strip()
+        env8["JAVA_TOOL_OPTIONS"] = f"{existing_tool_opts8} {extra_opts}".strip()
+        env8.setdefault("GRADLE_OPTS", "-Xmx2g")
         gradle_home = args.gradle_home.resolve() if args.gradle_home is not None else (work / "gradle-4")
         gradle_home.mkdir(parents=True, exist_ok=True)
         if args.gradle_home is None:

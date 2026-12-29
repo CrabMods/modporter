@@ -8,100 +8,239 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import kotlin.io.path.isDirectory
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
+import java.nio.file.StandardOpenOption.CREATE_NEW
+import java.nio.file.attribute.BasicFileAttributes
 
-/**
- * Shared cross-pass in-memory staging workspace for a single `forge-1.16.5-to-forge-1.12.2` pipeline run.
- * Buffers all file writes, deletions, and empty-directory prunes across Passes 1-4 and flushes to disk
- * strictly once at the end of the final pass if and only if ALL 4 passes completed with zero errors.
- */
-internal class Forge1165To1122StagedWorkspace {
-    var anyErrors: Boolean = false
-        private set
-
-    private val pendingWrites = linkedMapOf<Path, String>()
-    private val pendingDeletes = linkedSetOf<Path>()
-    private val shimSnapshots = linkedMapOf<Path, String>()
-    private val pendingPruneDirs = linkedSetOf<Path>()
-
-    fun reset() {
-        anyErrors = false
-        pendingWrites.clear()
-        pendingDeletes.clear()
-        shimSnapshots.clear()
-        pendingPruneDirs.clear()
+/** One read set and one publication journal across all four passes, including standalone runs. */
+internal class Forge1165To1122StagedWorkspace(
+    private val beforePublish: (Path) -> Unit = {},
+) {
+    private data class Original(val key: Any, val modified: java.nio.file.attribute.FileTime, val bytes: ByteArray) {
+        fun matches(other: Original?) = other != null && key == other.key && modified == other.modified &&
+            bytes.contentEquals(other.bytes)
     }
 
-    fun markFailed() {
-        anyErrors = true
+    private var bound: ProjectPaths? = null
+    private val paths get() = checkNotNull(bound) { "Missing project root" }
+    private val inputs = linkedMapOf<Path, Original?>()
+    private val changes = linkedMapOf<Path, String?>()
+    private val prune = linkedMapOf<Path, Any>()
+    private var failed = false
+
+    fun bind(project: Path, reset: Boolean = false) {
+        if (reset) {
+            inputs.clear()
+            changes.clear()
+            prune.clear()
+            failed = false
+            bound = null
+        }
+        if (bound == null) bound = ProjectPaths(project)
+        require(paths.check(project) == paths.root) { "Cross-project staging is forbidden" }
     }
 
-    fun stageWrite(path: Path, content: String) {
-        val norm = path.toAbsolutePath().normalize()
-        pendingDeletes.remove(norm)
-        pendingWrites[norm] = content
+    fun markFailed() { failed = true }
+    fun checked(path: Path) = paths.check(path)
+    fun resolve(name: String) = paths.resolve(name)
+
+    private fun attrs(path: Path) = Files.readAttributes(checked(path), BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+
+    private fun snapshot(path: Path): Original? {
+        if (Files.notExists(checked(path), NOFOLLOW_LINKS)) return null
+        val stat = attrs(path)
+        require(stat.isRegularFile) { "Expected a regular project file: $path" }
+        val bytes = Files.newInputStream(checked(path), NOFOLLOW_LINKS).use { it.readBytes() }
+        return Original(requireNotNull(stat.fileKey()) { "No file identity: $path" }, stat.lastModifiedTime(), bytes)
     }
 
-    fun stageDelete(path: Path) {
-        val norm = path.toAbsolutePath().normalize()
-        pendingWrites.remove(norm)
-        pendingDeletes.add(norm)
+    private fun original(path: Path): Original? {
+        val key = checked(path)
+        if (key !in inputs) inputs[key] = snapshot(key)
+        return inputs[key]
     }
 
-    fun stageShimDelete(path: Path, verifiedSource: String) {
-        stageDelete(path)
-        shimSnapshots[path.toAbsolutePath().normalize()] = verifiedSource
-    }
-
-    fun stagePruneEmptyDir(dir: Path) {
-        pendingPruneDirs.add(dir.toAbsolutePath().normalize())
-    }
-
-    fun existsInOverlay(path: Path): Boolean {
-        val norm = path.toAbsolutePath().normalize()
-        if (norm in pendingWrites) return true
-        if (norm in pendingDeletes) return false
-        return Files.exists(path, NOFOLLOW_LINKS)
+    fun readInput(path: Path): String? = original(path)?.let {
+        UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(it.bytes)).toString()
     }
 
     fun readCurrentText(path: Path): String? {
-        val norm = path.toAbsolutePath().normalize()
-        pendingWrites[norm]?.let { return it }
-        if (norm in pendingDeletes) return null
-        return if (path.isRegularFile(NOFOLLOW_LINKS)) path.readText(UTF_8) else null
+        val key = checked(path)
+        return if (key in changes) changes[key] else readInput(key)
+    }
+
+    fun existsInOverlay(path: Path): Boolean {
+        val key = checked(path)
+        return if (key in changes) changes[key] != null else original(key) != null
+    }
+
+    fun stageWrite(path: Path, content: String) {
+        val key = checked(path)
+        original(key)
+        require(key !in changes) { "Conflicting writes: $key" }
+        changes[key] = content
+    }
+
+    fun stageDelete(path: Path) {
+        val key = checked(path)
+        require(original(key) != null && key !in changes) { "Missing or conflicting deletion: $key" }
+        changes[key] = null
+    }
+
+    fun stageShimDelete(path: Path, verifiedSource: String) {
+        require(readInput(path) == verifiedSource) { "Generated shim changed: $path" }
+        stageDelete(path)
+    }
+
+    fun stagePruneEmptyDir(dir: Path) {
+        require(checked(dir) == resolve("src/main/resources/data"))
+        Files.walk(dir).use { stream ->
+            stream.filter { attrs(it).isDirectory }.forEach { prune[it] = requireNotNull(attrs(it).fileKey()) }
+        }
+    }
+
+    private fun verify(path: Path) {
+        val expected = inputs.getValue(path)
+        val actual = snapshot(path)
+        require(if (expected == null) actual == null else expected.matches(actual)) { "Input changed: $path" }
     }
 
     fun commitIfClean() {
-        if (anyErrors) return
-        // Recheck all approved Java deletions before the first disk mutation.
-        for ((path, expected) in shimSnapshots) {
-            require(path in pendingDeletes && matchesShimSnapshot(path, expected)) {
-                "Generated shim changed before commit: " + path.fileName
+        if (failed || (changes.isEmpty() && prune.isEmpty())) return
+        inputs.keys.forEach(::verify)
+        val journal = Files.createTempDirectory(checked(paths.root), ".mp-journal-")
+        val journalKey = requireNotNull(attrs(journal).fileKey())
+        fun journalPath(name: String): Path {
+            check(attrs(journal).fileKey() == journalKey) { "Journal replaced: $journal" }
+            return checked(journal.resolve(name))
+        }
+        val undo = ArrayDeque<() -> Unit>()
+        val replacements = linkedMapOf<Path, Pair<Path, Original>>()
+        val backups = linkedMapOf<Path, Original>()
+        val directories = linkedMapOf<Path, Any>()
+        fun ensureParent(dir: Path) {
+            if (Files.isDirectory(checked(dir), NOFOLLOW_LINKS)) return
+            ensureParent(dir.parent)
+            Files.createDirectory(checked(dir))
+            val id = requireNotNull(attrs(dir).fileKey())
+            undo.addFirst {
+                check(attrs(dir).fileKey() == id) { "New directory replaced: $dir" }
+                Files.delete(checked(dir))
             }
         }
-        for ((dst, content) in pendingWrites) {
-            dst.parent?.let { Files.createDirectories(it) }
-            Files.writeString(dst, content, UTF_8)
-        }
-        for (src in pendingDeletes) {
-            Files.deleteIfExists(src)
-        }
-        for (dir in pendingPruneDirs) {
-            pruneEmptyDirs(dir)
-        }
-    }
-
-    private fun pruneEmptyDirs(dir: Path) {
-        if (!dir.isDirectory(NOFOLLOW_LINKS)) return
-        Files.list(dir).use { children ->
-            children.forEach { child ->
-                if (child.isDirectory(NOFOLLOW_LINKS)) pruneEmptyDirs(child)
+        fun cleanup() {
+            check(attrs(journal).fileKey() == journalKey) { "Journal replaced: $journal" }
+            for ((temp, identity) in replacements.values) {
+                if (Files.notExists(checked(temp), NOFOLLOW_LINKS)) continue
+                check(identity.matches(snapshot(temp))) { "Staged file changed: $temp" }
+                Files.delete(checked(temp))
             }
+            for ((backup, identity) in backups) {
+                check(identity.matches(snapshot(backup))) { "Backup changed: $backup" }
+                Files.delete(checked(backup))
+            }
+            for ((dir, id) in directories) {
+                check(attrs(dir).fileKey() == id)
+                Files.delete(checked(dir))
+            }
+            Files.delete(checked(journal))
         }
-        val empty = Files.list(dir).use { !it.findFirst().isPresent }
-        if (empty) Files.deleteIfExists(dir)
+        try {
+            for ((path, content) in changes) {
+                if (content == null) continue
+                val temp = journalPath("new-${replacements.size}")
+                val expected = content.toByteArray(UTF_8)
+                val output = Files.newOutputStream(temp, CREATE_NEW, NOFOLLOW_LINKS)
+                var createdKey: Any? = null
+                val key = try {
+                    output.use {
+                        val id = requireNotNull(attrs(temp).fileKey())
+                        createdKey = id
+                        it.write(expected)
+                        id
+                    }
+                } catch (failure: Throwable) {
+                    try {
+                        if (createdKey != null && attrs(temp).fileKey() == createdKey) Files.delete(checked(temp))
+                    } catch (cleanupError: Throwable) {
+                        failure.addSuppressed(cleanupError)
+                    }
+                    throw java.io.IOException("Staging failed: $temp", failure)
+                }
+                val written = checkNotNull(snapshot(temp))
+                check(written.key == key && written.bytes.contentEquals(expected)) { "Changed staging file: $temp" }
+                replacements[path] = temp to written
+            }
+            inputs.keys.forEach(::verify)
+            for ((path, content) in changes.entries.sortedBy { it.value == null }) {
+                beforePublish(path)
+                verify(path)
+                val prior = inputs.getValue(path)
+                if (prior != null) {
+                    val backup = journalPath("original-${backups.size}")
+                    Files.move(checked(path), backup)
+                    undo.addFirst {
+                        check(prior.matches(snapshot(backup))) { "Changed backup retained: $backup" }
+                        Files.move(checked(backup), checked(path))
+                        backups.remove(backup)
+                    }
+                    check(prior.matches(snapshot(backup))) { "Changed during publication: $path" }
+                    backups[backup] = prior
+                }
+                if (content != null) {
+                    ensureParent(path.parent)
+                    val (temp, replacement) = replacements.getValue(path)
+                    check(replacement.matches(snapshot(temp))) { "Changed replacement: $path" }
+                    Files.move(checked(temp), checked(path))
+                    undo.addFirst {
+                        check(replacement.matches(snapshot(path))) { "Refusing to remove replaced output: $path" }
+                        Files.delete(checked(path))
+                    }
+                    check(replacement.matches(snapshot(path))) { "Output changed during installation: $path" }
+                }
+            }
+            for (input in inputs.keys) {
+                when {
+                    input !in changes -> verify(input)
+                    input in replacements -> check(replacements.getValue(input).second.matches(snapshot(input))) {
+                        "Output replaced before commit: $input"
+                    }
+                    else -> check(snapshot(input) == null) { "Deleted input recreated: $input" }
+                }
+            }
+            for ((dir, id) in prune.entries.sortedByDescending { it.key.nameCount }) {
+                require(attrs(dir).fileKey() == id) { "Directory replaced: $dir" }
+                if (Files.list(checked(dir)).use { it.findAny().isPresent }) continue
+                val backup = journalPath("directory-${directories.size}")
+                Files.move(checked(dir), backup)
+                undo.addFirst {
+                    check(attrs(backup).fileKey() == id)
+                    Files.move(checked(backup), checked(dir))
+                    directories.remove(backup)
+                }
+                check(attrs(backup).fileKey() == id && Files.list(backup).use { !it.findAny().isPresent })
+                directories[backup] = id
+            }
+        } catch (failure: Throwable) {
+            failed = true
+            for (restore in undo) try {
+                restore()
+            } catch (error: Throwable) {
+                failure.addSuppressed(error)
+            }
+            if (failure.suppressed.isEmpty()) try {
+                cleanup()
+            } catch (error: Throwable) {
+                failure.addSuppressed(error)
+            }
+            if (failure.suppressed.isNotEmpty()) failure.addSuppressed(java.io.IOException("Journal retained: $journal"))
+            throw failure
+        }
+        // Once backups start being discarded, rollback is no longer possible.
+        try {
+            cleanup()
+        } catch (error: Exception) {
+            throw java.io.IOException("Project committed, journal cleanup failed: $journal", error)
+        }
     }
 }
 

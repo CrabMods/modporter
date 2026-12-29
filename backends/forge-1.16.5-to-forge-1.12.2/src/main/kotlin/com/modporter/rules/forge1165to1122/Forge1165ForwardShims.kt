@@ -2,7 +2,6 @@ package com.modporter.rules.forge1165to1122
 
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -22,13 +21,14 @@ private val forwardShimDigests = mapOf(
     "ModporterModBusRegistrations" to "44523051efa3dd46b4ea21c364bdc24eefa6c15031b660493c416fdc548abdfd",
 )
 
-internal fun verifiedForwardShim(javaRoot: Path, file: Path): String? {
+internal fun verifiedForwardShim(
+    javaRoot: Path, file: Path, source: String = Files.readString(ProjectPaths(javaRoot).check(file), UTF_8),
+): String? {
     val name = file.fileName.toString().removeSuffix(".java")
     val expected = forwardShimDigests[name] ?: return null
     val pkg = javaRoot.relativize(file.parent).joinToString(".")
     if (!pkg.matches(Regex("""[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*"""))) return null
     val header = "package $pkg;"
-    val source = Files.readString(file, UTF_8)
     if (!source.startsWith(header)) return null
     var body = source.substring(header.length)
     if (name == "ModporterModBusRegistrations") {
@@ -46,6 +46,3 @@ internal fun verifiedForwardShim(javaRoot: Path, file: Path): String? {
     val digest = MessageDigest.getInstance("SHA-256").digest(body.toByteArray(UTF_8))
     return source.takeIf { HexFormat.of().formatHex(digest) == expected }
 }
-
-internal fun matchesShimSnapshot(path: Path, expected: String): Boolean =
-    Files.isRegularFile(path, NOFOLLOW_LINKS) && Files.readAllBytes(path).contentEquals(expected.toByteArray(UTF_8))
