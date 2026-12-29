@@ -459,7 +459,8 @@ internal class Neo2612To1211BuildPass(
             val start = base + token.startOffset
             // Consume both tokens before deciding whether a slash starts a literal.
             // Only a standalone backslash can reach here, outside strings and comments.
-            if (token.text == "\\" && (source.startsWith("\\\n", start) || source.startsWith("\\\r\n", start))) {
+            // The lexer emits one NEWLINE for LF, CRLF or bare CR.
+            if (token.text == "\\" && (source.startsWith("\\\n", start) || source.startsWith("\\\r", start))) {
                 val newline = stream.next()
                 code.fill(' ', start, base + newline.endOffset)
                 continue
@@ -756,6 +757,10 @@ internal class Neo2612To1211BuildPass(
         return property.kind == GradleDslTokenKind.IDENTIFIER && isProjectProperty(property.text)
     }
 
+    private val compoundAssignments = listOf(
+        "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "?="
+    )
+
     private fun hasVersionWrite(
         doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean,
         projectVersions: Set<Int> = emptySet(),
@@ -779,10 +784,14 @@ internal class Neo2612To1211BuildPass(
                 GradleDslTokenKind.NUMBER, GradleDslTokenKind.LBRACKET)) &&
                 '\n' !in doc.source.substring(end, next.startOffset)
         }
-        fun assignment(i: Int) = tokens.getOrNull(i)?.kind in
-            setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
-            (text(i) in setOf("?", "&", "|", "^", "<<", ">>") && text(i + 1) == "=") ||
-            (text(i) == ">>" && text(i + 1) == ">=") // >>>= in the shared lexer
+        fun assignment(i: Int): Boolean {
+            val token = tokens.getOrNull(i) ?: return false
+            // Only a standalone '=' assigns. '=~', '==~' and equality are reads.
+            if (token.kind == GradleDslTokenKind.ASSIGN) return true
+            // Match the contiguous operator at its first token, independent of how
+            // the lexer splits '**=' or joins the '=' in '?=~' to the unary RHS.
+            return compoundAssignments.any { doc.source.startsWith(it, token.startOffset) }
+        }
         fun writes(i: Int) = assignment(i) || text(i) in setOf("++", "--", "by")
 
         val bags = setOf("ext", "extra", "properties", "extraProperties")
@@ -835,7 +844,8 @@ internal class Neo2612To1211BuildPass(
             // Named argument labels and verified loader member paths are not bare names.
             if (previous?.text == "," && tokens[i].kind == GradleDslTokenKind.IDENTIFIER) {
                 if (dialect == GradleDslDialect.GROOVY && next?.text == ":") return false
-                return !(rootScript && inLoader && dot(i + 1))
+                val modIndex = text(i) == "mods" && next?.text == "["
+                return !(rootScript && inLoader && (dot(i + 1) || modIndex))
             }
             if (assignment(i + 1)) {
                 return next?.kind != GradleDslTokenKind.ASSIGN || tokens[i].startOffset !in assignmentStarts

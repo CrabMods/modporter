@@ -535,10 +535,12 @@ class Neo2612To1211RulesTest {
         val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
         val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n"
         val divisor = "(project.ext.set('neo_version', '26.1.2.76') ?: 1)"
-        for (expression in listOf(
+        val continued = listOf("\n", "\r\n", "\r").flatMap { newline ->
+            listOf("(8 \\$newline    / $divisor / 2)", "8 \\$newline    / $divisor / 2",
+                "(/text/ \\$newline    / $divisor / 2)")
+        }
+        for (expression in continued + listOf(
             "(8\n    / $divisor / 2)", "[8\r\n    / $divisor / 2]",
-            "(8 \\\n    / $divisor / 2)", "(8 \\\r\n    / $divisor / 2)",
-            "8 \\\n    / $divisor / 2", "(/text/ \\\r\n    / $divisor / 2)",
             "([8][0] /* hidden */\n / $divisor / 2)", "[(/text/)\n / $divisor / 2]"
         )) {
             val script = header + "def n = $expression\nneoForge { version = project.neo_version }"
@@ -556,10 +558,13 @@ class Neo2612To1211RulesTest {
         val names = listOf("neoForge", "version", "runs", "client", "server", "clientData", "serverData",
             "data", "gameTestServer", "configureEach", "mods", "parchment", "unitTest", "accessTransformers",
             "interfaceInjectionData", "addModdingDependenciesTo", "ideSyncTask")
+        val compounds = listOf("+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "?=")
         val declarations = names.flatMap {
             listOf("def $it = other", "$it = action", "groovy.lang.Closure other = null, $it = action",
-                "groovy.lang.Closure other = { 0 }, $it", "$it ?= action")
+                "groovy.lang.Closure other = { 0 }, $it", "$it ?= action", "$it ?=~1")
         } + listOf(
+            "version **= 2", "version = ~1", "version =!flag", "version =+1", "version =-1",
+            "version =++n", "version =--n",
             "def copy = [n, version]", "version ?= mod_version", "other { clientData += action }",
             "clientData \\\n    ?= action",
             "groovy.lang.Closure other, clientData", "@Deprecated groovy.lang.Closure<Void> other, clientData",
@@ -577,8 +582,10 @@ class Neo2612To1211RulesTest {
             "void clientData() {}", "def (other, version) = pair", "(clientData, other) = pair",
             "version = { v -> println(v) }", "clientData = /* local */\n{ println 'custom' }",
             "version = ({ it })", "items.each { clientData -> println(clientData) }"
-        ) + listOf("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=")
-            .map { "clientData $it action" }
+        ) + compounds.flatMap { op ->
+            listOf("clientData $op action") +
+                listOf("~1", "!flag", "+1", "-1", "++n", "--n").map { rhs -> "version $op$rhs" }
+        }
         for (declaration in declarations) {
             val script = header + declaration + "\nneoForge { version(project.neo_version); runs { data { clientData() } } }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
@@ -650,6 +657,8 @@ class Neo2612To1211RulesTest {
             def text = true && /other.&run other::run/
             def n = 8
             def compared = version == n || version != n || version <= n || version >= n
+            def found = version =~ '1'
+            def matched = version ==~ '1.*'
             def copy = [version, n]
             def continued = 8 \
                 / 4 / 2
@@ -659,6 +668,25 @@ class Neo2612To1211RulesTest {
                 / 4 / 2]
             def paths = ['a' / 'b', /a/ / 'b', n /'2'/ 2]
             neoForge { version = project.neo_version; runs { data { clientData() } } }
+        """.trimIndent()
+        val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(script.replace("clientData()", "data()"), root.resolve("build.gradle").readText())
+        assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun loadedModsAcceptsIndexedReferencesAfterCommas() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            neoForge {
+                version = project.neo_version
+                unitTest { loadedMods = [mods.example, mods['other']] }
+                runs { data { clientData() } }
+            }
         """.trimIndent()
         val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
         assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
