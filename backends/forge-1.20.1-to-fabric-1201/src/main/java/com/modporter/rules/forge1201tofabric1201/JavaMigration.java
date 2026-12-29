@@ -123,7 +123,10 @@ final class JavaMigration {
                     unit.collectEdits(edits);
                 }
             }
-            if (!target) for (var unit : attributed) checkHandles(unit);
+            if (!target) for (var unit : attributed) {
+                checkHandles(unit);
+                mapped.put(unit.path, mapped.get(unit.path).adaptStaticFields(unit.retiredFields, unit.fieldTypes));
+            }
         }
         return output;
     }
@@ -141,6 +144,7 @@ final class JavaMigration {
                         getter.getEnclosingElement().toString().equals("net.minecraftforge.registries.RegistryObject") &&
                         !getter.getModifiers().contains(Modifier.STATIC) && getter.getParameters().isEmpty(),
                         REGISTRY, node, "Registry handle escapes its direct get() operation");
+                unit.fieldTypes.put(unit.end(node), "Ljava/util/function/Supplier;");
             }
             @Override public Void visitIdentifier(IdentifierTree n, Void p) {
                 check(n);
@@ -236,6 +240,7 @@ final class JavaMigration {
                 Pattern.quote(type.getSimpleName().toString()) + "\\s*\\{").matcher(unit.text);
         header.region(unit.end(annotation), unit.end(type));
         unit.require(header.lookingAt(), API, type, "Expected a public concrete entrypoint without inheritance");
+        unit.retireField(args.get(isMain ? "value" : "modid"));
         unit.replace(annotation, "", API);
         String api = isClient ? "ClientModInitializer" : "ModInitializer";
         unit.edit(header.end() - 1, header.end() - 1, " implements net.fabricmc.api." + api + " ", API);
@@ -255,6 +260,8 @@ final class JavaMigration {
         final Trees trees;
         final String path, text;
         final ClassTree type;
+        private final Set<Integer> retiredFields = new HashSet<>();
+        private final Map<Integer, String> fieldTypes = new HashMap<>();
         private record Edit(int start, int end, String value, String rule) {}
         private final List<Edit> edits = new ArrayList<>();
 
@@ -283,6 +290,10 @@ final class JavaMigration {
         String typeName(Tree node) {
             if (node instanceof AnnotationTree a) node = a.getAnnotationType();
             return symbol(node) instanceof TypeElement t ? t.getQualifiedName().toString() : "";
+        }
+
+        void retireField(ExpressionTree node) {
+            if (!(node instanceof LiteralTree)) retiredFields.add(end(node));
         }
 
         private boolean constantReference(ExpressionTree node) {

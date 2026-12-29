@@ -192,6 +192,61 @@ class NamespacePassTest {
                 "java.util.function.LongToIntFunction f = this::%s; return f.applyAsInt(1L);");
     }
 
+    @Test void incompleteIntersectionStillChecksCallsAndReferencesInBothDirections() throws Exception {
+        String reduced = TABLE.replace("\tm\t(I)I\tread\tcount\n", "")
+                .replace("\tm\t(Ljava/lang/String;)I\tread\tlength\n", "");
+        assertFalse(reduced.contains("\tread\t"));
+        names(reduced, false);
+        checkIncomingOverload("return this.%s(1);", "return this.%s(1L);");
+        checkIncomingOverload("java.util.function.IntUnaryOperator f = this::%s; return f.applyAsInt(1);",
+                "java.util.function.LongToIntFunction f = this::%s; return f.applyAsInt(1L);");
+    }
+
+    @Test void incompleteIntersectionStillChecksEnclosingFieldsInBothDirections() throws Exception {
+        names(TABLE.replace("\tf\tI\thealth\thearts\n", ""), false);
+        for (boolean forward : List.of(true, false)) {
+            String base = forward ? "net.minecraft.test.Base" : "net.minecraft.other.Parent";
+            String name = forward ? "hearts" : "health";
+            String code = "package demo; class Outer { int " + name + "; class Child extends " + base +
+                    " { int result() { return %s; } } }";
+            var error = assertThrows(NamespacePass.Problem.class, () -> convert(code.formatted(name), forward));
+            assertTrue(error.getMessage().contains("member binding"));
+            assertTrue(convert(code.formatted("Outer.this." + name), forward).contains("Outer.this." + name));
+        }
+    }
+
+    @Test void nestedTypeCannotCaptureConstructorArgumentOrReferenceTarget() throws Exception {
+        String code = """
+                package demo;
+                import net.minecraft.test.Base;
+                class Child {
+                    static class Parent {}
+                    int pick(Object x) { return 1; }
+                    int pick(Parent x) { return 2; }
+                    %s
+                }
+                """;
+        for (String body : List.of("int result() { return pick(new Base()); }",
+                "java.util.function.ToIntFunction<Base> f = this::pick;",
+                "Base value;")) {
+            var plan = NamespacePass.plan(Map.of(PATH, code.formatted(body)),
+                    List.of(yarn, table), List.of(mojang, table), true);
+            var mapped = plan.get(PATH).text();
+            for (String target : List.of(mapped, "\n" + mapped)) {
+                var error = assertThrows(NamespacePass.Problem.class, () ->
+                        NamespacePass.verify(Map.of(PATH, target), List.of(mojang, table), plan));
+                assertEquals(PATH, error.path);
+                assertTrue(error.getMessage().contains("type binding"), error.getMessage());
+            }
+            String qualified = code.formatted(body.replace("Base", "net.minecraft.test.Base"));
+            var safe = NamespacePass.plan(Map.of(PATH, qualified), List.of(yarn, table), List.of(mojang, table), true);
+            var output = safe.get(PATH).text();
+            assertTrue(output.contains(body.replace("Base", "net.minecraft.other.Parent")));
+            NamespacePass.verify(Map.of(PATH, output), List.of(mojang, table), safe);
+            NamespacePass.verify(Map.of(PATH, "\n" + output), List.of(mojang, table), safe);
+        }
+    }
+
     private void checkIncomingOverload(String captured, String safe) throws Exception {
         for (boolean forward : List.of(true, false)) {
             String base = forward ? "net.minecraft.test.Base" : "net.minecraft.other.Parent";

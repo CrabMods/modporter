@@ -76,6 +76,8 @@ final class RegistryPass {
                                 call.getArguments().get(0) instanceof IdentifierTree &&
                                 bus.equals(unit.symbol(call.getArguments().get(0)))),
                         statement, "Unproven or repeated registry bus registration");
+                var call = (MethodInvocationTree) ((ExpressionStatementTree) statement).getExpression();
+                unit.retireField(((MemberSelectTree) call.getMethodSelect()).getExpression());
                 bound = true;
             }
         }
@@ -106,6 +108,7 @@ final class RegistryPass {
         sourceType = type;
         kind = key.getIdentifier().contentEquals("ITEMS") ? "ITEM" : "BLOCK";
         targetType = kind.equals("ITEM") ? "net.minecraft.item.Item" : "net.minecraft.block.Block";
+        unit.retireField(call.getArguments().get(1));
         unit.replace(field, "", REGISTRY);
     }
 
@@ -137,6 +140,7 @@ final class RegistryPass {
                     arg, "Unproven block settings");
             expression = "new net.minecraft.block.Block(net.minecraft.block.AbstractBlock.Settings.create())";
         }
+        unit.retireField(((MemberSelectTree) call.getMethodSelect()).getExpression());
         require(handles.add(unit.symbol(field)), field, "Duplicate registry handle");
         var flags = field.getModifiers().getFlags();
         require(flags.stream().allMatch(f -> Set.of(Modifier.STATIC, Modifier.FINAL, Modifier.PUBLIC, Modifier.PRIVATE)
