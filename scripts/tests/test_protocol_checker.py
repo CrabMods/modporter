@@ -1343,6 +1343,143 @@ class ProtocolTest(unittest.TestCase):
                 self.assertEqual(3, len(row["stalePins"]))
                 self.assertCountEqual([129, 133, 134], [f["line"] for f in row["findings"]])
 
+    def fabric_pair(self, bad, good, error):
+        """Inject probes into the actual Gradle pass, leaving the pinned provider intact."""
+        root = protocol.ROOT
+        key = "fabric-1.18.2-to-fabric-1.19.2"
+        catalog = components.load(root)
+        floor = protocol.baseline(root)[key]
+        path, = (root / catalog.owners[key] / "src/main").rglob("Fabric1182GradleBuildPass.kt")
+        read_text = Path.read_text
+        original = read_text(path, encoding="utf-8-sig")
+        for violation, snippet in [(True, bad), (False, good)]:
+            with self.subTest(violation=violation, snippet=snippet):
+                with patch.object(Path, "read_text", lambda file, *a, **kw:
+                                  original + "\n" + snippet if file == path else read_text(file, *a, **kw)):
+                    row = protocol.audit_route(root, catalog, key, floor, set())
+                self.assertEqual([], row["stalePins"])
+                self.assertEqual({"early_mutation": 3}, row["informational"]["reviewedFindings"])
+                self.assertEqual([], row["informational"]["unreviewedLegacyFindings"])
+                if not violation:
+                    self.assertEqual([], row["errors"])
+                elif error in ("unjournaled_loop", "sequential_replace"):
+                    count = 2 if "Files.writeString(p, old)" in snippet else 1
+                    self.assertEqual([error] * count, [f.get("reason") for f in row["findings"]])
+                    if count == 2:
+                        self.assertEqual([i for i, line in enumerate((original + "\n" + snippet).splitlines(), 1)
+                                          if "Files.writeString(p," in line], [f["line"] for f in row["findings"]])
+                    self.assertTrue(row["required_black_box"])
+                else:
+                    self.assertIn(error, row["required_black_box"])
+
+    def test_fabric_grouped_safe_calls_and_receiver_function_types(self):
+        prefix = 'fun flush() { val marker = "${"/*"}"; /* a /* b */ c */ '
+        for receiver in ["((sink))?", "((sink))!!", "((sink!!))?", "(sink)!!?"]:
+            source = (prefix + "Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      + receiver + ".append(it) } } }")
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+        for params in ["(items: String.() -> Unit, tmp: Path)",
+                       "items: Map<String, List<Int>>.(Int, String) -> List<Path>, tmp: Path",
+                       "(items: suspend String?.() -> (Int) -> Unit, tmp: Path)"]:
+            source = (prefix + 'val tmp = Files.createTempFile("a", "b"); pairs.forEach { '
+                      + params + ' -> tmp.writeText(data) } }')
+            self.fabric_pair(source, source.replace("tmp: Path", "other: Path"), "unjournaled_loop")
+
+    def test_fabric_branch_local_aliases_and_conditional_journals(self):
+        template = '''fun flush() {
+            val marker = "${"/*"}"
+            val alias = linkedMapOf<Path, String>()
+            PREFIX
+            try {
+                for (p in listOf(live, again)) {
+                    journal[p] = Files.readString(p)
+                    Files.writeString(p, data)
+                    AFTER
+                }
+            } catch (e: IOException) {
+                for ((p, old) in journal.entries.toList().asReversed()) { Files.writeString(p, old) }
+                throw e
+            }
+        }'''
+        local = "{ val branchAlias = live; again = branchAlias }"
+        for branch in ["if (c) ARM else { again = other }", "if (c) again = other else ARM",
+                       "when (c) { true -> ARM; else -> again = other }",
+                       "try ARM catch (e: Exception) { again = other }",
+                       "if (c) ARM else { val branchAlias = other; again = branchAlias }"]:
+            prefix = "val journal = alias; val again: Path; " + branch.replace("ARM", local)
+            source = template.replace("PREFIX", prefix).replace("AFTER", "")
+            self.fabric_pair(source, source.replace("branchAlias = live", "branchAlias = staged"),
+                             "unjournaled_loop")
+        for expr in ["if (c) alias else linkedMapOf<Path, String>()",
+                     "if (c) other else { val via = alias; via }",
+                     "when (c) { true -> other; else -> (alias) }",
+                     "try { other } catch (e: IOException) { alias } finally { cleanup() }"]:
+            prefix = "val again = staged; val journal = " + expr
+            source = template.replace("PREFIX", prefix).replace("AFTER", "alias.clear()")
+            self.fabric_pair(source, source.replace("alias.clear()", "unrelated.clear()"), "unjournaled_loop")
+
+    def test_fabric_nested_template_cannot_hide_finally(self):
+        for param in ["e: IOException", '@Suppress("unused") e: IOException']:
+            source = '''fun publish() {
+                try { work() } catch (PARAM) {
+                    if (flag) { Files.move(live, backup, REPLACE_EXISTING); throw e }
+                    val marker = "${"/*"}"
+                } finally { Files.move(staged, live, REPLACE_EXISTING) }
+            }'''.replace("PARAM", param)
+            self.fabric_pair(source, source.replace("finally {", "finally { cleanup() }; run {"),
+                             "sequential_replace")
+
+    def test_fabric_conditional_regex_values(self):
+        for expr in ['if (ok) "x" else "//"', 'if (ok) { "//" } else "x"',
+                     'if (ok) "x" else if (next) "//" else "y"',
+                     'when (x) { 1 -> "x"\n 2 -> if (ok) "//" else "y"\n else -> "z" }',
+                     'other ?: (if (ok) "v" else "//")', 'if (ok) "v" else (other ?: "//")',
+                     'when (x) { 1 -> "v"; else -> null } ?: "//"',
+                     'if (ok) "x" else { val via = "//"; via }',
+                     '"/" + (if (ok) "x" else "/")', '"/" + if (ok) "x" else "/"']:
+            source = 'fun probe() { val sig: String; sig = ' + expr + '; Regex("^$sig") }'
+            self.fabric_pair(source, source.replace('"/', '"v'), "adopted GradleDslParser regressed")
+        source = 'fun probe() { val sig = if (flag("//")) "v" else "x"; Regex(sig) }'
+        self.fabric_pair(source.replace('else "x"', 'else "//"'), source, "adopted GradleDslParser regressed")
+
+    def test_fabric_delegated_parent_and_getter_bodies(self):
+        for delegate in ["makeRunnable()", "makeRunnable(a, nested(b, c))",
+                         "factory<Pair<A, B>>(a).makeRunnable()"]:
+            header = "class Probe : Runnable by " + delegate + ", Pass"
+            self.fabric_pair(header, header + ' { override val registeredRuleIds = setOf("probe") }',
+                             "missing registeredRuleIds")
+        for getter in ["get(): Set<String> = VALUE", "get() { return VALUE }",
+                       "get(): Set<String> { return VALUE }"]:
+            source = "class Probe : Pass { override val registeredRuleIds: Set<String>\n " + getter + " }"
+            self.fabric_pair(source.replace("VALUE", "emptySet()"), source.replace("VALUE", 'setOf("probe")'),
+                             "missing registeredRuleIds")
+            self.fabric_pair(source.replace("VALUE", 'setOf("probe", "probe")'),
+                             source.replace("VALUE", 'setOf("probe")'), "duplicate rule ID in pass registration")
+
+    def test_legacy_lexer_delta_is_not_a_pin_or_a_file_exemption(self):
+        root = protocol.ROOT
+        key = "forge-1.12.2-to-forge-1.16.5"
+        main = root / "backends" / key / "src/main"
+        path, = main.rglob("Forge1122SdkContext.kt")
+        original = path.read_text(encoding="utf-8-sig")
+        catalog = components.load(root)
+        floor = protocol.baseline(root)[key]
+        row = protocol.audit_route(root, catalog, key, floor, set())
+        self.assertEqual([], row["errors"])
+        self.assertEqual(len(floor["reviewedFindings"]), sum(row["informational"]["reviewedFindings"].values()))
+        self.assertEqual([("silent_fallback", 201)], [(f["code"], f["line"])
+                         for f in row["informational"]["unreviewedLegacyFindings"]])
+        changed = original + '\nfun save() { val x = "${"/*"}"; paths.forEach { it.writeText(data) } }'
+        read_text = Path.read_text
+        with patch.object(Path, "read_text", lambda file, *a, **kw:
+                          changed if file == path else read_text(file, *a, **kw)):
+            row = protocol.audit_route(root, catalog, key, floor, set())
+        self.assertEqual([], row["stalePins"])
+        self.assertEqual([], row["informational"]["unreviewedLegacyFindings"])
+        self.assertCountEqual(["silent_fallback", "early_mutation"], [f["code"] for f in row["findings"]])
+        self.assertTrue(row["required_black_box"])
+
     def test_folded_gradle_regex_operands(self):
         for expr in [r'Regex("plugins" + """\s*\{""").find(text)',
                      r'val sig = "plugins" + """\s*\{"""; Regex(sig)',

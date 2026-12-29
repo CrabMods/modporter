@@ -5,10 +5,11 @@ from collections import Counter, defaultdict, namedtuple
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from components import Catalog, require
-from rule_inventory import digest, fields, read_json, unique, validate_unified_v2
+from rule_inventory import digest, fields, read_json, snapshot_files, unique, validate_unified_v2
 from rules import LEGACY, check_descriptor
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,15 +181,21 @@ class Kotlin:
 
     def type_end(self, i):
         i = self.annotations(i)
+        if self.word(i) == "suspend":
+            i = self.annotations(i + 1)
         if self.word(i) == "(" and i in self.close:
             i = self.close[i] + 1
-            if self.word(i) == "->":
-                return self.type_end(i + 1)
         else:
             i = self.generics(i + 1)
-            while self.word(i) == ".":
+            while self.word(i) == "." and self.word(i + 1).isidentifier():
                 i = self.generics(i + 2)
-        return i + (self.word(i) == "?")
+        i += self.word(i) == "?"
+        # A receiver type can itself be nullable, generic or parenthesized.
+        if self.words[i:i + 2] == [".", "("] and i + 1 in self.close:
+            i = self.close[i + 1] + 1
+        if self.word(i - 1) == ")" and self.word(i) == "->":
+            return self.type_end(i + 1)
+        return i
 
     def parameters(self, i, terminator="->"):
         """Read names, including destructured parameters. Never interpret a type as a name."""
@@ -214,13 +221,86 @@ class Kotlin:
                 return set()
         return names if self.word(i) == terminator else set()
 
-    def statement_end(self, start):
+    def line_break(self, i):
+        return i > 0 and "\n" in self.code[self.starts[i - 1]:self.starts[i]]
+
+    def value_arms(self, start, limit=None):
+        if limit is None:
+            limit = len(self.words)
+        arms, end = self._value_arms(start, limit)
+        while end + 1 < limit and self.words[end:end + 2] == ["?", ":"]:
+            other, end = self._value_arms(end + 2, limit)
+            arms.extend(other)
+        return arms, end
+
+    def _value_arms(self, start, limit):
+        """Return possible result spans and the first token after the expression.
+
+        Skip conditions, when labels and finally bodies. A branch block contributes
+        its last expression, while bindings inside it retain their lexical scope.
+        """
+        word = self.word
+
+        def branch(i, stop):
+            if word(i) != "{" or i not in self.close:
+                return self.value_arms(i, stop)
+            end = self.close[i]
+            arms, j = [], i + 1
+            while j < end:
+                if word(j) == ";":
+                    j += 1
+                    continue
+                arms, after = self.value_arms(j, end)
+                j = max(j + 1, after)
+            return arms, end + 1
+
+        if start >= limit:
+            return [], start
         i = start
-        while (word := self.word(i)) and word not in (";", "}", "else"):
-            if i > start and word != "." and "\n" in self.code[self.starts[i - 1]:self.starts[i]]:
+        if word(i) == "if" and word(i + 1) == "(" and i + 1 in self.close:
+            arms, i = branch(self.close[i + 1] + 1, limit)
+            if word(i) == ";" and word(i + 1) == "else":
+                i += 1
+            if i < limit and word(i) == "else":
+                other, i = branch(i + 1, limit)
+                arms.extend(other)
+            return arms, i
+        if word(i) == "when":
+            body = i + 1
+            if word(body) == "(" and body in self.close:
+                body = self.close[body] + 1
+            if word(body) == "{" and body in self.close:
+                arms, j, end = [], body + 1, self.close[body]
+                while j < end:
+                    if word(j) == "->":
+                        result, j = branch(j + 1, end)
+                        arms.extend(result)
+                    else:
+                        j = self.close.get(j, j) + 1
+                return arms, end + 1
+        if word(i) == "try" and word(i + 1) == "{" and i + 1 in self.close:
+            arms, i = branch(i + 1, limit)
+            while (body := self.catch_body(i)) is not None:
+                other, i = branch(body, limit)
+                arms.extend(other)
+            if word(i) == "finally" and i + 1 in self.close:
+                i = self.close[i + 1] + 1
+            return arms, i
+        while i < limit and word(i) not in (";", "}", ")", "]", ",", "else"):
+            if self.words[i:i + 2] == ["?", ":"]:
                 break
+            if i > start and word(i - 1) == "+" and word(i) in ("if", "when", "try"):
+                _, i = self.value_arms(i, limit)
+                break
+            if (i > start and word(i) not in (".", "?", "+") and word(i - 1) not in ("+", "=", ".")
+                    and self.line_break(i)):
+                break
+            if word(i) == "<" and (after := self.generics(i)) > i and word(after) == "(":
+                i = after
             i = self.close.get(i, i) + 1
-        return i
+        if word(start) == "(" and self.close.get(start) == i - 1:
+            return self.value_arms(start + 1, i - 1)[0], i
+        return [(start, i)] if start < i else [], i
 
     def bindings(self, limit=None):
         """Yield declaration index, name, scope end and optional RHS for each binding event."""
@@ -253,12 +333,31 @@ class Kotlin:
 def regex_literals(text, code):
     """Fold sums and templates over every visible branch value at each use."""
     tokens = Kotlin(code)
-    bindings, values = defaultdict(list), defaultdict(list)
+    bindings, assignments, values = defaultdict(list), defaultdict(list), {}
+    active = set()
+    for start, name, end, rhs in tokens.bindings():
+        if not bindings[name] or bindings[name][-1][0] != start:
+            bindings[name].append((start, end))
+        if rhs is not None:
+            assignments[start].append(rhs)
 
     def lookup(name, i):
         for start, end in reversed(bindings[name]):
             if start < i < end:
-                return {s for at, choices in values[start] if at < i for s in choices} or {""}
+                result = set()
+                for rhs in assignments[start]:
+                    if rhs >= i or rhs in active:
+                        continue
+                    if rhs not in values:
+                        active.add(rhs)
+                        values[rhs] = expression(rhs)
+                        active.remove(rhs)
+                    result.update(values[rhs])
+                if result:
+                    return result
+                # A shadow's initializer may read the enclosing binding.
+                if not any(rhs in active for rhs in assignments[start]):
+                    return {""}
         return {""}
 
     def join(left, right):
@@ -278,12 +377,20 @@ def regex_literals(text, code):
             cursor = match.end()
         return join(result, {body[cursor:]})
 
-    def expression(i):
+    def expression(i, limit=None):
+        arms, _ = tokens.value_arms(i, limit)
+        return {value for start, stop in arms for value in sum_values(start, stop)}
+
+    def sum_values(i, stop):
         result = {""}
-        while word := tokens.word(i):
+        start = i
+        while i < stop:
+            word = tokens.word(i)
             if word == "(" and i in tokens.close:
-                part = expression(i + 1)
+                part = expression(i + 1, tokens.close[i])
                 i = tokens.close[i]
+            elif i > start and word in ("if", "when", "try"):
+                return join(result, expression(i, stop))
             elif word == "@" and (literal := literal_at(text, tokens.starts[i])):
                 part = interpolate(literal, i)
             elif word.isidentifier():
@@ -291,18 +398,11 @@ def regex_literals(text, code):
             else:
                 break
             result = join(result, part)
-            if tokens.word(i + 1) != "+":
+            if i + 1 >= stop or tokens.word(i + 1) != "+":
                 break
             i += 2
         return result
 
-    for start, name, end, rhs in tokens.bindings():
-        # Evaluate before recording a declaration so its initializer sees outer names.
-        choices = expression(rhs) if rhs is not None else set()
-        if not bindings[name] or bindings[name][-1][0] != start:
-            bindings[name].append((start, end))
-        if choices:
-            values[start].append((rhs, choices))
     for match in REGEX_OPERAND.finditer(code):
         i = tokens.at(match.start() if match["receiver"] else match.end())
         if match["receiver"] == ")":
@@ -647,40 +747,59 @@ def connected(links, name):
 
 
 def journal_bindings(tokens, pos, journal):
-    """Direct assignments unify names. A mutable view only propagates risk downstream."""
+    """Unify all possible assignments by declaration, including escaped local aliases."""
     limit = tokens.at(pos)
     links, views, initial = defaultdict(set), defaultdict(set), defaultdict(set)
-    for _, name, stop, rhs in tokens.bindings(limit):
-        if stop <= limit or rhs is None or rhs >= limit:
-            continue
-        first, end = tokens.unwrap(rhs, tokens.statement_end(rhs))
-        root = first
-        while tokens.word(root) == "(":
-            root += 1
-        source = tokens.word(root)
-        if first + 1 == end and source.isidentifier():
-            links[source].add(name)
-            links[name].add(source)
-        else:
-            if source.isidentifier():
-                views[source].add(name)
-            initial[name].add(tokens.code[tokens.starts[first]:tokens.starts[end]].strip())
+    declarations = defaultdict(list)
+    events = list(tokens.bindings(limit))
+    for start, name, stop, _ in events:
+        if not declarations[name] or declarations[name][-1][0] != start:
+            declarations[name].append((start, stop))
 
-    # Canonicalize the entire class after all edges are known, including delayed
-    # assignments. Conflicting batch initializers cannot prove a single visit.
-    values = {}
-    for name in links.keys() | initial.keys():
-        if name in values:
+    def resolve(name, at):
+        return next((start for start, stop in reversed(declarations[name]) if start < at < stop), name)
+
+    names = set(declarations) | {journal}
+    for target, _, stop, rhs in events:
+        if rhs is None or rhs >= limit:
             continue
-        group = connected(links, name)
+        arms, _ = tokens.value_arms(rhs, min(stop, limit))
+        for first, end in arms:
+            root = first
+            while tokens.word(root) == "(":
+                root += 1
+            symbol = tokens.word(root)
+            if symbol.isidentifier():
+                names.add(symbol)
+                source = resolve(symbol, root)
+                if first + 1 == end:
+                    links[source].add(target)
+                    links[target].add(source)
+                    continue
+                views[source].add(target)
+            initial[target].add(tokens.code[tokens.starts[first]:tokens.starts[end]].strip())
+
+    # Only expose names visible at the try. Expired locals can still connect
+    # two live names, but cannot shadow or merge unrelated sibling bindings.
+    visible = {name: resolve(name, limit) for name in names}
+    by_node = defaultdict(set)
+    for name, node in visible.items():
+        by_node[node].add(name)
+    values = {}
+    for name, node in visible.items():
+        if name in values or (node not in links and node not in initial):
+            continue
+        group = connected(links, node)
+        members = {key for member in group for key in by_node[member]}
         expressions = {value for member in group for value in initial[member]}
-        value = min(group)
+        value = min(members)
         if expressions:
             value = next(iter(expressions)) if len(expressions) == 1 else ""
-        values.update(dict.fromkeys(group, value))
+        values.update(dict.fromkeys(members, value))
     for source, dependents in views.items():
         links[source].update(dependents)
-    return connected(links, journal), values
+    reachable = connected(links, visible[journal])
+    return {name for name, node in visible.items() if node in reachable}, values
 
 
 def single_visit_batch(header, target, values):
@@ -846,7 +965,7 @@ def exclusive_arms(code, pairs, tokens, scope):
                 yield start, end, cursor, limit
 
 
-STREAM_ADAPTER = re.compile(r'\s*\.\s*(?:writer|bufferedWriter|buffered)\s*\(')
+STREAM_ADAPTER = re.compile(r'\s*(?:(?:!!|\?)\s*)?\.\s*(?:writer|bufferedWriter|buffered)\s*\(')
 
 
 def stream_calls(tokens):
@@ -856,13 +975,20 @@ def stream_calls(tokens):
             continue
         if tokens.word(i + 1) != "(" or i + 1 not in tokens.close:
             continue
-        start = tokens.open.get(i - 2, i - 2)
+        end = i - 1
+        if tokens.word(end - 1) == "?":
+            end -= 1
+        while tokens.words[end - 2:end] == ["!", "!"]:
+            end -= 2
+        start = tokens.open.get(end - 1, end - 1)
         # A call result such as buffer(sink) is not the argument itself.
         prev = tokens.word(start - 1)
         if tokens.word(start) == "(" and prev.isidentifier() and prev not in ("return", "else", "do"):
             if "\n" not in tokens.code[tokens.starts[start - 1]:tokens.starts[start]]:
                 continue
-        first, end = tokens.unwrap(start, i - 1)
+        first, end = tokens.unwrap(start, end)
+        while tokens.words[end - 2:end] == ["!", "!"]:
+            first, end = tokens.unwrap(first, end - 2)
         if first + 1 == end and tokens.word(first).isidentifier() and tokens.word(first) != "Files":
             yield tokens.starts[start], tokens.starts[tokens.close[i + 1]] + 1, tokens.word(first)
 
@@ -880,6 +1006,10 @@ def stream_write(code, pairs, tokens, pos, owner, name):
         if close is None:
             continue
         i = tokens.at(close + 1)
+        if tokens.word(i) == "?":
+            i += 1
+        elif tokens.words[i:i + 2] == ["!", "!"]:
+            i += 2
         if tokens.words[i:i + 3] == [".", "use", "{"] and i + 2 in tokens.close:
             params = tokens.parameters(i + 3) or {"it"}
             if name in params and tokens.starts[i + 2] < pos < tokens.starts[tokens.close[i + 2]]:
@@ -953,17 +1083,13 @@ def publication_risks(text, code, pairs, tokens, scope, journaled):
     protected = journaled | set(journal_sites(code, pairs, tokens, loops))
     alternatives = []
     if sum(m["file"] == "move" for m in calls) > 1:
-        alternatives = list(exclusive_arms(tokens.code, tokens.offset_pairs(), tokens, scope))
+        alternatives = list(exclusive_arms(code, pairs, tokens, scope))
     risks, moves = {}, defaultdict(list)
-    streams = list(stream_calls(tokens))
-    if streams:
-        stream_pairs = tokens.offset_pairs()
-        stream_loops = list(loop_bodies(tokens.code, stream_pairs))
-        for pos, end, name in streams:
-            owner = scope(pos)
-            if (any(a <= pos < b and scope(a) == owner for a, b in stream_loops)
-                    and stream_write(tokens.code, stream_pairs, tokens, pos, owner, name)):
-                risks[pos] = end, "unjournaled_loop"
+    for pos, end, name in stream_calls(tokens):
+        owner = scope(pos)
+        if (any(a <= pos < b and scope(a) == owner for a, b in loops)
+                and stream_write(code, pairs, tokens, pos, owner, name)):
+            risks[pos] = end, "unjournaled_loop"
     for call in calls:
         pos, close = call.start(), pairs[call.end() - 1]
         args = list(call_args(code, pairs, call))
@@ -1054,20 +1180,18 @@ def early_mutations(code, pairs, tokens, reasons=None, text=None):
         yield pos, end
 
 
-def source_findings(text, code, reasons=None):
-    tokens = Kotlin(code)
-    # Keep the v1 observation inventory independent of the structural walks.
-    # Both representations index the original source, including newlines.
-    code = mask(text, V1_SPAN) if '"' in text else code
-    pairs = delimiters(code)
-    for start, end in soft_handlers(code, pairs, tokens):
+def source_findings(text, strict_code, reasons=None):
+    """All structural checks share one lexer and one source coordinate system."""
+    strict_pairs = delimiters(strict_code)
+    tokens = Kotlin(strict_code)
+    for start, end in soft_handlers(strict_code, strict_pairs, tokens):
         yield "silent_fallback", start, end
-    for match in FALLBACK_BRANCH.finditer(code):
-        if not re.search(r'\bfun\s+$', code[max(0, match.start() - 16):match.start()]):
+    for match in FALLBACK_BRANCH.finditer(strict_code):
+        if not re.search(r'\bfun\s+$', strict_code[max(0, match.start() - 16):match.start()]):
             yield "silent_fallback", match.start(), match.end()
-    for start, end in target_literals(text, code, pairs):
+    for start, end in target_literals(text, strict_code, strict_pairs):
         yield "hardcoded_target", start, end
-    for start, end in early_mutations(code, pairs, tokens, reasons, text):
+    for start, end in early_mutations(strict_code, strict_pairs, tokens, reasons, text):
         yield "early_mutation", start, end
 
 
@@ -1327,7 +1451,13 @@ def class_headers(tokens):
             if word(j) == "(" and j in tokens.close:
                 j = tokens.close[j] + 1
             if word(j) == "by":
-                j = tokens.type_end(j + 1)
+                j += 1
+                first = j
+                while word(j) and word(j) not in (",", "{", "}", ";", "where"):
+                    if j > first and tokens.line_break(j) and word(j) not in (".", "?"):
+                        break
+                    after = tokens.generics(j)
+                    j = after if after > j else tokens.close.get(j, j) + 1
         if word(j) == "where":
             while word(j + 2) == ":":
                 j = tokens.type_end(j + 3)
@@ -1354,6 +1484,11 @@ def id_properties(tokens):
         j = tokens.annotations(j)
         if tokens.words[j:j + 3] == ["get", "(", ")"]:
             j += 3
+            if tokens.word(j) == ":":
+                j = tokens.type_end(j + 1)
+            if tokens.words[j:j + 2] == ["{", "return"]:
+                yield tokens.starts[i], j + 2
+                continue
         yield tokens.starts[i], j + 1 if tokens.word(j) == "=" else None
 
 
@@ -1479,8 +1614,52 @@ def baseline(root):
     return doc["routes"]
 
 
-def check_sources(main, sources, pins):
+# Immutable input trees from 24baf75527c8. Read only the files needed to
+# distinguish pre-existing lexer differences from changes to a backend.
+V1_BACKENDS_TREE = "6cf4ce7c3dc52f71cd18b62314d64d4098466b60"
+V1_RULES_TREE = "9658cb6317f5d58ee0fd15b0b793079309bf4092"
+
+
+def legacy_inventory(root, key, main, sources, candidates, pins):
+    """Compare lexer visibility only for unpinned sites on identical R6 inputs."""
+    if not candidates or main != root / "backends" / key / "src/main" or not (root / ".git").exists():
+        return set()
+    prefix = f"{key}/src/main/"
+    paths = [prefix + rel for rel in candidates]
+    try:
+        docs = dict(snapshot_files(root, V1_RULES_TREE, ["protocol-baseline.json"]))
+        original = read_json(docs["protocol-baseline.json"])["routes"].get(key)
+        if original is None or set(original.get("reviewedFindings", [])) != set(pins):
+            return set()
+        differences = set()
+        for path, data in snapshot_files(root, V1_BACKENDS_TREE, paths):
+            rel = path.removeprefix(prefix)
+            if rel not in candidates:
+                continue
+            text, strict_code = sources[main / rel]
+            if data.decode("utf-8-sig").replace("\r\n", "\n") != text:
+                continue
+            legacy_code = mask(text, V1_SPAN)
+            # The old mask can hide the enclosing loop even when the write
+            # itself is visible. Never walk control flow on the old mask.
+            loops = None
+            for start, end, reason in candidates[rel]:
+                if legacy_code[start:end] != strict_code[start:end]:
+                    differences.add((rel, start))
+                elif reason == "unjournaled_loop":
+                    if loops is None:
+                        loops = list(loop_bodies(strict_code, delimiters(strict_code)))
+                    if any(a <= start < b and legacy_code[a:b] != strict_code[a:b] for a, b in loops):
+                        differences.add((rel, start))
+        return differences
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError):
+        # Without the historical inputs every unpinned observation blocks.
+        return set()
+
+
+def check_sources(main, sources, pins, *, root=None, key=None, pending=None):
     reviewed, known, findings = set(pins), Counter(), []
+    candidates = defaultdict(list)
     for path, (text, code) in sources.items():
         rel = path.relative_to(main).as_posix()
         reasons = {}
@@ -1496,7 +1675,14 @@ def check_sources(main, sources, pins):
                 finding.update(reason=reasons[start], hint="Journal each destination before publication and restore on failure.")
             elif kind == "early_mutation":
                 finding["gateLine"] = text.count("\n", 0, end) + 1
-            findings.append(finding)
+            findings.append((start, finding))
+            if pending is not None and '"' in text:
+                candidates[rel].append((start, end, reasons.get(start)))
+    differences = set()
+    if pending is not None and not reviewed:
+        differences = legacy_inventory(root, key, main, sources, candidates, pins)
+        pending.extend(f for start, f in findings if (f["file"], start) in differences)
+    findings = [f for start, f in findings if (f["file"], start) not in differences]
     for pin in sorted(reviewed):
         findings.append(dict(code="stale_pin", pin=pin, hint=HINTS["stale_pin"]))
     return findings, dict(known)
@@ -1569,7 +1755,9 @@ def audit_route(root, catalog, key, floor, seen):
             "registration mismatch")
     existing = floor or {}
     sources, missing, scanners, shared, gradle, fallbacks, errors, formats = scan(root, main)
-    observations, known = check_sources(main, sources, existing.get("reviewedFindings", []))
+    pending = []
+    observations, known = check_sources(main, sources, existing.get("reviewedFindings", []),
+                                        root=root, key=key, pending=pending if floor is not None else None)
     stale = [f["pin"] for f in observations if f["code"] == "stale_pin"]
     findings = [f for f in observations if f["code"] != "stale_pin"]
     errors.extend(f"stale reviewed finding: {pin}" for pin in stale)
@@ -1653,6 +1841,7 @@ def audit_route(root, catalog, key, floor, seen):
     return dict(id=key, tier=tier, registered=True, rules=len(ids), newRoute=new_route,
                 required_black_box=required, new_route_required=day_one, adopted=sorted(adopted),
                 informational=dict(formats=formats, baseline=existing.get("informational"), reviewedFindings=known,
+                                   unreviewedLegacyFindings=pending,
                                    namedSetOverlaps=len(set(direct) & set(named))),
                 findings=findings, stalePins=stale,
                 literalRegistrations=len(literals), conflictingRegistrations=len(collisions),
