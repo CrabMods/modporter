@@ -1,0 +1,741 @@
+{
+  "schema": "modporter.fabric1182-observations.v1",
+  "from": "fabric@1.18.2",
+  "to": "fabric@1.19.2",
+  "routeStatus": "EXPERIMENTAL",
+  "tag": "v0.5.22",
+  "producerSha256": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+  "componentsZipSha256": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+  "sdkLockSha256": "cb988557e2e5804c7c33b89b5f7d8eb6b951ded7b92ad022cc45cef0c7ef5635",
+  "producerCommit": "804fd52013eabcfeebdb6468970932fa2e2db2a3",
+  "producerRun": 52260278854,
+  "policy": "verified-upstream-and-vanilla.v2",
+  "host": "Windows",
+  "baselineProof": {
+    "schema": "modporter.baseline-control-proof.v1",
+    "origin": "vanilla-sdk",
+    "sha256": "7642c09721fa681a4d8d61231a35ae275aed27c24fdc8e9fb9bb225543b5667b",
+    "minecraft": "1.19.2",
+    "loader": "fabric",
+    "loaderVersion": "0.16.10",
+    "javaMajor": 17,
+    "persistence": {
+      "log4j2ConfigSha256": "c12c2215ae775e3a0335f79c9260c4e2e31a26ce4e32b3533e44849fdc451406",
+      "serverLauncherSha256": "f49848dd232bbdb3b28b7c769b30b109bf1feded5a167729f9ec59fd7caaf588",
+      "stagedJarSha256": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec"
+      ],
+      "marker": 70520,
+      "commandStorageSha256": "477659527cb4fb90eb02d5f09a7956e27017bb623d2b31beb86f587e67f7e622",
+      "logs": [
+        {
+          "consoleSha256": "654b65a183a51d52a905d3cbc417c78820eada8f8ceac304d2c2dc3e1a71bae6",
+          "gameLogSha256": "2086ca42adb57541844386f061451a1e7613b01352a59e69adedfa823e5ac676",
+          "savedWorldSha256": "c06a3842d6cebfd36ac442987746cf8afba62139cfb81d9ec1f2699a397641ce"
+        },
+        {
+          "consoleSha256": "e52151eb2a58cb861687eafb244d1a35ac731059b7af96fe685d4e16e10d8f19",
+          "gameLogSha256": "4df572f20d872a7fcad201c60e3cf6cd6356b0d4fc063acde1248d5505d0770c",
+          "savedWorldSha256": "a4a8fa7332cfc47ea4919c47d000e85038604f407ba9d6c2f228c09e6c534330"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "grind-enchantments",
+      "source": "55ab540b0e6cfa950a452331e95a47db059c137a",
+      "sourceTreeSha256": "34acd541c3348231310cfd4c8009f322a8409bb5e5849383602c61127aba2a35",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+      "reportSha256": "6ce0d150d0344b9ee8a32ec6830d41074d5075c13ead33a2fcf679e0914483ce",
+      "rulesSha256": "ddea667918fe4b345af21024ce647e6c262326146cc56d008b12ab9b1a69f849",
+      "projectDigest": "a9a2e57dbdb8fdae132e4d087e45a99a3b822c2dc85ca89fa53d1e2468ad497c",
+      "jarSha256": "b1d6287375e31893a5e2bdd566ff296195928c6e591e1888d0a281c140373c8b",
+      "testedJar": "b1d6287375e31893a5e2bdd566ff296195928c6e591e1888d0a281c140373c8b",
+      "builtPayload": "2ef608dcb489ea0c7da6156761e6a18549a105cbbe1dd7bc10771e11aa569cbc",
+      "testedPayload": "2ef608dcb489ea0c7da6156761e6a18549a105cbbe1dd7bc10771e11aa569cbc",
+      "runtimeKey": "f3f7cfcba262006773717847bfb8dc5cf71c3eb3667f48e5d392eadd7e09b6ba",
+      "dependencyPayloads": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "f0a3aac7cd74b12605692cf340de66749b459948bb0eed52ec858c91ac6559de"
+      ],
+      "clientStagedJarSha256": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+        "b1d6287375e31893a5e2bdd566ff296195928c6e591e1888d0a281c140373c8b"
+      ],
+      "serverBoot1Sha256": "12277d3b1a3607c45db89a6ed4c34de0b7526f6e5f7abf70dd1b35e03fb5f1da",
+      "serverBoot2Sha256": "8959042875080a8d1f2756b71b3407c86d5250c9e3b5e9785c5da5e48eb75d1e",
+      "clientSha256": "2a502a7cafceb24bd314124fc320b9aa9b95529d29f40b2c31d8692de77e6f23",
+      "rawLogSha256": {
+        "serverBoot1Log": "d048acb66db62cd5e552b2d67c3ff9112b1923814b002fc947145c430df51a6b",
+        "serverBoot1GameLog": "2dc6c2ce1b282d06a9ada6786e03322d31ab7e8627f87658fb19abed57a8911b",
+        "serverBoot2Log": "c905ffa9dd89d52410bd98b478aeb76ac22f6759fa981ed9ab527506aefa6d70",
+        "serverBoot2GameLog": "f4af8a4e28ae280f753cb61931f5112eb1cfa0479be987a8951f6749a4a251c0",
+        "clientLog": "c37353a15959d53331efa1ab1380762757b7418e9118087f6f2f907a5f8e1702",
+        "clientGameLog": "6062444213131d5e47f6c0f063a0a0d4c6a220c9aabc0ebbc90e7da24fad6739"
+      },
+      "persistence": {
+        "log4j2ConfigSha256": "c12c2215ae775e3a0335f79c9260c4e2e31a26ce4e32b3533e44849fdc451406",
+        "serverLauncherSha256": "f49848dd232bbdb3b28b7c769b30b109bf1feded5a167729f9ec59fd7caaf588",
+        "stagedJarSha256": [
+          "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+          "b1d6287375e31893a5e2bdd566ff296195928c6e591e1888d0a281c140373c8b"
+        ],
+        "marker": 70521,
+        "commandStorageSha256": "ef4aec913794cda7e7e1d5da1841e312a5e0075aaa498dfbabf6e6dc2c5dedee",
+        "logs": [
+          {
+            "consoleSha256": "d048acb66db62cd5e552b2d67c3ff9112b1923814b002fc947145c430df51a6b",
+            "gameLogSha256": "2dc6c2ce1b282d06a9ada6786e03322d31ab7e8627f87658fb19abed57a8911b",
+            "savedWorldSha256": "fb03a71eb6ef545516e4e4e783da803f0c41b02fe8f2211e5f96407e1319ae80"
+          },
+          {
+            "consoleSha256": "c905ffa9dd89d52410bd98b478aeb76ac22f6759fa981ed9ab527506aefa6d70",
+            "gameLogSha256": "f4af8a4e28ae280f753cb61931f5112eb1cfa0479be987a8951f6749a4a251c0",
+            "savedWorldSha256": "921dd1aa73d29ff2c947d0d32f42b6f1a13abc2e419cc2eeadb6eeb9729010b7"
+          }
+        ]
+      },
+      "clientProbeSha256": "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "8dc2f55e1a3047488e5e0561a2081703233a5b90d321a0dedbeb8c543bdd1fb9",
+          "consoleSha256": "82de2053f90ce50948245136ba5b6f0669a34e5af11097fe2ef9c3302481a0f8",
+          "gameLogSha256": "288f73c9b7d8381677ba77c9f069dc831daf4901dfafc40996efd920690a4c9c",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "59c081ab2a4234a4e733e95307d790fa8c45b08b29a2fd65628e567f8804ae7b",
+          "screenshotSha256s": [
+            "baf1bb757d28c45164a4c5e42bdb883d877a9064ecc550d1945f5d5838d4cc14",
+            "fcb0e87694c446dc4b6b2c699b357f86d52976d01bf541623a1d60025a54ce1a"
+          ]
+        },
+        {
+          "probeReceiptSha256": "c1e2918ed14b4c63a5869d39757f8ed0bbb5c4540c5c064333dc4446c421258f",
+          "consoleSha256": "e51c340d0c3276d72eee06cd50085af7ab69fd02cb6fd6031c2b143e34ded9b8",
+          "gameLogSha256": "744e393294a742a3f8ca0e7e3032146db830ca73bc85a7ba9c183bc23ae1d877",
+          "priorWorldSha256": "59c081ab2a4234a4e733e95307d790fa8c45b08b29a2fd65628e567f8804ae7b",
+          "savedWorldSha256": "334084cb9cba78349a2e14a532a4d20db5449d24a46b21e69237c4cefc92e1ff",
+          "screenshotSha256s": [
+            "29c6c9f52b3ff6249b9177a62b3f52303dbb112747efe91af87709d84b2f26c0",
+            "e01595a15498b3edf6777552b71b78f53534e1753e26be3b500db64ee5574e1d"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "5d77c4c324791ed68f45dd17f4f15656e54956d355676dfeba902095bfb73712",
+          "consoleSha256": "c37353a15959d53331efa1ab1380762757b7418e9118087f6f2f907a5f8e1702",
+          "gameLogSha256": "6062444213131d5e47f6c0f063a0a0d4c6a220c9aabc0ebbc90e7da24fad6739",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "708b104f1bde28db3f0394fcf6086cd6793c091a8d963b698627b5965d5f9df8",
+          "screenshotSha256s": [
+            "9fae38f9635e5d292f84f112fb46e1e5ed54bbf29f9c2e5e8ad997ea96aa9837",
+            "1570d3fd04b096a68ebea3c30af2a9bf8178a3be111bd8d4cb0d3869772f914b"
+          ],
+          "dimensionEvidenceSha256": "ea4e951ffd48c2f0a8e3057242fcfd6f41242e15cff8f47cc91d89bd3f946e7e",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        },
+        {
+          "probeReceiptSha256": "79458afcb71392ee9b18fd15237f00ff118388320c9110a640cb5956172a4e18",
+          "consoleSha256": "95908cc9f8c2f02c5805aba590425bd5aea1357ca94b721e0ea1eafe028071ac",
+          "gameLogSha256": "4bc78791ff0b88f29b9328bd393e53ac9fb532bdcc06e23ff595d189fb6977ba",
+          "priorWorldSha256": "708b104f1bde28db3f0394fcf6086cd6793c091a8d963b698627b5965d5f9df8",
+          "savedWorldSha256": "2c3d22b04973d3094e210a0d93ba1fd7eca235cb1f10d9bd549af150f7b17666",
+          "screenshotSha256s": [
+            "e86dc9553f41f776abf7e821d5832ec63cd40455a23a4bbbaf4f1100b1a1ecbc",
+            "3c01c424882642d79bf75ff45e2dbf275255b7c6cfd93993e16b6a9ae098862a"
+          ],
+          "dimensionEvidenceSha256": "ea4e951ffd48c2f0a8e3057242fcfd6f41242e15cff8f47cc91d89bd3f946e7e",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        }
+      ],
+      "observed": "Transferred Efficiency III and Unbreaking II from a diamond pickaxe to a book for five levels. The book and the disenchanted pickaxe remained after reopening the world."
+    },
+    {
+      "id": "custom-portal-api",
+      "source": "d8eb986528d59d58a599eb61df996d6fede0496c",
+      "sourceTreeSha256": "e890475dda0cbd240be15c167c4cc06bfc03bcec3d180c0f398b127b28301a77",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+      "reportSha256": "3e088c6537fbc82fa6adb441c8c706d60e4c102cb236fa1c9c7aa20cd348ce5b",
+      "rulesSha256": "b7c4b20777e4662bcb2b89c6ab31b807e18863f8320814c1f8e44217cd95b012",
+      "projectDigest": "dcac275cde483b1fe7fff276649b85437699d11274755b584da715987a0e38e6",
+      "jarSha256": "1de4d3f87448aa26684ac54f18b9a9f829938f013a6d9d73a0b34ff15031da30",
+      "testedJar": "1de4d3f87448aa26684ac54f18b9a9f829938f013a6d9d73a0b34ff15031da30",
+      "builtPayload": "4727a9ea433b113b175567bc5279462fa1d40beb70f8e940a1122134123d744a",
+      "testedPayload": "4727a9ea433b113b175567bc5279462fa1d40beb70f8e940a1122134123d744a",
+      "runtimeKey": "d29ab3409f26b222555baa8b1d5a04bfbc9879577437a6e510d384ebba40f71b",
+      "dependencyPayloads": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "f0a3aac7cd74b12605692cf340de66749b459948bb0eed52ec858c91ac6559de",
+        "42a1f9ade9744b18053da0fd1caf77defe3422512594cd0bc3d97c3afa330c89"
+      ],
+      "clientStagedJarSha256": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+        "1de4d3f87448aa26684ac54f18b9a9f829938f013a6d9d73a0b34ff15031da30",
+        "fbca6189ea92afa49c27eb9c58f9e5610b3f2d0a17d654b4523ecf462e52d27f"
+      ],
+      "serverBoot1Sha256": "2e28637be56ca5f696365811b447f47ede060c8621e4e8fc18310fd9f62640f1",
+      "serverBoot2Sha256": "fa8454c2a292c4626b9e84409ca66b644b945eb0a758781ef3fc113c1aa99960",
+      "clientSha256": "19de751fdfede9b1f80650d828a9f57da95acf3e0f68f82fca67123038b556ae",
+      "rawLogSha256": {
+        "serverBoot1Log": "97a8bdcb0fe019be6e32be5bd2fe79f1ce5b4d7b35f0449bd11a5211c7b91293",
+        "serverBoot1GameLog": "10d82d7b1c95e5ec4eda1d3a6e81e7e4bcd68f0f91f1cb1f0f07f25b47103d80",
+        "serverBoot2Log": "0a34436be088fe158cc5bf18f536aea11ae31b11fd6e893de930ce683563de49",
+        "serverBoot2GameLog": "7a1d45c6206947cba69057f77a4529c6b0547086a1c91a59b2d808ef176b3992",
+        "clientLog": "6a73eeca5b18a446877436f077d8853131f28bbfa4b6046dc2d74e96b8aa144c",
+        "clientGameLog": "16e851dfe34f974756a8418f7c823693871a75b364699660265fdf77237629af"
+      },
+      "persistence": {
+        "log4j2ConfigSha256": "c12c2215ae775e3a0335f79c9260c4e2e31a26ce4e32b3533e44849fdc451406",
+        "serverLauncherSha256": "f49848dd232bbdb3b28b7c769b30b109bf1feded5a167729f9ec59fd7caaf588",
+        "stagedJarSha256": [
+          "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+          "1de4d3f87448aa26684ac54f18b9a9f829938f013a6d9d73a0b34ff15031da30"
+        ],
+        "marker": 70522,
+        "commandStorageSha256": "67a0e541ec39461b6db461ebb583600da6e119cc9cb5b4174b394a7329fda316",
+        "logs": [
+          {
+            "consoleSha256": "97a8bdcb0fe019be6e32be5bd2fe79f1ce5b4d7b35f0449bd11a5211c7b91293",
+            "gameLogSha256": "10d82d7b1c95e5ec4eda1d3a6e81e7e4bcd68f0f91f1cb1f0f07f25b47103d80",
+            "savedWorldSha256": "34eb15fbf5c2e90876ed024ae092e10f48c269e848b17831321209f173a183be"
+          },
+          {
+            "consoleSha256": "0a34436be088fe158cc5bf18f536aea11ae31b11fd6e893de930ce683563de49",
+            "gameLogSha256": "7a1d45c6206947cba69057f77a4529c6b0547086a1c91a59b2d808ef176b3992",
+            "savedWorldSha256": "f52b50ae68f825cad04dc9e94433b8a811cde6c23b651399db270faf58cf6b22"
+          }
+        ]
+      },
+      "clientProbeSha256": "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "5bf00b15da844ca771a91c33ab657a4c42b7da7a3fd31dc7d1e05b4610bd9f76",
+          "consoleSha256": "8c926305b61b975e5354492ceb33f4858a58381547944ed35bad716c18eddde5",
+          "gameLogSha256": "095b64a2f83fcb4753f7d20a17de0aeafb5c3388ce14a11dd75a01cb0225b088",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "7d98c18055a8a94756ecd3985496abebc8f54f4255ea2b5f61347f2b43e2aabc",
+          "screenshotSha256s": [
+            "b1c1db4c590a94b9449e1ce6617be4e787fc742e1aed32401d8ee19fa29ce754",
+            "4e0c62a1ecd9c1678232af35f1aae952114e6cefc9285867602cf280cfbe0cf8"
+          ]
+        },
+        {
+          "probeReceiptSha256": "600cb4edd7ffd501a905d4e4435272fc6007c7c2595165d4d73ba01f4d7e598a",
+          "consoleSha256": "417ab6a158df5a61509e05d024a36c27a8a857ede5f0bd31c664918a5b9c4537",
+          "gameLogSha256": "8115ada10fd91af2ab018e239f5a208b47e8fe7aeee4fb71bfe4b98e64297f78",
+          "priorWorldSha256": "7d98c18055a8a94756ecd3985496abebc8f54f4255ea2b5f61347f2b43e2aabc",
+          "savedWorldSha256": "bb03214ea57578f44dc2165c91ccc3e4ba1c1204696d5b1e0a93602d498e4d5a",
+          "screenshotSha256s": [
+            "a14e972df89102253c08610f78f2df0b02513c45dead903e6c0f0c9ee4ede1a3",
+            "0b6eaba0dc19bbab19dbb8f4174d84d1592d7026b451a7c0f42d3ec087c78bcd"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "ba04077699d3543791ae686c2ccec1cc9e514ce702a1f4fbf884cdd9fc0832ff",
+          "consoleSha256": "6a73eeca5b18a446877436f077d8853131f28bbfa4b6046dc2d74e96b8aa144c",
+          "gameLogSha256": "16e851dfe34f974756a8418f7c823693871a75b364699660265fdf77237629af",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "4aea44553b5d63d678d68f9b3f1802a64e990315eb8cf7852fcff2e9a18ceff4",
+          "screenshotSha256s": [
+            "4945ea1b4c1395ae5c97c85a4c1d09b2761c35ee54bd85acfeb118b2e91e003f",
+            "5f11d90f5059296c7a394641877248ec02fc82495a104c4f1c31c3f9adf12e9a",
+            "597ff688aed5fcad43a24a2bcabfe042b3ccfab073ba8f7c2a597eae5f33deab"
+          ],
+          "dimensionEvidenceSha256": "c62d26def4ed7900a19c142349bf73d9d08ad79903e7ba6c8483c9f9f256f3b1",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        },
+        {
+          "probeReceiptSha256": "81a32eba2695dad7b1cfb84d0b8e12e6175270a0cad6064cdf1878237f1b7dea",
+          "consoleSha256": "125fe82ceb3784bd06bbde1127937583eaba7e9ee972b21adc7ff55d73c44760",
+          "gameLogSha256": "279586de9e51de9d4068103285647a1905804d664843ab9be1aaccc26315871b",
+          "priorWorldSha256": "4aea44553b5d63d678d68f9b3f1802a64e990315eb8cf7852fcff2e9a18ceff4",
+          "savedWorldSha256": "b01232de69332f06b7cadd411694357d90a873f9e9c516a7a54fb114bca954d4",
+          "screenshotSha256s": [
+            "a00251b80aec63c97e0c10b575d4ddd757958fe706a68a511a24732eefff0049",
+            "f5f59edd04ffdc8e8ade6ebfa8be6a8716e2ff11e85385ab875c076d09c6622d",
+            "cd60b541e8049c11d7daeda659c24de4cf7e0d8ee9b1a77da2d683bd0e0f0b10"
+          ],
+          "dimensionEvidenceSha256": "c62d26def4ed7900a19c142349bf73d9d08ad79903e7ba6c8483c9f9f256f3b1",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        }
+      ],
+      "observed": "A separate test mod registered a gold frame through the public API. Flint and steel lit the portal. The player travelled to the Nether and back on both launches."
+    },
+    {
+      "id": "player-pressure-plates",
+      "source": "61260f4bead6adfa8d07b358d5428054ad17cd3a",
+      "sourceTreeSha256": "92295851055ec93a07d28e36ddc5ecb3b524c64007c62674cacf314885536a4c",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+      "reportSha256": "5ac9fd2c25723c45453b844a4ad334bd9e9e63bdcfda6dc33f0c0486593f42a9",
+      "rulesSha256": "b1e12d4c0e74566171d819921024ffe752cb45e378458e740f4a6b3071b69da4",
+      "projectDigest": "af062fb85d50019d35f6a430b060d8297c74f3b423acd679b638839ca9fefd90",
+      "jarSha256": "4b2963dcef96195f95f6ff7940abde2c344118ccebfb3a0689649a89fe85ce3b",
+      "testedJar": "4b2963dcef96195f95f6ff7940abde2c344118ccebfb3a0689649a89fe85ce3b",
+      "builtPayload": "1204aea612214e1cb285c4b32d41519b6299c8908bac56114673e3cd54e1e0f5",
+      "testedPayload": "1204aea612214e1cb285c4b32d41519b6299c8908bac56114673e3cd54e1e0f5",
+      "runtimeKey": "73674b5e474dd49a18adcee522eda4c21e1f118f7abe93d87b7be7e8d635323c",
+      "dependencyPayloads": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "f0a3aac7cd74b12605692cf340de66749b459948bb0eed52ec858c91ac6559de"
+      ],
+      "clientStagedJarSha256": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+        "4b2963dcef96195f95f6ff7940abde2c344118ccebfb3a0689649a89fe85ce3b"
+      ],
+      "serverBoot1Sha256": "3c13333d82111ecd61281feab59b7bfc389a4ed6e122b2b21c8d075320203cf9",
+      "serverBoot2Sha256": "987e5590a884087476c1aab89b3e5b7ed2bc2b2fcaaf12a95c9c3c44f7929cb4",
+      "clientSha256": "84f77dfe474c729e127880ceffe2e7d205e043efd78935bd6c3cab96cc0ce386",
+      "rawLogSha256": {
+        "serverBoot1Log": "5469fbac3a6bb1796800c882ebfe0e71bdfb22297c741f8b7f1f67fd61bc884a",
+        "serverBoot1GameLog": "25c680326108e30f4cb9f1d0cec5e138cd9cf3392ca9e6f62d0804e62fbe356f",
+        "serverBoot2Log": "7fa7d9e96736efb08010b71c91a0569b21d289d4f7a65da9960be3f583515343",
+        "serverBoot2GameLog": "146cc3b38346735b6fac551c571095c3bdf24763dad0acb92b14924e2b76fbe0",
+        "clientLog": "2826a39ffa594973c3a4d8e102917fd0bcab1430764ff1564f14103d9f7ae531",
+        "clientGameLog": "fc3ccd92e1645d2cd91641af0a2ca5e0bd12b08c369ed178f914a53389ae5a9b"
+      },
+      "persistence": {
+        "log4j2ConfigSha256": "c12c2215ae775e3a0335f79c9260c4e2e31a26ce4e32b3533e44849fdc451406",
+        "serverLauncherSha256": "f49848dd232bbdb3b28b7c769b30b109bf1feded5a167729f9ec59fd7caaf588",
+        "stagedJarSha256": [
+          "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+          "4b2963dcef96195f95f6ff7940abde2c344118ccebfb3a0689649a89fe85ce3b"
+        ],
+        "marker": 70524,
+        "commandStorageSha256": "67b972a3c7e66c74d00134153e41350c08e809ab63eac6b0f1083783c1fe95e2",
+        "logs": [
+          {
+            "consoleSha256": "5469fbac3a6bb1796800c882ebfe0e71bdfb22297c741f8b7f1f67fd61bc884a",
+            "gameLogSha256": "25c680326108e30f4cb9f1d0cec5e138cd9cf3392ca9e6f62d0804e62fbe356f",
+            "savedWorldSha256": "143a26d42ea3395492f59a88ff2909da3cccb75124060167ac09a8060bc2f704"
+          },
+          {
+            "consoleSha256": "7fa7d9e96736efb08010b71c91a0569b21d289d4f7a65da9960be3f583515343",
+            "gameLogSha256": "146cc3b38346735b6fac551c571095c3bdf24763dad0acb92b14924e2b76fbe0",
+            "savedWorldSha256": "43b765024d2c5029a63faf448fcbd76c4c768f14a3dfa86888c9d9e4386f7c1a"
+          }
+        ]
+      },
+      "clientProbeSha256": "7c53a0584b2ec3e32418eddbd289fda836046b88a5ec9c092e23c00b9b8168a5",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "5bf00b15da844ca771a91c33ab657a4c42b7da7a3fd31dc7d1e05b4610bd9f76",
+          "consoleSha256": "8c926305b61b975e5354492ceb33f4858a58381547944ed35bad716c18eddde5",
+          "gameLogSha256": "095b64a2f83fcb4753f7d20a17de0aeafb5c3388ce14a11dd75a01cb0225b088",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "7d98c18055a8a94756ecd3985496abebc8f54f4255ea2b5f61347f2b43e2aabc",
+          "screenshotSha256s": [
+            "b1c1db4c590a94b9449e1ce6617be4e787fc742e1aed32401d8ee19fa29ce754",
+            "4e0c62a1ecd9c1678232af35f1aae952114e6cefc9285867602cf280cfbe0cf8"
+          ]
+        },
+        {
+          "probeReceiptSha256": "600cb4edd7ffd501a905d4e4435272fc6007c7c2595165d4d73ba01f4d7e598a",
+          "consoleSha256": "417ab6a158df5a61509e05d024a36c27a8a857ede5f0bd31c664918a5b9c4537",
+          "gameLogSha256": "8115ada10fd91af2ab018e239f5a208b47e8fe7aeee4fb71bfe4b98e64297f78",
+          "priorWorldSha256": "7d98c18055a8a94756ecd3985496abebc8f54f4255ea2b5f61347f2b43e2aabc",
+          "savedWorldSha256": "bb03214ea57578f44dc2165c91ccc3e4ba1c1204696d5b1e0a93602d498e4d5a",
+          "screenshotSha256s": [
+            "a14e972df89102253c08610f78f2df0b02513c45dead903e6c0f0c9ee4ede1a3",
+            "0b6eaba0dc19bbab19dbb8f4174d84d1592d7026b451a7c0f42d3ec087c78bcd"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "cb8a1dc200e6a52236338078d24fc4c94edb43692167289f87a290d4ff11337d",
+          "consoleSha256": "2826a39ffa594973c3a4d8e102917fd0bcab1430764ff1564f14103d9f7ae531",
+          "gameLogSha256": "fc3ccd92e1645d2cd91641af0a2ca5e0bd12b08c369ed178f914a53389ae5a9b",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "fba9593584e70566cb6e7772e3a21140942d7288f8a2f18f95b6304cfa346577",
+          "screenshotSha256s": [
+            "1cda992388e27729a3a84a6b50d4a08b2d295d45a5e15e92b4a5b1b6c2b611ec",
+            "e7cafc6288b0cce3326aa81b99a8db36529c5e16f01a0abea6074d8de2633d72"
+          ],
+          "dimensionEvidenceSha256": "1522c971cb456969ecd88ec468207cf56b6662e6359cc276def0b90a82b3e47a",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        },
+        {
+          "probeReceiptSha256": "3e55345ee72d97d7ee23d85f32b8a5232e36fff076ce0951228fe161b825ed95",
+          "consoleSha256": "db176badd03c6ac575493ff792480ce2bf9e4d867ff8cc2f6123c5cf066a2139",
+          "gameLogSha256": "157edbd0511363ecbc2960cfa9f8bf977094970ba179a4e96f3e79e01d41b05a",
+          "priorWorldSha256": "fba9593584e70566cb6e7772e3a21140942d7288f8a2f18f95b6304cfa346577",
+          "savedWorldSha256": "17ebb7e77df5360fbb7db8514e6a1773f55e3eb5f1a95d44606b1caeccb7ea9b",
+          "screenshotSha256s": [
+            "4923bf9fc27c08b516ed9c6464e3eeab855c376638255ebecc88ec5ae76a3a7f",
+            "f018c6e097e77b73f2d349c9392c4a5f9871a6638f14c28450bbc7bce3f83507"
+          ],
+          "dimensionEvidenceSha256": "1522c971cb456969ecd88ec468207cf56b6662e6359cc276def0b90a82b3e47a",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        }
+      ],
+      "observed": "The obsidian plate emitted 15 for standing and sneaking survival players and zero for an empty plate, a cow with a dropped item and a spectator. The server and client agreed."
+    },
+    {
+      "id": "bee-fix",
+      "source": "ed83b68a50121dc96038470f622d31a4a1fb5b6e",
+      "sourceTreeSha256": "56bc67a86c237749a2e7091d9919407a17a5fd6b62f80c46a0d2b56bb578af93",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+      "reportSha256": "a22fef041a25a9e4457a07ed439db71296ea59e48f4c81e7fd1b211ac889a49f",
+      "rulesSha256": "b05730448a01edfa637b40cf3fd29df28da7095d7a59dd69b7b46254e0ccc1d9",
+      "projectDigest": "d8ad36f493ae35c7f08e38c203a517312ccf4f955dbcdcf53c480b91feb9bd6c",
+      "jarSha256": "d865b9b228a2aa190a0e641d96008adb58708d71437f0fe3a7b9caf68afee948",
+      "testedJar": "d865b9b228a2aa190a0e641d96008adb58708d71437f0fe3a7b9caf68afee948",
+      "builtPayload": "7a9513397922c2df292083edf864bf2f29baf3264ce3d8451abad93fa5fd87d4",
+      "testedPayload": "7a9513397922c2df292083edf864bf2f29baf3264ce3d8451abad93fa5fd87d4",
+      "runtimeKey": "a90a59ecee0d492f0f7ef69b94480f06e35b0ddaaab540310a8431a08541fea3",
+      "dependencyPayloads": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "8da04eb22a6c6d835c7d1a117956113e4ef5f0fdbbd951f0c692a7025b3bd4b8"
+      ],
+      "clientStagedJarSha256": [
+        "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+        "e2b5c6d393a24b20e36e55e3816e7fdcc2cc7b1db21c60ae66a9623a78fb893e",
+        "d865b9b228a2aa190a0e641d96008adb58708d71437f0fe3a7b9caf68afee948"
+      ],
+      "serverBoot1Sha256": "554fb4baa0bd47c189067cc6f7a4144fddb000d2e2887839a4f848c9802914b0",
+      "serverBoot2Sha256": "b2a9fad4a07268efca8bcf261df34180ffb42c701b4236540e279ca067aaca2b",
+      "clientSha256": "04d92596ac0fa090afef2dd05bcbad7271be43b7cc9b724a1072c3438c214773",
+      "rawLogSha256": {
+        "serverBoot1Log": "0aa0340913594c110d4f6ea9054bb751f1594cc73f3f6cd125a52db5c493a388",
+        "serverBoot1GameLog": "cc88bf4cc16ee000ca1cd47e15211ebd88aa19a929c05792f75886dbb113684e",
+        "serverBoot2Log": "6c6bc00eb4dcdcbcd2d555f4044f78b124f31692b7a5f34b76d366e527b36282",
+        "serverBoot2GameLog": "46c1062f2184fc5318b587b6f3094ec1be4a40bf93b8b9e4a763847ecfa6d556",
+        "clientLog": "ef1ef5fa2b67ae974e6e932916344d29a9e035218d3b55c6db3750feb418f008",
+        "clientGameLog": "4d7ef6db3119a60efb3157b5b6aa19591e725dcc433d9e3fef51e2bc874505be"
+      },
+      "persistence": {
+        "log4j2ConfigSha256": "c12c2215ae775e3a0335f79c9260c4e2e31a26ce4e32b3533e44849fdc451406",
+        "serverLauncherSha256": "f49848dd232bbdb3b28b7c769b30b109bf1feded5a167729f9ec59fd7caaf588",
+        "stagedJarSha256": [
+          "0fc62744a38f629fe0840893713e6a111ed1263719f93e499c990688811824ec",
+          "d865b9b228a2aa190a0e641d96008adb58708d71437f0fe3a7b9caf68afee948"
+        ],
+        "marker": 70523,
+        "commandStorageSha256": "a3382b4e4778f120ff65af3dbb3f4f76fb4da39fcd03035a5530fb8b5ff653f3",
+        "logs": [
+          {
+            "consoleSha256": "0aa0340913594c110d4f6ea9054bb751f1594cc73f3f6cd125a52db5c493a388",
+            "gameLogSha256": "cc88bf4cc16ee000ca1cd47e15211ebd88aa19a929c05792f75886dbb113684e",
+            "savedWorldSha256": "e5191cae68fc3bb97c201762b928fc8c0ef67f375bcd2cf032c0a05e83fe2bd8"
+          },
+          {
+            "consoleSha256": "6c6bc00eb4dcdcbcd2d555f4044f78b124f31692b7a5f34b76d366e527b36282",
+            "gameLogSha256": "46c1062f2184fc5318b587b6f3094ec1be4a40bf93b8b9e4a763847ecfa6d556",
+            "savedWorldSha256": "a22e66c83890e8706ac83ff3a356b025ec4744e7ca981b7033e14dce163a8e47"
+          }
+        ]
+      },
+      "clientProbeSha256": "e2b5c6d393a24b20e36e55e3816e7fdcc2cc7b1db21c60ae66a9623a78fb893e",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "bef861897b1f8865e9ef65ecdb81efebab6c20d36cd4deca360bf02e24a603e7",
+          "consoleSha256": "e6672ca0939351617cdd8bd5ee6b598d55ad3ad60b3d0ac3a57bbcb4d92127d2",
+          "gameLogSha256": "96b90951541f366d6d31268075a302ba964bd7b2df5ec4ad639d475a1cf1ce09",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "cbf337a3f5f80c12c7216c4856ba4abb66a2554aa0025f5fdd861ded34655fb5",
+          "screenshotSha256s": [
+            "d5c6cc00628f3519164ba015b50ded2f941dbedfad9f81e968ae2f51f0a103c6",
+            "8b4f3f846b1147264d8f0a428b4fb48e807ba02767ddb803554e0dd682ee2b77"
+          ]
+        },
+        {
+          "probeReceiptSha256": "bb7e50e4feff3841a7ba22be62bc2a625b81a6be262940ac8a8201eaf773f0c2",
+          "consoleSha256": "5f6f0f641d3326ea2653ad94d9b41aa5a670a8a2c1b51c3395a0b78a7d126e56",
+          "gameLogSha256": "0aa4ac126de7d71bd0006c5e3c74676e4c9f495f622d54f6e0f0680c0bd34fc3",
+          "priorWorldSha256": "cbf337a3f5f80c12c7216c4856ba4abb66a2554aa0025f5fdd861ded34655fb5",
+          "savedWorldSha256": "9e4b899dbb8604b91124bba8d0ddb4c68321720452235824f6be4b4b8e23e952",
+          "screenshotSha256s": [
+            "32363f8cb719564571564bc94da6aa68db7a7702d54c18eec4d6fe1415440617",
+            "e8daf297fd10a86ab79bdaf85b48f2dbb01c237ba237fbc96861af708dacef80"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "8ce2b7281853e34dffc28fe52e2c1e78fd9755aa345005eb0c756ed70ffdcd41",
+          "consoleSha256": "ef1ef5fa2b67ae974e6e932916344d29a9e035218d3b55c6db3750feb418f008",
+          "gameLogSha256": "4d7ef6db3119a60efb3157b5b6aa19591e725dcc433d9e3fef51e2bc874505be",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "36c7f4ad615635a963f396d7bad8dccacab023364ae2e92eb556e89bffe74b27",
+          "screenshotSha256s": [
+            "7f39c754117e8bbd2d2b2041e792320e09f8fdd03e0e1d3458848ddfe7f0dcf7",
+            "207f151fae790f7b309930d10591aab62f665929b2bb450720160de63a0458b7"
+          ],
+          "dimensionEvidenceSha256": "9052456beb3a5281ce19a70e652dd7179ce8a8a6731af30c21fac664b84a722c",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        },
+        {
+          "probeReceiptSha256": "5a30f2012076132b8ed16b2d3b0e5e80fea5115bdb3ff2c0af3a56c5dbf5ca3c",
+          "consoleSha256": "d6b2905c050510522184e35f740ab584567838ccc0f30423dcc02095c4265a9c",
+          "gameLogSha256": "1249a1767cf5f3d952bd9bbfde3231310b4b11649619ed42304decdb312d6135",
+          "priorWorldSha256": "36c7f4ad615635a963f396d7bad8dccacab023364ae2e92eb556e89bffe74b27",
+          "savedWorldSha256": "193b2b156a84250b50be69fadb70ba9162406e0a2e36b50de2fd9724a28739e1",
+          "screenshotSha256s": [
+            "5e5fb9de2afa945cad9f09836fcbe3dde48cccd05dae290a58e5314493ae9631",
+            "ed687549be4b9bfa4b8e50c537c79c647acf5f1900977c49570155bdef5231b8"
+          ],
+          "dimensionEvidenceSha256": "9052456beb3a5281ce19a70e652dd7179ce8a8a6731af30c21fac664b84a722c",
+          "worldContract": {
+            "policy": "a9572f0835c82c4b68157213ec121c1e4c342412e12cca1afdc1c8425b871ee6",
+            "harness": "07396fd12be5a88e62a7d4e4c4321e49aed1bae6edf8fbd2eb18e959497c1902",
+            "verifier": "194e05f92d75c46900ed09b023525e2f8ada73ff314f7b1abe208a6cbfc98527",
+            "contentHarness": "7696e163979f707a20467b917f159d5c6a20fe45f2fb1e0fac7232dd1fc25eaa",
+            "vanillaVerifier": "e77b247beadbaefa586450594c32157e8acdb50a2ec55095d6d6d2907ebc03f7",
+            "contentVerifier": "efb0f494db79b53b11268096ff10519a431ebc1ade53091923cfac8a7f6f7e20"
+          }
+        }
+      ],
+      "observed": "Bees kept their references to real hives. A nearby missing hive cleared its reference. With navigation disabled, the converted mod kept distant chunks unloaded during hive checks on both launches. The control loaded them.",
+      "testScenario": "Eight bees per world covered nearby hives and air, distant hives and stone, with normal AI and a separate AI-disabled group. State was checked before hive validation and at the end of each tick.",
+      "testHistory": "An earlier check assumed that a distant position stayed unloaded for the whole run. Its trace showed that navigation could load that chunk. The final scenario distinguishes a loaded invalid position from an unloaded position and checks real hives separately.",
+      "clientObservations": [
+        {
+          "control": {
+            "serverTicks": 64,
+            "samples": 512,
+            "distantHiveRetained": true,
+            "distantHiveLoadedTicksWithoutAI": 6,
+            "distantStoneLoadedTicksWithoutAI": 2
+          },
+          "converted": {
+            "serverTicks": 61,
+            "samples": 488,
+            "distantHiveRetained": true,
+            "distantHiveLoadedTicksWithoutAI": 0,
+            "distantStoneLoadedTicksWithoutAI": 0
+          }
+        },
+        {
+          "control": {
+            "serverTicks": 64,
+            "samples": 512,
+            "distantHiveRetained": true,
+            "distantHiveLoadedTicksWithoutAI": 6,
+            "distantStoneLoadedTicksWithoutAI": 2
+          },
+          "converted": {
+            "serverTicks": 62,
+            "samples": 496,
+            "distantHiveRetained": true,
+            "distantHiveLoadedTicksWithoutAI": 0,
+            "distantStoneLoadedTicksWithoutAI": 0
+          }
+        }
+      ]
+    }
+  ],
+  "refusals": [
+    {
+      "id": "konkrete",
+      "source": "55a07dc9faa74cc465cfb66ec29dd2015b9d1064",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "f79f0bb4cf927e10608ed37bb6c7eb0b9957b3fb7db97e5acfafc956fa868db6",
+      "cliDiagnosticLogSha256": "4b3b5a8514e644b3a69aa7cfec89f00982ae3968f57ef9693b918f3bae8759ff",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "73f4b587d786dff9db4bedfd47165a7d40200ffaf5f0bda944afedac17fdf06b",
+      "afterTreeDigest": "73f4b587d786dff9db4bedfd47165a7d40200ffaf5f0bda944afedac17fdf06b",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "appleskin",
+      "source": "ca637e96bf2447db4387cc3576f7bb10252e0d74",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "321f95a84ac981be7f6a31c6e8ed4b6d4577c53b11a9e7840f188d9e831adad0",
+      "cliDiagnosticLogSha256": "5bf9c9f203d88181d6814a1f45564c42089e9198738a220ff892b9fa9b26a29f",
+      "portExit": 1,
+      "errors": 3,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "25f72aff42ec0ff2a026f0cbeaafe104a451de5a92425608cf1c8ad0d243021d",
+      "afterTreeDigest": "25f72aff42ec0ff2a026f0cbeaafe104a451de5a92425608cf1c8ad0d243021d",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "natures-compass",
+      "source": "248ad04dc5c1ffdc7131d1564ac0ea95a16d9060",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "25884a404baf07b17c386f13b16b2d0e4358e6e5517a0fa9e63f4b620a15846f",
+      "cliDiagnosticLogSha256": "28f21c1f52c90f3eb57ba572c60b99aea553606cb305cb65ada626e9ad3da244",
+      "portExit": 1,
+      "errors": 3,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "cd1a294a3395cc272bca830264710c20c40d5c5406e290c2b0f81c52b6e127c3",
+      "afterTreeDigest": "cd1a294a3395cc272bca830264710c20c40d5c5406e290c2b0f81c52b6e127c3",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "simplechat",
+      "source": "505206cddd9c2b0de3cf41dcf4c13f9727af9109",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "5b1a5f3324318b64512581fc1e54e9e3f15b132a9c6370c55f9fd339b9989a7d",
+      "cliDiagnosticLogSha256": "918f94adb10e1f4bc8ddd75bca6dbd5afd4034ad7c9eee1c54ca1ef640540ce1",
+      "portExit": 1,
+      "errors": 3,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "00a6fe4bf2725e7fb8cf91a460614ea01fc15ba1306aaeaf7a32cfc67a4b7ff4",
+      "afterTreeDigest": "00a6fe4bf2725e7fb8cf91a460614ea01fc15ba1306aaeaf7a32cfc67a4b7ff4",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "dark-matter",
+      "source": "a235e5a6dc8dda9afe4c3a1caf5bc1fb4127dd0e",
+      "outcome": "INPUT_REFUSAL",
+      "reportEmittedByCli": false,
+      "reportKind": "cli-input-diagnostic",
+      "reportSha256": "25fb959a6e8f16a38c94e470d8c5984dcfcdd0029571aeb82f4b3be7902a2f69",
+      "cliDiagnosticLogSha256": "25fb959a6e8f16a38c94e470d8c5984dcfcdd0029571aeb82f4b3be7902a2f69",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "4b9c13a5160482b94534db58fa03c63546b84c648bedd883d65919538cd14693",
+      "afterTreeDigest": "4b9c13a5160482b94534db58fa03c63546b84c648bedd883d65919538cd14693",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "synth-range-negative",
+      "source": "9e9015060989bc0038d18ecaae6948c97e48fa40dd1e8aa7bf06156aaa5e06bb",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "6e4189afd970ec165cc1e17c1cea2819fa39846d53c3c347140c3565fef42ac0",
+      "cliDiagnosticLogSha256": "1a8083e1a7d5d50034428554d6acd0e112904815fc1585274d7732c99322d3e4",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "9e9015060989bc0038d18ecaae6948c97e48fa40dd1e8aa7bf06156aaa5e06bb",
+      "afterTreeDigest": "9e9015060989bc0038d18ecaae6948c97e48fa40dd1e8aa7bf06156aaa5e06bb",
+      "externalSentinelUnchanged": true
+    },
+    {
+      "id": "synth-malformed-gradle-dsl",
+      "source": "ee15890c1821ef1933fefe18940872c51cca79a274fc61faecb5856d9c252ec0",
+      "outcome": "RULE_REFUSAL",
+      "reportEmittedByCli": true,
+      "reportKind": "migration-report",
+      "reportSha256": "4514ba45572b62bdb9ba56252270df6522a89c9104f06839fa4a0e78db851c1a",
+      "cliDiagnosticLogSha256": "8e5b194f4bd5f3edd93c38087ebbba3b5179b32d05c7bfcbd7c1bd576daaae58",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true,
+      "beforeTreeDigest": "ee15890c1821ef1933fefe18940872c51cca79a274fc61faecb5856d9c252ec0",
+      "afterTreeDigest": "ee15890c1821ef1933fefe18940872c51cca79a274fc61faecb5856d9c252ec0",
+      "externalSentinelUnchanged": true
+    }
+  ],
+  "serverHost": "Linux",
+  "payloadAlgorithm": "modporter.strict_artifacts.runtime_payload.v1",
+  "serverPersistenceEvidenceSha256": "e8565934e1ec0cb8670f01917708f41651f94564499b171add5979a8c5dc817c",
+  "serverPersistenceArchiveSha256": "635e9217f58b38ffcb5b82be80350eb13739156e504d3708120023127e418502",
+  "serverEvidenceSha256": "635e9217f58b38ffcb5b82be80350eb13739156e504d3708120023127e418502",
+  "clientProfileSha256": "1fdca2302f6f23097aa6bf80ce3c64ab84d975e0e7f4a704e28d009a2ba6442f",
+  "verificationCounts": {
+    "fresh": 4,
+    "reused": 0
+  },
+  "checks": [
+    "Automatic SDK preparation from the extracted ZIP and offline reuse",
+    "Dedicated server save, reload and restart",
+    "Windows client gameplay, reload and saved-world restart"
+  ],
+  "limits": [
+    "The cases cover the listed source revisions and observed actions.",
+    "The portal library was exercised by a separate consumer mod.",
+    "No audio playback or manual mouse timing checks."
+  ],
+  "diagnostics": {
+    "dedicatedServer": "The offline-mode notices and one vanilla server timing notice on initial save also occurred in the control.",
+    "client": "The test profile had no online account. Authentication and profile-key failures, two sound warnings and a shader warning matched the controls. The first placement of distant blocks in the bee test produced one server timing notice in each world."
+  }
+}
