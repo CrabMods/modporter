@@ -376,6 +376,7 @@ final class TypedMigration {
             private final Elements elements;
             private final Types types;
             private final Map<Element, TreePath> declarations = new HashMap<>();
+            private final Map<ExecutableElement, List<TreePath>> dispatch = new HashMap<>();
             private final Map<TreePath, ExpressionTree> inlineWrites = new IdentityHashMap<>();
             private final Map<Tree, Closure> closures = new IdentityHashMap<>();
             private final Map<Tree, TreePath> comparisons = new IdentityHashMap<>();
@@ -471,12 +472,47 @@ final class TypedMigration {
                 return bindings.getOrDefault(symbol, List.of(new Binding(symbol, null)));
             }
 
+            private boolean virtual(ExecutableElement method) {
+                Set<Modifier> modifiers = method.getModifiers();
+                return method.getKind() == ElementKind.METHOD && !modifiers.contains(Modifier.STATIC) &&
+                    !modifiers.contains(Modifier.PRIVATE) && !modifiers.contains(Modifier.FINAL);
+            }
+
+            private boolean openDispatch(ExecutableElement method) {
+                return virtual(method) && method.getEnclosingElement() instanceof TypeElement owner &&
+                    owner.getNestingKind() != NestingKind.LOCAL && owner.getNestingKind() != NestingKind.ANONYMOUS &&
+                    !owner.getModifiers().contains(Modifier.FINAL);
+            }
+
+            // Resolve only after indexing all units. The selected declaration may have no
+            // body of its own, and a local or anonymous subclass can expose distinct storage.
+            private List<TreePath> dispatchTargets(ExecutableElement method) {
+                return dispatch.computeIfAbsent(method, selected -> {
+                    var bodies = new ArrayList<TreePath>();
+                    TreePath declaration = declarations.get(selected);
+                    if (declaration != null && declaration.getLeaf() instanceof MethodTree tree &&
+                            tree.getBody() != null) bodies.add(declaration);
+                    if (virtual(selected)) {
+                        for (var entry : declarations.entrySet()) {
+                            if (entry.getKey() instanceof ExecutableElement candidate && !candidate.equals(selected) &&
+                                    candidate.getSimpleName().equals(selected.getSimpleName()) &&
+                                    candidate.getParameters().size() == selected.getParameters().size() &&
+                                    entry.getValue().getLeaf() instanceof MethodTree override && override.getBody() != null &&
+                                    candidate.getEnclosingElement() instanceof TypeElement owner &&
+                                    elements.overrides(candidate, selected, owner)) bodies.add(entry.getValue());
+                        }
+                    }
+                    return List.copyOf(bodies);
+                });
+            }
+
             // A callback can expose captured storage even when it takes no arguments.
             // Follow source declarations as well as syntax (including recursive factories),
             // but defer tainting executable parameters until the callback is reached.
             private final class Closure extends TreePathScanner<Void, Void> {
                 final Set<Element> references = new HashSet<>();
                 final Set<Element> parameters = new HashSet<>();
+                final Set<Tree> scopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 final Deque<TreePath> work = new ArrayDeque<>();
                 boolean opaque;
 
@@ -512,6 +548,7 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitMethod(MethodTree node, Void p) {
+                    scopes.add(node);
                     if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) {
                         parameters.addAll(method.getParameters());
                     }
@@ -531,20 +568,24 @@ final class TypedMigration {
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
                     if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID) {
-                        TreePath method = declarations.get(trees.getElement(getCurrentPath()));
-                        if (method != null && method.getLeaf() instanceof MethodTree target &&
-                                target.getBody() != null) work.add(method);
-                        else if (possibleCallable(result)) opaque = true;
+                        if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) {
+                            List<TreePath> targets = dispatchTargets(method);
+                            work.addAll(targets);
+                            // An unknown implementation can expose mutable storage or another
+                            // executable. A final JDK value cannot carry either one.
+                            if ((targets.isEmpty() || openDispatch(method)) && !valueType(result, false)) opaque = true;
+                        } else opaque = true;
                     }
                     return super.visitMethodInvocation(node, p);
                 }
 
                 @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {
                     Element target = trees.getElement(getCurrentPath());
-                    TreePath declaration = declarations.get(target);
-                    if (declaration != null && declaration.getLeaf() instanceof MethodTree method &&
-                            method.getBody() != null) work.add(declaration);
-                    else opaque = true;
+                    if (target instanceof ExecutableElement method) {
+                        List<TreePath> targets = dispatchTargets(method);
+                        work.addAll(targets);
+                        if (targets.isEmpty() || openDispatch(method)) opaque = true;
+                    } else opaque = true;
                     if (node.getMode() == MemberReferenceTree.ReferenceMode.NEW && target != null) {
                         TreePath owner = declarations.get(target.getEnclosingElement());
                         if (owner != null) work.add(owner);
@@ -664,7 +705,13 @@ final class TypedMigration {
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     // The invocation can produce a callable even if its owner is external
                     // and the result is immediately widened to Object.
-                    if (possibleCallable(trees.getTypeMirror(getCurrentPath()))) inline = true;
+                    TypeMirror result = trees.getTypeMirror(getCurrentPath());
+                    if (possibleCallable(result)) inline = true;
+                    if (!result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
+                            trees.getElement(getCurrentPath()) instanceof ExecutableElement method && !query(method)) {
+                        // A direct helper can return captured storage without returning a callback.
+                        for (TreePath target : dispatchTargets(method)) symbols.addAll(closure(target).references);
+                    }
                     return super.visitMethodInvocation(node, p);
                 }
             }
@@ -804,19 +851,45 @@ final class TypedMigration {
                 };
             }
 
-            private boolean comparableMethod(ExecutableElement method, TreePath receiver) {
-                if (!method.getSimpleName().contentEquals("compareTo") || method.getParameters().size() != 1 ||
-                        method.getModifiers().contains(Modifier.STATIC) ||
-                        !(method.getEnclosingElement() instanceof TypeElement owner)) return false;
+            private boolean comparableMethod(ExecutableElement method, TreePath receiver, TypeElement enclosingType) {
+                if (!(method.getEnclosingElement() instanceof TypeElement owner)) return false;
                 TypeElement comparable = elements.getTypeElement("java.lang.Comparable");
                 if (owner.equals(comparable)) return true;
                 // The receiver can inherit its implementation from a superclass that
                 // does not itself declare Comparable.
-                if (receiver != null && types.asElement(trees.getTypeMirror(receiver)) instanceof TypeElement actual) {
-                    owner = actual;
+                TypeElement actual = owner;
+                if (enclosingType != null) actual = enclosingType;
+                else if (receiver != null && types.asElement(trees.getTypeMirror(receiver)) instanceof TypeElement type) {
+                    actual = type;
                 }
                 for (Element member : comparable.getEnclosedElements()) {
-                    if (member instanceof ExecutableElement contract && elements.overrides(method, contract, owner)) {
+                    if (member instanceof ExecutableElement contract && elements.overrides(method, contract, actual)) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            private boolean indexComparison(MethodInvocationTree node, ExecutableElement method, TreePath receiver) {
+                if (method.getModifiers().contains(Modifier.STATIC) ||
+                        !method.getSimpleName().contentEquals("compareTo") || method.getParameters().size() != 1) {
+                    return false;
+                }
+                Tree qualifier = receiver == null ? null : receiver.getLeaf();
+                boolean superCall = qualifier instanceof IdentifierTree id && id.getName().contentEquals("super") ||
+                    qualifier instanceof MemberSelectTree member && member.getIdentifier().contentEquals("super");
+                if (receiver != null && !superCall) {
+                    if (!comparableMethod(method, receiver, null)) return false;
+                    comparisons.put(node, receiver);
+                    return true;
+                }
+                // An unqualified call can bind to an enclosing instance. For super the
+                // selected base is not necessarily the Comparable receiver. Neither
+                // form supplies an explicit immutable value to prove at resolution.
+                for (TreePath at = getCurrentPath(); at != null; at = at.getParentPath()) {
+                    if (at.getLeaf() instanceof ClassTree && trees.getElement(at) instanceof TypeElement type &&
+                            comparableMethod(method, receiver, type)) {
+                        comparisons.put(node, null);
                         return true;
                     }
                 }
@@ -900,6 +973,7 @@ final class TypedMigration {
             private final class Callback extends Inputs {
                 private final Deque<TreePath> work = new ArrayDeque<>();
                 private final Set<Element> seen = new HashSet<>();
+                private final Set<Tree> targetScopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 private boolean resolved, opaque;
 
                 @Override void reference(Element symbol) {
@@ -911,6 +985,7 @@ final class TypedMigration {
                 @Override void callback(TreePath path) {
                     Closure body = closure(path);
                     body.parameters.forEach(VerticalFlow.this::taint);
+                    targetScopes.addAll(body.scopes);
                     resolved = true;
                     opaque |= body.opaque;
                     // A bound reference can delegate through a SAM with no source body.
@@ -949,6 +1024,18 @@ final class TypedMigration {
                                 method.getEnclosingElement() instanceof TypeElement owner &&
                                 owner.getQualifiedName().contentEquals("java.util.Objects")) {
                             work.add(new TreePath(path, call.getArguments().get(0)));
+                        } else if (node instanceof MethodInvocationTree call &&
+                                trees.getElement(path) instanceof ExecutableElement method) {
+                            if (call.getMethodSelect() instanceof MemberSelectTree select) {
+                                scan(new TreePath(new TreePath(path, select), select.getExpression()), null);
+                            }
+                            for (ExpressionTree argument : call.getArguments()) {
+                                TreePath input = new TreePath(path, argument);
+                                if (!trees.getTypeMirror(input).getKind().isPrimitive()) scan(input, null);
+                            }
+                            List<TreePath> targets = dispatchTargets(method);
+                            for (TreePath target : targets) callback(target);
+                            if (targets.isEmpty() || openDispatch(method)) opaque = true;
                         } else if (node instanceof IdentifierTree && variable(path) != null) {
                             reference(variable(path));
                         } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree ||
@@ -959,6 +1046,9 @@ final class TypedMigration {
                             scan(path, null);
                         }
                     }
+                    // An unresolved alternative can be discovered after a source factory.
+                    // Guard all visited bodies as well as the caller recorded by bind().
+                    if (opaque) opaqueScopes.addAll(targetScopes);
                     return resolved && !opaque;
                 }
             }
@@ -981,11 +1071,7 @@ final class TypedMigration {
                     TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
                         node.getMethodSelect() instanceof MemberSelectTree select
                         ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
-                    if (comparableMethod(method, receiver)) {
-                        // Even an external implementation with no visible body must have
-                        // a receiver proof before a vertical input can cross this call.
-                        comparisons.put(node, receiver);
-                    } else {
+                    if (!indexComparison(node, method, receiver)) {
                         if (returnsLiteral(node, method, trees)) literalResults.add(node);
                         indexCall(method, receiver, node.getArguments());
                     }

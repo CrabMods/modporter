@@ -1007,6 +1007,51 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun virtualStorageHelpersExposeAnonymousAndNamedOverrides() {
+        val supplier = "java.util.function.Supplier<Integer[]>"
+        val read = "return out[0] + 32L > 31L;"
+        fun copy(statement: String, instance: String) = """
+            Integer[] out = {7};
+            class Base {
+                Integer[] getOut() { return new Integer[1]; }
+                void copy() { $statement }
+            }
+            $instance
+            $read
+        """
+        val reference = "$supplier s = this::getOut; java.util.List.of(world.floorOld()).toArray(s.get());"
+        val named = """
+            class Sink extends Base { @Override Integer[] getOut() { return out; } }
+            new Sink().copy();
+        """
+        checkVerticalFlows(
+            copy(reference, "new Base() { @Override Integer[] getOut() { return out; } }.copy();"),
+            copy(reference, named),
+            copy("$supplier s = () -> getOut(); java.util.List.of(world.floorOld()).toArray(s.get());", named),
+            copy("java.util.List.of(world.floorOld()).toArray(getOut());", named)
+        )
+    }
+
+    @Test fun unrelatedSameSignatureDoesNotExposeStorage() {
+        javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world) {
+                Integer[] out = {7};
+                class Other { Integer[] getOut() { return out; } }
+                class Base {
+                    Integer[] getOut() { return new Integer[1]; }
+                    void copy() {
+                        java.util.function.Supplier<Integer[]> s = this::getOut;
+                        java.util.List.of(world.floorOld()).toArray(s.get());
+                    }
+                }
+                new Base().copy();
+                return out[0] + 32L > 31L;
+            }
+        """.trimIndent()))
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
+    }
+
     private val forward = """
         class Forward {
             static void call(Object f, int x) {
@@ -1099,6 +1144,74 @@ class Fabric1171MigrationTest {
                 $call
             """
         )
+    }
+
+    @Test fun sourceFactoryCallsReachNestedCallbacksThroughStaticAndVirtualDispatch() {
+        val factory = "java.util.function.Supplier<java.util.function.IntConsumer>"
+        val body = "return () -> v -> { long n = 32L; n += v; };"
+        val call = "Object alias = make.get(); Forward.call(alias, world.floorOld()); return true;"
+        checkVerticalFlows(
+            """
+                $forward
+                class Factory { static $factory build() { $body } }
+                var make = Factory.build();
+                $call
+            """,
+            """
+                $forward
+                class Factory {
+                    static $factory build() { return nested(); }
+                    static $factory nested() { $body }
+                }
+                var make = Factory.build();
+                $call
+            """,
+            """
+                $forward
+                class Base {
+                    $factory build() { return () -> v -> {}; }
+                    boolean run() { var make = build(); $call }
+                }
+                class Factory extends Base { @Override $factory build() { $body } }
+                return new Factory().run();
+            """,
+            """
+                $forward
+                class Base {
+                    $factory build() { return nested(); }
+                    $factory nested() { return () -> v -> {}; }
+                    boolean run() { var make = build(); $call }
+                }
+                class Factory extends Base { @Override $factory nested() { $body } }
+                return new Factory().run();
+            """
+        )
+    }
+
+    @Test fun opaqueAlternativeGuardsPreviouslyVisitedFactoryScopes() {
+        val original = javaFile.readText()
+        val body = """
+            $forward
+            class Factory {
+                static java.util.function.IntConsumer build() { return nested(); }
+                static java.util.function.IntConsumer nested() {
+                    long n = 32L;
+                    n += 1;
+                    return v -> {};
+                }
+            }
+            java.util.function.Supplier<Object> other = () -> (java.util.function.IntConsumer) v -> {};
+            boolean choose = true;
+            Object alias = choose ? Factory.build() : other.get();
+            Forward.call(alias, world.floorOld());
+            return true;
+        """
+        checkVerticalFlows(body)
+        val known = body.replace("choose ? Factory.build() : other.get()", "Factory.build()")
+        javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $known }"))
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
     }
 
     @Test fun anErasedFactoryResultKeepsTheOpaqueGuardEvenWithoutASourceTarget() {
@@ -1398,6 +1511,28 @@ class Fabric1171MigrationTest {
                 java.math.BigInteger c = new Custom();
                 return c.compareTo(java.math.BigInteger.valueOf(world.floorOld()));
             """,
+            returnType = "int"
+        )
+    }
+
+    @Test fun inheritedCompareToChecksImplicitSuperAndEnclosingReceivers() {
+        val base = """
+            class Base {
+                public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; }
+            }
+        """
+        fun gate(code: String) = """
+            $base
+            class Gate extends Base implements Comparable<Integer> { $code }
+            return new Gate().run();
+        """
+        checkVerticalFlows(
+            gate("int run() { return compareTo(world.floorOld()); }"),
+            gate("int run() { return super.compareTo(world.floorOld()); }"),
+            gate("""
+                class Nested { int check() { return compareTo(world.floorOld()); } }
+                int run() { return new Nested().check(); }
+            """),
             returnType = "int"
         )
     }
