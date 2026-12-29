@@ -1,0 +1,586 @@
+{
+  "from": "forge@1.19.2",
+  "id": "forge-1.19.2-to-forge-1.20.1.unified-v2",
+  "packId": "forge1192-forge1201",
+  "routeId": "forge-1.19.2-to-forge-1.20.1",
+  "rules": [
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.matrix3f",
+      "description": "Rename type com.mojang.math.Matrix3f to org.joml.Matrix3f",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#1",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-matrix3f-to-org-joml-matrix3f",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Matrix3f",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Matrix3f",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Matrix3f"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-matrix3f-to-com-mojang-math-matrix3f",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Matrix3f"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Matrix3f"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.matrix4f",
+      "description": "Rename type com.mojang.math.Matrix4f to org.joml.Matrix4f",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#2",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-matrix4f-to-org-joml-matrix4f",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Matrix4f",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Matrix4f",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Matrix4f"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-matrix4f-to-com-mojang-math-matrix4f",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Matrix4f"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Matrix4f"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.quaternion",
+      "description": "Rename type com.mojang.math.Quaternion to org.joml.Quaternionf",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#3",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-quaternion-to-org-joml-quaternionf",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Quaternionf",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Quaternionf",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Quaternionf"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-quaternionf-to-com-mojang-math-quaternion",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Quaternion"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Quaternionf"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.vector3d",
+      "description": "Rename type com.mojang.math.Vector3d to org.joml.Vector3d",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#4",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-vector3d-to-org-joml-vector3d",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Vector3d",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Vector3d",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Vector3d"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-vector3d-to-com-mojang-math-vector3d",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Vector3d"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Vector3d"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.vector3f",
+      "description": "Rename type com.mojang.math.Vector3f to org.joml.Vector3f",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#5",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-vector3f-to-org-joml-vector3f",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Vector3f",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Vector3f",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Vector3f"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-vector3f-to-com-mojang-math-vector3f",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Vector3f"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Vector3f"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "mojang.vector4f",
+      "description": "Rename type com.mojang.math.Vector4f to org.joml.Vector4f",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#6",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.com-mojang-math-vector4f-to-org-joml-vector4f",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target org.joml.Vector4f",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare org.joml.Vector4f",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for org.joml.Vector4f"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.org-joml-vector4f-to-com-mojang-math-vector4f",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "com.mojang.math.Vector4f"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "org.joml.Vector4f"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.client-telemetry-manager",
+      "description": "Rename type net.minecraft.client.ClientTelemetryManager to net.minecraft.client.telemetry.ClientTelemetryManager",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#7",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraft-client-clienttelemetrymanager-to-net-minecraft-client-telemetry-clienttelemetrymanager",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraft.client.telemetry.ClientTelemetryManager",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraft.client.telemetry.ClientTelemetryManager",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraft.client.telemetry.ClientTelemetryManager"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.net-minecraft-client-telemetry-clienttelemetrymanager-to-net-minecraft-client-clienttelemetrymanager",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.ClientTelemetryManager"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.telemetry.ClientTelemetryManager"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.gui-renderable",
+      "description": "Rename type net.minecraft.client.gui.components.Widget to net.minecraft.client.gui.components.Renderable",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#8",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraft-client-gui-components-widget-to-net-minecraft-client-gui-components-renderable",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraft.client.gui.components.Renderable",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraft.client.gui.components.Renderable",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraft.client.gui.components.Renderable"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.net-minecraft-client-gui-components-renderable-to-net-minecraft-client-gui-components-widget",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.gui.components.Widget"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.gui.components.Renderable"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.atlas-set",
+      "description": "Rename type net.minecraft.client.renderer.texture.AtlasSet to net.minecraft.client.resources.model.AtlasSet",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#9",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraft-client-renderer-texture-atlasset-to-net-minecraft-client-resources-model-atlasset",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraft.client.resources.model.AtlasSet",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraft.client.resources.model.AtlasSet",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraft.client.resources.model.AtlasSet"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.net-minecraft-client-resources-model-atlasset-to-net-minecraft-client-renderer-texture-atlasset",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.renderer.texture.AtlasSet"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.client.resources.model.AtlasSet"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.builtin-registries",
+      "description": "Rename type net.minecraft.data.BuiltinRegistries to net.minecraft.core.registries.BuiltInRegistries",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#10",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraft-data-builtinregistries-to-net-minecraft-core-registries-builtinregistries",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraft.core.registries.BuiltInRegistries",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraft.core.registries.BuiltInRegistries",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraft.core.registries.BuiltInRegistries"
+      },
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.data.BuiltinRegistries"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.core.registries.BuiltInRegistries"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "minecraft.map-color",
+      "description": "Rename type net.minecraft.world.level.material.MaterialColor to net.minecraft.world.level.material.MapColor",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#11",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraft-world-level-material-materialcolor-to-net-minecraft-world-level-material-mapcolor",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraft.world.level.material.MapColor",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraft.world.level.material.MapColor",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraft.world.level.material.MapColor"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.net-minecraft-world-level-material-mapcolor-to-net-minecraft-world-level-material-materialcolor",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.world.level.material.MaterialColor"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraft.world.level.material.MapColor"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "contractId": "forge.transformation-extension",
+      "description": "Rename type net.minecraftforge.client.extensions.IForgeTransformation to net.minecraftforge.common.extensions.IForgeTransformation",
+      "evidence": [
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/resources/routes/forge1192to1201/class-renames.tsv#12",
+          "sha256": "3a3d830b3a3fc2f9a6c710944be4642d7c5a4b2a279467836be7b4e685a6c212"
+        }
+      ],
+      "guards": [
+        "RESOLVED_OWNER",
+        "TARGET_SDK",
+        "TYPE_REFERENCE_ONLY",
+        "LOADER_API"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.type.net-minecraftforge-client-extensions-iforgetransformation-to-net-minecraftforge-common-extensions-iforgetransformation",
+      "kind": "TYPE_RENAME",
+      "priority": 0,
+      "refusalPolicies": {
+        "AMBIGUOUS_TARGET": "Multiple Forge 1.19.2 source types target net.minecraftforge.common.extensions.IForgeTransformation",
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 SDK does not declare net.minecraftforge.common.extensions.IForgeTransformation",
+        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.19.2 source type for net.minecraftforge.common.extensions.IForgeTransformation"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.type.net-minecraftforge-common-extensions-iforgetransformation-to-net-minecraftforge-client-extensions-iforgetransformation",
+      "reversibility": "GUARDED",
+      "source": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraftforge.client.extensions.IForgeTransformation"
+      },
+      "target": {
+        "namespace": "mojang-mapped",
+        "owner": "net.minecraftforge.common.extensions.IForgeTransformation"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Update pack.mcmeta pack_format and server data pack format to 15 for Forge 1.20.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt",
+          "sha256": "b97d7d77c2c4d3888e8aa5d3635ab2d4e65ab5602142eac030a0d745f36cbdb2"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.resource.pack-mcmeta",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 10,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 pack_format 15 contract unavailable"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.resource.pack-mcmeta",
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "pack_format=15,forge:server_data_pack_format=15",
+      "source": {
+        "namespace": "forge-resource",
+        "owner": "pack.mcmeta"
+      },
+      "target": {
+        "namespace": "forge-resource",
+        "owner": "pack.mcmeta#pack_format-15"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Migrate 1.19.2 minecraft:smithing recipes to 1.20.1 minecraft:smithing_transform with empty template",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt",
+          "sha256": "b97d7d77c2c4d3888e8aa5d3635ab2d4e65ab5602142eac030a0d745f36cbdb2"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.resource.smithing-recipes",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 11,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 smithing_transform recipe schema unavailable"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.resource.smithing-recipes",
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "smithing->smithing_transform,template=[]",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/recipes/*.json#minecraft:smithing"
+      },
+      "target": {
+        "namespace": "forge-data",
+        "owner": "data/*/recipes/*.json#minecraft:smithing_transform"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename minecraft:alternative loot condition to minecraft:any_of for Forge 1.20.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt",
+          "sha256": "b97d7d77c2c4d3888e8aa5d3635ab2d4e65ab5602142eac030a0d745f36cbdb2"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.resource.loot-any-of",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 12,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 any_of loot condition schema unavailable"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.resource.loot-alternative",
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "condition:minecraft:alternative->minecraft:any_of",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/(loot_tables|loot_modifiers|predicates)/*.json#minecraft:alternative"
+      },
+      "target": {
+        "namespace": "forge-data",
+        "owner": "data/*/(loot_tables|loot_modifiers|predicates)/*.json#minecraft:any_of"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Rename forge:separate-perspective model loader to forge:separate_transforms for Forge 1.20.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt",
+          "sha256": "b97d7d77c2c4d3888e8aa5d3635ab2d4e65ab5602142eac030a0d745f36cbdb2"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK",
+        "LOADER_API"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.resource.separate-transforms",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 13,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 separate_transforms model loader unavailable"
+      },
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "loader:forge:separate-perspective->forge:separate_transforms",
+      "source": {
+        "namespace": "forge-resource",
+        "owner": "assets/*/models/*.json#forge:separate-perspective"
+      },
+      "target": {
+        "namespace": "forge-resource",
+        "owner": "assets/*/models/*.json#forge:separate_transforms"
+      }
+    },
+    {
+      "confidence": "HIGH",
+      "description": "Append seconds suffix on positive weather command durations and omit zero for Forge 1.20.1",
+      "evidence": [
+        {
+          "kind": "source-file",
+          "location": "backends/forge-1.19.2-to-forge-1.20.1/src/main/kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt",
+          "sha256": "b97d7d77c2c4d3888e8aa5d3635ab2d4e65ab5602142eac030a0d745f36cbdb2"
+        }
+      ],
+      "guards": [
+        "TARGET_SDK"
+      ],
+      "id": "forge-1.19.2-to-forge-1.20.1.resource.weather-duration",
+      "kind": "RESOURCE_FORMAT",
+      "priority": 14,
+      "refusalPolicies": {
+        "MISSING_TARGET_SDK": "Target Forge 1.20.1 weather command duration syntax unavailable"
+      },
+      "reverseRuleId": "forge-1.20.1-to-forge-1.19.2.resource.weather-duration",
+      "reversibility": "PAIRED",
+      "rewriteTemplate": "weather-seconds:append-s,drop-zero",
+      "source": {
+        "namespace": "forge-data",
+        "owner": "data/*/functions/*.mcfunction#weather"
+      },
+      "target": {
+        "namespace": "forge-data",
+        "owner": "data/*/functions/*.mcfunction#weather-seconds"
+      }
+    }
+  ],
+  "schema": "modporter.unified-rules.v2",
+  "schemaVersion": 2,
+  "to": "forge@1.20.1"
+}

@@ -1,0 +1,25 @@
+{
+  "id": "fabric-1.19.2-to-fabric-1.20.1",
+  "packs": [
+    "fabric1192-fabric1201"
+  ],
+  "tables": {
+    "class-renames.tsv": "type-pairs"
+  },
+  "directionSpecific": [
+    "Fabric1192ProjectLayout.kt",
+    "Fabric1192AstResolver.kt",
+    "Fabric1192SdkContext.kt",
+    "Fabric1192Install.kt",
+    "Fabric1192Properties.kt",
+    "Fabric1192Reports.kt",
+    "Fabric1192YarnPins.kt",
+    "Fabric1192GradleBuildPass.kt",
+    "Fabric1192ItemGroupRewriter.kt",
+    "Fabric1192ArmorRewriter.kt",
+    "Fabric1192RecipePredicateRewriter.kt",
+    "Fabric1192DrawContextRewriter.kt",
+    "Fabric1192TypedApiPass.kt",
+    "Fabric1192ResourcePass.kt"
+  ]
+}

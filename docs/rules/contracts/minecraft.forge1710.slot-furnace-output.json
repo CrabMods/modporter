@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1710.slot-furnace-output",
+  "route": "forge-1.7.10-to-forge-1.8.9",
+  "table": "forge1710-189-api.rules",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.inventory.SlotFurnace",
+  "to": "net.minecraft.inventory.SlotFurnaceOutput",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

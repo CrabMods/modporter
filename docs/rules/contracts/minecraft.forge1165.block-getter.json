@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.block-getter",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.IBlockReader",
+  "to": "net.minecraft.world.level.BlockGetter",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "source-namespace",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

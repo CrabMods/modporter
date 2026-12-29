@@ -440,6 +440,10 @@ class Neo2612ApiTypesPass(
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove closed tool drop queries: ${failure.message}"))
         }
+        val toolComponentConstructors = try { Neo2612ToolComponentConstructors(sourceUnits.values.map { it.second }, types()) }
+        catch (failure: Exception) {
+            return PassResult(name, emptyList(), errors = listOf("Cannot prove Tool component constructors: ${failure.message}"))
+        }
         val brushableBlocks = try { Neo2612BrushableBlocks(project, sourceUnits.values.map { it.second }, types(), mixins) }
         catch (failure: Exception) {
             return PassResult(name, emptyList(), errors = listOf("Cannot prove legacy brushing: ${failure.message}"))
@@ -1380,6 +1384,7 @@ class Neo2612ApiTypesPass(
                     actions += entityQueries.plan(unit) { geckoPoses?.ownsEntityRead(it) == true }
                     actions += entityLootQueries.plan(unit)
                     actions += toolDropQueries.plan(unit)
+                    actions += toolComponentConstructors.plan(unit)
                     actions += brushableBlocks.plan(unit)
                     actions += entityTypeTags.plan(unit)
                     actions += entityReferences.plan(unit)
@@ -1727,6 +1732,7 @@ class Neo2612ApiTypesPass(
         commentNotes += curioChangeListeners.notes()
         commentNotes += datagenRegistries.notes()
         commentNotes += toolDropQueries.notes()
+        commentNotes += toolComponentConstructors.notes()
         commentNotes += brushableBlocks.notes()
         commentNotes += entityTypeTags.notes()
         commentNotes += entityReferences.notes()
@@ -2193,7 +2199,7 @@ class Neo2612ApiTypesPass(
                     "net.neoforged.neoforge.fluids.FluidType", "net.minecraft.client.resources.model.Material", "net.minecraft.world.inventory.InventoryMenu",
                     "net.minecraft.client.renderer.texture.TextureAtlas", "net.minecraft.client.renderer.LightTexture", "net.minecraft.data.models.ItemModelGenerators") + Neo2612GeneralContracts.names + Neo2612RenderStateHelpers.names + Neo2612MixinTargetMethods.names + Neo2612ConstantValues.names + Neo2612ArmorMaterials.names +
                     Neo2612EntityRendering.names + Neo2612ServerCommandContracts.names + Neo2612GuiContracts.names +
-                    Neo2612ContainerOpenersContracts.names + Neo2612BlockCallbacks.names + Neo2612BlockCloneContracts.names + Neo2612Ownership.names + Neo2612RenderContracts.names + Neo2612GuiTintContracts.names + Neo2612CommonSetupStacks.names + Neo2612EntityQueries.names + Neo2612EntityLootQueries.names + Neo2612ToolDropQueries.names + Neo2612BrushableBlocks.names + Neo2612EntityTypeTags.names + Neo2612EntityReferences.names + Neo2612AnimalVariants.names + Neo2612EntityAiContracts.names + Neo2612SoundConstants.names + Neo2612ModFilePacks.names + Neo2612GuiHeartState.names + Neo2612RecipeBookContracts.names + listOf("isRaining", "isThundering", "setRaining", "AbstractCookingRecipe", "SimpleCookingSerializer", "AbstractBlockStateRecipe")).distinct()
+                    Neo2612ContainerOpenersContracts.names + Neo2612BlockCallbacks.names + Neo2612BlockCloneContracts.names + Neo2612Ownership.names + Neo2612RenderContracts.names + Neo2612GuiTintContracts.names + Neo2612CommonSetupStacks.names + Neo2612EntityQueries.names + Neo2612EntityLootQueries.names + Neo2612ToolDropQueries.names + Neo2612ToolComponentConstructors.names + Neo2612BrushableBlocks.names + Neo2612EntityTypeTags.names + Neo2612EntityReferences.names + Neo2612AnimalVariants.names + Neo2612EntityAiContracts.names + Neo2612SoundConstants.names + Neo2612ModFilePacks.names + Neo2612GuiHeartState.names + Neo2612RecipeBookContracts.names + listOf("isRaining", "isThundering", "setRaining", "AbstractCookingRecipe", "SimpleCookingSerializer", "AbstractBlockStateRecipe")).distinct()
                 .map { Regex("\\b${Regex.escape(it.substringAfterLast('.'))}\\b") } +
                 // Neo2612BlockLifecycle: a block class may name nothing but its vanilla block superclass.
                 Regex("\\b[A-Z]\\w*Block\\b") + Regex("\\bsoftware\\.bernie\\.geckolib\\.")
