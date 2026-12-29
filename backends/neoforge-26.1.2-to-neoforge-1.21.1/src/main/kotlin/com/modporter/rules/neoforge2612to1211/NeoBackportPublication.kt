@@ -152,7 +152,7 @@ internal class NeoBackportPublication(
                 check(PhysicalFileIdentity.requireRegularFile(copy).key == temporary.getValue(copy))
                 if (installed == null) {
                     checkpoint(Step.LINK, target)
-                    PhysicalFileIdentity.installJournalFile(copy, target, temporary.getValue(copy)) {}
+                    PhysicalFileIdentity.Default.installJournalFile(copy, target, temporary.getValue(copy)) {}
                 } else {
                     Files.move(copy, target, ATOMIC_MOVE, REPLACE_EXISTING)
                 }
@@ -169,7 +169,7 @@ internal class NeoBackportPublication(
         } else {
             if (previous == null) {
                 checkpoint(Step.LINK, target)
-                PhysicalFileIdentity.installJournalFile(next, target, checkNotNull(installed)) {
+                PhysicalFileIdentity.Default.installJournalFile(next, target, checkNotNull(installed)) {
                     mutationStarted = true
                 }
             } else {
