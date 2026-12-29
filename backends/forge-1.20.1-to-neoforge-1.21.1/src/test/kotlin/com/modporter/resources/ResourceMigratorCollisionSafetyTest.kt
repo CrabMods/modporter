@@ -762,4 +762,289 @@ class ResourceMigratorCollisionSafetyTest {
             project.resolve("src/main/resources/data/probe/function/legacy.mcfunction").readText()
         )
     }
+
+    private fun newProjectNoLayoutOp(name: String): Path {
+        val dir = tempDir.resolve(name).createDirectories()
+        val metaInf = dir.resolve("src/main/resources/META-INF").createDirectories()
+        metaInf.resolve("neoforge.mods.toml").writeText(
+            """
+            modLoader="javafml"
+            loaderVersion="[1,)"
+            license="MIT"
+            [[mods]]
+            modId="probe"
+            version="1.0.0"
+            displayName="Probe"
+            """.trimIndent() + "\n"
+        )
+        return dir
+    }
+
+    @Test
+    fun `symlinked empty external resource root with liquid and light blocks refuses pre-write with zero external creation (task-9989 P0-3)`() {
+        val externalEmpty = tempDir.resolve("external-empty-resources").createDirectories()
+        val project = tempDir.resolve("p0-3-symlink-resource-root").createDirectories()
+        val srcMain = project.resolve("src/main").createDirectories()
+        Files.createSymbolicLink(srcMain.resolve("resources"), externalEmpty)
+        writeFile(
+            project,
+            "src/main/java/com/example/ProbeBlocks.java",
+            """
+            package com.example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.LightBlock;
+            import net.minecraft.world.level.block.LiquidBlock;
+            @Mod("probe")
+            public class ProbeBlocks {
+                public static final String MOD_ID = "probe";
+                public static final Object BLOCKS =
+                    DeferredRegister.create(Registries.BLOCK, ProbeBlocks.MOD_ID);
+                public static final Object PROBE_FLUID =
+                    BLOCKS.register("probe_fluid", () -> new LiquidBlock(null, null));
+                public static final Object PROBE_LIGHT =
+                    BLOCKS.register("probe_light", () -> new LightBlock(null));
+            }
+            """.trimIndent() + "\n"
+        )
+        val beforeProject = treeManifest(project)
+        val beforeExternal = treeManifest(externalEmpty)
+        assertTrue(beforeExternal.isEmpty(), "external directory must start completely empty")
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("symbolic link") },
+            "dry-run must refuse symlinked resource root even with zero layout ops: ${dry.errors}"
+        )
+        assertEquals(beforeProject, treeManifest(project), "dry-run must not mutate project")
+        assertTrue(treeManifest(externalEmpty).isEmpty(), "dry-run must never write into external dir")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(beforeProject, treeManifest(project), "apply must refuse pre-write with zero project writes")
+        assertTrue(
+            treeManifest(externalEmpty).isEmpty(),
+            "apply must NEVER create liquid/light assets inside external symlinked resource root!"
+        )
+    }
+
+    @Test
+    fun `ancestor replaced with external symlink after preflight is refused before temp or publish write (task-9989 P0-3)`() {
+        val externalDir = tempDir.resolve("external-ancestor-swap").createDirectories()
+        val project = newProject("p0-3-ancestor-swap-after-preflight")
+        writeFile(
+            project,
+            "src/main/resources/data/forge/tags/items/ore_probe.json",
+            """{"values":["probe:ore_a"]}""" + "\n"
+        )
+        val target = project.resolve("src/main/resources/data/c/tags/item/ore_probe.json").toAbsolutePath().normalize()
+        val pass = ResourceMigrationPass(db)
+        pass.layoutMutationHook = { path ->
+            if (path.toAbsolutePath().normalize() == target) {
+                val itemDir = target.parent
+                Files.delete(itemDir)
+                Files.createSymbolicLink(itemDir, externalDir)
+            }
+        }
+        val result = pass.apply(project)
+        assertTrue(
+            result.errors.any { it.contains("symbolic link") || it.contains("rolled back") },
+            "must refuse ancestor symlink replacement after preflight: ${result.errors}"
+        )
+        assertTrue(
+            treeManifest(externalDir).isEmpty(),
+            "external directory must receive ZERO files (not even temp files) when ancestor becomes a symlink!"
+        )
+    }
+
+    @Test
+    fun `truly empty layout plan with no mods toml still refuses data symlink pre-write (task-9989 P0-3)`() {
+        val externalDir = tempDir.resolve("external-true-empty-plan").createDirectories()
+        val externalJson = externalDir.resolve("x.json")
+        val originalExternal = """{"values":["#forge:ingots/iron"]}""" + "\n"
+        externalJson.writeText(originalExternal)
+
+        val project = newProjectNoLayoutOp("p0-3-true-no-layout-op-symlink")
+        val linkPath = project.resolve("src/main/resources/data/probe/tags/item/x.json")
+        linkPath.parent.createDirectories()
+        Files.createSymbolicLink(linkPath, externalJson)
+        val beforeProject = treeManifest(project)
+        val beforeExternal = treeManifest(externalDir)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("symbolic link inside data directory") },
+            "dry-run must refuse data symlink even when layout plan has 0 writes/deletes: ${dry.errors}"
+        )
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(beforeProject, treeManifest(project), "truly empty layout plan refusal must do 0 writes")
+        assertEquals(beforeExternal, treeManifest(externalDir), "external symlink target must remain untouched")
+    }
+
+    @Test
+    fun `leading utf8 bom and trailing garbage refuse pre-write in truly empty layout plan (task-9989 P1-1)`() {
+        val cases = listOf(
+            "bom-dup-key" to "\uFEFF" + """{"values":["probe:a"],"values":["probe:b"]}""" + "\n",
+            "bom-single-key" to "\uFEFF" + """{"values":["probe:a"]}""" + "\n",
+            "trailing-garbage" to """{"values":["probe:a"]} trailing_garbage""" + "\n",
+        )
+        for ((label, badJson) in cases) {
+            val project = newProjectNoLayoutOp("p1-1-$label")
+            val tagFile = writeFile(project, "src/main/resources/data/c/tags/item/probe.json", badJson)
+            val before = treeManifest(project)
+
+            val dry = runViaRulePackProvider(project, dryRun = true)
+            assertTrue(
+                dry.errors.any { it.contains("BOM") || it.contains("trailing content") },
+                "$label dry must refuse strict RFC-8259 violation: ${dry.errors}"
+            )
+            val apply = runViaRulePackProvider(project, dryRun = false)
+            assertDryRunApplyParity(dry, apply)
+            assertEquals(before, treeManifest(project), "$label apply must do 0 writes")
+            assertEquals(badJson, tagFile.readText(), "$label content must stay byte-identical")
+        }
+    }
+
+    @Test
+    fun `post-rename conditions key collision refuses pre-write with zero writes in truly empty layout plan (task-9989 P1-1)`() {
+        val project = newProjectNoLayoutOp("p1-1-post-rename-conditions-collision")
+        val collidingRecipe = """
+            {
+              "type": "minecraft:crafting_shapeless",
+              "conditions": [{"type": "forge:mod_loaded", "modid": "alpha"}],
+              "neoforge:conditions": [{"type": "neoforge:mod_loaded", "modid": "beta"}],
+              "ingredients": [{"tag": "forge:ingots/iron"}],
+              "result": {"id": "minecraft:stick"}
+            }
+        """.trimIndent() + "\n"
+        val recipeFile = writeFile(project, "src/main/resources/data/probe/recipe/collide.json", collidingRecipe)
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("duplicate key 'neoforge:conditions'") || it.contains("res-json-post-rename-duplicate-key") },
+            "dry-run must refuse post-rename conditions key collision: ${dry.errors}"
+        )
+        assertEquals(before, treeManifest(project), "dry-run must do 0 writes")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(before, treeManifest(project), "apply must refuse pre-write with 0 writes")
+        assertEquals(collidingRecipe, recipeFile.readText(), "colliding recipe must NOT collapse keys")
+    }
+
+    @Test
+    fun `asset loader model subtitles item model and source block tag have strict dry-run and apply parity (task-9989 P1-3)`() {
+        val project = newProject("p1-3-asset-and-generated-parity")
+        writeFile(
+            project,
+            "src/main/resources/assets/probe/models/item/custom_obj.json",
+            """{"loader":"forge:obj","model":"probe:models/item/custom_obj.obj"}""" + "\n"
+        )
+        writeFile(
+            project,
+            "src/main/resources/assets/probe/sounds.json",
+            """{"ping":{"subtitle":"subtitles.probe.ping_sound","sounds":["probe:ping"]}}""" + "\n"
+        )
+        writeFile(
+            project,
+            "src/main/resources/data/probe/tags/item/keep.json",
+            """{"values":["minecraft:stick"]}""" + "\n"
+        )
+        writeFile(
+            project,
+            "src/main/java/com/example/ProbeMod.java",
+            """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.item.Item;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            @Mod("probe")
+            public class ProbeMod {
+                public static final TagKey<Block> PROBE_BLOCKS =
+                    BlockTags.create(ResourceLocation.fromNamespaceAndPath("probe", "probe_blocks"));
+                public static final DeferredRegister<Item> ITEMS =
+                    DeferredRegister.create(ForgeRegistries.ITEMS, "probe");
+                public static final RegistryObject<Item> GADGET =
+                    ITEMS.register("gadget", () -> new Item(new Item.Properties()));
+            }
+            """.trimIndent() + "\n"
+        )
+        val texPath = project.resolve("src/main/resources/assets/probe/textures/item/gadget.png")
+        texPath.parent.createDirectories()
+        javax.imageio.ImageIO.write(
+            java.awt.image.BufferedImage(16, 16, java.awt.image.BufferedImage.TYPE_INT_ARGB),
+            "png",
+            texPath.toFile()
+        )
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(dry.errors.isEmpty(), dry.errors.joinToString("\n"))
+        assertEquals(before, treeManifest(project), "dry-run must NOT mutate any files on disk")
+        val dryRuleIds = dry.changes.mapNotNull { it.ruleId }.toSet()
+        assertTrue("res-model-extension-neoforge-namespace" in dryRuleIds, "missing loader rule in dry: $dryRuleIds")
+        assertTrue("res-sound-subtitle-lang" in dryRuleIds, "missing subtitle rule in dry: $dryRuleIds")
+        assertTrue("res-create-missing-item-model" in dryRuleIds, "missing item model rule in dry: $dryRuleIds")
+        assertTrue("res-source-defined-block-tag" in dryRuleIds, "missing block tag rule in dry: $dryRuleIds")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(apply.errors.isEmpty(), apply.errors.joinToString("\n"))
+        assertDryRunApplyParity(dry, apply)
+        assertTrue(
+            project.resolve("src/main/resources/assets/probe/models/item/custom_obj.json").readText().contains("neoforge:obj")
+        )
+        assertTrue(project.resolve("src/main/resources/assets/probe/lang/en_us.json").exists())
+        assertTrue(project.resolve("src/main/resources/assets/probe/models/item/gadget.json").exists())
+        assertTrue(project.resolve("src/main/resources/data/probe/tags/block/probe_blocks.json").exists())
+    }
+
+    @Test
+    fun `missing liquid and light block assets have strict dry-run and apply parity (task-9989 P1-3)`() {
+        val project = newProject("p1-3-liquid-light-parity")
+        writeFile(
+            project,
+            "src/main/java/com/example/ProbeBlocks.java",
+            """
+            package com.example;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.LightBlock;
+            import net.minecraft.world.level.block.LiquidBlock;
+            @Mod("probe")
+            public class ProbeBlocks {
+                public static final String MOD_ID = "probe";
+                public static final Object BLOCKS =
+                    DeferredRegister.create(Registries.BLOCK, ProbeBlocks.MOD_ID);
+                public static final Object PROBE_FLUID =
+                    BLOCKS.register("probe_fluid", () -> new LiquidBlock(null, null));
+                public static final Object PROBE_LIGHT =
+                    BLOCKS.register("probe_light", () -> new LightBlock(null));
+            }
+            """.trimIndent() + "\n"
+        )
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(dry.errors.isEmpty(), dry.errors.joinToString("\n"))
+        assertEquals(before, treeManifest(project), "dry-run must NOT create liquid/light assets")
+        val dryRuleIds = dry.changes.mapNotNull { it.ruleId }.toSet()
+        assertTrue("res-liquid-blockstate-level-variants" in dryRuleIds, "missing liquid blockstate in dry: $dryRuleIds")
+        assertTrue("res-liquid-block-model" in dryRuleIds, "missing liquid model in dry: $dryRuleIds")
+        assertTrue("res-light-blockstate-level-variants" in dryRuleIds, "missing light blockstate in dry: $dryRuleIds")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(apply.errors.isEmpty(), apply.errors.joinToString("\n"))
+        assertDryRunApplyParity(dry, apply)
+        assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_fluid.json").exists())
+        assertTrue(project.resolve("src/main/resources/assets/probe/models/block/probe_fluid.json").exists())
+        assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_light.json").exists())
+    }
 }
