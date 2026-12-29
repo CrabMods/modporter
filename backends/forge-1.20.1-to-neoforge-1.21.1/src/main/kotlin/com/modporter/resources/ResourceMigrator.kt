@@ -240,15 +240,15 @@ class ResourceMigrationPass(
                 }
             }
 
-            // Transform JSON data files: conditions, recipe format, namespace
+            // Transform JSON data files & .mcfunction files: conditions, recipe format, namespace (dry-run == apply parity)
             val dataDir = resourceDir.resolve("data")
-            if (dataDir.exists()) {
+            if (Files.isDirectory(dataDir, LinkOption.NOFOLLOW_LINKS)) {
                 val virtualData = if (dryRun) {
                     layoutPlan.postLayoutDataFiles[dataDir.toAbsolutePath().normalize()]
                 } else null
                 transformDataJsonFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
+                transformDataFunctionFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
                 if (!dryRun) {
-                    transformDataFunctionFiles(dataDir, changes, errors)
                     generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
                 }
                 migrateBannerPatternDataResources(projectDir, dataDir, changes, errors, dryRun)
@@ -256,10 +256,10 @@ class ResourceMigrationPass(
             }
 
             val assetsDir = resourceDir.resolve("assets")
-            if (assetsDir.exists()) {
+            if (Files.isDirectory(assetsDir, LinkOption.NOFOLLOW_LINKS)) {
                 migrateLegacyFogDistanceShaders(assetsDir, changes, errors, dryRun)
                 if (!dryRun) {
-                    transformAssetJsonFiles(assetsDir, resourceDirs, changes, errors)
+                    transformAssetJsonFiles(assetsDir, projectDir, resourceDirs, changes, errors)
                     fillMissingSoundSubtitleTranslations(assetsDir, changes, errors)
                     generateMissingItemModels(projectDir, resourceDir, changes, errors)
                     normalizeItemTextureMipDimensions(assetsDir, changes, errors)
@@ -268,7 +268,7 @@ class ResourceMigrationPass(
 
             // Update pack.mcmeta
             val packMcmeta = resourceDir.resolve("pack.mcmeta")
-            if (packMcmeta.exists()) {
+            if (Files.isRegularFile(packMcmeta, LinkOption.NOFOLLOW_LINKS)) {
                 changes.add(Change(
                     file = packMcmeta, line = 0,
                     description = "Update pack_format: 15 -> 48 (data pack) with supported_formats 34-48",
@@ -278,7 +278,7 @@ class ResourceMigrationPass(
                     ruleId = "res-pack-format"
                 ))
                 if (!dryRun) {
-                    updatePackFormat(packMcmeta)
+                    updatePackFormat(packMcmeta, projectDir)
                 }
             }
         }
@@ -324,7 +324,7 @@ class ResourceMigrationPass(
         dryRun: Boolean
     ) {
         val vertexShaders = Files.walk(assetsDir).use { paths ->
-            paths.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".vsh") }
+            paths.filter { !Files.isSymbolicLink(it) && Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().endsWith(".vsh") }
                 .sorted()
                 .toList()
         }
@@ -633,8 +633,31 @@ class ResourceMigrationPass(
             }
 
             // 2. Plan data/ folder renames, data/forge/ split, and data/c/tags path normalization in memory
+            val packMcmetaPath = rawResourceDir.resolve("pack.mcmeta").normalize()
+            if (Files.isSymbolicLink(packMcmetaPath)) {
+                blockers.add("Resource migration refused: pack.mcmeta $packMcmetaPath is a symbolic link")
+            }
+
+            val assetsDir = rawResourceDir.resolve("assets").normalize()
+            if (Files.isSymbolicLink(assetsDir)) {
+                blockers.add("Resource migration refused: assets directory $assetsDir is a symbolic link")
+            } else if (Files.isDirectory(assetsDir, LinkOption.NOFOLLOW_LINKS)) {
+                validateAncestorChain(assetsDir, normalizedProjectRoot, canonicalProjectRoot, assetsDir.toString(), blockers)
+                Files.walk(assetsDir).use { stream ->
+                    stream.sorted().forEach { entry ->
+                        val normalized = entry.toAbsolutePath().normalize()
+                        if (Files.isSymbolicLink(normalized)) {
+                            blockers.add("Resource migration refused: symbolic link inside assets directory $normalized")
+                        }
+                    }
+                }
+            }
+
             val dataDir = rawResourceDir.resolve("data").normalize()
-            if (Files.isDirectory(dataDir, LinkOption.NOFOLLOW_LINKS)) {
+            if (Files.isSymbolicLink(dataDir)) {
+                blockers.add("Resource migration refused: data directory $dataDir is a symbolic link")
+            } else if (Files.isDirectory(dataDir, LinkOption.NOFOLLOW_LINKS)) {
+                validateAncestorChain(dataDir, normalizedProjectRoot, canonicalProjectRoot, dataDir.toString(), blockers)
                 val initialDataFiles = linkedMapOf<Path, ByteArray>()
                 val allExistingDirs = mutableListOf<Path>()
                 val symlinkPaths = mutableSetOf<Path>()
@@ -643,7 +666,10 @@ class ResourceMigrationPass(
                     stream.sorted().forEach { entry ->
                         val normalized = entry.toAbsolutePath().normalize()
                         when {
-                            Files.isSymbolicLink(normalized) -> symlinkPaths.add(normalized)
+                            Files.isSymbolicLink(normalized) -> {
+                                symlinkPaths.add(normalized)
+                                blockers.add("Resource migration refused: symbolic link inside data directory $normalized")
+                            }
                             Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS) -> allExistingDirs.add(normalized)
                             Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS) ->
                                 initialDataFiles[normalized] = Files.readAllBytes(normalized)
@@ -724,6 +750,20 @@ class ResourceMigrationPass(
                     workingFiles.entries.sortedBy { it.key.toString() }.forEach { (k, v) -> put(k, v) }
                 }
                 postLayoutDataFiles[dataDir] = sortedPostLayout
+
+                // P1-1: Refuse duplicate JSON object keys across ALL data/*.json files pre-write
+                // (not just colliding tags), before any reserialization can collapse keys.
+                for ((path, bytes) in sortedPostLayout) {
+                    if (!path.toString().endsWith(".json")) continue
+                    val text = decodeUtf8Strict(bytes) ?: continue
+                    findDuplicateJsonObjectKey(text)?.let { dup ->
+                        if (blockers.none { path.toString() in it && "duplicate key" in it }) {
+                            blockers.add(
+                                "Resource migration refused [res-json-duplicate-key] $path: duplicate key '$dup' in JSON $path"
+                            )
+                        }
+                    }
+                }
 
                 // Compute exact file diffs against initial snapshot + delete witnesses (P0-1)
                 for ((path, bytes) in workingFiles) {
@@ -2217,10 +2257,12 @@ class ResourceMigrationPass(
         blockEntityType: (String) -> String?
     ) {
         val exhibits = Files.list(dataDir).use { folders ->
-            folders.map { it.resolve("museumexhibits") }.filter { it.isDirectory() }.toList()
+            folders.map { it.resolve("museumexhibits") }
+                .filter { !Files.isSymbolicLink(it) && Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
+                .toList()
         }
         for (folder in exhibits) Files.walk(folder).use { paths ->
-            paths.filter { it.isRegularFile() && it.extension == "json" }.forEach { file ->
+            paths.filter { !Files.isSymbolicLink(it) && Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.extension == "json" }.forEach { file ->
                 try {
                     val exhibit = parseResourceJson(file.readText()) as? JsonObject ?: return@forEach
                     if (listOf("collection", "name").any { key ->
@@ -2335,7 +2377,7 @@ class ResourceMigrationPass(
                 }
             } else false
             Files.walk(dataDir).use { paths -> paths
-                .filter { Files.isRegularFile(it) && it.toString().replace("\\", "/").contains("/tags/banner_pattern/pattern_item/") }
+                .filter { !Files.isSymbolicLink(it) && Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().replace("\\", "/").contains("/tags/banner_pattern/pattern_item/") }
                 .filter { it.toString().endsWith(".json") }
                 .forEach { tagFile ->
                     val root = parseResourceJson(tagFile.readText()) as? JsonObject ?: return@forEach
@@ -2777,15 +2819,36 @@ class ResourceMigrationPass(
                 .map { (path, bytes) -> path to { bytes.toString(Charsets.UTF_8) } }
         } else {
             Files.walk(dataDir).use { stream ->
-                stream.filter { it.toString().endsWith(".json") && Files.isRegularFile(it) }
+                stream.filter { it.toString().endsWith(".json") }
                     .sorted()
-                    .map { path -> path to { path.readText() } }
                     .toList()
+                    .mapNotNull { path ->
+                        val normalized = path.toAbsolutePath().normalize()
+                        val pathBlockers = mutableListOf<String>()
+                        if (Files.isSymbolicLink(normalized)) {
+                            errors.add("Resource migration refused: symbolic link inside data directory $normalized")
+                            null
+                        } else if (!Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                            null
+                        } else {
+                            validateAncestorChain(normalized, lexicalProjectRoot, canonicalProjectRoot, normalized.toString(), pathBlockers)
+                            if (pathBlockers.isNotEmpty()) {
+                                errors.addAll(pathBlockers)
+                                null
+                            } else {
+                                normalized to { normalized.readText() }
+                            }
+                        }
+                    }
             }
         }
         jsonEntries.forEach { (file, readContent) ->
                 try {
                     var content = readContent()
+                    findDuplicateJsonObjectKey(content)?.let { dup ->
+                        errors.add("Resource migration refused [res-json-duplicate-key] $file: duplicate key '$dup' in JSON $file")
+                        return@forEach
+                    }
                     var modified = false
                     val filePath = file.toString().replace("\\", "/")
                     val isRecipeFile = filePath.contains("/recipe/")
@@ -3247,7 +3310,7 @@ class ResourceMigrationPass(
                     }
 
                     if (modified && !dryRun) {
-                        file.writeText(content)
+                        writeOwnedResourceText(file, content, lexicalProjectRoot, canonicalProjectRoot)
                     }
                 } catch (e: Exception) {
                     errors.add("Failed to transform ${file.fileName}: ${e.message}")
@@ -3255,16 +3318,72 @@ class ResourceMigrationPass(
             }
     }
 
+    private fun writeOwnedResourceText(
+        file: Path,
+        content: String,
+        lexicalProjectRoot: Path,
+        canonicalProjectRoot: Path?
+    ) {
+        val normalized = file.toAbsolutePath().normalize()
+        if (Files.isSymbolicLink(normalized)) {
+            throw IllegalStateException("Resource migration refused: symbolic link write target $normalized")
+        }
+        if (Files.exists(normalized, LinkOption.NOFOLLOW_LINKS) &&
+            !Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)
+        ) {
+            throw IllegalStateException("Resource migration refused: non-regular write target $normalized")
+        }
+        val pathBlockers = mutableListOf<String>()
+        validateAncestorChain(normalized, lexicalProjectRoot, canonicalProjectRoot, normalized.toString(), pathBlockers)
+        if (pathBlockers.isNotEmpty()) {
+            throw IllegalStateException(pathBlockers.first())
+        }
+        normalized.writeText(content)
+    }
+
     private fun transformDataFunctionFiles(
         dataDir: Path,
+        projectDir: Path,
         changes: MutableList<Change>,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        dryRun: Boolean = false,
+        virtualDataFiles: Map<Path, ByteArray>? = null
     ) {
-        Files.walk(dataDir)
-            .filter { it.toString().endsWith(".mcfunction") && Files.isRegularFile(it) }
-            .forEach { file ->
+        val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { lexicalProjectRoot.toRealPath() }.getOrNull()
+        val fnEntries: List<Pair<Path, () -> String>> = if (virtualDataFiles != null) {
+            virtualDataFiles.entries
+                .filter { it.key.toString().endsWith(".mcfunction") }
+                .sortedBy { it.key.toString() }
+                .map { (path, bytes) -> path to { bytes.toString(Charsets.UTF_8) } }
+        } else {
+            Files.walk(dataDir).use { stream ->
+                stream.filter { it.toString().endsWith(".mcfunction") }
+                    .sorted()
+                    .toList()
+                    .mapNotNull { path ->
+                        val normalized = path.toAbsolutePath().normalize()
+                        if (Files.isSymbolicLink(normalized)) {
+                            errors.add("Resource migration refused: symbolic link inside data directory $normalized")
+                            null
+                        } else if (!Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                            null
+                        } else {
+                            val pathBlockers = mutableListOf<String>()
+                            validateAncestorChain(normalized, lexicalProjectRoot, canonicalProjectRoot, normalized.toString(), pathBlockers)
+                            if (pathBlockers.isNotEmpty()) {
+                                errors.addAll(pathBlockers)
+                                null
+                            } else {
+                                normalized to { normalized.readText() }
+                            }
+                        }
+                    }
+            }
+        }
+        fnEntries.forEach { (file, readContent) ->
                 try {
-                    val original = file.readText()
+                    val original = readContent()
                     var content = original
                     val appliedRules = linkedSetOf<String>()
 
@@ -3281,7 +3400,9 @@ class ResourceMigrationPass(
                     }
 
                     if (content != original) {
-                        file.writeText(content)
+                        if (!dryRun) {
+                            writeOwnedResourceText(file, content, lexicalProjectRoot, canonicalProjectRoot)
+                        }
                         if ("res-mcfunction-common-tag-reference" in appliedRules) {
                             changes.add(Change(
                                 file = file,
@@ -5303,77 +5424,88 @@ class ResourceMigrationPass(
 
     private fun transformAssetJsonFiles(
         assetsDir: Path,
+        projectDir: Path,
         resourceRoots: List<Path>,
         changes: MutableList<Change>,
         errors: MutableList<String>
     ) {
-        Files.walk(assetsDir)
-            .filter { it.toString().endsWith(".json") && Files.isRegularFile(it) }
-            .forEach { file ->
-                try {
-                    val content = file.readText()
-                    var newContent = content
-                    val applied = mutableListOf<Pair<String, String>>()
-                    val textureRewrites = mutableListOf<Pair<String, String>>()
-                    for ((from, to) in MODEL_EXTENSION_RENAMES_121) {
-                        if (newContent.contains(from)) {
-                            newContent = newContent.replace(from, to)
-                            applied.add(from to to)
+        val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { lexicalProjectRoot.toRealPath() }.getOrNull()
+        Files.walk(assetsDir).use { stream ->
+            stream.filter { it.toString().endsWith(".json") }
+                .sorted()
+                .forEach { file ->
+                    val normalized = file.toAbsolutePath().normalize()
+                    if (Files.isSymbolicLink(normalized)) {
+                        errors.add("Resource migration refused: symbolic link inside assets directory $normalized")
+                        return@forEach
+                    }
+                    if (!Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) return@forEach
+                    try {
+                        val content = normalized.readText()
+                        var newContent = content
+                        val applied = mutableListOf<Pair<String, String>>()
+                        val textureRewrites = mutableListOf<Pair<String, String>>()
+                        for ((from, to) in MODEL_EXTENSION_RENAMES_121) {
+                            if (newContent.contains(from)) {
+                                newContent = newContent.replace(from, to)
+                                applied.add(from to to)
+                            }
                         }
-                    }
-                    val resourceIdContent = renameLegacyResourceIds(newContent)
-                    val resourceIdsChanged = resourceIdContent != newContent
-                    if (resourceIdsChanged) {
-                        newContent = resourceIdContent
-                    }
-                    val textureReferenceContent = migrateModelTextureReferencesThatPointToModels(
-                        file = file,
-                        assetsDir = assetsDir,
-                        resourceRoots = resourceRoots,
-                        content = newContent,
-                        rewrites = textureRewrites
-                    )
-                    val textureReferencesChanged = textureReferenceContent != newContent
-                    if (textureReferencesChanged) {
-                        newContent = textureReferenceContent
-                    }
-                    if (newContent != content) {
-                        file.writeText(newContent)
-                        if (applied.isNotEmpty()) {
-                            changes.add(Change(
-                                file = file, line = 0,
-                                description = "Model extension namespace: Forge -> NeoForge",
-                                before = applied.joinToString(", ") { it.first },
-                                after = applied.joinToString(", ") { it.second },
-                                confidence = Confidence.HIGH,
-                                ruleId = "res-model-extension-neoforge-namespace"
-                            ))
-                        }
+                        val resourceIdContent = renameLegacyResourceIds(newContent)
+                        val resourceIdsChanged = resourceIdContent != newContent
                         if (resourceIdsChanged) {
-                            changes.add(Change(
-                                file = file, line = 0,
-                                description = "Legacy vanilla asset resource ids -> 1.21.1 ids",
-                                before = "minecraft:block/grass",
-                                after = "minecraft:block/short_grass",
-                                confidence = Confidence.HIGH,
-                                ruleId = "res-legacy-resource-id-renames-121"
-                            ))
+                            newContent = resourceIdContent
                         }
+                        val textureReferenceContent = migrateModelTextureReferencesThatPointToModels(
+                            file = normalized,
+                            assetsDir = assetsDir,
+                            resourceRoots = resourceRoots,
+                            content = newContent,
+                            rewrites = textureRewrites
+                        )
+                        val textureReferencesChanged = textureReferenceContent != newContent
                         if (textureReferencesChanged) {
-                            changes.add(Change(
-                                file = file, line = 0,
-                                description = "Resolve model texture references that point to model files",
-                                before = textureRewrites.joinToString(", ") { it.first },
-                                after = textureRewrites.joinToString(", ") { it.second },
-                                confidence = Confidence.HIGH,
-                                ruleId = "res-model-texture-reference-model-target"
-                            ))
+                            newContent = textureReferenceContent
                         }
+                        if (newContent != content) {
+                            writeOwnedResourceText(normalized, newContent, lexicalProjectRoot, canonicalProjectRoot)
+                            if (applied.isNotEmpty()) {
+                                changes.add(Change(
+                                    file = normalized, line = 0,
+                                    description = "Model extension namespace: Forge -> NeoForge",
+                                    before = applied.joinToString(", ") { it.first },
+                                    after = applied.joinToString(", ") { it.second },
+                                    confidence = Confidence.HIGH,
+                                    ruleId = "res-model-extension-neoforge-namespace"
+                                ))
+                            }
+                            if (resourceIdsChanged) {
+                                changes.add(Change(
+                                    file = normalized, line = 0,
+                                    description = "Legacy vanilla asset resource ids -> 1.21.1 ids",
+                                    before = "minecraft:block/grass",
+                                    after = "minecraft:block/short_grass",
+                                    confidence = Confidence.HIGH,
+                                    ruleId = "res-legacy-resource-id-renames-121"
+                                ))
+                            }
+                            if (textureReferencesChanged) {
+                                changes.add(Change(
+                                    file = normalized, line = 0,
+                                    description = "Resolve model texture references that point to model files",
+                                    before = textureRewrites.joinToString(", ") { it.first },
+                                    after = textureRewrites.joinToString(", ") { it.second },
+                                    confidence = Confidence.HIGH,
+                                    ruleId = "res-model-texture-reference-model-target"
+                                ))
+                            }
+                        }
+                    } catch (e: Exception) {
+                        errors.add("Failed to transform asset ${normalized.fileName}: ${e.message}")
                     }
-                } catch (e: Exception) {
-                    errors.add("Failed to transform asset ${file.fileName}: ${e.message}")
                 }
-            }
+        }
     }
 
     private fun migrateModelTextureReferencesThatPointToModels(
@@ -6049,7 +6181,7 @@ class ResourceMigrationPass(
     ) {
         try {
             Files.walk(assetsDir)
-                .filter { Files.isRegularFile(it) && it.toString().replace('\\', '/').contains("/textures/item/") }
+                .filter { !Files.isSymbolicLink(it) && Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.toString().replace('\\', '/').contains("/textures/item/") }
                 .filter { it.fileName.toString().endsWith(".png", ignoreCase = true) }
                 .forEach { file ->
                     val image = ImageIO.read(file.toFile()) ?: return@forEach
@@ -6169,7 +6301,9 @@ class ResourceMigrationPass(
         return file.fileName.toString().removeSuffix(".json")
     }
 
-    private fun updatePackFormat(file: Path) {
+    private fun updatePackFormat(file: Path, projectDir: Path) {
+        val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { lexicalProjectRoot.toRealPath() }.getOrNull()
         var content = file.readText()
         // Data pack format = 48, resource pack format = 34 for MC 1.21.1
         // Use 48 as primary (higher value) with supported_formats range
@@ -6185,6 +6319,6 @@ class ResourceMigrationPass(
                     "{\"min_inclusive\": ${targetProfile.resourcePackFormat}, \"max_inclusive\": ${targetProfile.dataPackFormat}}"
             )
         }
-        file.writeText(content)
+        writeOwnedResourceText(file, content, lexicalProjectRoot, canonicalProjectRoot)
     }
 }

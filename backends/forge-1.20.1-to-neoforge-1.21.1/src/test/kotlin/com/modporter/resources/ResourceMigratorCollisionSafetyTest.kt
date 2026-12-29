@@ -686,4 +686,80 @@ class ResourceMigratorCollisionSafetyTest {
         assertTrue(mergedText.contains("#c:ingots/iron"), mergedText)
         assertFalse(mergedText.contains("#forge:ingots/iron"), mergedText)
     }
+
+    @Test
+    fun `symlinked data json without layout op refuses pre-write and never mutates external target (task-9523 P0-3)`() {
+        val externalDir = tempDir.resolve("external-json-target").createDirectories()
+        val externalJson = externalDir.resolve("x.json")
+        val originalExternal = """{"values":["#forge:ingots/iron"]}""" + "\n"
+        externalJson.writeText(originalExternal)
+
+        val project = newProject("p0-3-symlink-data-json-no-layout-op")
+        val linkPath = project.resolve("src/main/resources/data/probe/tags/item/x.json")
+        linkPath.parent.createDirectories()
+        Files.createSymbolicLink(linkPath, externalJson)
+        val beforeProject = treeManifest(project)
+        val beforeExternal = treeManifest(externalDir)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("symbolic link inside data directory") },
+            "dry-run must refuse symlink inside data/: ${dry.errors}"
+        )
+        assertEquals(beforeProject, treeManifest(project), "dry-run must not mutate project")
+        assertEquals(beforeExternal, treeManifest(externalDir), "dry-run must not mutate external target")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(beforeProject, treeManifest(project), "apply must refuse pre-write with zero project writes")
+        assertEquals(beforeExternal, treeManifest(externalDir), "apply must NEVER mutate external symlink target!")
+        assertEquals(originalExternal, externalJson.readText(), "external target content must remain byte-identical")
+    }
+
+    @Test
+    fun `already-normalized tag json with duplicate keys refuses pre-write without collapsing keys (task-9523 P1-1)`() {
+        val project = newProject("p1-1-normalized-dup-key-no-layout-op")
+        val badTag = """{"values":["probe:a"],"values":["#forge:custom_probe"]}""" + "\n"
+        val tagFile = writeFile(project, "src/main/resources/data/c/tags/item/ore_probe.json", badTag)
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("duplicate key 'values'") },
+            "dry-run must refuse duplicate key in already-normalized tag JSON: ${dry.errors}"
+        )
+        assertEquals(before, treeManifest(project), "dry-run must not mutate project")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(before, treeManifest(project), "apply must refuse pre-write with zero project writes")
+        assertEquals(badTag, tagFile.readText(), "duplicate-key JSON must NOT be reserialized or collapsed!")
+    }
+
+    @Test
+    fun `mcfunction forge tag reference has strict dry-run and apply parity (task-9523 P1-3)`() {
+        val project = newProject("p1-3-mcfunction-dry-apply-parity")
+        val fnContent = "execute if block ~ ~-1 ~ #forge:stone run say hi\n"
+        writeFile(project, "src/main/resources/data/probe/function/check.mcfunction", fnContent)
+        writeFile(project, "src/main/resources/data/probe/functions/legacy.mcfunction", fnContent)
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(dry.errors.isEmpty(), dry.errors.joinToString("\n"))
+        assertEquals(before, treeManifest(project), "dry-run must not mutate any files")
+        val dryFnChanges = dry.changes.filter { it.ruleId == "res-mcfunction-common-tag-reference" }
+        assertEquals(2, dryFnChanges.size, "dry-run must report both .mcfunction tag transforms: ${dry.changes}")
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(apply.errors.isEmpty(), apply.errors.joinToString("\n"))
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(
+            "execute if block ~ ~-1 ~ #c:stones run say hi\n",
+            project.resolve("src/main/resources/data/probe/function/check.mcfunction").readText()
+        )
+        assertEquals(
+            "execute if block ~ ~-1 ~ #c:stones run say hi\n",
+            project.resolve("src/main/resources/data/probe/function/legacy.mcfunction").readText()
+        )
+    }
 }
