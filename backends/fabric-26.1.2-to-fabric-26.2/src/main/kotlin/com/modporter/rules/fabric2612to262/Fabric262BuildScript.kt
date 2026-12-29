@@ -9,17 +9,15 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 private val GROOVY_NON_CALLABLE_KEYWORDS = setOf(
-    "return", "assert", "throw", "if", "else", "while", "for", "switch", "case", "synchronized",
+    "return", "yield", "assert", "throw", "if", "else", "while", "for", "switch", "case", "synchronized",
     "catch", "do", "try", "finally", "break", "continue", "new", "in", "as", "instanceof",
     "def", "final", "static", "public", "private", "protected", "void",
     "boolean", "byte", "char", "short", "int", "long", "float", "double", "true", "false", "null",
 )
 private val KOTLIN_NON_CALLABLE_KEYWORDS = setOf(
-    "return", "throw", "if", "else", "while", "for", "when", "do", "try", "in", "as", "is",
+    "return", "throw", "if", "else", "while", "for", "when", "do", "try", "catch", "in", "as", "is",
     "val", "var", "break", "continue", "true", "false", "null",
 )
-private val GROOVY_CONTROL_HEADERS = setOf("if", "while", "for", "switch", "synchronized", "catch")
-private val KOTLIN_CONTROL_HEADERS = setOf("if", "while", "for", "when", "catch")
 
 /** A deliberately small set of direct, literal declarations parsed via [GradleDslParser]. Never evaluate a build. */
 internal class Fabric262BuildScript(
@@ -94,7 +92,9 @@ internal class Fabric262BuildScript(
         val stack = ArrayDeque<String>()
         for (i in 0 until left) {
             when (val delimiter = this[i].text) {
-                "(", "[", "{" -> stack.addLast(delimiter)
+                // Groovy permits a newline to separate resources in a try header.
+                "(" -> stack.addLast(if (getOrNull(i - 1)?.text == "try" && !isMember(i - 1)) "try(" else "(")
+                "[", "{" -> stack.addLast(delimiter)
                 ")", "]", "}" -> stack.removeLastOrNull()
             }
         }
@@ -104,20 +104,37 @@ internal class Fabric262BuildScript(
         }
     }
 
-    private fun List<GradleDslToken>.isControlHeaderClose(closeIndex: Int, dialect: GradleDslDialect): Boolean {
+    private fun Fabric262GradleSource.callTargetBefore(open: Int): GradleDslToken? {
+        val target = code.getOrNull(open - 1) ?: return null
+        val gap = target.endOffset until code[open].startOffset
+        if (gap.any { statements[it] == ';' }) return null
+        if (gap.any { statements[it] in "\r\n" } && !code.hidesNewlineBefore(open)) return null
+        return target
+    }
+
+    private fun List<GradleDslToken>.isCallable(i: Int, dialect: GradleDslDialect): Boolean {
+        val keywords = when (dialect) {
+            GradleDslDialect.GROOVY -> GROOVY_NON_CALLABLE_KEYWORDS
+            GradleDslDialect.KOTLIN -> KOTLIN_NON_CALLABLE_KEYWORDS
+        }
+        return when (this[i].kind) {
+            GradleDslTokenKind.IDENTIFIER -> this[i].text !in keywords || isMember(i)
+            GradleDslTokenKind.STRING, GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> true
+            else -> false
+        }
+    }
+
+    // Walk chained calls back to their callee. A cast or a control header has no callable target.
+    private fun Fabric262GradleSource.isCallResultClose(closeIndex: Int, dialect: GradleDslDialect): Boolean {
         var depth = 0
         for (i in closeIndex downTo 0) {
-            when (this[i].kind) {
+            when (code[i].kind) {
                 GradleDslTokenKind.RPAREN -> depth++
                 GradleDslTokenKind.LPAREN -> {
                     depth--
                     if (depth != 0) continue
-                    val keyword = getOrNull(i - 1) ?: return false
-                    val headers = when (dialect) {
-                        GradleDslDialect.GROOVY -> GROOVY_CONTROL_HEADERS
-                        GradleDslDialect.KOTLIN -> KOTLIN_CONTROL_HEADERS
-                    }
-                    return keyword.text in headers && !isMember(i - 1)
+                    val target = callTargetBefore(i) ?: return false
+                    if (target.kind != GradleDslTokenKind.RPAREN) return code.isCallable(i - 1, dialect)
                 }
                 else -> Unit
             }
@@ -126,24 +143,16 @@ internal class Fabric262BuildScript(
     }
 
     private fun Fabric262GradleSource.afterReceiver(i: Int): Int {
-        val nonCallableKeywords = when (dialect) {
-            GradleDslDialect.GROOVY -> GROOVY_NON_CALLABLE_KEYWORDS
-            GradleDslDialect.KOTLIN -> KOTLIN_NON_CALLABLE_KEYWORDS
-        }
         var left = i - 1
         var after = i + 1
         while (code.getOrNull(left)?.text == "(" && code.getOrNull(after)?.text == ")") {
-            val target = code.getOrNull(left - 1)?.takeIf { prev ->
-                val gap = prev.endOffset until code[left].startOffset
-                gap.none { this.statements[it] == ';' } &&
-                    (gap.none { this.statements[it] in "\r\n" } || code.hidesNewlineBefore(left))
-            }
-            when (target?.kind) {
-                GradleDslTokenKind.IDENTIFIER ->
-                    if (target.text !in nonCallableKeywords || code.isMember(left - 1)) break
-                GradleDslTokenKind.RPAREN -> if (!code.isControlHeaderClose(left - 1, dialect)) break
-                GradleDslTokenKind.STRING, GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> break
-                else -> Unit
+            val target = callTargetBefore(left)
+            if (target != null) {
+                if (code.isCallable(left - 1, dialect)) break
+                if (target.kind == GradleDslTokenKind.RPAREN && isCallResultClose(left - 1, dialect)) break
+                // An assignment RHS requires an expression, so yield here is an identifier, not a statement.
+                if (dialect == GradleDslDialect.GROOVY && target.text == "yield" &&
+                    code.getOrNull(left - 2)?.kind == GradleDslTokenKind.ASSIGN) break
             }
             left--
             after++
@@ -192,12 +201,18 @@ internal class Fabric262BuildScript(
         }
     }
 
-    // Both shadow checks treat val/var before a tuple as a declaration. In Groovy,
-    // indexing the result proves this is a call with a receiver argument.
-    private fun Fabric262GradleSource.isIndexedGroovyCall(tokens: List<GradleDslToken>, i: Int): Boolean =
-        dialect == GradleDslDialect.GROOVY && (tokens[i].text == "val" || tokens[i].text == "var") &&
-            tokens.getOrNull(i + 1)?.text == "(" && tokens.getOrNull(i + 2)?.text in Fabric262ProjectLayout.receiverNames &&
-            tokens.getOrNull(i + 3)?.text == ")" && tokens.isSubscript(i + 4) && isInvocation(tokens, i)
+    // The shared parser classifies statements starting with val/var as declarations even in Groovy.
+    private fun Fabric262GradleSource.isIndexedGroovyCall(tokens: List<GradleDslToken>): Boolean {
+        if (dialect != GradleDslDialect.GROOVY || tokens.firstOrNull()?.text !in setOf("val", "var")) return false
+        var receiver = 1
+        while (tokens.getOrNull(receiver)?.text == "(") receiver++
+        if (receiver == 1 || tokens.getOrNull(receiver)?.text !in Fabric262ProjectLayout.receiverNames) return false
+        var after = receiver + 1
+        repeat(receiver - 1) {
+            if (tokens.getOrNull(after++)?.text != ")") return false
+        }
+        return tokens.isSubscript(after) && isInvocation(tokens, 0)
+    }
 
     private fun verifyDispatch(input: Fabric262GradleSource, embedded: Boolean = false) {
         require(input.document.isBalanced) { "Unbalanced Gradle build" }
@@ -224,10 +239,7 @@ internal class Fabric262BuildScript(
                 else -> false
             }
         }) { "Indirect Gradle dependency addition via callable reference or dynamic dispatch" }
-        val bindingTokens = if (input.dialect == GradleDslDialect.KOTLIN) code else code.filterIndexed { i, _ ->
-            !input.isIndexedGroovyCall(code, i)
-        }
-        require(!Fabric262ProjectLayout.shadowsReceiver(bindingTokens, input.text)) { "Shadowed Gradle receiver" }
+        require(!Fabric262ProjectLayout.shadowsReceiver(code, input.text)) { "Shadowed Gradle receiver" }
         for (expression in input.expressions) verifyDispatch(expression.body, embedded = true)
     }
 
@@ -242,7 +254,7 @@ internal class Fabric262BuildScript(
             val offset = parsedStmt.startOffset + raw.takeWhile { it.isWhitespace() }.length
             val chain = parsedStmt.ownerChain
             val bindingStmt = if (parsedStmt.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION &&
-                script.isIndexedGroovyCall(parsedStmt.tokens, 0)) {
+                script.isIndexedGroovyCall(parsedStmt.tokens)) {
                 parsedStmt.copy(statementKind = GradleDslStatementKind.EXPRESSION)
             } else parsedStmt
             if (chain.isEmpty() || chain == listOf("dependencies") || chain == listOf("ext")) {

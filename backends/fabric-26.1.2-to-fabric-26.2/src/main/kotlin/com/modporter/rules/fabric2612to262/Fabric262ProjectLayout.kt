@@ -51,7 +51,8 @@ internal object Fabric262ProjectLayout {
                         if (end != null && binds(open + 1, end)) return true
                     }
                     val loopTuple = prefix == "(" && tokens.getOrNull(open - 2)?.text == "for"
-                    if ((loopTuple || prefix in setOf("def", "val", "var") || next?.text in setOf("=", "->")) &&
+                    // Both declared and bare tuple assignments require '='. A prefix alone can be a Groovy call.
+                    if ((loopTuple || next?.text in setOf("=", "->")) &&
                         binds(open + 1, i)) return true
                 }
                 "->" -> {

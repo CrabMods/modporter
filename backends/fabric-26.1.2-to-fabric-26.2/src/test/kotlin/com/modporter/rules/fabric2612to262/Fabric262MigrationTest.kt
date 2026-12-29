@@ -1795,12 +1795,15 @@ class Fabric262MigrationTest {
             "def put = project.dependencies /* lookup */\n['add']",
             "def put = (dependencies)['add']",
             "def put = { return (dependencies)?['add'] }",
+            "def put = (Object) (dependencies)['add']",
             "assert (dependencies)?['add']",
             "if (true) (dependencies)?['add']",
             // Avoid shadowing 'extra' so only the hidden invocation can trigger this refusal.
             "def result = (dependencies.add\n    ('minecraft', 'com.mojang:minecraft:1.21.1'))",
             "[dependencies.add\n    ('minecraft', 'com.mojang:minecraft:1.21.1')]",
             "def nested = [(dependencies.add\r\n    ('minecraft', 'com.mojang:minecraft:1.21.1'))]",
+            "helper.try(dependencies.add\n    ('minecraft', libs.game))",
+            "try (def a = (dependencies.add\n    ('minecraft', libs.game))) {}",
             "handler.add { config }",
             "handler.add 'minecraft', libs.game",
             "dependencies.add \\\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
@@ -1868,6 +1871,11 @@ class Fabric262MigrationTest {
             "((project))['minecraft_version']",
             "foo(a, (project)['minecraft_version'])",
             "def read = { return (project)['minecraft_version'] }",
+            "def v = switch (1) { case 1: yield (project)['minecraft_version']; default: yield null }",
+            "def v = (String) (project)['minecraft_version']",
+            "def v = (Map<String, Object>) (project)['minecraft_version']",
+            "def v = fn(a, (String) (project)['minecraft_version'])",
+            "def v = fn()\n(String) (project)['minecraft_version']",
             "assert (project)['minecraft_version']",
             "if (true) (project)['minecraft_version'].toString()",
             "if (ready(check())) ((project))['minecraft_version']",
@@ -1932,6 +1940,7 @@ class Fabric262MigrationTest {
         val build = root.resolve("build.gradle")
         val extra = listOf(
             "def result = helper.return(project)[0]",
+            "def yielded = helper.yield(project)[0]",
             "def first = (Collections.singletonList\n    (project)[0])",
             "def items = [Collections.singletonList\n    (project)[0]]",
             "def nested = { (Collections.singletonList\n    (project)[0]) }",
@@ -1958,6 +1967,7 @@ class Fabric262MigrationTest {
             "def is = { x -> [x] }; def fourth = is(project)[0]",
             "def yield = { x -> [x] }; def fifth = yield(project)[0]",
             "def item = fn()(project)[0]",
+            "def chained = fn(nested())()(project)[0]",
             "def member = helper.if(true)(project)[0]",
         ).joinToString("\n", postfix = "\n")
         build.writeText(build.readText() + calls)
@@ -1967,16 +1977,37 @@ class Fabric262MigrationTest {
     }
 
     @Test
-    fun rejectsGroupedReceiverAfterKotlinCondition() {
-        val case = tempDir.resolve("kotlin-grouped-receiver")
-        val root = case.resolve("input")
-        writeProject(root, kotlinDsl = true)
-        val build = root.resolve("build.gradle.kts")
-        build.writeText(build.readText() + """if (true) (project)["loader_version"]""" + "\n")
-        val result = refused(case, root, case.resolve("output"), false)
-        assertTrue(result.passResults.flatMap { it.refusals }.any {
-            it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
-        }, result.toString())
+    fun preservesGroupedGroovyArgumentsAndSeparateTryResources() {
+        val root = tempDir.resolve("groovy-grouped-arguments")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val extra = listOf(
+            "def val = { x -> [x] }; def first = val((project))[0]",
+            "def var = { x -> [x] }; def second = var((project))[0]",
+            "val(((dependencies)))[0]",
+            "var((project))[0]",
+            "def streams = [add: new StringReader('a')]",
+            "try (def a = streams.add\n     def b = new StringReader('b')) {}",
+        ).joinToString("\n", postfix = "\n")
+        build.writeText(build.readText() + extra)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(extra))
+    }
+
+    @Test
+    fun rejectsGroupedReceiverAfterKotlinControlHeaders() {
+        for ((i, prefix) in listOf("if (true)", "when", "when (value)", "catch (e: Exception)").withIndex()) {
+            val case = tempDir.resolve("kotlin-grouped-receiver-$i")
+            val root = case.resolve("input")
+            writeProject(root, kotlinDsl = true)
+            val build = root.resolve("build.gradle.kts")
+            build.writeText(build.readText() + """$prefix (project)["loader_version"]""" + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+            }, "$prefix $result")
+        }
     }
 
     @Test
@@ -2133,6 +2164,7 @@ class Fabric262MigrationTest {
             "java.lang.Object extra, n = 1",
             "dependencies /* assignment */\n= handler",
             "(n,\n ext)\n= values",
+            "def (project, x) = values",
             "def val = { x -> [x] }; val(project)[0]; def (project, n) = values",
             "for (java.lang.Object project\n in values) { println project }",
             "for (Object dependencies : handlers) { println dependencies }",
@@ -2161,6 +2193,9 @@ class Fabric262MigrationTest {
     fun rejectsMultilineKotlinReceiverBindings() {
         for ((i, declaration) in listOf(
             "val (n,\n `project`) = pair",
+            "val (project, x) = pair",
+            "var (project, x) = pair",
+            "for ((project, x) in list) { println(x) }",
             "var (project) = pair",
             "for ((n, extra) in pairs) { println(n) }",
             "for ((n: Int, extra: Any) in pairs) { println(n) }",
