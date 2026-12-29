@@ -163,20 +163,25 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", default=ROUTE_ID)
     parser.add_argument("--work", type=Path, default=None)
     parser.add_argument("--result", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
     repo_root = Path(__file__).resolve().parents[3]
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
     jdk21 = _resolve_jdk("21", "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME_21_X64", "JAVA_HOME")
     jdk17 = _resolve_jdk("17", "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME_17_X64")
     exe = "java.exe" if os.name == "nt" else "java"
@@ -203,10 +208,7 @@ def main(argv: list[str] | None = None) -> int:
         _with_locale_tool_options(env21)
         res = subprocess.run(
             [
-                str(jdk21 / "bin" / exe),
-                "-jar",
-                str(jar_path),
-                "port",
+                cli, "port",
                 "--src",
                 str(src),
                 "--out",
@@ -254,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
                     "--repo",
                     str(repo_root),
                     "--jar",
-                    str(jar_path),
+                    str(component),
                     "--upstream",
                     str(src),
                     "--converted",
