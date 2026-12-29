@@ -1708,6 +1708,7 @@ class Fabric262MigrationTest {
             { it + "dependencies.add(config, 'com.mojang:minecraft:26.1.2')\n" },
             { it + "dependencies.add('mine' + 'craft', libs.minecraft)\n" },
             { it + "def dep = dependencies.add('minecraft', libs.minecraft)\n" },
+            { it + "def extra = (dependencies.add\n    ('minecraft', 'com.mojang:minecraft:1.21.1'))\n" },
             { it + "version = other.minecraft_version\n" },
             { it + "version = other.project.minecraft_version\n" },
             { it + "def inputs = other\nprocessResources { expand inputs.properties }\n" },
@@ -1795,6 +1796,11 @@ class Fabric262MigrationTest {
             "def put = (dependencies)['add']",
             "def put = { return (dependencies)?['add'] }",
             "assert (dependencies)?['add']",
+            "if (true) (dependencies)?['add']",
+            // Avoid shadowing 'extra' so only the hidden invocation can trigger this refusal.
+            "def result = (dependencies.add\n    ('minecraft', 'com.mojang:minecraft:1.21.1'))",
+            "[dependencies.add\n    ('minecraft', 'com.mojang:minecraft:1.21.1')]",
+            "def nested = [(dependencies.add\r\n    ('minecraft', 'com.mojang:minecraft:1.21.1'))]",
             "handler.add { config }",
             "handler.add 'minecraft', libs.game",
             "dependencies.add \\\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
@@ -1863,6 +1869,10 @@ class Fabric262MigrationTest {
             "foo(a, (project)['minecraft_version'])",
             "def read = { return (project)['minecraft_version'] }",
             "assert (project)['minecraft_version']",
+            "if (true) (project)['minecraft_version'].toString()",
+            "if (ready(check())) ((project))['minecraft_version']",
+            "while (false) (project)['minecraft_version']",
+            "synchronized (lock) (project)['minecraft_version']",
             "foo(); (project)['minecraft_version']",
             "foo()\n    (project)['minecraft_version']",
             "{ foo()\n    (project)['minecraft_version'] }",
@@ -1932,6 +1942,41 @@ class Fabric262MigrationTest {
         val result = migrate(root)
         assertEquals(0, result.totalErrors, result.toString())
         assertTrue(build.readText().endsWith(extra))
+    }
+
+    @Test
+    fun preservesGroovyIdentifierCallsAndIndexedCallResults() {
+        val root = tempDir.resolve("groovy-indexed-calls")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val calls = listOf(
+            "def when = { x -> [x] }; def first = when(project)[0]",
+            "def val = { x -> [x] }; def second = val(project)[0]",
+            "def var = { x -> [x] }; def third = var(project)[0]",
+            "val(project)[0]",
+            "var(dependencies)[0]",
+            "def is = { x -> [x] }; def fourth = is(project)[0]",
+            "def yield = { x -> [x] }; def fifth = yield(project)[0]",
+            "def item = fn()(project)[0]",
+            "def member = helper.if(true)(project)[0]",
+        ).joinToString("\n", postfix = "\n")
+        build.writeText(build.readText() + calls)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(calls))
+    }
+
+    @Test
+    fun rejectsGroupedReceiverAfterKotlinCondition() {
+        val case = tempDir.resolve("kotlin-grouped-receiver")
+        val root = case.resolve("input")
+        writeProject(root, kotlinDsl = true)
+        val build = root.resolve("build.gradle.kts")
+        build.writeText(build.readText() + """if (true) (project)["loader_version"]""" + "\n")
+        val result = refused(case, root, case.resolve("output"), false)
+        assertTrue(result.passResults.flatMap { it.refusals }.any {
+            it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+        }, result.toString())
     }
 
     @Test
@@ -2059,6 +2104,11 @@ class Fabric262MigrationTest {
             def first = obj.add[0]
             def pair = [obj.add, obj?.add]
             def read = { obj.add }
+            def separate = obj.add
+            (label)
+            def closure = ({ obj.add
+                (label) })
+            def split = ({ obj.add; (label) })
             other.project = label
             other?.dependencies = label
             def comparisons = [project == other, rootProject != other, ext <= other, extra >= other]
@@ -2083,6 +2133,7 @@ class Fabric262MigrationTest {
             "java.lang.Object extra, n = 1",
             "dependencies /* assignment */\n= handler",
             "(n,\n ext)\n= values",
+            "def val = { x -> [x] }; val(project)[0]; def (project, n) = values",
             "for (java.lang.Object project\n in values) { println project }",
             "for (Object dependencies : handlers) { println dependencies }",
             "values.each { rootProject,\n n -> println n }",
@@ -2110,6 +2161,7 @@ class Fabric262MigrationTest {
     fun rejectsMultilineKotlinReceiverBindings() {
         for ((i, declaration) in listOf(
             "val (n,\n `project`) = pair",
+            "var (project) = pair",
             "for ((n, extra) in pairs) { println(n) }",
             "for ((n: Int, extra: Any) in pairs) { println(n) }",
             "pairs.forEach { (dependencies, n) -> println(n) }",
