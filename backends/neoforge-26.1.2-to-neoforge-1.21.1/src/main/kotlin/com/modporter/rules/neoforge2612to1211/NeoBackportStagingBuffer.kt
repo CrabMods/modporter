@@ -27,7 +27,7 @@ internal class NeoBackportStagingBuffer(
 
     private data class StagedText(val originalBefore: String?, val after: String)
     private data class StagedBinary(val bytes: ByteArray, val original: ByteArray?)
-    private data class StagedDelete(val pruneEmptyParentNamed: String?, val original: ByteArray?)
+    private data class StagedDelete(val pruneEmptyParentNamed: String?, val original: ByteArray)
 
     private val textWrites = linkedMapOf<Path, StagedText>()
     private val binaryWrites = linkedMapOf<Path, StagedBinary>()
@@ -68,12 +68,12 @@ internal class NeoBackportStagingBuffer(
         binaryWrites[key] = StagedBinary(bytes.copyOf(), if (allowOverwrite) snapshot(key) else null)
     }
 
-    fun stageDelete(file: Path, pruneEmptyParentNamed: String? = null) {
+    fun stageDelete(file: Path, before: String, pruneEmptyParentNamed: String? = null) {
         val key = normalize(file)
         require(!Files.isSymbolicLink(key)) { "Refusing to stage delete of symbolic link: $file" }
         textWrites.remove(key)
         binaryWrites.remove(key)
-        deletes[key] = StagedDelete(pruneEmptyParentNamed, snapshot(key))
+        deletes[key] = StagedDelete(pruneEmptyParentNamed, before.toByteArray())
     }
 
     private fun snapshot(path: Path): ByteArray? {

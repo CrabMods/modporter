@@ -39,7 +39,7 @@ class NeoBackportPublicationTest {
         for (dir in listOf("a/items", "b/items")) {
             val old = root.resolve(dir).createDirectories().resolve("old.json")
             old.writeText(dir)
-            buffer.stageDelete(old, "items")
+            buffer.stageDelete(old, dir, "items")
         }
         val before = snapshot()
         assertFailsWith<IOException> { buffer.commit(root) }
@@ -47,6 +47,51 @@ class NeoBackportPublicationTest {
         assertEquals(before, snapshot())
         if (step == Step.WRITE) assertEquals(listOf("first.txt"), restored)
         if (step == Step.DELETE) assertEquals(listOf("old.json", "binary", "file", "first.txt"), restored)
+    }
+
+    @Test
+    fun racedNewDestinationIsNeverReplacedOrRemoved() {
+        val target = root.resolve("new")
+        val buffer = NeoBackportStagingBuffer { step, path ->
+            if (step == Step.LINK) Files.createFile(path).writeText("external")
+        }
+        buffer.stageTextWrite(target, "", "output", true)
+        assertFailsWith<java.nio.file.FileAlreadyExistsException> { buffer.commit(root) }
+        assertEquals("external", target.readText())
+        assertEquals(listOf(target), Files.list(root).use { it.toList() })
+    }
+
+    @Test
+    fun racedDeletedDestinationRetainsBothExternalFileAndRecoveryCopy() {
+        val target = root.resolve("removed")
+        target.writeText("original")
+        val buffer = NeoBackportStagingBuffer { step, path ->
+            if (step == Step.DELETED) throw IOException("force rollback")
+            if (step == Step.LINK) Files.createFile(path).writeText("external")
+        }
+        buffer.stageDelete(target, "original")
+        assertFailsWith<NeoBackportPublication.IncompleteRecovery> { buffer.commit(root) }
+        assertEquals("external", target.readText())
+        val backup = Files.list(root).use { it.toList().single { path -> path != target } }
+        assertTrue(backup.fileName.toString().startsWith(".modporter-recovery-"))
+        assertEquals("original", backup.readText())
+    }
+
+    @Test
+    fun itemEditBetweenPlanningAndStagingCannotBecomeDeletionBaseline() {
+        val assets = root.resolve("src/main/resources/assets/example")
+        val item = assets.resolve("items").createDirectories().resolve("tool.json")
+        val original = """{"model":{"type":"minecraft:model","model":"example:item/tool"}}"""
+        item.writeText(original)
+        assets.resolve("models/item").createDirectories().resolve("tool.json").writeText("{}")
+        val plan = NeoBackportItemModelResources.plan(root)
+        item.writeText("external")
+        val buffer = NeoBackportStagingBuffer()
+        val before = plan.restorableItemJsons.getValue(item)
+        assertEquals(original, before)
+        buffer.stageDelete(item, before, "items")
+        assertFailsWith<IllegalArgumentException> { buffer.commit(root) }
+        assertEquals("external", item.readText())
     }
 
     @Test fun directoryIdentityFailureAfterCreation() = interrupt(Step.CREATED, 2)
@@ -103,7 +148,7 @@ class NeoBackportPublicationTest {
         assertFailsWith<IllegalArgumentException> { buffer.commit(root) }
         assertEquals(before, snapshot())
         buffer.clear()
-        buffer.stageDelete(blocker)
+        buffer.stageDelete(blocker, "plain")
         blocker.writeText("newer")
         assertFailsWith<IllegalArgumentException> { buffer.commit(root) }
         assertEquals("newer", blocker.readText())

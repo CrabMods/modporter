@@ -91,7 +91,8 @@ internal object NeoBackportGeneratedShims {
         val kind: ShimKind,
         val fqn: String,
         val file: Path,
-        val isMixin: Boolean
+        val isMixin: Boolean,
+        val before: String
     )
 
     data class Plan(
@@ -124,6 +125,7 @@ internal object NeoBackportGeneratedShims {
                     kind = kind,
                     fqn = fqn,
                     file = file,
+                    before = text,
                     isMixin = pkg.endsWith(".mixin") || "@Mixin(" in text
                 )
             } else {

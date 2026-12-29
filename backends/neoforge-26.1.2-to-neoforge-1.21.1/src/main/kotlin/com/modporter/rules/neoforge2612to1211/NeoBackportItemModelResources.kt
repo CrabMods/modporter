@@ -55,7 +55,7 @@ internal object NeoBackportItemModelResources {
 
     data class Plan(
         val modelEdits: List<ModelEdit>,
-        val restorableItemJsons: Set<Path>,
+        val restorableItemJsons: Map<Path, String>,
         val unrestorableItemJsons: List<Path> = emptyList()
     )
 
@@ -64,10 +64,10 @@ internal object NeoBackportItemModelResources {
 
     fun plan(project: Path): Plan {
         val srcDir = project.resolve("src")
-        if (!Files.isDirectory(srcDir, NOFOLLOW_LINKS)) return Plan(emptyList(), emptySet())
+        if (!Files.isDirectory(srcDir, NOFOLLOW_LINKS)) return Plan(emptyList(), emptyMap())
 
         val edits = mutableListOf<ModelEdit>()
-        val restorable = linkedSetOf<Path>()
+        val restorable = linkedMapOf<Path, String>()
         val allItemJsons = mutableListOf<Path>()
 
         val resourceRoots = mutableListOf<Path>()
@@ -103,7 +103,8 @@ internal object NeoBackportItemModelResources {
                             if (!relInsideItems.endsWith(".json")) continue
                             val itemPath = relInsideItems.removeSuffix(".json")
                             val siblingModel = modelsItemDir.resolve("$itemPath.json")
-                            val parsed = runCatching { Json.parseToJsonElement(itemJson.readText()).jsonObject }.getOrNull()
+                            val before = runCatching { itemJson.readText() }.getOrNull() ?: continue
+                            val parsed = runCatching { Json.parseToJsonElement(before).jsonObject }.getOrNull()
                                 ?: continue
                             val outer = parsed["model"] as? JsonObject ?: continue
                             if (parsed.keys != setOf("model")) continue
@@ -120,7 +121,7 @@ internal object NeoBackportItemModelResources {
                                     when (innerType) {
                                         "minecraft:model" -> {
                                             if (!isPlainLegacyModel(inner, ns, expectedModel = "$ns:item/$itemPath")) continue
-                                            restorable.add(itemJson)
+                                            restorable[itemJson] = before
                                         }
                                         "$ns:modporter_legacy_overrides" -> {
                                             if (inner.keys != setOf("type", "fallback", "overrides")) continue
@@ -139,7 +140,7 @@ internal object NeoBackportItemModelResources {
                                             })
                                             val modelAfter = prettyJson.encodeToString(JsonObject.serializer(), updatedModel) + "\n"
                                             edits += ModelEdit(siblingModel, modelBefore, modelAfter)
-                                            restorable.add(itemJson)
+                                            restorable[itemJson] = before
                                         }
                                         else -> continue
                                     }
@@ -151,7 +152,7 @@ internal object NeoBackportItemModelResources {
                                         if (!siblingModel.isRegularFile(NOFOLLOW_LINKS) || Files.isSymbolicLink(siblingModel)) {
                                             continue
                                         }
-                                        restorable.add(itemJson)
+                                        restorable[itemJson] = before
                                     } else {
                                         if (Files.exists(siblingModel, NOFOLLOW_LINKS)) continue
                                         if (resolveLocalModel(resRoot, target) == null) continue
@@ -160,14 +161,14 @@ internal object NeoBackportItemModelResources {
                                             buildJsonObject { put("parent", JsonPrimitive(target)) }
                                         ) + "\n"
                                         edits += ModelEdit(siblingModel, "", created)
-                                        restorable.add(itemJson)
+                                        restorable[itemJson] = before
                                     }
                                 }
                                 "minecraft:select" -> {
                                     val edit = planDisplayContextSelect(resRoot, ns, itemPath, siblingModel, outer)
                                         ?: continue
                                     edits += edit
-                                    restorable.add(itemJson)
+                                    restorable[itemJson] = before
                                 }
                                 else -> continue
                             }

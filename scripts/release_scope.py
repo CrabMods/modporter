@@ -1027,10 +1027,16 @@ def verify_neo2612_backport_publication(suite, producer, tag):
     check(isinstance(refusals, list) and len(refusals) == len({r.get("id") for r in refusals if isinstance(r, dict)})
           and {"constructionwand", "extragolems"} <= {r.get("id") for r in refusals if isinstance(r, dict)},
           "Missing or duplicate NeoForge 26.1.2 backport refusal records")
+    # Only the immutable, published v0.5.15 observation predates producer-bound refusals.
+    # Its ZIP differs from its producer, so it also fails the separate candidate gate.
+    archived_v1 = (tag == "v0.5.15" and suite["componentsZipSha256"] != producer
+                   and hashlib.sha256(json.dumps(suite, sort_keys=True).encode()).hexdigest()
+                   == "5b8e060417e3527fdefaa34bc3c17c29edc42ce3789fd24bb375d21c0c450d38")
     for refusal in refusals:
         check(isinstance(refusal, dict)
               and refusal.get("status") == "refused_target_lacks_semantics"
-              and refusal.get("portExit") == 1
+              and type(refusal.get("portExit")) is int and refusal["portExit"] == 1
+              and (archived_v1 or refusal.get("testedProducer") == producer)
               and type(refusal.get("errors")) is int and refusal["errors"] > 0
               and digest(refusal.get("reportSha256"))
               and (commit_sha(refusal.get("source")) or digest(refusal.get("source"))),

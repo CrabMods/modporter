@@ -168,6 +168,7 @@ def _valid_suite(producer: str | None = None, tag: str = "v0.5.15") -> dict:
                 "id": "constructionwand",
                 "source": "bc64f11a7d799e921995821878a031bcfde4e22a",
                 "status": "refused_target_lacks_semantics",
+                "testedProducer": prod,
                 "portExit": 1,
                 "errors": 3,
                 "reportSha256": _hex(41),
@@ -180,6 +181,7 @@ def _valid_suite(producer: str | None = None, tag: str = "v0.5.15") -> dict:
                 "id": "extragolems",
                 "source": "097c99f2e27b001405ccb8d76cd4032c25ff87d4",
                 "status": "refused_target_lacks_semantics",
+                "testedProducer": prod,
                 "portExit": 1,
                 "errors": 116,
                 "reportSha256": _hex(42),
@@ -321,6 +323,29 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
         same_base["routeBRegression"]["baselineProducerSha256"] = self.producer
         with self.assertRaises(ValueError):
             self.verify(same_base)
+
+    def test_ordinary_refusals_require_integer_exit_and_matching_producer(self):
+        for i in range(len(self.suite["refusals"])):
+            for key, value in (("portExit", True), ("portExit", 1.0), ("testedProducer", _hex(700)),
+                               ("testedProducer", None)):
+                with self.subTest(row=i, key=key, value=value):
+                    suite = copy.deepcopy(self.suite)
+                    row = suite["refusals"][i]
+                    if value is None:
+                        del row[key]
+                    else:
+                        row[key] = value
+                    with self.assertRaisesRegex(ValueError, "refusal record"):
+                        rs.verify_neo2612_candidate(suite, self.producer, suite["tag"])
+
+    def test_historical_observation_is_not_candidate_evidence(self):
+        archived = json.loads((ROOT / "docs/verification-0.5.15-neo2612-backport.json").read_bytes())
+        rs.verify_neo2612_backport_publication(archived, archived["producerSha256"], archived["tag"])
+        with self.assertRaises(ValueError):
+            rs.verify_neo2612_candidate(archived, archived["producerSha256"], archived["tag"])
+        archived["refusals"][0]["reportSha256"] = _hex(999)
+        with self.assertRaisesRegex(ValueError, "refusal record"):
+            rs.verify_neo2612_backport_publication(archived, archived["producerSha256"], archived["tag"])
 
     def test_candidate_rejects_pre_copy_replay_and_wrong_zip(self):
         def verify():

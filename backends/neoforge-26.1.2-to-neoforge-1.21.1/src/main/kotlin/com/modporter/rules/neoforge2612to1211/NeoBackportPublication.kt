@@ -15,7 +15,7 @@ internal class NeoBackportPublication(
     project: Path,
     private val checkpoint: (Step, Path) -> Unit
 ) {
-    enum class Step { PREPARE, WRITE, DELETE, PRUNE, RESTORE, CREATED, WRITTEN, DELETED, PRUNED }
+    enum class Step { PREPARE, WRITE, LINK, DELETE, PRUNE, RESTORE, CREATED, WRITTEN, DELETED, PRUNED }
     class IncompleteRecovery(cause: Exception) : Exception("Incomplete publication recovery", cause)
 
     private class Entry(val path: Path, val before: ByteArray?, val after: ByteArray?, val prune: Boolean) {
@@ -133,7 +133,10 @@ internal class NeoBackportPublication(
             verify(copy, entry.before)
             check(PhysicalFileIdentity.requireRegularFile(copy).key == temporary.getValue(copy))
         }
+        // An unsuccessful exclusive link never owned the destination.
+        var mutationStarted = previous != null
         journal += undo@{
+            if (!mutationStarted) return@undo
             checkDirectory(target.parent)
             val current = PhysicalFileIdentity.inspectOrNull(target)?.key
             if (current == previous) {
@@ -147,7 +150,13 @@ internal class NeoBackportPublication(
             if (copy == null) Files.delete(target) else {
                 verify(copy, entry.before)
                 check(PhysicalFileIdentity.requireRegularFile(copy).key == temporary.getValue(copy))
-                Files.move(copy, target, ATOMIC_MOVE, REPLACE_EXISTING)
+                if (installed == null) {
+                    checkpoint(Step.LINK, target)
+                    PhysicalFileIdentity.installJournalFile(copy, target, temporary.getValue(copy)) {}
+                } else {
+                    Files.move(copy, target, ATOMIC_MOVE, REPLACE_EXISTING)
+                }
+                check(PhysicalFileIdentity.requireRegularFile(target).key == temporary.getValue(copy))
                 temporary.remove(copy)
             }
             verify(target, entry.before)
@@ -158,7 +167,14 @@ internal class NeoBackportPublication(
             Files.delete(target)
             checkpoint(Step.DELETED, target)
         } else {
-            Files.move(next, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            if (previous == null) {
+                checkpoint(Step.LINK, target)
+                PhysicalFileIdentity.installJournalFile(next, target, checkNotNull(installed)) {
+                    mutationStarted = true
+                }
+            } else {
+                Files.move(next, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            }
             checkpoint(Step.WRITTEN, target)
             temporary.remove(next)
         }

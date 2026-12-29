@@ -48,9 +48,13 @@ internal class Neo2612To1211BuildPass(
     private fun run(project: Path, apply: Boolean): PassResult {
         val propsFile = project.resolve("gradle.properties")
         val hasBuild = Files.isRegularFile(project.resolve("build.gradle")) || Files.isRegularFile(project.resolve("build.gradle.kts"))
-        if (!hasBuild && !propsFile.isRegularFile()) {
-            // Minimal source-only fixture without build files.
-            return PassResult(name, emptyList())
+        if (!hasBuild && Files.notExists(propsFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            // Only source-only fixtures may omit version bindings, including in multi-project builds.
+            val hasScripts = Files.walk(project).use { paths ->
+                paths.anyMatch { it.fileName.toString() in buildNames &&
+                    project.relativize(it.parent).none { part -> part.toString() in excludes } }
+            }
+            if (!hasScripts) return PassResult(name, emptyList())
         }
         val edits = mutableMapOf<Path, Pair<String, String>>()
         val errors = mutableListOf<String>()
@@ -79,116 +83,117 @@ internal class Neo2612To1211BuildPass(
             val loaderVersion = requireNotNull(context.target.loaderVersion?.takeIf { it.isNotBlank() }) {
                 "Target NeoForge profile requires an explicit loaderVersion"
             }
-            if (propsFile.isRegularFile()) {
-                edit(propsFile) { before ->
-                    fun uniqueProperty(text: String, aliases: List<String>): String? {
-                        val props = object : java.util.Properties() {
-                            override fun put(key: Any, value: Any): Any? {
-                                require(key !in aliases || aliases.none { containsKey(it) }) {
-                                    "Duplicate property: $key"
-                                }
-                                return super.put(key, value)
+            require(propsFile.isRegularFile() && !propsFile.isSymbolicLink()) {
+                "A build requires gradle.properties with Minecraft and NeoForge version bindings"
+            }
+            edit(propsFile) { before ->
+                fun uniqueProperty(text: String, aliases: List<String>): String? {
+                    val props = object : java.util.Properties() {
+                        override fun put(key: Any, value: Any): Any? {
+                            require(key !in aliases || aliases.none { containsKey(it) }) {
+                                "Duplicate property: $key"
                             }
-                        }
-                        props.load(text.reader())
-                        return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
-                    }
-                    val mcKeys = listOf("minecraft_version", "minecraftVersion", "mc_version")
-                    val neoKeys = listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion")
-                    val sourceGame = context.source.coordinate.minecraft
-                    require(uniqueProperty(before, mcKeys) == sourceGame) { "Ambiguous Minecraft source binding" }
-                    val sourceLoader = requireNotNull(uniqueProperty(before, neoKeys)) { "Missing NeoForge binding" }
-                    require(Regex("""${Regex.escape(sourceGame)}\.\d+(?:-[A-Za-z0-9._-]+)?""").matches(sourceLoader)) {
-                        "Expected one unambiguous NeoForge $sourceGame version property"
-                    }
-                    val withMc = replaceExactPin(before, mcKeys, sourceGame, context.target.coordinate.minecraft)
-                    val withNeo = replaceExactPin(withMc, neoKeys, sourceLoader, loaderVersion)
-                    // Update optional range pins only when exact canonical literals match.
-                    var next = withNeo
-                    // A bounded source loader interval cannot become an open-ended
-                    // minimum. Bind only the release tested by this target profile.
-                    val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
-                    if (project.resolve("build.gradle").isRegularFile() &&
-                        "org.tmatesoft.sqljet" in SourceMask.mask(project.resolve("build.gradle").readText(), literals = false)) {
-                        sqlJetVersion = uniqueProperty(next, listOf("sqljet_version"))
-                    }
-                    val bounded = uniqueProperty(next, loaderKeys)
-                    if (bounded != null && bounded.startsWith("[26") && ',' in bounded && !bounded.endsWith(",)")) {
-                        require(bounded == "[26.1,26.2)") { "Unverified bounded NeoForge range" }
-                        val tested = "[$loaderVersion]"
-                        next = replaceExactPin(next, loaderKeys, bounded, tested)
-                        require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
-                    }
-                    // Dispatch on the decoded key/value, including escaped keys and
-                    // whitespace separators. Only edit a single physical literal.
-                    val gameKeys = listOf("minecraft_version_range")
-                    val gameRange = uniqueProperty(next, gameKeys)
-                    if (gameRange != null) {
-                        val target = when {
-                            gameRange == "[26.1.2,27)" || gameRange == "[26.1,26.1.2]" ->
-                                "[${context.target.coordinate.minecraft}]"
-                            gameRange == context.source.coordinate.minecraft -> context.target.coordinate.minecraft
-                            Regex("""\[26\.1(?:\.[12])?(?:,26\.2[)\]]|,?\)|\])""").matches(gameRange) ->
-                                "[1.21.1,1.22)"
-                            else -> throw IllegalArgumentException("Unverified Minecraft version range: $gameRange")
-                        }
-                        val literal = Regex("""(?m)^[^\r\n]*[:= \t\f](${Regex.escape(gameRange)})[ \t]*(?=\r?$)""")
-                        val match = literal.findAll(next).singleOrNull { uniqueProperty(it.value, gameKeys) == gameRange }
-                        require(match != null) { "Expected one literal Minecraft version range" }
-                        next = next.replaceRange(match.groups[1]!!.range, target)
-                        require(uniqueProperty(next, gameKeys) == target) { "Ambiguous Minecraft version range" }
-                    }
-                    val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
-                    if (neoRange.containsMatchIn(next)) {
-                        next = neoRange.replace(next) { "${it.groupValues[1]}[21.1,)${it.groupValues[2]}" }
-                    }
-                    val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4|10|11)(?:\.\d+)*,\)([ \t]*)(?=\r?$)""")
-                    if (loaderRange.containsMatchIn(next)) {
-                        next = loaderRange.replace(next) { "${it.groupValues[1]}[1,)${it.groupValues[2]}" }
-                    }
-                    val javaProp = Regex("""(?m)^([ \t]*(?:java_version|javaVersion)[ \t]*=[ \t]*)25([ \t]*)(?=\r?$)""")
-                    if (javaProp.containsMatchIn(next)) {
-                        next = javaProp.replace(next) { "${it.groupValues[1]}21${it.groupValues[2]}" }
-                    }
-                    val groovy = project.resolve("build.gradle")
-                    if (groovy.isRegularFile() && !groovy.isSymbolicLink()) {
-                        val build = groovy.readText()
-                        val syntax = SourceMask.mask(build)
-                        val pluginKey = "moddev_version"
-                        val declaration = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.neoforged\.moddev\1[ \t]+version[ \t]+"[$][{]moddev_version[}]"[ \t]*\r?$""")
-                        val pins = declaration.findAll(SourceMask.appliedBuildCode(build)).toList()
-                        if (pins.isNotEmpty()) {
-                            val block = Regex("""^\s*plugins\s*\{[^{}]*}""").find(syntax)
-                            val pin = pins.singleOrNull()
-                            require(pin != null && block != null && pin.range.first in block.range &&
-                                Regex("""id\s+version""").matches(syntax.substring(pin.range).trim()) &&
-                                !Files.exists(project.resolve("build.gradle.kts"))) { "Unproved ModDevGradle plugin block" }
-                            val keys = listOf(pluginKey)
-                            val version = uniqueProperty(before, keys)
-                            require(version != null && Regex("""2\.0\.1[2-5]\d""").matches(version)) {
-                                "Unverified ModDevGradle property version"
-                            }
-                            val target = if (version.substringAfterLast('.').toInt() > 140) "2.0.140" else version
-                            next = replaceExactPin(next, keys, version, target)
-                            require(uniqueProperty(next, keys) == target) { "Unbound ModDevGradle version" }
-                            propertyPlugin = true
-                        }
-                        val property = "mod_java_version"
-                        val toolchain = Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*mod_java_version[ \t]+as[ \t]+int[ \t]*\)[ \t]*\r?$""")
-                        if (toolchain.containsMatchIn(syntax)) {
-                            val keys = listOf(property, "java_version", "javaVersion")
-                            require(Regex("""\bmod_java_version\b""").findAll(syntax).count() == 1 &&
-                                Regex("""\blanguageVersion\b""").findAll(syntax).count() == 1 &&
-                                !Files.exists(project.resolve("build.gradle.kts")) &&
-                                uniqueProperty(before, keys) == "25") { "Ambiguous Java toolchain property" }
-                            next = replaceExactPin(next, listOf(property), "25", "21")
-                            require(uniqueProperty(next, keys) == "21") { "Unbound Java toolchain property" }
+                            return super.put(key, value)
                         }
                     }
-                    require(uniqueProperty(next, mcKeys) == context.target.coordinate.minecraft &&
-                        uniqueProperty(next, neoKeys) == loaderVersion) { "Unbound effective target versions" }
-                    next
+                    props.load(text.reader())
+                    return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
                 }
+                val mcKeys = listOf("minecraft_version", "minecraftVersion", "mc_version")
+                val neoKeys = listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion")
+                val sourceGame = context.source.coordinate.minecraft
+                require(uniqueProperty(before, mcKeys) == sourceGame) { "Ambiguous Minecraft source binding" }
+                val sourceLoader = requireNotNull(uniqueProperty(before, neoKeys)) { "Missing NeoForge binding" }
+                require(Regex("""${Regex.escape(sourceGame)}\.\d+(?:-[A-Za-z0-9._-]+)?""").matches(sourceLoader)) {
+                    "Expected one unambiguous NeoForge $sourceGame version property"
+                }
+                val withMc = replaceExactPin(before, mcKeys, sourceGame, context.target.coordinate.minecraft)
+                val withNeo = replaceExactPin(withMc, neoKeys, sourceLoader, loaderVersion)
+                // Update optional range pins only when exact canonical literals match.
+                var next = withNeo
+                // A bounded source loader interval cannot become an open-ended
+                // minimum. Bind only the release tested by this target profile.
+                val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
+                if (project.resolve("build.gradle").isRegularFile() &&
+                    "org.tmatesoft.sqljet" in SourceMask.mask(project.resolve("build.gradle").readText(), literals = false)) {
+                    sqlJetVersion = uniqueProperty(next, listOf("sqljet_version"))
+                }
+                val bounded = uniqueProperty(next, loaderKeys)
+                if (bounded != null && bounded.startsWith("[26") && ',' in bounded && !bounded.endsWith(",)")) {
+                    require(bounded == "[26.1,26.2)") { "Unverified bounded NeoForge range" }
+                    val tested = "[$loaderVersion]"
+                    next = replaceExactPin(next, loaderKeys, bounded, tested)
+                    require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
+                }
+                // Dispatch on the decoded key/value, including escaped keys and
+                // whitespace separators. Only edit a single physical literal.
+                val gameKeys = listOf("minecraft_version_range")
+                val gameRange = uniqueProperty(next, gameKeys)
+                if (gameRange != null) {
+                    val target = when {
+                        gameRange == "[26.1.2,27)" || gameRange == "[26.1,26.1.2]" ->
+                            "[${context.target.coordinate.minecraft}]"
+                        gameRange == context.source.coordinate.minecraft -> context.target.coordinate.minecraft
+                        Regex("""\[26\.1(?:\.[12])?(?:,26\.2[)\]]|,?\)|\])""").matches(gameRange) ->
+                            "[1.21.1,1.22)"
+                        else -> throw IllegalArgumentException("Unverified Minecraft version range: $gameRange")
+                    }
+                    val literal = Regex("""(?m)^[^\r\n]*[:= \t\f](${Regex.escape(gameRange)})[ \t]*(?=\r?$)""")
+                    val match = literal.findAll(next).singleOrNull { uniqueProperty(it.value, gameKeys) == gameRange }
+                    require(match != null) { "Expected one literal Minecraft version range" }
+                    next = next.replaceRange(match.groups[1]!!.range, target)
+                    require(uniqueProperty(next, gameKeys) == target) { "Ambiguous Minecraft version range" }
+                }
+                val neoRange = Regex("""(?m)^([ \t]*(?:neo_version_range|neoforge_version_range)[ \t]*=[ \t]*)\[26(?:\.1(?:\.\d+(?:\.\d+)?)?)?(?:-[A-Za-z0-9._-]+)?,\)([ \t]*)(?=\r?$)""")
+                if (neoRange.containsMatchIn(next)) {
+                    next = neoRange.replace(next) { "${it.groupValues[1]}[21.1,)${it.groupValues[2]}" }
+                }
+                val loaderRange = Regex("""(?m)^([ \t]*loader_version_range[ \t]*=[ \t]*)\[(?:2|4|10|11)(?:\.\d+)*,\)([ \t]*)(?=\r?$)""")
+                if (loaderRange.containsMatchIn(next)) {
+                    next = loaderRange.replace(next) { "${it.groupValues[1]}[1,)${it.groupValues[2]}" }
+                }
+                val javaProp = Regex("""(?m)^([ \t]*(?:java_version|javaVersion)[ \t]*=[ \t]*)25([ \t]*)(?=\r?$)""")
+                if (javaProp.containsMatchIn(next)) {
+                    next = javaProp.replace(next) { "${it.groupValues[1]}21${it.groupValues[2]}" }
+                }
+                val groovy = project.resolve("build.gradle")
+                if (groovy.isRegularFile() && !groovy.isSymbolicLink()) {
+                    val build = groovy.readText()
+                    val syntax = SourceMask.mask(build)
+                    val pluginKey = "moddev_version"
+                    val declaration = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.neoforged\.moddev\1[ \t]+version[ \t]+"[$][{]moddev_version[}]"[ \t]*\r?$""")
+                    val pins = declaration.findAll(SourceMask.appliedBuildCode(build)).toList()
+                    if (pins.isNotEmpty()) {
+                        val block = Regex("""^\s*plugins\s*\{[^{}]*}""").find(syntax)
+                        val pin = pins.singleOrNull()
+                        require(pin != null && block != null && pin.range.first in block.range &&
+                            Regex("""id\s+version""").matches(syntax.substring(pin.range).trim()) &&
+                            !Files.exists(project.resolve("build.gradle.kts"))) { "Unproved ModDevGradle plugin block" }
+                        val keys = listOf(pluginKey)
+                        val version = uniqueProperty(before, keys)
+                        require(version != null && Regex("""2\.0\.1[2-5]\d""").matches(version)) {
+                            "Unverified ModDevGradle property version"
+                        }
+                        val target = if (version.substringAfterLast('.').toInt() > 140) "2.0.140" else version
+                        next = replaceExactPin(next, keys, version, target)
+                        require(uniqueProperty(next, keys) == target) { "Unbound ModDevGradle version" }
+                        propertyPlugin = true
+                    }
+                    val property = "mod_java_version"
+                    val toolchain = Regex("""(?m)^[ \t]*java\.toolchain\.languageVersion[ \t]*=[ \t]*JavaLanguageVersion\.of\([ \t]*mod_java_version[ \t]+as[ \t]+int[ \t]*\)[ \t]*\r?$""")
+                    if (toolchain.containsMatchIn(syntax)) {
+                        val keys = listOf(property, "java_version", "javaVersion")
+                        require(Regex("""\bmod_java_version\b""").findAll(syntax).count() == 1 &&
+                            Regex("""\blanguageVersion\b""").findAll(syntax).count() == 1 &&
+                            !Files.exists(project.resolve("build.gradle.kts")) &&
+                            uniqueProperty(before, keys) == "25") { "Ambiguous Java toolchain property" }
+                        next = replaceExactPin(next, listOf(property), "25", "21")
+                        require(uniqueProperty(next, keys) == "21") { "Unbound Java toolchain property" }
+                    }
+                }
+                require(uniqueProperty(next, mcKeys) == context.target.coordinate.minecraft &&
+                    uniqueProperty(next, neoKeys) == loaderVersion) { "Unbound effective target versions" }
+                next
             }
 
             val wrapperProps = project.resolve("gradle/wrapper/gradle-wrapper.properties")

@@ -49,7 +49,6 @@ internal class Neo2612To1211ResourcesPass(
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val plannedWrites = mutableListOf<PlannedTextWrite>()
-        val plannedItemDeletes = mutableListOf<Path>()
 
         val packFile = project.resolve("src/main/resources/pack.mcmeta")
         if (Files.exists(packFile, NOFOLLOW_LINKS)) {
@@ -123,9 +122,7 @@ internal class Neo2612To1211ResourcesPass(
                 edit.before, edit.after, Confidence.HIGH, NeoBackportItemModelResources.RULE_ID
             )
         }
-        for (itemJson in itemModelPlan.restorableItemJsons) {
-            val before = itemJson.readText()
-            plannedItemDeletes.add(itemJson)
+        for ((itemJson, before) in itemModelPlan.restorableItemJsons) {
             changes += Change(
                 itemJson, 1,
                 "Remove restored forward-generated 26.1.2 item definition carrier",
@@ -141,8 +138,8 @@ internal class Neo2612To1211ResourcesPass(
             for (w in plannedWrites) {
                 buffer.stageTextWrite(w.file, w.before, w.after, isNewFile = w.isNewFile)
             }
-            for (itemJson in plannedItemDeletes) {
-                buffer.stageDelete(itemJson, pruneEmptyParentNamed = "items")
+            for ((itemJson, before) in itemModelPlan.restorableItemJsons) {
+                buffer.stageDelete(itemJson, before, pruneEmptyParentNamed = "items")
             }
             if (staging == null) {
                 return PassResult(name, changes, errors, notes = buffer.commit(project).notes)

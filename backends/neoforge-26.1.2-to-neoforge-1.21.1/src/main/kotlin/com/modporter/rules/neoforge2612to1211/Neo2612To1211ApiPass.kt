@@ -571,7 +571,7 @@ internal class Neo2612To1211ApiPass(
 
         val itemModelPlan = NeoBackportItemModelResources.plan(project)
         val removableShims = NeoBackportGeneratedShims.findRemovableShims(
-            project, shimPlan, updatedJavaTexts, itemModelPlan.restorableItemJsons
+            project, shimPlan, updatedJavaTexts, itemModelPlan.restorableItemJsons.keys
         )
         val removableFiles = removableShims.map { it.file }.toSet()
         for ((shimFile, shimErrs) in pendingShimImportErrors) {
@@ -596,7 +596,7 @@ internal class Neo2612To1211ApiPass(
                 shim.file,
                 1,
                 "Remove verified unused forward-generated shim ${shim.fqn}",
-                shim.file.takeIf { it.isRegularFile() }?.readText() ?: "",
+                shim.before,
                 "",
                 Confidence.HIGH,
                 NeoBackportGeneratedShims.SECTION
@@ -605,7 +605,7 @@ internal class Neo2612To1211ApiPass(
         if (apply && errors.isEmpty()) {
             if (staging != null) {
                 edits.forEach { staging.stageTextWrite(it.file, it.before, it.after) }
-                removableShims.forEach { staging.stageDelete(it.file) }
+                removableShims.forEach { staging.stageDelete(it.file, it.before) }
             } else {
                 edits.forEach { it.file.writeText(it.after) }
                 removableShims.forEach { Files.deleteIfExists(it.file) }

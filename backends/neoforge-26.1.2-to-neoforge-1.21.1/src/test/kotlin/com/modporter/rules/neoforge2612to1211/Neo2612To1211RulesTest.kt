@@ -266,6 +266,18 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun realBuildCannotSkipVersionBindingsWhenPropertiesAreMissing() {
+        val script = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n" +
+            "neoForge { version = '26.1.2.76' }\njava.toolchain.languageVersion = JavaLanguageVersion.of(25)\n"
+        for (path in listOf("build.gradle", "build.gradle.kts", "module/build.gradle")) {
+            val (project, result) = runPipeline(mapOf(path to script))
+            assertTrue(result.totalErrors > 0, path)
+            assertEquals(script, project.resolve(path).readText())
+        }
+        assertEquals(0, runPipeline(mapOf("src/main/java/Empty.java" to "class Empty {}")).second.totalErrors)
+    }
+
+    @Test
     fun mandatoryPinsRejectDecodedDuplicatesAndHiddenAssignments() {
         val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
         for (extra in listOf("neo_version:26.1.2.76", "neo\\u005fversion 26.1.2.76",
