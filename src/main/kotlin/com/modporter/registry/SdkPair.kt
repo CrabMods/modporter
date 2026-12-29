@@ -187,6 +187,8 @@ class SdkPair private constructor(
             val path = requireNotNull(candidates.singleOrNull()) { "Expected exactly one $MOJANG_1211" }
             val before = identity(path)
             require(path.toRealPath().fileName.toString() == MOJANG_1211) { "Incorrect mapping filename: $path" }
+            // NTFS link counts await shared PhysicalFileIdentity integration. On every platform
+            // the pinned SHA-256 covers the exact bytes decoded into the immutable mapping string.
             if ("unix" in path.fileSystem.supportedFileAttributeViews()) {
                 require(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) == 1) { "Linked SDK mapping: $path" }
             }
@@ -201,7 +203,7 @@ class SdkPair private constructor(
         /** Embedded callers supply their trusted recipe digest independently of the lock and SDK files. */
         fun resolveWithMappingPin(file: Path?, context: MigrationContext, mappingSha256: String): SdkPair? {
             val route = context.route.id
-            if (context.route.rulePacks.none { RulePacks.descriptor(it).requiresSdkPair }) {
+            if (!RulePacks.requiresSdkPair(context)) {
                 require(file == null) { "Route $route does not consume --sdk-lock" }
                 return null
             }

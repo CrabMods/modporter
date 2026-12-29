@@ -53,17 +53,14 @@ object ProjectInspector {
     private val skipped = setOf("build", "buildSrc", "gradle", "src", "run", "out", "node_modules")
 
     fun inspect(root: Path): ProjectInspection {
-        val project = root.toAbsolutePath().normalize()
-        fun children(dir: Path): List<Path> = Files.list(dir).use { stream ->
-            stream.filter { it.isDirectory() && !it.name.startsWith('.') && it.name !in skipped }.toList().sorted()
-        }
-        val firstLevel = children(project)
-        val discovered = firstLevel + firstLevel.flatMap { children(it) }
+        val project = ProjectRoot.directory(root)
+        val discovered = GradleModLayout.moduleCandidates(project, skipped)
         // A nested standalone validation build is not a second module of the source mod.
         // When the root already owns mod sources, only explicitly included projects join it.
         val rootOwnsSources = project.resolve("src/main/java").isDirectory() && inspectModule(project, project).loaders.isNotEmpty()
         val included = includedModules(project)
-        val directories = listOf(project) + if (rootOwnsSources) included else discovered
+        // Settings can name deeper modules and may include directories that do not exist yet.
+        val directories = listOf(project) + if (rootOwnsSources) included.map(ProjectRoot::destination) else discovered
         val modules = directories.filter { dir ->
             dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
         }.map { inspectModule(project, it) }

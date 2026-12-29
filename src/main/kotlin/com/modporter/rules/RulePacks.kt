@@ -29,6 +29,9 @@ object RulePacks {
 
     fun descriptor(id: String) = descriptors[id] ?: error("Unknown rule pack: $id")
 
+    internal fun requiresSdkPair(context: MigrationContext): Boolean =
+        context.route.rulePacks.any { descriptor(it).requiresSdkPair }
+
     fun create(id: String, context: MigrationContext, options: PipelineOptions): List<Pass> {
         val pack = descriptor(id)
         require(pack.from == context.source.platform && pack.to == context.target.platform) {

@@ -3,6 +3,7 @@ package com.modporter.core.pipeline
 import com.modporter.platforms.SourceMask
 import com.modporter.platforms.ProjectInspector
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
@@ -28,6 +29,7 @@ object GradleModLayout {
 
     /** The directory of the Forge mod module of the build rooted at [projectDir]. */
     fun modModule(projectDir: Path): Path {
+        ProjectRoot.directory(projectDir)
         if (projectDir.resolve("src/main/java").isDirectory() || isLoaderBuild(projectDir)) return projectDir
         val sourceProjects = subprojectDirs(projectDir).filter { it.resolve("src/main/java").isDirectory() }
         // Several applied ForgeGradle projects remain ambiguous even if just one
@@ -63,14 +65,20 @@ object GradleModLayout {
         loaderBuild.containsMatchIn(SourceMask.appliedBuildCode(file.readText()))
     }
 
-    /** Directories up to two levels below the root that carry their own build script. */
-    private fun subprojectDirs(projectDir: Path): List<Path> {
-        fun children(dir: Path): List<Path> = runCatching {
-            Files.list(dir).use { entries -> entries.filter { it.isDirectory() && it.name !in skippedDirs && !it.name.startsWith(".") }.toList() }
-        }.getOrDefault(emptyList())
+    /** Validate each level before listing children or probing a candidate's build files. */
+    internal fun moduleCandidates(projectDir: Path, skipped: Set<String>): List<Path> {
+        fun children(dir: Path): List<Path> = Files.list(dir).use { entries ->
+            entries.filter { it.name !in skipped && !it.name.startsWith(".") }
+                .filter { it.isDirectory(NOFOLLOW_LINKS) || Files.isSymbolicLink(it) }
+                .toList().onEach { ProjectRoot.directory(it) }.sorted()
+        }
         val firstLevel = children(projectDir)
-        return (firstLevel + firstLevel.flatMap { children(it) })
+        return firstLevel + firstLevel.flatMap { children(it) }
+    }
+
+    /** Directories up to two levels below the root that carry their own build script. */
+    private fun subprojectDirs(projectDir: Path): List<Path> =
+        moduleCandidates(projectDir, skippedDirs)
             .filter { dir -> buildFiles.any { dir.resolve(it).exists() } }
             .sorted()
-    }
 }

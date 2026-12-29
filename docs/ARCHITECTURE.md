@@ -149,10 +149,17 @@ The verifier makes no general claim of physical continuity in that case.
 
 Both Fabric 1.21.1 mapping joins require a unique pair of locked Tiny JARs and
 one exact `mojang-client-mappings-1.21.1.txt` beside the source artifacts.
-The CLI pins the text to the SDK recipe digest. Each provider receives the
-verified text in memory and reads the Tiny JARs from its invocation snapshot.
-Symbolic links are refused. File systems exposing `unix:nlink` also allow the
-resolver to reject multiply linked mapping text.
+The CLI verifies the recipe's SHA-256 against the exact bytes decoded into an
+immutable string. Providers consume that string and read the Tiny JARs from
+their invocation snapshots. Symbolic links are refused. On file systems with
+the Unix attribute view, the resolver requires `unix:nlink == 1` for the text.
+Windows NTFS hard-link count enforcement is pending integration with shared
+`PhysicalFileIdentity`. A second NTFS name can therefore exist, but changes
+through it cannot alter the verified string consumed by a provider.
+
+Direct `MigrationEngine.run` callers must supply an SDK pair for any route
+whose rule packs require one, including previews. The engine checks this
+before creating providers or a preview workspace.
 
 Project roots and execution destinations reject native parent traversal and
 linked prefixes before use. Use absolute or ordinary relative paths with
@@ -160,6 +167,11 @@ canonical spelling. Windows drive-relative paths and short-name aliases that
 expand during canonicalization are unsupported. A literal backslash is valid
 in a POSIX project path, but multi-hop inventories and receipts reject it
 because it cannot represent a portable path component.
+
+Composition reserves each hop directory for its project and reports. Keep
+receipts outside those directories and the final output so writing the receipt
+cannot change a recorded inventory. The default is
+`<intermediate-root>/multihop-receipt.json`.
 
 ## Rule ownership across directions
 

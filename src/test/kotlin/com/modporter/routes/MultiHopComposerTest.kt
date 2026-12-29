@@ -267,6 +267,72 @@ class MultiHopComposerTest {
     }
 
     @Test
+    fun `plan output refuses traversal and linked parents even without a source`() {
+        fun reject(path: Path, reason: String) {
+            val error = assertFailsWith<UsageError> {
+                MultiHopCommand().parse(listOf("--plan-json", "--from", "$f1201", "--to", "$neo2612",
+                    "--experimental", "--plan-out", "$path"))
+            }
+            assertTrue(error.message.orEmpty().contains(reason), error.message)
+            assertFalse(path.normalize().exists())
+        }
+        reject(tempDir.resolve("missing/../plan.json"), "must not contain '..'")
+        assertFalse(tempDir.resolve("missing").exists())
+        if (tempDir.fileSystem.separator == "/") {
+            val alias = Files.createSymbolicLink(tempDir.resolve("alias"), tempDir)
+            reject(alias.resolve("nested/plan.json"), "unlinked")
+            assertFalse(tempDir.resolve("nested").exists())
+        }
+    }
+
+    @Test
+    fun `compose CLI refuses a receipt in final before creating work or final`() {
+        val src = createSampleMod("source", "1.20.1", "forge@1.20.1")
+        val work = tempDir.resolve("work")
+        val finalOut = tempDir.resolve("final")
+        val error = assertFailsWith<UsageError> {
+            MultiHopCommand().parse(listOf(
+                "--src", "$src", "--from", "$f1201", "--to", "$neo2612", "--experimental",
+                "--intermediate-root", "$work", "--out", "$finalOut",
+                "--receipt", finalOut.resolve("receipt.json").toString(),
+                "--producer-jar", createProducerJar().first.toString(), "--offline", "--no-resolve-deps"
+            ))
+        }
+        assertTrue(error.message.orEmpty().contains("final output"), error.message)
+        assertFalse(work.exists())
+        assertFalse(finalOut.exists())
+    }
+
+    @Test
+    fun `receipt cannot change final or hop inventories and default receipt verifies`() {
+        val src = createSampleMod("source", "1.20.1", "forge@1.20.1")
+        val invoked = mutableListOf<String>()
+        val runner = syntheticTransformingRunner(invoked)
+        val plan = runner.planShortest(f1201, neo2612, allowExperimental = true)
+        val (producer, sha) = createProducerJar()
+        val work = tempDir.resolve("work")
+        val finalOut = tempDir.resolve("final")
+        val request = MultiHopExecutionRequest(src, work, plan, finalOutputDir = finalOut, producerJar = producer)
+        fun reject(path: Path, reason: String) {
+            val error = assertFailsWith<IllegalArgumentException> { runner.execute(request.copy(receiptPath = path)) }
+            assertTrue(error.message.orEmpty().contains(reason), error.message)
+            assertTrue(invoked.isEmpty())
+            assertFalse(work.exists())
+            assertFalse(finalOut.exists())
+        }
+        reject(finalOut.resolve("receipt.json"), "final output")
+        reject(finalOut.resolve("gradle.properties"), "final output")
+        plan.steps.forEachIndexed { index, edge ->
+            val hop = work.resolve("hop-0${index + 1}-${edge.id}")
+            reject(hop.resolve("project/receipt.json"), "hop directory")
+            reject(hop.resolve("report.md"), "hop directory")
+        }
+        val result = runner.execute(request)
+        assertEquals(work.resolve("multihop-receipt.json"), result.receiptPath)
+        assertEquals(2, runner.verifyReceipt(result.receiptPath, sha).verifiedHops)
+    }
+
+    @Test
     fun `POSIX literal backslash cannot alias a nested inventory or receipt path`() {
         org.junit.jupiter.api.Assumptions.assumeTrue(tempDir.fileSystem.separator == "/")
         val src = createSampleMod("source", "1.20.1", "forge@1.20.1")

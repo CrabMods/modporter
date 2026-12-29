@@ -1631,6 +1631,21 @@ internal class MultiHopRunner(
         require(!receiptPath.startsWith(sourceRoot)) {
             "Multi-hop receipt path must not be inside the source project: $receiptPath"
         }
+        if (finalOutputDir != null) {
+            require(!receiptPath.startsWith(finalOutputDir) && !finalOutputDir.startsWith(receiptPath)) {
+                "Multi-hop receipt path must not overlap the final output: $receiptPath"
+            }
+        }
+        require(!intermediateRoot.startsWith(receiptPath)) {
+            "Multi-hop receipt path must not replace the intermediate root or its parents: $receiptPath"
+        }
+        // Each hop owns a fresh directory for its inventoried project and reports.
+        plan.steps.forEachIndexed { index, edge ->
+            val hopRoot = intermediateRoot.resolve(hopDirName(index + 1, edge.id))
+            require(!receiptPath.startsWith(hopRoot)) {
+                "Multi-hop receipt path must not be inside a hop directory: $receiptPath"
+            }
+        }
         require(!Files.exists(receiptPath, LinkOption.NOFOLLOW_LINKS)) {
             "Multi-hop receipt already exists; refusing to overwrite: $receiptPath"
         }

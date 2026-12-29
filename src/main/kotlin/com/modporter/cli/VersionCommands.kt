@@ -11,13 +11,12 @@ import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
+import com.modporter.core.pipeline.ProjectRoot
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.ProjectInspector
 import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.routes.*
-import java.nio.file.Files
-import java.nio.file.LinkOption
 import java.nio.file.Path
 import kotlin.io.path.createDirectories
 import kotlin.io.path.writeText
@@ -53,7 +52,7 @@ internal fun loadPortCandidates(path: Path?, target: PlatformCoordinate): PortCa
 class InspectCommand : CliktCommand(name = "inspect", help = "Inspect source platform evidence without executing the build") {
     private val src by option("--src").path(mustExist = true, canBeFile = false).required()
     override fun run() {
-        val inspection = ProjectInspector.inspect(src)
+        val inspection = migrationUsage { ProjectInspector.inspect(src) }
         inspection.modules.forEach { module ->
             echo("Module: ${module.directory}")
             echo("  Loaders: ${module.loaders.ifEmpty { setOf("unknown") }.joinToString()}")
@@ -431,6 +430,7 @@ class MultiHopCommand : CliktCommand(
 
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (dryRunPlanMode) {
+            val planFile = migrationUsage { planOut?.let(ProjectRoot::fileDestination) }
             if (explicitEdgeIds == null && to == null) {
                 throw UsageError("Specify --to (shortest adjacent chain) or --edges <id1,id2,...> with --plan-json / --explain-plan.")
             }
@@ -455,6 +455,9 @@ class MultiHopCommand : CliktCommand(
                     inspectionError = error.message ?: "Source inspection failed"
                 }
             }
+            if (planFile != null && inspectedRoot != null && planFile.startsWith(inspectedRoot.toRealPath())) {
+                throw UsageError("--plan-out must not be inside the source project.")
+            }
             val planReport = MultiHopComposer.planJson(
                 MultiHopPlanRequest(
                     from = resolvedSource,
@@ -468,21 +471,9 @@ class MultiHopCommand : CliktCommand(
                 )
             )
             val rendered = MultiHopComposer.formatPlanJson(planReport)
-            planOut?.let { target ->
-                val normalizedOut = target.toAbsolutePath().normalize()
-                if (inspectedRoot != null) {
-                    val canonicalSrc = inspectedRoot.toRealPath()
-                    var existing = normalizedOut
-                    while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
-                        existing = existing.parent ?: break
-                    }
-                    val resolvedOut = existing.toRealPath().resolve(existing.relativize(normalizedOut))
-                    if (resolvedOut.startsWith(canonicalSrc)) {
-                        throw UsageError("--plan-out must not be inside the source project.")
-                    }
-                }
-                normalizedOut.parent?.createDirectories()
-                normalizedOut.writeText(rendered + "\n")
+            planFile?.let { target ->
+                target.parent.createDirectories()
+                target.writeText(rendered + "\n")
             }
             echo(rendered)
             if (!planReport.executable) {

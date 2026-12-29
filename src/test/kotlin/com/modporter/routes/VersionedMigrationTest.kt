@@ -54,6 +54,21 @@ class VersionedMigrationTest {
         }
     }
 
+    @Test fun `engine requires the registered SDK pair before preview or apply`() {
+        val root = mod("project")
+        val before = snapshot(root)
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate.parse("forge@1.7.10"), PlatformCoordinate.parse("forge@1.8.9")
+        ), allowExperimental = true)
+        for (preview in listOf(true, false)) {
+            val error = assertFailsWith<IllegalArgumentException> {
+                MigrationEngine.run(root, context, PipelineOptions(offline = true), dryRun = preview)
+            }
+            assertContains(error.message.orEmpty(), "${context.route.id} requires an SDK pair")
+            assertEquals(before, snapshot(root))
+        }
+    }
+
     @Test fun `CLI rejects traversal before inspection and before creating output`() {
         val root = mod("project")
         val args = listOf("--from", "$forge", "--to", "$neo")
@@ -67,6 +82,65 @@ class VersionedMigrationTest {
             PortCommand().parse(args + listOf("--src", "$root", "--out", root.resolve("../output").toString()))
         }
         assertFalse(output.exists())
+    }
+
+    @Test fun `ordinary port preview and analyze validate both reports before writing anything`() {
+        val root = mod("project")
+        val before = snapshot(root)
+        val output = temp.resolve("output")
+        val reports = temp.resolve("reports")
+        val args = listOf("--src", "$root", "--from", "$forge", "--to", "$neo")
+        fun reject(path: Path, reason: String) {
+            for (option in listOf("--report", "--rule-report")) {
+                val other = if (option == "--report") "--rule-report" else "--report"
+                val inputs = args + listOf(other, reports.resolve("valid").toString(), option, "$path")
+                val port = inputs + listOf("--out", "$output", "--offline", "--no-resolve-deps")
+                for (error in listOf(
+                    assertFailsWith<UsageError> { PortCommand().parse(port) },
+                    assertFailsWith<UsageError> { PortCommand().parse(port + "--dry-run") },
+                    assertFailsWith<UsageError> { AnalyzeCommand().parse(inputs) }
+                )) {
+                    assertContains(error.message.orEmpty(), reason)
+                }
+                assertFalse(output.exists())
+                assertFalse(reports.exists())
+                assertEquals(before, snapshot(root))
+            }
+        }
+        reject(temp.resolve("missing/../report.md"), "must not contain '..'")
+        assertFalse(temp.resolve("report.md").exists())
+        if (temp.fileSystem.separator == "/") {
+            val alias = Files.createSymbolicLink(temp.resolve("alias"), temp)
+            reject(alias.resolve("nested/report.md"), "unlinked")
+            assertFalse(temp.resolve("nested").exists())
+            val existing = temp.resolve("existing").apply { writeText("original") }
+            reject(Files.createSymbolicLink(temp.resolve("report-link"), existing), "unlinked")
+            assertEquals("original", existing.readText())
+        }
+    }
+
+    @Test fun `standalone inspection rejects traversal and linked roots or module candidates`() {
+        val root = temp.resolve("build-root").createDirectories()
+        fun reject(path: Path) {
+            assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(path) }
+            assertFailsWith<UsageError> { InspectCommand().parse(listOf("--src", "$path")) }
+        }
+        reject(root.resolve("..").resolve(root.fileName))
+        if (temp.fileSystem.separator == "/") {
+            val external = mod("external")
+            external.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' }")
+            reject(Files.createSymbolicLink(temp.resolve("root-link"), external))
+            Files.createSymbolicLink(root.resolve("group").createDirectories().resolve("module"), external)
+            reject(root)
+            assertFailsWith<IllegalArgumentException> { GradleModLayout.modModule(root) }
+
+            val owner = mod("owner")
+            owner.resolve("settings.gradle").writeText("include ':group:nested:module'")
+            val nested = owner.resolve("group/nested").createDirectories()
+            assertEquals(listOf(owner), ProjectInspector.inspect(owner).modules.map { it.directory })
+            Files.createSymbolicLink(nested.resolve("module"), external)
+            reject(owner)
+        }
     }
 
     @Test fun `opt-in stage validates the original output spelling in CLI and engine`() {

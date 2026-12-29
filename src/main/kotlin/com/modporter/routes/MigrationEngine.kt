@@ -32,6 +32,9 @@ object MigrationEngine {
         val root = ProjectRoot.directory(project)
         options.portCandidates.verifyFor(context.target.coordinate)
         val sdk = options.sdkPair
+        require(sdk != null || !RulePacks.requiresSdkPair(context)) {
+            "Route ${context.route.id} requires an SDK pair"
+        }
         return if (sdk == null) execute(root, context, options, dryRun, confidence)
         else sdk.withVerifiedSnapshot { snapshot ->
             execute(root, context, options.copy(sdkPair = snapshot), dryRun, confidence)

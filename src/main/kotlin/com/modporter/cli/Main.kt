@@ -103,6 +103,8 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
+        val reportFile = reportDestination(report)
+        val ruleReportFile = reportDestination(ruleReport)
         val rootStage = if (stageId != null && from != null && from != "auto" && to != null && pipelineId == null)
             migrationUsage { MigrationEngine.resolveExplicitRootStage(src,from!!,to!!,stageId!!,experimental) } else null
         val request = if (rootStage == null) resolveMigrationRequest(src, from, to, pipelineId, experimental) else null
@@ -112,8 +114,7 @@ class PortCommand : CliktCommand(
         val stage = stageId?.let { id ->
             migrationUsage { MigrationEngine.requireOptInStage(context, id) }
             if (portCatalog != null) throw UsageError("--stage cannot be combined with --port-catalog.")
-            listOfNotNull(report, ruleReport).forEach { reportPath ->
-                val destination = migrationUsage { ProjectRoot.fileDestination(reportPath) }
+            listOfNotNull(reportFile, ruleReportFile).forEach { destination ->
                 val parent = runCatching { destination.parent.toRealPath() }.getOrNull()
                 if (parent == null || parent != destination.parent || parent.startsWith(sourceRoot.toRealPath()) ||
                     java.nio.file.Files.exists(destination, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -177,7 +178,7 @@ class PortCommand : CliktCommand(
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 
-        writeMigrationReports(result, report, ruleReport)
+        writeMigrationReports(result, reportFile, ruleReportFile)
 
         failOnBlockingMigrationResult(result)
     }
@@ -216,6 +217,8 @@ class AnalyzeCommand : CliktCommand(
     private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
+        val reportFile = reportDestination(report)
+        val ruleReportFile = reportDestination(ruleReport)
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
@@ -225,7 +228,7 @@ class AnalyzeCommand : CliktCommand(
         val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk), dryRun = true)
         echo(result.summary())
 
-        writeMigrationReports(result, report, ruleReport)
+        writeMigrationReports(result, reportFile, ruleReportFile)
 
         failOnBlockingMigrationResult(result)
     }
@@ -307,6 +310,8 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
         PipelineRegistry.get(pipelineId)
             ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
+
+private fun reportDestination(path: Path?): Path? = migrationUsage { path?.let(ProjectRoot::fileDestination) }
 
 private fun CliktCommand.writeMigrationReports(result: PipelineResult, report: Path?, ruleReport: Path?) {
     val generator = ReportGenerator()
