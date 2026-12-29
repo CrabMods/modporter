@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric2612to1211
 
+import com.modporter.core.pipeline.ProjectFileJournal
+import com.modporter.core.pipeline.ReportNote
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
@@ -29,8 +31,10 @@ internal class Fabric2612To1211SdkContext(
     private val yarnFixture: String? = null,
     private val artifactPins: Map<String, String> = approvedPins,
     val stagedPipeline: Boolean = false,
+    private val beforeCleanup: (Path) -> Unit = {},
     private val afterMove: (Int) -> Unit = {},
 ) {
+    private var journal: ProjectFileJournal? = null
     private val stagedWrites = LinkedHashMap<Path, String>()
     private val pendingChanges = mutableListOf<com.modporter.core.pipeline.Change>()
     private val pendingMatches = mutableListOf<String>()
@@ -38,7 +42,7 @@ internal class Fabric2612To1211SdkContext(
 
     fun readText(path: Path): String {
         val norm = path.toAbsolutePath().normalize()
-        return stagedWrites[norm] ?: Files.readString(norm, UTF_8)
+        return stagedWrites[norm] ?: requireNotNull(journal).readText(norm)
     }
 
     fun stageWrite(path: Path, content: String) {
@@ -46,6 +50,7 @@ internal class Fabric2612To1211SdkContext(
     }
 
     fun discard() {
+        journal = null
         stagedWrites.clear()
         pendingChanges.clear()
         pendingMatches.clear()
@@ -65,21 +70,27 @@ internal class Fabric2612To1211SdkContext(
         try {
             val checkedRoot = Fabric2612To1211ProjectFiles.checked(root)
             Fabric2612To1211ProjectFiles.verifyTree(checkedRoot)
+            val inputs = journal ?: ProjectFileJournal(checkedRoot).also { journal = it }
+            require(inputs.root == checkedRoot) { "Project changed between passes" }
             result = Fabric2612To1211ProjectFiles.redactReport(checkedRoot, body(checkedRoot))
             if (result.errorCount != 0 || result.skipped.isNotEmpty()) priorRefusal = true
             pendingChanges.addAll(result.changes)
             pendingMatches.addAll(result.acceptedMatches)
             val stripped = result.copy(changes = emptyList(), acceptedMatches = emptyList())
             if (!finish || priorRefusal) return stripped
-            if (write) {
+            val retained = if (write) {
                 Fabric2612To1211ProjectFiles.verifyTree(checkedRoot)
                 Fabric2612To1211ProjectFiles.replace(
-                    checkedRoot,
+                    inputs,
                     stagedWrites.mapValues { it.value.toByteArray(UTF_8) },
+                    beforeCleanup,
                     afterMove,
                 )
-            }
+            } else 0
             return stripped.copy(
+                notes = if (retained == 0) stripped.notes else stripped.notes + ReportNote(
+                    "Cleanup warning", "Project committed. $retained temporary file(s) retained. See the private log."
+                ),
                 changes = pendingChanges.toList(),
                 acceptedMatches = pendingMatches.toList(),
                 registeredRuleIds = stripped.registeredRuleIds + pendingChanges.map { it.ruleId } + pendingMatches,

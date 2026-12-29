@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric2612to1211
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.PassResult
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -7,8 +8,6 @@ import java.nio.file.LinkOption
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
-import java.nio.file.StandardCopyOption
-import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 
 /** Route-local project confinement, atomic replacement, and host-path report redaction. */
@@ -75,48 +74,16 @@ internal object Fabric2612To1211ProjectFiles {
         })
     }
 
-    /** Stage complete replacements and retain originals until the last atomic move. */
-    fun replace(root: Path, edits: Map<Path, ByteArray>, afterMove: (Int) -> Unit = {}) {
-        if (edits.isEmpty()) return
-        val base = checked(root)
-        val staged = linkedMapOf<Path, Path>()
-        val backups = linkedMapOf<Path, Path>()
-        val installed = mutableListOf<Path>()
-        try {
-            for ((file, bytes) in edits) {
-                require(file.startsWith(base) && checked(file) == file && Files.isRegularFile(file, noFollow)) {
-                    "Refusing to modify unowned or non-regular project file"
-                }
-                val temp = Files.createTempFile(file.parent, ".modporter-stage-", ".tmp")
-                staged[file] = temp
-                Files.copy(file, temp, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, noFollow)
-                Files.write(temp, bytes, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE, noFollow)
-                val backup = Files.createTempFile(file.parent, ".modporter-original-", ".tmp")
-                backups[file] = backup
-                Files.copy(file, backup, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.COPY_ATTRIBUTES, noFollow)
-            }
-            for ((file, temp) in staged) {
-                require(Files.mismatch(checked(file), checked(backups.getValue(file))) == -1L) {
-                    "Project changed during publication"
-                }
-                Files.move(checked(temp), file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                installed.add(file)
-                afterMove(installed.size)
-            }
-        } catch (failure: Throwable) {
-            for (file in installed.asReversed()) {
-                val original = backups.remove(file)!!
-                try {
-                    Files.move(checked(original), checked(file), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                } catch (rollback: Throwable) {
-                    failure.addSuppressed(rollback)
-                }
-            }
-            throw failure
-        } finally {
-            (staged.values + backups.values).forEach { Files.deleteIfExists(checked(it)) }
-        }
-    }
+    fun replace(
+        journal: ProjectFileJournal,
+        edits: Map<Path, ByteArray>,
+        beforeCleanup: (Path) -> Unit,
+        afterMove: (Int) -> Unit,
+    ): Int = journal.commit(
+        edits,
+        before = { step, path -> if (step == ProjectFileJournal.Step.CLEANUP) beforeCleanup(path) },
+        afterInstall = afterMove,
+    )
 
     fun cleanText(value: String): String {
         val singleLine = value.substringBefore('\n').substringBefore('\r')

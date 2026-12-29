@@ -28,6 +28,8 @@ JDKS = {
     "fabric-1.19.2-to-fabric-1.20.1": (17,),
     "fabric-1.20.1-to-fabric-1.21.1": (17, 25),
     "fabric-1.21.1-to-fabric-26.1.2": (25,),
+    "fabric-26.1.2-to-fabric-1.21.1": (25,),
+    "fabric-1.21.1-to-fabric-1.20.1": (17, 25),
     "fabric-1.21.1-to-neoforge-1.21.1": (21,),
 }
 
@@ -117,7 +119,11 @@ def prepare(route, work):
 # Mapping tables are not libraries. The SDK pair format only lists JARs,
 # so retain each pinned non-JAR input alongside its source classpath.
 def mapping_files(route):
-    if route not in {"fabric-1.21.1-to-neoforge-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"}:
+    if route not in {
+        "fabric-1.21.1-to-neoforge-1.21.1",
+        "fabric-1.21.1-to-fabric-26.1.2",
+        "fabric-26.1.2-to-fabric-1.21.1",
+    }:
         return {}
     recipe = module(ROOT / "backends" / route / "validation" / "prepare_sdk.py")
     return {Path("jars/mojang-client-mappings-1.21.1.txt"): recipe.MOJANG_MAPPINGS_1211_SHA256}

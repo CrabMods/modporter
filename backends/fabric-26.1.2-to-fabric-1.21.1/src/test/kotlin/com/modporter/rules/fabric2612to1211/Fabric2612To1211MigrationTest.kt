@@ -19,6 +19,7 @@ class Fabric2612To1211MigrationTest {
     private fun fixtureSdk(
         table: Fabric2612To1211MappingTable? = null,
         stagedPipeline: Boolean = false,
+        beforeCleanup: (Path) -> Unit = {},
         afterMove: (Int) -> Unit = {},
     ) = Fabric2612To1211SdkContext(
         sdkPair = null,
@@ -29,6 +30,7 @@ class Fabric2612To1211MigrationTest {
         ),
         yarnFixture = "1.21.1+build.3",
         stagedPipeline = stagedPipeline,
+        beforeCleanup = beforeCleanup,
         afterMove = afterMove,
     )
 
@@ -1286,5 +1288,38 @@ class Fabric2612To1211MigrationTest {
         writeProject(unbalanced, emptyMap())
         unbalanced.resolve("build.gradle").writeText("plugins {\n    id 'net.fabricmc.fabric-loom' version '1.17.21'\n")
         assertRefused(unbalanced)
+    }
+
+    @Test
+    fun `cleanup fault preserves installed changes and reports a warning`() {
+        val root = tempDir.resolve("cleanup")
+        writeProject(root, mapOf("Good.java" to good))
+        val properties = root.resolve("gradle.properties")
+        val before = properties.readText()
+        val sdk = fixtureSdk(stagedPipeline = true, beforeCleanup = { throw java.io.IOException("cleanup") })
+        val result = Pipeline(passes(sdk)).run(root)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0 && properties.readText() != before)
+        assertTrue(result.passResults.last().notes.any { it.section == "Cleanup warning" })
+    }
+
+    @Test
+    fun `between-pass byte changes and same-content replacements veto publication`() {
+        for (replace in listOf(false, true)) {
+            val root = tempDir.resolve("stale-$replace")
+            writeProject(root, mapOf("Good.java" to good))
+            val stages = passes()
+            assertEquals(0, stages.first().apply(root).errorCount)
+            val file = root.resolve("gradle.properties")
+            if (replace) {
+                val copy = Files.copy(file, root.resolve("copy"))
+                Files.move(copy, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } else file.writeText(file.readText() + "# concurrent edit")
+            val prior = snapshot()
+            assertEquals(0, stages[1].apply(root).errorCount)
+            val result = stages.last().apply(root)
+            assertTrue(result.errors.any { "changed since analysis" in it } && result.changes.isEmpty())
+            assertEquals(prior, snapshot())
+        }
     }
 }
