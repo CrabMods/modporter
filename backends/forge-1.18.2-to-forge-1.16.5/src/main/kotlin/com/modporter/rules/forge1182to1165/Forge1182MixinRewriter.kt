@@ -27,6 +27,7 @@ import com.github.javaparser.ast.type.ArrayType
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.PrimitiveType
 import com.github.javaparser.ast.type.Type
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import java.nio.file.Path
@@ -1310,33 +1311,34 @@ internal object Forge1182MixinRewriter {
     ): List<() -> Unit> {
         val actions = mutableListOf<() -> Unit>()
         val oldName = declaration.nameAsString
-        fun binds(node: Node, resolve: () -> Node?): Boolean {
-            val resolved = try {
-                resolve()
+        fun binds(node: Node, resolve: () -> ResolvedMethodDeclaration): Boolean {
+            try {
+                val method = resolve()
+                val ast = method.toAst().orElse(null)
+                if (ast === declaration) return true
+                // A library method can have a proven unrelated owner but no source AST.
+                val owner = checkNotNull(mixinType.fullyQualifiedName.orElse(null))
+                if (method.declaringType().qualifiedName != owner) return false
+                // JavaParserTypeSolver can parse the same source into another tree.
+                // Bind it back to one concrete declaration, never just a name or arity.
+                check(ast is MethodDeclaration && ast.range.isPresent) { "Missing source declaration" }
+                val local = mixinType.methods.singleOrNull { it.range == ast.range && it.signature == ast.signature }
+                return checkNotNull(local) { "Unmatched source declaration" } === declaration
             } catch (failure: RuntimeException) {
                 errors += "$rel:${node.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] Cannot bind '$oldName': ${failure.message}"
                 return false
             }
-            if (resolved == null) {
-                errors += "$rel:${node.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] No declaration proof for '$oldName'"
-            }
-            return resolved === declaration
         }
         for (call in mixinType.findAll(MethodCallExpr::class.java)) {
-            if (call.nameAsString != oldName) continue
-            val scope = call.scope.orElse(null)
-            if (scope != null && scope !is ThisExpr) continue
-            if (!belongsToMixinType(scope ?: call, mixinType)) continue
-            if (binds(call) { call.resolve().toAst().orElse(null) }) actions.add { call.setName(newName) }
+            if (call.nameAsString == oldName && binds(call) { call.resolve() }) {
+                actions.add { call.setName(newName) }
+            }
         }
         for (reference in mixinType.findAll(MethodReferenceExpr::class.java)) {
-            if (reference.identifier != oldName || reference.scope !is ThisExpr ||
-                !belongsToMixinType(reference.scope, mixinType)) continue
-            if (binds(reference) {
-                    // A method reference needs its functional interface to select an overload.
-                    reference.calculateResolvedType().asReferenceType()
-                    reference.resolve().toAst().orElse(null)
-                }) actions.add { reference.setIdentifier(newName) }
+            // resolve() uses the functional interface of the enclosing declaration or call.
+            if (reference.identifier == oldName && binds(reference) { reference.resolve() }) {
+                actions.add { reference.setIdentifier(newName) }
+            }
         }
         return actions
     }

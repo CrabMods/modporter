@@ -40,7 +40,7 @@ internal class ProjectPublication(
 ) {
     private val undo = ArrayDeque<() -> Unit>()
     private val staged = linkedMapOf<Path, Pair<Path, FileSnapshot>>()
-    private val backups = linkedMapOf<Path, FileSnapshot>()
+    private val acquiredBackups = linkedMapOf<Path, FileSnapshot>()
     private val directories = linkedMapOf<Path, Any>()
     private val created = linkedMapOf<Path, Any>()
     private val journal = Files.createTempDirectory(paths.check(paths.root), ".mp-journal-")
@@ -150,37 +150,60 @@ internal class ProjectPublication(
 
     private fun install(path: Path, prior: FileSnapshot?) {
         val replacement = staged[path]
-        val backup = prior?.let { owned().resolve("original-${backups.size}") }
+        val backup = prior?.let { owned().resolve("original-${acquiredBackups.size}") }
         undo.addFirst {
             val current = paths.snapshot(destination(path))
             if (backup != null && prior != null && !prior.matches(current)) {
                 // Check recovery *before* vacating the installed name. Keep the output if proof is lost.
                 verifyChild(backup, prior)
-                if (current != null) {
-                    check(replacement != null && replacement.second.matches(current)) { "Output changed: $path" }
-                    move(path, replacement.first)
-                }
+                var vacateFault: Throwable? = null
                 try {
+                    if (current != null) {
+                        check(replacement != null && replacement.second.matches(current)) { "Output changed: $path" }
+                        try {
+                            move(path, replacement.first)
+                            afterEffect("rollback-vacate", replacement.first)
+                        } catch (failure: Throwable) {
+                            // Continue restoration only after proving the move took effect.
+                            vacateFault = failure
+                            if (paths.snapshot(destination(path)) != null) throw failure
+                            verifyChild(replacement.first, current)
+                        }
+                    }
                     verifyChild(backup, prior)
                     move(backup, path)
+                    acquiredBackups.remove(backup)
                     check(prior.matches(paths.snapshot(destination(path))))
                 } catch (failure: Throwable) {
+                    if (vacateFault != null && vacateFault !== failure) failure.addSuppressed(vacateFault)
                     if (current != null && replacement != null) try {
-                        verifyChild(replacement.first, current)
-                        move(replacement.first, path)
+                        val actual = paths.snapshot(destination(path))
+                        if (actual == null) {
+                            verifyChild(replacement.first, current)
+                            move(replacement.first, path)
+                            check(current.matches(paths.snapshot(destination(path))))
+                        } else {
+                            check(prior.matches(actual) || current.matches(actual)) { "Output changed: $path" }
+                        }
                     } catch (repair: Throwable) {
                         failure.addSuppressed(repair)
                     }
                     throw failure
                 }
+                // Preserve the rollback fault and journal even after a verified repair.
+                vacateFault?.let { throw it }
             } else if (prior == null && current != null) {
                 check(replacement != null && replacement.second.matches(current)) { "Output changed: $path" }
                 move(path, replacement.first)
             }
         }
         if (backup != null && prior != null) {
-            backups[backup] = prior
+            // Undo knows the planned slot. Cleanup only owns a completed transfer:
+            // a pre-existing hard link can match every field of the input snapshot.
             move(path, backup)
+            check(Files.notExists(destination(path), NOFOLLOW_LINKS)) { "Backup did not vacate: $path" }
+            verifyChild(backup, prior)
+            acquiredBackups[backup] = prior
             afterEffect("backup", backup)
             verifyChild(backup, prior)
         }
@@ -193,9 +216,9 @@ internal class ProjectPublication(
     }
 
     private fun cleanup(committed: Boolean) {
-        for ((path, expected) in staged.values + backups.map { it.key to it.value }) {
+        for ((path, expected) in staged.values + acquiredBackups.map { it.key to it.value }) {
             if (Files.notExists(child(path), NOFOLLOW_LINKS)) {
-                check(!committed || path !in backups) { "Missing backup: ${path.fileName}" }
+                check(!committed || path !in acquiredBackups) { "Missing backup: ${path.fileName}" }
                 continue
             }
             verifyChild(path, expected)
@@ -253,7 +276,7 @@ internal class ProjectPublication(
                         check(if (expected == null) output == null else expected.matches(output)) { "Output changed: $path" }
                     }
                 }
-                for ((path, expected) in backups) verifyChild(path, expected)
+                for ((path, expected) in acquiredBackups) verifyChild(path, expected)
                 for ((dir, key) in directories) check(directoryKey(child(dir)) == key)
                 owned()
             } catch (failure: Throwable) {

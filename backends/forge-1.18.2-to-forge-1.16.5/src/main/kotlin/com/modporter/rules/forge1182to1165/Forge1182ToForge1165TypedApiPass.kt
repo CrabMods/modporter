@@ -551,12 +551,12 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
-            // Calling a static varargs method with zero or several trailing arguments
-            // changes the call-site arity, never the SDK descriptor. Require a unique
-            // declaration at both ends before using its declared arity for the lookup.
+            // One expanded argument has the declared arity but is not an array argument.
             val method = sourceIndex.declaredMethods(primaryBin).singleOrNull { it.name == methodName }
+            val singleExpanded = method != null &&
+                mappings.matchesSingleExpandedObjectVararg(method, argHints, sourceIndex, subtypeCheck)
             val mappedMethod = if (method != null && method.isVarArgs && method.isPublic && method.isStatic &&
-                arity != method.arity && arity >= method.arity - 1 && scopeExpr is NameExpr &&
+                (arity != method.arity || singleExpanded) && arity >= method.arity - 1 && scopeExpr is NameExpr &&
                 simpleToOldFqn[scopeExpr.nameAsString] == primaryBin &&
                 sourceIndex.findMethodsByName(primaryBin, methodName).size == 1
             ) {
@@ -565,7 +565,7 @@ internal class Forge1182ToForge1165TypedApiPass(
                 val dst = if (candidate != null && target != null) {
                     targetIndex.findMethodsByName(target, candidate).singleOrNull()
                 } else null
-                if (candidate != null && candidate != methodName &&
+                if (candidate != null && (candidate != methodName || singleExpanded) &&
                     (dst == null || !dst.isVarArgs || !dst.isPublic || !dst.isStatic || dst.desc != method.desc)
                 ) {
                     errors += "$rel:$line: [AMBIGUOUS_TARGET] unverified varargs signature for $primaryBin#$methodName"

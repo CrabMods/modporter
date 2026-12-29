@@ -100,6 +100,7 @@ class Forge1182ToForge1165Test {
         mixinVersions: Pair<String, String>? = null,
         imcTargetElement: String = "net/minecraftforge/fml/InterModComms\$IMCMessage",
         changesValue: String = "java/lang/String",
+        targetI18nVarargs: Boolean = true,
     ): SdkPair {
         val result = "net.minecraftforge.fml.VersionChecker\$CheckResult"
         val components = listOf(
@@ -1377,7 +1378,8 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.client.resources.I18n" to classBytes(
                     "net.minecraft.client.resources.I18n",
                     methods = listOf("format" to "(Ljava/lang/String;[Ljava/lang/Object;)Ljava/lang/String;"),
-                    varargMethods = setOf("format"),
+                    staticMethods = setOf("format"),
+                    varargMethods = if (targetI18nVarargs) setOf("format") else emptySet(),
                 ),
                 "net.minecraft.nbt.CompoundNBT" to classBytes("net.minecraft.nbt.CompoundNBT"),
                 "net.minecraft.util.Util" to classBytes("net.minecraft.util.Util", fields = listOf("DUMMY_UUID" to "Ljava/util/UUID;")),
@@ -1629,6 +1631,21 @@ class Forge1182ToForge1165Test {
         assertTrue("(byte) net.minecraftforge.common.util.Constants.NBT.TAG_FLOAT" in out, out)
         assertTrue("I18n.format(\"key\")" in out && "I18n.format(\"key\", 1, 2)" in out, out)
         assertTrue("Other.get(\"key\")" in out && "Other.TAG_FLOAT" in out, out)
+    }
+
+    @Test
+    fun singleExpandedArgumentRequiresVerifiedVarargsAtBothEnds() {
+        val file = source("""
+            import net.minecraft.client.resources.language.I18n;
+            class Example { String one = I18n.get("key", 1); }
+        """)
+        val before = sha256(file)
+        val rejected = migrate(makeSdkPair(targetI18nVarargs = false))
+        assertTrue(rejected.errors.any { "unverified varargs signature" in it }, rejected.toString())
+        assertEquals(before, sha256(file))
+        val accepted = migrate()
+        assertEquals(0, accepted.errorCount, accepted.toString())
+        assertTrue("I18n.format(\"key\", 1)" in Files.readString(file))
     }
 
     @Test
@@ -6206,6 +6223,65 @@ class Forge1182ToForge1165Test {
         assertTrue("this.setFlag(1, true);" in out, out)
         assertTrue("setSharedFlag(\"local\", false);" in out, out)
         assertTrue("void setSharedFlag(String local, boolean state)" in out, out)
+    }
+
+    @Test
+    fun qualifiedShadowCallsAndReferencesFollowOnlyTheirOwnDeclaration() {
+        val file = source("""
+            import net.minecraft.world.entity.Entity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin(Entity.class)
+            abstract class Example {
+                interface Flags { void apply(int bit, boolean state); }
+                interface Text { void apply(String value, boolean state); }
+                @Shadow abstract void setSharedFlag(int bit, boolean state);
+                void setSharedFlag(String value, boolean state) {}
+                void use(Example other, Unrelated external) {
+                    other.setSharedFlag(1, true);
+                    other.setSharedFlag("text", true);
+                    external.setSharedFlag(1, true);
+                    Flags shadow = other::setSharedFlag;
+                    Text local = other::setSharedFlag;
+                    Flags unrelated = external::setSharedFlag;
+                }
+            }
+            class Unrelated { void setSharedFlag(int bit, boolean state) {} }
+        """)
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("void setFlag(int bit, boolean state)" in out, out)
+        assertTrue("other.setFlag(1, true);" in out, out)
+        assertTrue("other.setSharedFlag(\"text\", true);" in out, out)
+        assertTrue("external.setSharedFlag(1, true);" in out, out)
+        assertTrue("Flags shadow = other::setFlag;" in out, out)
+        assertTrue("Text local = other::setSharedFlag;" in out, out)
+        assertTrue("Flags unrelated = external::setSharedFlag;" in out, out)
+    }
+
+    @Test
+    fun unresolvedQualifiedShadowUsagesBlockTheWholeRename() {
+        val sdk = makeSdkPair()
+        for (usage in listOf("other.setSharedFlag(1);", "MissingFunctionalInterface ref = other::setSharedFlag;")) {
+            val file = source("""
+                import net.minecraft.world.entity.Entity;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.Shadow;
+                @Mixin(Entity.class)
+                abstract class Example {
+                    @Shadow abstract void setSharedFlag(int bit, boolean state);
+                    void use(Example other) {
+                        other.setSharedFlag(1, true);
+                        $usage
+                    }
+                }
+            """)
+            val before = sha256(file)
+            val result = migrate(sdk)
+            assertTrue(result.errors.any { "AMBIGUOUS_TARGET" in it }, result.toString())
+            assertEquals(before, sha256(file))
+        }
     }
 
     @Test

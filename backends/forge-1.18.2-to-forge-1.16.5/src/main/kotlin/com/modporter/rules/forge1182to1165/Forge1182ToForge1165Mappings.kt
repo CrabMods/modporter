@@ -266,6 +266,25 @@ internal class Forge1182ToForge1165Mappings private constructor(
         return true
     }
 
+    internal fun matchesSingleExpandedObjectVararg(
+        method: Forge1182BackportSdkIndex.Member,
+        hints: List<String?>,
+        sourceIndex: Forge1182BackportSdkIndex,
+        projectSubtypeCheck: (String, String) -> Boolean,
+    ): Boolean {
+        if (!method.isVarArgs || hints.size != method.arity) return false
+        val last = hints.lastOrNull() ?: return false
+        if (last == "<null>" || last == "<lambda>" || last == "void" || last.endsWith("[]")) return false
+        val params = descriptorParamTypes(method.desc)
+        // Object... accepts a scalar reference or boxed primitive, unlike Object[]...
+        if (params.lastOrNull() != "java.lang.Object[]") return false
+        for (i in 0 until params.lastIndex) {
+            val hint = hints[i] ?: return false
+            if (!hintMatchesParam(hint, params[i], sourceIndex, projectSubtypeCheck)) return false
+        }
+        return true
+    }
+
     private fun hintMatchesParam(
         hint: String,
         param: String,
