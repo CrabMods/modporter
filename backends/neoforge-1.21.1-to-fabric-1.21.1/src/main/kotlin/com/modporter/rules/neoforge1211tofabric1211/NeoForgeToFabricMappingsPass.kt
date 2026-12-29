@@ -297,9 +297,13 @@ internal class NeoForgeToFabricMappingsPass(
 
         // JavaParser can return a different AST for a declaration in a sibling file.
         // Join uses by resolved owner and JVM signature before any unit is mutated.
-        val projectOwners = parsedUnits.flatMap { (_, unit) ->
-            unit.findAll(TypeDeclaration::class.java).mapNotNull { it.fullyQualifiedName.orElse(null) }
-        }.toSet()
+        val projectTypes = parsedUnits.flatMap { (_, unit) ->
+            unit.findAll(TypeDeclaration::class.java).mapNotNull { type ->
+                type.fullyQualifiedName.orElse(null)?.let { it to type }
+            }
+        }.groupBy({ it.first }, { it.second })
+        val projectOwners = projectTypes.keys
+        val projectSimpleNames = projectOwners.mapTo(hashSetOf()) { it.substringAfterLast('.') }
         val mappedNames = table.methodsByOwnerAndName.keys.mapTo(hashSetOf()) { it.second }
         val projectRenames = mutableMapOf<ProjectMethod, String>()
         val applyUnits = mutableListOf<() -> Unit>()
@@ -413,15 +417,15 @@ internal class NeoForgeToFabricMappingsPass(
                     ?: runCatching { type.resolve().describe() }.getOrNull()?.substringBefore('<')
             }
 
-            fun directParentMojangTypes(td: TypeDeclaration<*>): List<String> {
-                val parentTypes: List<ClassOrInterfaceType> = when (td) {
-                    is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
-                    is RecordDeclaration -> td.implementedTypes.toList()
-                    is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
-                    else -> emptyList()
-                }
-                return parentTypes.mapNotNull { resolveTypeFqn(it) }.filter { isMojangNs(it) }
+            fun parentTypes(td: TypeDeclaration<*>): List<ClassOrInterfaceType> = when (td) {
+                is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+                is RecordDeclaration -> td.implementedTypes.toList()
+                is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
+                else -> emptyList()
             }
+
+            fun directParentMojangTypes(td: TypeDeclaration<*>): List<String> =
+                parentTypes(td).mapNotNull { resolveTypeFqn(it) }.filter { isMojangNs(it) }
 
             fun enclosingMojangSupertypes(node: Node): List<String> {
                 var cur: Node? = node.parentNode.orElse(null)
@@ -946,14 +950,64 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
+            // Resolve each edge in its declaring unit. The leaf's imports cannot
+            // establish ownership for a parent declared in another source file.
+            fun overrideRoots(td: TypeDeclaration<*>): Set<String> {
+                val roots = linkedSetOf<String>()
+                val visiting = hashSetOf<String>()
+                val complete = hashSetOf<String>()
+                fun visit(type: TypeDeclaration<*>) {
+                    for (parent in parentTypes(type)) {
+                        val projectCandidate = parent.nameAsString in projectSimpleNames
+                        if (projectCandidate && !parent.scope.isPresent) {
+                            val imports = parent.findCompilationUnit().orElseThrow().imports
+                                .filter { !it.isAsterisk && it.name.identifier == parent.nameAsString }
+                                .map { it.nameAsString }.distinct()
+                            if (imports.size > 1) {
+                                ambiguous(td, "Multiple explicit imports claim a project override ancestor.")
+                                continue
+                            }
+                        }
+                        val owner = if (type === td && !projectCandidate) {
+                            resolveTypeFqn(parent)
+                        } else {
+                            runCatching { parent.resolve().asReferenceType().qualifiedName }.getOrNull()
+                        }
+                        if (owner == null) {
+                            if (projectCandidate || type !== td) {
+                                ambiguous(td, "Cannot resolve a project override ancestor.")
+                            }
+                            continue
+                        }
+                        val declarations = projectTypes[owner]
+                        if (declarations == null) {
+                            if (isMojangNs(owner)) roots.add(owner)
+                            continue
+                        }
+                        if (owner in complete) continue
+                        val declaration = declarations.singleOrNull()
+                        if (declaration == null || !visiting.add(owner)) {
+                            ambiguous(td, "Ambiguous or cyclic project override ancestry.")
+                            continue
+                        }
+                        visit(declaration)
+                        visiting.remove(owner)
+                        complete.add(owner)
+                    }
+                }
+                visit(td)
+                return roots
+            }
+
             val plannedOverrides = mutableListOf<PlannedOverrideRename>()
             for (td in cu.findAll(TypeDeclaration::class.java)) {
-                val parentFqns = directParentMojangTypes(td)
+                if (td.methods.none { !it.isPrivate && !it.isStatic &&
+                    (it.nameAsString in mappedNames || it.nameAsString == "onDestroyedByPlayer") }) continue
+                val parentFqns = overrideRoots(td)
                 if (parentFqns.isEmpty()) continue
                 val allSupers = parentFqns.flatMap { listOf(it) + supertypes(it) }.distinct()
                 for (method in td.methods) {
-                    val hasOverrideAnn = method.annotations.any { it.nameAsString == "Override" }
-                    if (!hasOverrideAnn && (method.isPrivate || method.isStatic)) continue
+                    if (method.isPrivate || method.isStatic) continue
                     val oldName = method.nameAsString
                     if (oldName == "onDestroyedByPlayer" && method.parameters.size == 6 &&
                         ("net.minecraft.world.level.block.Block" in allSupers || "net.minecraft.world.level.block.state.BlockBehaviour" in allSupers)
@@ -969,20 +1023,29 @@ internal class NeoForgeToFabricMappingsPass(
                         )
                         continue
                     }
-                    val paramTypeFqns = method.parameters.mapNotNull { p ->
-                        val t = p.type
-                        if (t.isClassOrInterfaceType) resolveTypeFqn(t.asClassOrInterfaceType())
-                        else t.asString()
-                    }.takeIf { it.size == method.parameters.size }
-                    val mapped = uniqueBinding(method, allSupers.mapNotNull { sup ->
-                        if (sdkOwner(sup) == null) return@mapNotNull null
-                        val cand = table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
-                        if (cand != null && !hasOverrideAnn) {
-                            // For overrides omitting @Override, require exact parameter type match to avoid renaming unrelated overloads
-                            if (paramTypeFqns == null) null
-                            else if (NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(cand.mojangDesc) == paramTypeFqns) cand
-                            else null
-                        } else cand
+                    val owners = allSupers.filter { sup ->
+                        table.methodsByOwnerAndName[sup to oldName].orEmpty().any { it.paramCount == method.parameters.size }
+                    }
+                    if (owners.isEmpty()) continue
+                    val descriptor = runCatching { method.resolve().toDescriptor() }.getOrNull()
+                    if (descriptor == null) {
+                        ambiguous(method, "Cannot verify the project override descriptor.")
+                        continue
+                    }
+                    val mapped = uniqueBinding(method, owners.mapNotNull { sup ->
+                        val candidates = table.methodsByOwnerAndName.getValue(sup to oldName)
+                        if (candidates.none { it.mojangDesc == descriptor }) {
+                            if (candidates.any { it.mojangDesc.substringBefore(')') == descriptor.substringBefore(')') }) {
+                                ambiguous(method, "Override return descriptor differs from the SDK declaration.")
+                            }
+                            return@mapNotNull null
+                        }
+                        val binding = table.resolveUniqueMethod(sup, oldName, method.parameters.size, descriptor = descriptor)
+                        if (binding == null || sdkOwner(sup) == null) {
+                            ambiguous(method, "Cannot prove a unique SDK override declaration.")
+                            return@mapNotNull null
+                        }
+                        binding
                     }) ?: continue
                     if (mapped.yarnName != oldName) {
                         plannedOverrides.add(PlannedOverrideRename(method, oldName, mapped.yarnName))

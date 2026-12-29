@@ -127,6 +127,15 @@ internal class NeoForgeToFabricResourcePass(
         val notes = mutableListOf<ReportNote>()
         val accepted = mutableListOf<String>()
 
+        try {
+            sdk.verifyMetadataInputs(root)
+        } catch (failure: Exception) {
+            val rule = if (!info.parsedToml?.accessTransformers.isNullOrEmpty())
+                "neo2fabric.res.refuse-access-transformer" else "neo2fabric.res.refuse-missing-metadata"
+            refusals.add(RuleRefusal(rule, info.modsToml ?: root, 1,
+                "Source metadata changed between passes (${failure.javaClass.simpleName})."))
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = true)
+        }
         val cachedProps = sdk.cachedProperties(root) ?: info.properties
         val parsed = sdk.cachedModsToml(root) ?: info.parsedToml
         val hadToml = sdk.hadSourceModsTomlFile(root) || info.modsToml != null

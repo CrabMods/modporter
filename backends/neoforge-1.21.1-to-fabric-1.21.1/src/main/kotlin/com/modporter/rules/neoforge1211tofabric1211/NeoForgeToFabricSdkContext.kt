@@ -852,7 +852,20 @@ internal class NeoForgeToFabricSdkContext(
     fun sourceSnapshot(root: Path, file: Path): OriginalFile =
         synchronized(stagedWrites) { original(root, file) }
 
+    private fun metadataInputs(root: Path) = originals[root].orEmpty().filterKeys {
+        it == root.resolve("gradle.properties") || it.fileName.toString() == "neoforge.mods.toml"
+    }
+
     fun inspectSource(root: Path) = NeoForgeToFabricProjectLayout.inspect(root) { sourceSnapshot(root, it) }
+
+    fun verifyMetadataInputs(root: Path) = synchronized(stagedWrites) {
+        if (cachedSourceProperties.containsKey(root)) {
+            // Includes absence pins for each alternate descriptor location.
+            val inputs = metadataInputs(root)
+            check(root.resolve("gradle.properties") in inputs) { "Missing source metadata snapshot" }
+            inputs.values.forEach { it.verify() }
+        }
+    }
 
     fun rememberOriginal(project: Path, input: OriginalFile) {
         synchronized(stagedWrites) {
@@ -885,7 +898,10 @@ internal class NeoForgeToFabricSdkContext(
     fun markRefusal(project: Path) {
         val root = project.toAbsolutePath().normalize()
         refusedProjects.add(root)
-        discardEdits(root)
+        synchronized(stagedWrites) {
+            discardEdits(root)
+            clearMetadata(root)
+        }
     }
 
     fun hasPriorRefusal(project: Path): Boolean =
@@ -903,15 +919,19 @@ internal class NeoForgeToFabricSdkContext(
         }
     }
 
+    private fun clearMetadata(root: Path) {
+        cachedSourceProperties.remove(root)
+        cachedSourceModsToml.remove(root)
+        cachedHadSourceModsToml.remove(root)
+    }
+
     fun clearStaged(project: Path) {
         val root = project.toAbsolutePath().normalize()
         synchronized(stagedWrites) {
             discardEdits(root)
             migratedProjects.remove(root)
             refusedProjects.remove(root)
-            cachedSourceProperties.remove(root)
-            cachedSourceModsToml.remove(root)
-            cachedHadSourceModsToml.remove(root)
+            clearMetadata(root)
             mainEntrypoints.remove(root)
             clientEntrypoints.remove(root)
             serverEntrypoints.remove(root)
@@ -1018,9 +1038,17 @@ internal class NeoForgeToFabricSdkContext(
     fun flushStagedToDisk(project: Path, beforePublish: (Path) -> Unit = {}): List<ReportNote> {
         val root = project.toAbsolutePath().normalize()
         return synchronized(stagedWrites) {
+            val retained = if (cachedSourceProperties.containsKey(root)) metadataInputs(root).toMutableMap() else null
             val warnings = publishProject(root, originals[root].orEmpty(), stagedWrites[root].orEmpty(),
-                stagedDeletes[root].orEmpty(), beforePublish)
+                stagedDeletes[root].orEmpty(), beforePublish, onVerified = { installed ->
+                    // A build publishes new Gradle properties while the resource
+                    // pass still needs the source properties for TOML interpolation.
+                    retained?.replaceAll { path, original ->
+                        installed[path]?.let { original.withInstalledContent(it) } ?: original
+                    }
+                })
             discardEdits(root)
+            if (retained != null) originals[root] = retained
             warnings
         }
     }

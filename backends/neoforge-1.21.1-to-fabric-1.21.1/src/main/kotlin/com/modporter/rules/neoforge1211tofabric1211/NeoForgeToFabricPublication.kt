@@ -67,6 +67,11 @@ internal class OriginalFile private constructor(
             identity(at, false) == file) { "File identity or content changed: $path" }
     }
 
+    // The install moved this exact prepared file. Keep the destination's
+    // verified parents and the prepared identity, never resnapshot a raced name.
+    fun withInstalledContent(prepared: OriginalFile): OriginalFile =
+        OriginalFile(path, parents, prepared.file, prepared.bytes)
+
     fun missingParents(): List<Path> = parents.filterValues { it == null }.keys.toList()
 }
 
@@ -82,6 +87,7 @@ internal fun publishProject(
     beforePublish: (Path) -> Unit,
     cleanup: (Path) -> Unit = Files::delete,
     afterEffect: (PublishEffect, Path) -> Unit = { _, _ -> },
+    onVerified: (Map<Path, OriginalFile>) -> Unit = {},
 ): List<ReportNote> {
     require(writes.keys.none { it in deletes })
     val plan = (writes.keys + deletes).map { originals.getValue(it) }
@@ -193,6 +199,7 @@ internal fun publishProject(
         plan.forEach(::verifyPublished)
         originals.filterKeys { it !in writes && it !in deletes }.values.forEach { it.verify(created.keys) }
         backups.forEach { (path, pin) -> checkScratch(); pin.verifyContent(path) }
+        onVerified(prepared)
     } catch (failure: Throwable) {
         for (undo in journal.asReversed()) runCatching(undo).onFailure(failure::addSuppressed)
         if (failure.suppressed.isEmpty()) {

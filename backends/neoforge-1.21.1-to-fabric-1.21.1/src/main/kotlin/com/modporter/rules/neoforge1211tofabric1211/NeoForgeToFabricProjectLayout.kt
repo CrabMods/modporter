@@ -379,9 +379,10 @@ internal object NeoForgeToFabricProjectLayout {
         return tokens.withIndex().any { (i, token) ->
             val previous = tokens.getOrNull(i - 1)
             val next = tokens.getOrNull(i + 1)
-            val qualified = previous?.kind == GradleDslTokenKind.DOT ||
-                previous?.kind == GradleDslTokenKind.SAFE_DOT || previous?.text in setOf("&", "::") ||
+            val reference = previous?.text in setOf("&", "::") ||
                 (previous?.text == ":" && tokens.getOrNull(i - 2)?.text == ":")
+            val qualified = reference || previous?.kind == GradleDslTokenKind.DOT ||
+                previous?.kind == GradleDslTokenKind.SAFE_DOT
             val lookup = when (token.kind) {
                 GradleDslTokenKind.IDENTIFIER -> environmentLookup.matches(token.text)
                 GradleDslTokenKind.STRING -> qualified &&
@@ -392,7 +393,9 @@ internal object NeoForgeToFabricProjectLayout {
             // value, including a GString shorthand, performs neither operation.
             val command = next != null && (next.kind == GradleDslTokenKind.STRING ||
                 next.kind == GradleDslTokenKind.IDENTIFIER && next.text !in setOf("as", "in", "instanceof"))
-            (lookup && (qualified || next?.text == "(" || command)) ||
+            // A dot also selects ordinary map/object data. Only a call or
+            // method reference can turn that selection into an environment lookup.
+            (lookup && (reference || next?.text == "(" || command)) ||
                 token.interpolations.any { span ->
                     val expression = span.slice(text).drop(1).removeSurrounding("{", "}")
                     usesHostEnvironment(expression)

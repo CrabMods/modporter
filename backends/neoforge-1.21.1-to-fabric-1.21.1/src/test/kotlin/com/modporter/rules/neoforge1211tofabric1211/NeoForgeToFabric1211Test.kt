@@ -85,6 +85,7 @@ class NeoForgeToFabric1211Test {
             if ('$' in fqn || fqn.substringBeforeLast('.').substringAfterLast('.').first().isUpperCase()) continue
             val simple = fqn.substringAfterLast('.')
             val declaration = when (fqn) {
+                "net.minecraft.test.Left", "net.minecraft.test.Right" -> "interface $simple { void probe(int i); }"
                 "net.minecraft.test.Owner", "net.minecraft.other.Owner" -> "class Owner { public void probe() {} }"
                 "net.minecraft.world.entity.monster.Slime" ->
                     "class Slime { public int ID_SIZE; public boolean isDealsDamage() { return true; } }"
@@ -1120,6 +1121,44 @@ class NeoForgeToFabric1211Test {
             sdk.stageWrite(root, file, "stale")
             assertFailsWith<IllegalStateException> { sdk.flushStagedToDisk(root) }
             assertEquals("concurrent", file.readText())
+        }
+    }
+
+    @Test
+    fun intermediatePublicationRetainsMetadataIdentityAndBytesUntilResourcesFinish() {
+        for (edit in listOf("toml", "identity", "properties", "unchanged")) {
+            val root = tempDir.resolve("immediate-$edit")
+            writeNeoForgeProject(root, emptyMap())
+            val sdk = testSdk(deferFlushToFinalPass = false)
+            val build = NeoForgeToFabricGradleBuildPass(sdk).apply(root)
+            assertTrue(build.refusals.isEmpty(), build.refusals.toString())
+            val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+            val props = root.resolve("gradle.properties")
+            val output = root.resolve("src/main/resources/fabric.mod.json")
+            assertTrue("yarn_mappings=" in props.readText())
+            when (edit) {
+                "toml" -> toml.writeText(toml.readText().replace("Demo Mod", "External Name"))
+                "identity" -> {
+                    val saved = Files.move(toml, root.resolve("saved.toml"))
+                    Files.copy(saved, toml)
+                }
+                "properties" -> props.writeText(props.readText().replace("1.2.3", "9.8.7"))
+            }
+            val resources = NeoForgeToFabricResourcePass(sdk)
+            if (edit == "unchanged") {
+                val result = resources.apply(root)
+                assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+                assertEquals("Demo Mod", Json.parseToJsonElement(output.readText()).jsonObject.getValue("name").jsonPrimitive.content)
+            } else {
+                val before = snapshotProjectTree(root)
+                val refused = resources.apply(root)
+                assertTrue(refused.refusals.any { "Source metadata changed" in it.reason }, edit)
+                assertTrue(refused.changes.isEmpty())
+                assertEquals(before, snapshotProjectTree(root))
+                assertFalse(Files.exists(output))
+            }
+            assertNull(sdk.cachedModsToml(root))
+            assertNull(sdk.cachedProperties(root))
         }
     }
 
@@ -2198,6 +2237,92 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun transitiveProjectOverridesKeepDescriptorsWithAndWithoutOverrideAnnotations() {
+        val owner = "net.minecraft.world.entity.monster.Slime"
+        val target = "net.minecraft.entity.mob.SlimeEntity"
+        val table = NeoForgeToFabricSdkContext.MappingTable(mapOf(owner to target), mapOf(target to owner),
+            mapOf((owner to "isDealsDamage") to listOf(
+                NeoForgeToFabricSdkContext.MappedMethod(owner, "isDealsDamage", "canAttack", "()Z", "()Z")
+            )), emptyMap())
+        for (annotated in listOf(true, false)) {
+            val annotation = if (annotated) "@Override " else ""
+            val root = tempDir.resolve("transitive-$annotated")
+            writeNeoForgeProject(root, mapOf(
+                "base/Child.java" to """
+                    package base;
+                    import $owner;
+                    public class Child extends Slime {
+                        ${annotation}public boolean isDealsDamage() { return true; }
+                    }
+                """.trimIndent(),
+                "app/Grandchild.java" to """
+                    package app;
+                    import base.Child;
+                    public class Grandchild extends Child {
+                        ${annotation}public boolean isDealsDamage() { return false; }
+                        boolean isDealsDamage(int i) { return i > 0; }
+                        boolean check(Grandchild other) {
+                            java.util.function.BooleanSupplier bound = other::isDealsDamage;
+                            return other.isDealsDamage() && other.isDealsDamage(1);
+                        }
+                    }
+                """.trimIndent(),
+                "app/Leaf.java" to """
+                    package app;
+                    class Middle extends Grandchild {}
+                    class Leaf extends Middle {
+                        ${annotation}public boolean isDealsDamage() { return false; }
+                    }
+                """.trimIndent()
+            ))
+            val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+            assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+            val java = root.resolve("src/main/java")
+            for (path in listOf("base/Child.java", "app/Grandchild.java", "app/Leaf.java")) {
+                val text = java.resolve(path).readText()
+                assertTrue("boolean canAttack()" in text && "boolean isDealsDamage()" !in text, text)
+            }
+            val leaf = java.resolve("app/Grandchild.java").readText()
+            assertTrue("bound = other::canAttack" in leaf, leaf)
+            assertTrue("boolean isDealsDamage(int i)" in leaf && "other.canAttack() && other.isDealsDamage(1)" in leaf, leaf)
+        }
+    }
+
+    @Test
+    fun conflictingTransitiveOverrideOwnersRefuseBeforePublication() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        val classes = mapOf(left to "net.minecraft.target.A", right to "net.minecraft.target.B")
+        val table = NeoForgeToFabricSdkContext.MappingTable(classes, classes.entries.associate { it.value to it.key },
+            classes.keys.associate { owner ->
+                (owner to "probe") to listOf(NeoForgeToFabricSdkContext.MappedMethod(
+                    owner, "probe", if (owner == left) "alpha" else "beta", "(I)V", "(I)V"))
+            }, emptyMap())
+        val root = tempDir.resolve("ambiguous-ancestors")
+        writeNeoForgeProject(root, mapOf("demo/Leaf.java" to """
+            package demo;
+            interface A extends $left {}
+            interface B extends $right {}
+            class Leaf implements A, B {
+                public void probe(int i) {}
+                public void probe(String s) {}
+            }
+        """.trimIndent()))
+        val before = snapshotProjectTree(root)
+        val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+        assertTrue(result.refusals.any { "Multiple SDK declarations" in it.reason }, result.refusals.toString())
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, snapshotProjectTree(root))
+
+        val leaf = root.resolve("src/main/java/demo/Leaf.java")
+        leaf.writeText(leaf.readText().replace("implements A, B", "implements A"))
+        val unique = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+        assertTrue(unique.refusals.isEmpty(), unique.refusals.toString())
+        val text = leaf.readText()
+        assertTrue("void alpha(int i)" in text && "void probe(String s)" in text, text)
+    }
+
+    @Test
     fun projectOverrideBindsCallsAndReferencesAcrossFilesWithoutRenamingLocalOverloads() {
         val owner = "net.minecraft.world.entity.monster.Slime"
         val target = "net.minecraft.entity.mob.SlimeEntity"
@@ -3111,6 +3236,21 @@ class NeoForgeToFabric1211Test {
             for (read in listOf("$name('KEY')", "$name 'KEY'", "providers.$name('KEY')",
                 "providers?.$name('KEY')", "providers.'$name'('KEY')", "println \"$dollar{providers.$name('KEY')}\"")) {
                 assertTrue(NeoForgeToFabricProjectLayout.usesHostEnvironment("$local\n$read"), read)
+            }
+        }
+    }
+
+    @Test
+    fun qualifiedEnvironmentPropertiesAreDataButInvocationsAndReferencesAreNot() {
+        for (name in listOf("environmentVariable", "environmentVariablesPrefixedBy", "getenv")) {
+            val cfg = "def cfg = [$name: 'fixed']\n"
+            for (read in listOf("println cfg.$name", "println cfg?.$name", "println cfg.'$name'",
+                "println \"\${cfg.$name}\"", "def value = cfg.$name\nprintln value")) {
+                assertFalse(NeoForgeToFabricProjectLayout.usesHostEnvironment(cfg + read), read)
+            }
+            for (lookup in listOf("providers.$name 'KEY'", "providers?.$name('KEY')",
+                "System.'$name'('KEY')", "System.&$name", "System::$name")) {
+                assertTrue(NeoForgeToFabricProjectLayout.usesHostEnvironment(cfg + lookup), lookup)
             }
         }
     }
