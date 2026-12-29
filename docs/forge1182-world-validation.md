@@ -4,7 +4,23 @@ The experimental route migrates Java sources, resources and ForgeGradle
 projects. Work on a copy and keep the output outside the source tree.
 The generated project targets Forge 40.3.0, Java 17 and Gradle 8.8.
 
-## Prepare the SDK lock
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+, JDK 8 and JDK 17.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.16.5 --to forge@1.18.2 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.16.5 --to forge@1.18.2` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Use the named development JARs for Forge 1.16.5-36.2.42 with MCP snapshot
 `20210309-1.16.5` and Forge 1.18.2-40.3.0 with official mappings. Keep both
@@ -18,38 +34,6 @@ python -B scripts/prepare_forge1182_sdk.py \
   --source-classpath ./sdk/from/library.jar --target-classpath ./sdk/to/library.jar \
   --output ./sdk/sdk.json
 ~~~
-
-To create a baseline lock from a clean checkout, set `MODPORTER_JAVA_17_HOME`
-and `MODPORTER_JAVA_21_HOME` to your JDK directories. Make JDK 8 available
-to Gradle for the 1.16.5 SDK merge step. If toolchain discovery is disabled,
-include its directory in `org.gradle.java.installations.paths`.
-Run the example below in a new work directory. With `MODPORTER_FORGE1182_SDK_LOCK` unset,
-the runner downloads both development classpaths, writes
-`./smoke/sdk/sdk.json`, converts a small fixture and builds it. Setting
-that variable to an existing lock skips SDK preparation. The first build
-needs network access. Project dependencies may require additional entries.
-
-The verification runner requires the standalone producer JAR, supplied here
-as `$MODPORTER_JAR`. For ordinary migration, extract the [component ZIP](../README.md#quick-start)
-into `./modporter-cli` and use its launcher.
-
-~~~sh
-python -B backends/forge-1.16.5-to-forge-1.18.2/validation/smoke_runner.py \
-  --route forge-1.16.5-to-forge-1.18.2 --jar "$MODPORTER_JAR" \
-  --work ./smoke --result ./smoke/result.json
-~~~
-
-## Migrate a project
-
-~~~sh
-./modporter-cli/modporter port --experimental --offline \
-  --from forge@1.16.5 --to forge@1.18.2 --sdk-lock ./sdk/sdk.json \
-  --src ./original --out ./converted --report ./report.md
-~~~
-
-Review the report and check for errors and skipped rules. Use the generated
-wrapper with Java 17 to build the output. The offline switch applies to the
-conversion. Gradle needs access to the project's dependencies.
 
 ## What the checks cover
 

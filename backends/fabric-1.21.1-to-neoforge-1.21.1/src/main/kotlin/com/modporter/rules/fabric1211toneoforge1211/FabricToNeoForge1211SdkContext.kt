@@ -5,7 +5,12 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSol
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import com.modporter.core.pipeline.Change
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.SdkPair
+import java.io.IOException
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.nio.charset.StandardCharsets.UTF_8
@@ -15,7 +20,6 @@ import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Paired SDK context for Fabric 1.21.1 (Yarn or Official) -> NeoForge 1.21.1 (Mojang).
@@ -26,6 +30,7 @@ import kotlin.io.path.writeText
 internal class FabricToNeoForge1211SdkContext(
     val sdkPair: SdkPair? = null,
     val stagedPipeline: Boolean = false,
+    private val boundary: (Fabric1211ProjectFiles.Step, Path) -> Unit = { _, _ -> },
 ) {
     private val stagedWrites = LinkedHashMap<Path, String>()
     private val stagedExecutables = LinkedHashSet<Path>()
@@ -33,31 +38,24 @@ internal class FabricToNeoForge1211SdkContext(
     private var priorRefusal = false
     private val synthesizedModAnnotationsByRoot = LinkedHashSet<Path>()
 
-    fun readProjectText(path: Path): String {
-        val norm = path.toAbsolutePath().normalize()
-        stagedWrites[norm]?.let { return it }
-        return norm.readText(UTF_8)
-    }
+    private var transaction: Fabric1211ProjectFiles? = null
+    val files: Fabric1211ProjectFiles get() = checkNotNull(transaction)
+    private val pendingChanges = mutableListOf<Change>()
+    private val pendingMatches = mutableListOf<String>()
+
+    fun readProjectText(path: Path): String = stagedWrites[path] ?: files.read(path)
 
     fun stageWrite(path: Path, content: String, executable: Boolean = false) {
-        val norm = path.toAbsolutePath().normalize()
-        stagedDeletes.remove(norm)
-        stagedWrites[norm] = content
-        if (executable) stagedExecutables.add(norm)
+        files.exists(path)
+        owned(path !in stagedDeletes, "Conflicting write and deletion")
+        stagedWrites[path] = content
+        if (executable) stagedExecutables.add(path)
     }
 
     fun stageDelete(path: Path) {
-        val norm = path.toAbsolutePath().normalize()
-        stagedWrites.remove(norm)
-        stagedExecutables.remove(norm)
-        stagedDeletes.add(norm)
+        owned(files.exists(path) && path !in stagedWrites, "Unowned or conflicting deletion")
+        stagedDeletes.add(path)
     }
-
-    fun recordRefusal() {
-        priorRefusal = true
-    }
-
-    fun hasPriorRefusal(): Boolean = priorRefusal
 
     fun markSynthesizedModAnnotation(root: Path) {
         synthesizedModAnnotationsByRoot.add(root.toAbsolutePath().normalize())
@@ -66,30 +64,49 @@ internal class FabricToNeoForge1211SdkContext(
     fun hasSynthesizedModAnnotation(root: Path): Boolean =
         root.toAbsolutePath().normalize() in synthesizedModAnnotationsByRoot
 
-    /**
-     * Atomically flushes staged writes/deletions strictly when `write && !priorRefusal`.
-     * Always clears staged buffers afterwards so no partial mutations or stale state leak.
-     */
-    fun flushOrDiscard(write: Boolean, clearModFlag: Boolean = true) {
+    fun discard(clearModFlag: Boolean = true) {
+        transaction = null
+        stagedWrites.clear()
+        stagedExecutables.clear()
+        stagedDeletes.clear()
+        pendingChanges.clear()
+        pendingMatches.clear()
+        priorRefusal = false
+        if (clearModFlag) synthesizedModAnnotationsByRoot.clear()
+    }
+
+    /** The publisher owns applied counts. Planning passes still return their own refusals and IDs. */
+    fun runPass(
+        pass: Pass, projectDir: Path, write: Boolean, last: Boolean,
+        plan: (FabricToNeoForge1211ProjectLayout.ProjectInfo) -> PassResult,
+    ): PassResult {
+        val root = projectDir.toAbsolutePath()
+        val finish = last || !stagedPipeline
+        var result = PassResult(pass.name, emptyList(), registeredRuleIds = pass.registeredRuleIds)
         try {
-            if (write && !priorRefusal) {
-                for ((target, content) in stagedWrites) {
-                    target.parent?.let { Files.createDirectories(it) }
-                    target.writeText(content, UTF_8)
-                    if (target in stagedExecutables) {
-                        target.toFile().setExecutable(true, false)
-                    }
-                }
-                for (del in stagedDeletes) {
-                    Files.deleteIfExists(del)
-                }
-            }
+            if (transaction == null) transaction = Fabric1211ProjectFiles(root)
+            val info = FabricToNeoForge1211ProjectLayout.inspect(root, files)
+            result = Fabric1211Reports.relative(root, plan(info))
+            if (result.errorCount != 0 || result.skipped.isNotEmpty()) priorRefusal = true
+            if (!write) return result
+            pendingChanges.addAll(result.changes)
+            pendingMatches.addAll(result.acceptedMatches)
+            result = result.copy(changes = emptyList(), acceptedMatches = emptyList())
+            if (!finish || priorRefusal) return result
+            files.publish(stagedWrites, stagedExecutables, stagedDeletes, boundary)
+            return result.copy(
+                changes = pendingChanges.toList(), acceptedMatches = pendingMatches.toList(),
+                registeredRuleIds = result.registeredRuleIds + pendingChanges.map { it.ruleId } + pendingMatches,
+            )
+        } catch (failure: IOException) {
+            priorRefusal = true
+            val reason = if (failure is FabricProjectProblem) failure.message else "Project I/O failed"
+            val id = "f2n.1211.project.ownership-and-publication"
+            return result.copy(changes = emptyList(), acceptedMatches = emptyList(),
+                registeredRuleIds = result.registeredRuleIds + id,
+                refusals = result.refusals + RuleRefusal(id, Path.of("."), 1, "NON_LOSSLESS_FEATURE: $reason"))
         } finally {
-            stagedWrites.clear()
-            stagedExecutables.clear()
-            stagedDeletes.clear()
-            priorRefusal = false
-            if (clearModFlag) synthesizedModAnnotationsByRoot.clear()
+            if (finish) discard(clearModFlag = last)
         }
     }
 
@@ -115,6 +132,7 @@ internal class FabricToNeoForge1211SdkContext(
         val fieldTypes: Map<Pair<String, String>, String> = emptyMap(),
         val fieldGenericFirstArg: Map<Pair<String, String>, String> = emptyMap(),
         val samMethodParams: Map<String, List<String>> = emptyMap(),
+        val declaredMethodDescs: Map<Pair<String, String>, Set<String>> = emptyMap(),
     ) {
         companion object {
             val EMPTY = ClassMetadata()
@@ -148,6 +166,8 @@ internal class FabricToNeoForge1211SdkContext(
         val yarnSamParams: Map<String, List<String>> = emptyMap(),
         /** Enclosing Yarn owner dot -> (simpleInnerName -> fullNestedYarnDot) */
         val yarnNestedTypesByOwner: Map<String, Map<String, String>> = emptyMap(),
+        /** (yarnOwnerDot, yarnMethodName) -> exact JVM descriptors declared directly in that Yarn classfile */
+        val yarnDeclaredMethodDescs: Map<Pair<String, String>, Set<String>> = emptyMap(),
         val loaded: Boolean,
     ) {
         fun resolveClass(yarnFqn: String): String? {
@@ -488,10 +508,44 @@ internal class FabricToNeoForge1211SdkContext(
                 val hasStar = trimmed.endsWith("*")
                 val bare = trimmed.removeSuffix("*")
                 val resolvedNames = mixinTargetOwnersDot.mapNotNull { owner ->
-                    resolveMethod(owner, bare)
+                    resolveMethod(owner, bare) ?: run {
+                        // Bytecode-proven subclass disambiguation: Tiny v2 only lists overridden methods
+                        // on the declaring superclass (which may also declare another overload with a
+                        // different Mojang name). If the Mixin target classfile itself declares method(s)
+                        // named `bare` that map uniquely by exact JVM descriptor, resolve directly.
+                        val declared = yarnDeclaredMethodDescs[owner.replace('$', '.') to bare].orEmpty()
+                        val mapped = declared.mapNotNull { d -> resolveMethod(owner, bare, desc = d) }.toSet()
+                        if (mapped.size == 1) mapped.single() else null
+                    }
                 }.toSet()
                 if (resolvedNames.size == 1) {
-                    val out = resolvedNames.single() + if (hasStar) "*" else ""
+                    val mojName = resolvedNames.single()
+                    // Disambiguate Yarn->Mojang overload collapse: when two distinct Yarn methods on a target
+                    // class collapse onto the same overloaded Mojang method name (e.g. HandledScreen.isPointWithinBounds
+                    // and isPointOverSlot -> AbstractContainerScreen.isHovering), emitting bare `mojName` causes Mixin
+                    // to bind the wrong overload at runtime. Emit `mojName + mojDesc` when `bare` has a unique descriptor.
+                    if (!hasStar && mixinTargetOwnersDot.size == 1) {
+                        val targetOwner = mixinTargetOwnersDot.single().replace('$', '.')
+                        val ancs = ancestorsOf(targetOwner)
+                        val bareMojDescs = linkedSetOf<String>()
+                        val allSameMojNameDescs = linkedSetOf<String>()
+                        for (anc in ancs) {
+                            val ownerMap = yarnMethodsByOwner[anc] ?: continue
+                            ownerMap[bare]?.forEach { sig ->
+                                if (sig.mojangName == mojName) bareMojDescs.add(remapJvmDescriptor(sig.yarnDesc))
+                            }
+                            for ((_, sigs) in ownerMap) {
+                                for (sig in sigs) {
+                                    if (sig.mojangName == mojName) allSameMojNameDescs.add(remapJvmDescriptor(sig.yarnDesc))
+                                }
+                            }
+                        }
+                        if (bareMojDescs.size == 1 && allSameMojNameDescs.size > 1) {
+                            val out = "$mojName${bareMojDescs.single()}"
+                            return if (out != trimmed) out else null
+                        }
+                    }
+                    val out = mojName + if (hasStar) "*" else ""
                     return if (out != trimmed) out else null
                 }
             }
@@ -637,6 +691,7 @@ internal class FabricToNeoForge1211SdkContext(
             val fieldTypes = HashMap<Pair<String, String>, String>(32768)
             val fieldGenericFirstArg = HashMap<Pair<String, String>, String>(4096)
             val samParams = HashMap<String, List<String>>(2048)
+            val declaredMethodDescs = HashMap<Pair<String, String>, MutableSet<String>>(65536)
 
             fun scanZipStream(zis: java.util.zip.ZipInputStream) {
                 while (true) {
@@ -654,6 +709,7 @@ internal class FabricToNeoForge1211SdkContext(
                                 fieldTypes,
                                 fieldGenericFirstArg,
                                 samParams,
+                                declaredMethodDescs,
                             )
                         }
                     }
@@ -687,6 +743,7 @@ internal class FabricToNeoForge1211SdkContext(
                                         fieldTypes,
                                         fieldGenericFirstArg,
                                         samParams,
+                                        declaredMethodDescs,
                                     )
                                 }
                             }
@@ -701,6 +758,7 @@ internal class FabricToNeoForge1211SdkContext(
                 fieldTypes = fieldTypes,
                 fieldGenericFirstArg = fieldGenericFirstArg,
                 samMethodParams = samParams,
+                declaredMethodDescs = declaredMethodDescs,
             )
         }
 
@@ -926,6 +984,7 @@ internal class FabricToNeoForge1211SdkContext(
             fieldTypesOut: MutableMap<Pair<String, String>, String>,
             fieldGenericFirstArgOut: MutableMap<Pair<String, String>, String>,
             samParamsOut: MutableMap<String, List<String>>,
+            declaredMethodDescsOut: MutableMap<Pair<String, String>, MutableSet<String>>,
         ) {
             if (dis.readInt() != 0xCAFEBABE.toInt()) return
             dis.readUnsignedShort() // minor
@@ -1021,6 +1080,7 @@ internal class FabricToNeoForge1211SdkContext(
                 val params = parseMethodDescParams(mDesc)
                 val ret = parseMethodReturnType(mDesc)
                 val key = Triple(thisDot, mName, params.size)
+                declaredMethodDescsOut.getOrPut(thisDot to mName) { linkedSetOf() }.add(mDesc)
                 if (ret != null) {
                     methodReturnsOut.getOrPut(key) { linkedSetOf() }.add(ret)
                 }
@@ -1447,6 +1507,11 @@ internal class FabricToNeoForge1211SdkContext(
             for ((k, v) in yarnMeta.fieldGenericFirstArg) {
                 remappedFieldGenericFirstArg[remapInterDotType(k.first) to k.second] = remapInterDotType(v)
             }
+            val remappedDeclaredDescs = HashMap<Pair<String, String>, MutableSet<String>>(yarnMeta.declaredMethodDescs.size)
+            for ((k, descs) in yarnMeta.declaredMethodDescs) {
+                val rk = remapInterDotType(k.first) to k.second
+                remappedDeclaredDescs.getOrPut(rk) { linkedSetOf() }.addAll(descs.map { remapDesc(it, interToYarnClass) })
+            }
 
             return MappingTables(
                 yarnToMojangClass = yarnToMojClass,
@@ -1462,6 +1527,7 @@ internal class FabricToNeoForge1211SdkContext(
                 yarnFieldGenericFirstArg = remappedFieldGenericFirstArg,
                 yarnSamParams = remappedSamParams,
                 yarnNestedTypesByOwner = nestedByOwner,
+                yarnDeclaredMethodDescs = remappedDeclaredDescs,
                 loaded = yarnToMojClass.isNotEmpty(),
             )
         }
