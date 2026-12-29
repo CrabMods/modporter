@@ -1821,6 +1821,12 @@ class Fabric262MigrationTest {
         val cases = buildList {
             add("def suffix = 'dd'\ndependencies.$/a\$suffix/$('minecraft', 'com.mojang:minecraft:1.21.1')")
             add("dependencies.'\\141dd'('minecraft', 'com.mojang:minecraft:1.21.1')")
+            add("dependencies.<Object>'\\141dd'('minecraft', 'com.mojang:minecraft:1.21.1')")
+            add("dependencies.<Map<String, Object>>\"add\"('minecraft', 'com.mojang:minecraft:1.21.1')")
+            add("dependencies.<Object>metaClass")
+            add("dependencies?.<Map<String, List<Object>>>metaClass")
+            add("def put = dependencies?['add']")
+            add("def put = ((dependencies))?['add']")
             add("def text = \"\${dependencies.('a' + 'dd')('minecraft', 'com.mojang:minecraft:1.21.1')}\"")
             add("def text = \"\${\"\${$dispatch}\"}\"")
             add("def text = \"\"\"\${ { -> /* } */ [x: '}']; \"\${$dispatch}\" }() }\"\"\"")
@@ -1848,6 +1854,14 @@ class Fabric262MigrationTest {
             "version = minecraft_version + /\$project.loader_version/",
             "def text = \"\${project.property('mine\\143raft_version')}\"",
             "def text = \"\${project.property(key)}\"",
+            "def text = \"\${(project)['minecraft_version']}\"",
+            "project?['minecraft_version']",
+            "(project)?['minecraft_version']",
+            "project.getAt('minecraft_version')",
+            "((project))?.getAt('minecraft_version')",
+            "project.'getAt'('minecraft_version')",
+            "def label = flag ? properties : 'ok'",
+            "def props = project.properties",
         )
         for ((i, snippet) in (cases + consumers).withIndex()) {
             val case = tempDir.resolve("groovy-expression-$i")
@@ -1869,7 +1883,14 @@ class Fabric262MigrationTest {
         writeProject(root)
         val build = root.resolve("build.gradle")
         val extra = listOf(
-            "def labels = [metaClass: 'ok']",
+            "def labels = [properties: 'ok']",
+            "def more = [a: 1, properties: 'ok']",
+            "def named = describe(properties: 'ok')",
+            "def keys = [metaClass: 'ok']",
+            "def shifted = count >> 1",
+            "def greater = count > 'add'",
+            "def item = (labels)?['properties']",
+            "def value = labels.getAt('properties')",
             "def text = /project.properties/",
             "def plain = 'project.properties'",
             "def example = \"project.properties \\\$project.properties\"",

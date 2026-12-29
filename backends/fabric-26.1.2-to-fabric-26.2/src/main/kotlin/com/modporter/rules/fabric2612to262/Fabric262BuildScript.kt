@@ -33,9 +33,34 @@ internal class Fabric262BuildScript(
         """\$(?:\{(?:project\.)?([\w]+)}|(?:project\.)?(\w+)|\{project\.property\("(\w+)"\)})"""
     )
 
-    // The shared lexer splits Groovy's spread operator into '*' and '.'.
-    private fun List<GradleDslToken>.isMember(i: Int) =
-        getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT || getOrNull(i - 1)?.kind == GradleDslTokenKind.SAFE_DOT
+    // The shared lexer splits '*.' into '*' and '.', and can split '>>>' into '>>' and '>'.
+    private fun List<GradleDslToken>.isMember(i: Int): Boolean {
+        var before = i - 1
+        if (getOrNull(before)?.text?.endsWith('>') == true) {
+            var depth = 0
+            do {
+                val token = getOrNull(before--) ?: return false
+                when (token.text) {
+                    ">", ">>", ">>>" -> depth += token.text.length
+                    "<" -> depth--
+                    // Only cross type syntax, never a statement delimiter or an unrelated expression.
+                    ".", ",", "?", "@", "[", "]" -> Unit
+                    else -> if (token.kind != GradleDslTokenKind.IDENTIFIER) return false
+                }
+            } while (depth > 0)
+        }
+        val kind = getOrNull(before)?.kind
+        return kind == GradleDslTokenKind.DOT || kind == GradleDslTokenKind.SAFE_DOT
+    }
+
+    private fun List<GradleDslToken>.afterReceiver(i: Int): Int {
+        var after = i + 1
+        while (getOrNull(after)?.text == ")") after++
+        return after
+    }
+
+    private fun List<GradleDslToken>.isSubscript(at: Int) =
+        getOrNull(at)?.text == "[" || getOrNull(at)?.text == "?" && getOrNull(at + 1)?.text == "["
 
     private fun Fabric262GradleSource.literalValue(token: GradleDslToken): String? {
         if (token.kind != GradleDslTokenKind.STRING || expressionsIn(token).isNotEmpty() || isSlashy(token)) return null
@@ -46,7 +71,7 @@ internal class Fabric262BuildScript(
     }
 
     private fun Fabric262GradleSource.memberName(tokens: List<GradleDslToken>, i: Int): String? {
-        val token = tokens[i]
+        val token = tokens.getOrNull(i) ?: return null
         if (token.kind == GradleDslTokenKind.IDENTIFIER) return token.text.removeSurrounding("`")
         if (token.kind != GradleDslTokenKind.STRING || !tokens.isMember(i)) return null
         if (isSlashy(token)) return original.substring(token.startOffset + 1, token.endOffset - 1)
@@ -86,12 +111,8 @@ internal class Fabric262BuildScript(
                 "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" ->
                     code.isMember(i) || next?.text == "(" || next?.text == "{"
                 ".", "?." -> next?.text == "&"
-                "dependencies" -> {
-                    var after = i + 1
-                    while (code.getOrNull(after)?.text == ")") after++
-                    code.getOrNull(after)?.kind == GradleDslTokenKind.LBRACKET ||
-                        embedded && next?.text in setOf("(", "{")
-                }
+                "dependencies" -> code.isSubscript(code.afterReceiver(i)) ||
+                    embedded && next?.text in setOf("(", "{")
                 // An interpolation cannot be a standalone, editable declaration.
                 "add", "minecraft" -> embedded &&
                     (next?.text in setOf("(", "{") || input.isInvocation(code, i))
@@ -333,12 +354,19 @@ internal class Fabric262BuildScript(
             for ((i, token) in code.withIndex()) {
                 val name = input.memberName(code, i) ?: continue
                 val next = code.getOrNull(i + 1)
+                if (name == "properties" && !code.isMember(i) && next?.text == ":" &&
+                    code.getOrNull(i - 1)?.text in setOf("[", ",", "(")) continue
                 val offset = base + token.startOffset
                 if (name in keys) reads.add(offset)
                 when (name) {
                     "properties" -> require(input === script && offset in taskInputs) { message }
                     "getProperties" -> require(next?.text != "(") { message }
-                    "project" -> require(next?.text != "[") { message }
+                    "project" -> {
+                        val after = code.afterReceiver(i)
+                        val getAt = code.getOrNull(after)?.text in setOf(".", "?.") &&
+                            input.memberName(code, after + 1) == "getAt"
+                        require(!code.isSubscript(after) && !getAt) { message }
+                    }
                     "apply" -> require(code.getOrNull(i + if (next?.text == "(") 2 else 1)?.text != "from") { message }
                     "findProperty", "property", "gradleProperty", "hasProperty" -> {
                         val parens = next?.text == "("
