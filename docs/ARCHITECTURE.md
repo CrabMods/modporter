@@ -326,6 +326,7 @@ historical evidence for its exact tool bytes; architecture tests do not refresh 
 - forge@1.8.9 → forge@1.12.2 · [v0.5.8](strict-0.5.8.json) · [v0.5.7](strict-0.5.7.json)
 - forge@1.12.2 → forge@1.16.5 · [v0.5.9](verification-0.5.9-forge1165.json)
 - forge@1.16.5 → forge@1.18.2 · [v0.5.8](strict-0.5.8-forge1182.json)
+- fabric@1.18.2 → fabric@1.19.2 · [v0.5.22](verification-0.5.22-fabric1182.json)
 - forge@1.18.2 → forge@1.19.2 · [v0.5.11](strict-0.5.11-forge1192.json)
 - fabric@1.19.2 → fabric@1.20.1 · [v0.5.21](verification-0.5.21-fabric1192.json)
 - forge@1.19.2 → forge@1.20.1 · [v0.5.13](verification-0.5.13-forge1201.json) · [v0.5.10](verification-0.5.10-forge1201.json)
