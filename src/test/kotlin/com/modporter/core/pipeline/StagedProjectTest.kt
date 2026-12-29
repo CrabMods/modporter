@@ -77,6 +77,35 @@ class StagedProjectTest {
     }
 
     @Test
+    fun refusesSameSizeInPlaceScratchEditsBeforePublishingAndRestoresOutput() {
+        for (name in listOf("edited", "unchanged")) {
+            val case = Files.createDirectory(temp.resolve(name))
+            val root = Files.createDirectory(case.resolve("input"))
+            val output = Files.createDirectory(case.resolve("output"))
+            val id = EntryIdentity.read(output)
+            val edited = Files.writeString(root.resolve("edited"), "old")
+            val unchanged = Files.writeString(root.resolve("unchanged"), "raw")
+            val project = StagedProject(root) { from, to ->
+                Files.move(from, to)
+                if (from == output) {
+                    val file = to.parent.resolve("project").resolve(name)
+                    val original = EntryIdentity.read(file)
+                    Files.writeString(file, "bad")
+                    original.verify(file)
+                }
+            }
+            project.replace(edited, "new")
+            val failure = assertFailsWith<IllegalArgumentException> { project.publish(output) }
+            assertEquals("Staged copy content changed", failure.message)
+            id.verify(output)
+            assertEquals(0L, Files.list(output).use { it.count() })
+            assertEquals("old", Files.readString(edited))
+            assertEquals("raw", Files.readString(unchanged))
+            assertEquals(setOf(root, output), Files.list(case).use { it.toList().toSet() })
+        }
+    }
+
+    @Test
     fun refusesReplacementOfEmptyOutputDuringMove() {
         val root = Files.createDirectory(temp.resolve("input"))
         val output = Files.createDirectory(temp.resolve("output"))

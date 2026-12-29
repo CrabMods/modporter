@@ -643,7 +643,11 @@ class Fabric262MigrationTest {
                 """.trimIndent() + "\n"
             ),
         )
-        val res = Fabric262ApiPass(Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)).apply(proj)
+        val sdk = Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
+        val info = Fabric262ProjectLayout.inspect(proj)
+        kotlin.test.assertNull(sdk.createSourceSolver(info))
+        kotlin.test.assertNull(sdk.createTargetSolver(info))
+        val res = Fabric262ApiPass(sdk).apply(proj)
         assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/synth/demo/mixin/GuiMixin.java").readText()
         assertTrue(out.contains("@Mixin(Hud.class)"))
@@ -1687,6 +1691,14 @@ class Fabric262MigrationTest {
             { it.replace(Regex("(?m)^ +id .*"), "    alias(libs.plugins.loom)") },
             { it.replace("minecraft \"com.mojang", "implementation \"com.mojang") },
             { it.replace("dependencies {", "other.dependencies {") },
+            { it.replace("dependencies {", "def minecraft = { ignored -> }\ndependencies {") },
+            { it.replace("dependencies {", "dependencies {\n    def minecraft = { ignored -> }") },
+            { it.replace("dependencies {", "Closure minecraft = { ignored -> }\ndependencies {") },
+            { it + "dependencies.add('minecraft', libs.minecraft)\n" },
+            { it + "dependencies.add('minecraft', 'other:game:26.1.2')\n" },
+            { it + "dependencies.add(config, 'com.mojang:minecraft:26.1.2')\n" },
+            { it + "dependencies.add('mine' + 'craft', libs.minecraft)\n" },
+            { it + "def dep = dependencies.add('minecraft', libs.minecraft)\n" },
             { it + "version = other.minecraft_version\n" },
             { it + "version = other.project.minecraft_version\n" },
             { it + "def inputs = other\nprocessResources { expand inputs.properties }\n" },
@@ -1707,6 +1719,25 @@ class Fabric262MigrationTest {
             assertTrue(result.passResults.flatMap { it.refusals }.any {
                 it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
             }, result.toString())
+        }
+    }
+
+    @Test
+    fun verifiesEveryTopLevelMinecraftAdditionAlongsideBlockDependencies() {
+        for (kotlin in listOf(false, true)) {
+            val case = tempDir.resolve("add-$kotlin")
+            val root = case.resolve("input")
+            writeProject(root, kotlinDsl = kotlin)
+            val file = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+            val original = file.readText()
+            val extra = """dependencies.add("minecraft", "com.mojang:minecraft:26.1.2")"""
+            file.writeText(original + extra.replace("26.1.2", "1.21.1"))
+            refused(case, root, case.resolve("output"), false)
+            file.writeText(original + extra + "\n")
+            val result = migrate(root)
+            assertEquals(0, result.totalErrors, result.toString())
+            assertTrue(extra.replace("26.1.2", "26.2") in file.readText())
+            assertFalse("com.mojang:minecraft:26.1.2" in file.readText())
         }
     }
 
@@ -1748,6 +1779,30 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsFileClosuresOnlyWhenUsedToProveSourceRoots() {
+        for ((i, declaration) in listOf(
+            "def file = { ignored -> new File('redirected') }",
+            "Closure file = { ignored -> new File('redirected') }",
+            "ext { file = { ignored -> new File('redirected') } }",
+            "def file(String path) { new File('redirected') }",
+            "val file: (String) -> File = { File(\"redirected\") }",
+        ).withIndex()) {
+            val case = tempDir.resolve("file-shadow-$i")
+            val root = case.resolve("input")
+            val kotlin = declaration.startsWith("val ")
+            writeProject(root, kotlinDsl = kotlin)
+            val file = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+            val script = file.readText() + declaration + "\n"
+            Files.createDirectories(root.resolve("extra"))
+            file.writeText(script + """sourceSets.main.java.srcDir(file("extra"))""")
+            kotlin.test.assertFailsWith<IllegalArgumentException> { Fabric262ProjectLayout.inspect(root) }
+            refused(case, root, case.resolve("output"), false)
+            file.writeText(script + """sourceSets.main.java.srcDir("extra")""")
+            assertTrue(root.resolve("extra") in Fabric262ProjectLayout.inspect(root).javaRoots)
+        }
+    }
+
+    @Test
     fun rejectsForeignAndDynamicSourceSets() {
         for ((i, declaration) in listOf(
             "other.sourceSets.main.java.srcDir('extra')",
@@ -1764,6 +1819,43 @@ class Fabric262MigrationTest {
             val build = root.resolve("build.gradle")
             build.writeText(build.readText() + declaration)
             refused(case, root, null, false)
+        }
+    }
+
+    @Test
+    fun requiredMixinSelectorsMustBeEntirelyLiteralEvenWithSyntheticJars() {
+        val jar = writeSyntheticTargetJar(Files.createDirectory(tempDir.resolve("selectors-sdk")))
+        val sdk = Fabric262SdkContext(sourceJarOverride = jar, targetJarOverride = jar)
+        val selectors = listOf(
+            """@Inject(method = NAME, at = @At("HEAD"))""",
+            """@Inject(method = {"setScreen", NAME}, at = @At("HEAD"))""",
+            """@Inject(method = "set" + "Screen", at = @At("HEAD"))""",
+            """@Inject(method = {}, at = @At("HEAD"))""",
+            """@Redirect(method = "setScreen", at = @At(value = "INVOKE", target = NAME))""",
+            """@Invoker(NAME)""",
+            """@Accessor(value = NAME)""",
+            """@Inject(method = NAME, at = @At("HEAD"), require = 0)""",
+        )
+        for ((i, selector) in selectors.withIndex()) {
+            val root = tempDir.resolve("selector-$i")
+            writeProject(root, javaFiles = mapOf("M.java" to """
+                import net.minecraft.client.gui.Gui;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.*;
+                import org.spongepowered.asm.mixin.gen.*;
+                @Mixin(Gui.class) class M {
+                    static final String NAME = "setScreen";
+                    $selector void onScreen() {}
+                }
+            """.trimIndent()))
+            val before = snapshot(root)
+            val result = Fabric262ApiPass(sdk).apply(root)
+            assertEquals(before, snapshot(root))
+            if ("require = 0" in selector) assertTrue(result.refusals.isEmpty(), result.toString())
+            else assertTrue(result.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION &&
+                    "[AMBIGUOUS_TARGET]" in it.reason && "selector" in it.reason
+            }, "$selector $result")
         }
     }
 

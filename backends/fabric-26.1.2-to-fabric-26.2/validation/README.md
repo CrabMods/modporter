@@ -35,7 +35,10 @@ For each affected tag, commit an independently reviewed
 `fabric-26.1.2-to-fabric-26.2`. The `cases` and `refusals` objects map stable
 case IDs to upstream Git commits or SHA-256 input digests. Include every
 reviewed input exactly once. Reclassify a former refusal only after verifying
-its new outcome. Do not generate pins from the candidate report.
+its new outcome. Pin `producerRun`, `producerCommit` and `producerSha256` from
+the successful package CI run that supplied the Strict ZIP. Do not generate
+pins from the candidate report. Release verifies the run's commit, branch
+ancestry and Windows ZIP receipt against the accepted package.
 
 `docs/verification-X.Y.Z-fabric262.json` uses
 `modporter.fabric262-observations.v1`. Bind `sourcePlanSha256` to the plan bytes
@@ -45,4 +48,6 @@ Record the full-tree comparison in `beforeTreeSha256` and `afterTreeSha256` for
 each refusal. Keep the underlying logs, SDKs and trees private. The dedicated
 reader in `scripts/release_scope.py` also checks native client, server restart,
 GameTest, world restoration and diagnostic evidence. Release coverage counts
-only successfully verified cases.
+only successfully verified cases. Use `verified-upstream-and-vanilla.v4` for
+new diagnostics. Each server boot, client, GameTest, world and diagnostic
+receipt must have a distinct digest across all cases and phases.

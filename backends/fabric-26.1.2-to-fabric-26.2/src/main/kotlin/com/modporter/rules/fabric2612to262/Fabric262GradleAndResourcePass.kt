@@ -294,6 +294,9 @@ internal class Fabric262GradleAndResourcePass(
         // Re-parse the actual overlay. Both route-critical bindings must reach their target versions.
         val stagedBuild = requireNotNull(buildFile)
         val staged = Fabric262BuildScript(info.copy(buildGradleText = project.text(stagedBuild)), DEP_MOD_BY_COORD)
+        require(staged.bindings.map { it.owner to it.key } == script.bindings.map { it.owner to it.key }) {
+            "Gradle dependency ownership changed during staging"
+        }
         val properties = if (propsFile.isRegularFile()) Fabric262ProjectLayout.parseProperties(project.text(propsFile))
             else emptyMap()
         for (binding in staged.bindings) {

@@ -134,14 +134,46 @@ class Fabric262PublicationTest(unittest.TestCase):
                 rawLogSha256={key: _hex(n+j) for j, key in enumerate(first["rawLogSha256"], 100)}))
         s["refusals"][0].update(testedProducer=s["producerSha256"], sdkLockSha256=s["sdkLockSha256"],
             beforeTreeSha256=_hex(60), afterTreeSha256=_hex(60), portLogSha256=_hex(61))
-        plan = dict(schema="modporter.fabric262-inputs.v1", route="fabric-26.1.2-to-fabric-26.2", tag=s["tag"])
+        plan = dict(schema="modporter.fabric262-inputs.v1", route="fabric-26.1.2-to-fabric-26.2", tag=s["tag"],
+                    producerRun=51999000016, producerCommit=_hex(2, 40), producerSha256=_hex(1))
         for field in ("cases", "refusals"):
             plan[field] = {r["id"]: r["source"] for r in s[field]}
         raw = json.dumps(plan).encode()
         s["sourcePlanSha256"] = hashlib.sha256(raw).hexdigest()
         reader = patch.object(rs, "fabric262_plan", return_value=raw)
-        reader.start()
+        self.plan_reader = reader.start()
         self.addCleanup(reader.stop)
+
+    def test_current_policy_and_producer_pins(self):
+        import release_coverage
+        s = dict(self.suite, policy="verified-upstream-and-vanilla.v4")
+        path = Path("verification-1.2.3-fabric262.json")
+        self.assertEqual(len(list(release_coverage.report_rows(path, s, s["tag"]))), 5)
+        for change in (dict(policy="verified-upstream-and-vanilla.v3"), dict(producerRun=51999000017),
+                       dict(producerRun=True), dict(producerCommit=_hex(9, 40)), dict(producerCommit="0" * 40)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                list(release_coverage.report_rows(path, dict(s, **change), s["tag"]))
+        original = json.loads(self.plan_reader.return_value)
+        for change in (dict(producerCommit="0" * 40), dict(producerRun=None), dict(producerSha256=_hex(99))):
+            plan = dict(original, **change)
+            raw = json.dumps(plan).encode()
+            self.plan_reader.return_value = raw
+            bad = dict(s, sourcePlanSha256=hashlib.sha256(raw).hexdigest())
+            if "producerCommit" in change:
+                bad.update(change)
+            with self.subTest(pin=change), self.assertRaises(ValueError):
+                rs.verify_fabric262_publication(bad, s["producerSha256"], s["tag"])
+
+    def test_rejects_phase_receipt_replay_within_and_across_cases(self):
+        for field in ("serverBoot1Sha256", "serverBoot2Sha256", "clientSha256",
+                      "gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256"):
+            for i, other in ((1, field), (1, "clientSha256"), (0, "serverBoot2Sha256")):
+                if i == 0 and other == field:
+                    continue
+                s = copy.deepcopy(self.suite)
+                s["cases"][i][other] = s["cases"][0][field]
+                with self.subTest(field=field, case=i, other=other), self.assertRaisesRegex(ValueError, "phase receipt"):
+                    rs.verify_fabric262_publication(s, s["producerSha256"], s["tag"])
 
     def test_coverage_requires_verified_successes_and_excludes_refusals(self):
         import release_coverage

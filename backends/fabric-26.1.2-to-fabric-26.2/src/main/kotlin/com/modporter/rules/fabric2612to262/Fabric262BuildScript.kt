@@ -43,6 +43,12 @@ internal class Fabric262BuildScript(
             if (stmt.isEmpty()) continue
             val offset = parsedStmt.startOffset + raw.takeWhile { it.isWhitespace() }.length
             val chain = parsedStmt.ownerChain
+            if (chain.isEmpty() || chain == listOf("dependencies") || chain == listOf("ext")) {
+                require(!Fabric262ProjectLayout.shadows(parsedStmt, "minecraft") &&
+                    !Fabric262ProjectLayout.shadows(parsedStmt, "dependencies")) {
+                    "Shadowed Gradle dependency binding"
+                }
+            }
             if (chain.size == 1 && chain.single() in setOf("plugins", "dependencies", "base")) {
                 val block = requireNotNull(document.allBlocks.singleOrNull {
                     offset in it.bodyStartOffset until it.bodyEndOffset
@@ -63,6 +69,28 @@ internal class Fabric262BuildScript(
             }
             if ("plugins" in chain && "net.fabricmc.fabric-loom" in stmt) {
                 require(chain == listOf("plugins")) { "Opaque Loom plugin declaration" }
+            }
+            val additions = parsedStmt.qualifiedNames.filter {
+                it.name == "dependencies.add" || it.name == "project.dependencies.add"
+            }
+            if (parsedStmt.headName == "dependencies.add" || additions.isNotEmpty()) {
+                val tokens = parsedStmt.tokens
+                require(additions.singleOrNull()?.startOffset == parsedStmt.startOffset &&
+                    parsedStmt.callTarget == "dependencies.add") { "Indirect Gradle dependency addition" }
+                val configIndex = if (tokens.getOrNull(3)?.text == "(") 4 else 3
+                val config = tokens.getOrNull(configIndex)?.unquotedLiteralOrNull(dialect)
+                require(config != null && tokens.getOrNull(configIndex + 1)?.text == ",") { "Indirect Gradle configuration" }
+                if (config == "minecraft") {
+                    require(chain.isEmpty() && parsedStmt.trailingBlock == null && tokens.size == 8 &&
+                        tokens[3].text == "(" && tokens[5].text == "," && tokens[7].text == ")") {
+                        "Opaque Minecraft dependency addition"
+                    }
+                    val arg = tokens[6]
+                    require(arg.kind == GradleDslTokenKind.STRING && arg.text.first() in "'\"" &&
+                        arg.text.last() == arg.text.first()) { "Indirect Minecraft binding" }
+                    bindCoordinate(arg.text.drop(1).dropLast(1), arg.startOffset + 1, arg.text.first(), true)
+                } else require("com.mojang:minecraft:" !in stmt) { "Unproven Minecraft configuration" }
+                continue
             }
             if (chain.size == 1) {
                 when (chain.single()) {
@@ -93,15 +121,8 @@ internal class Fabric262BuildScript(
                                 "Opaque Gradle dependency statement"
                             }
                             val arg = match.groups[3]!!
-                            val prefix = coordinates.keys.singleOrNull { arg.value.startsWith(it) }
-                            require(prefix != null) { "Ambiguous dependency coordinate" }
-                            val (owner, artifact) = coordinates.getValue(prefix)
-                            require((owner == "minecraft") == (parsedStmt.headName == "minecraft")) {
-                                "Unproven Minecraft configuration"
-                            }
-                            val version = arg.value.removePrefix(prefix)
-                            require(!version.contains('$') || match.groupValues[2] == "\"") { "Non-interpolating dependency" }
-                            add(owner, artifact, version, offset + arg.range.first, arg.value)
+                            bindCoordinate(arg.value, offset + arg.range.first, match.groupValues[2].single(),
+                                parsedStmt.headName == "minecraft")
                         }
                     }
                 }
@@ -183,6 +204,17 @@ internal class Fabric262BuildScript(
                 }
             }
         }
+    }
+
+    private fun bindCoordinate(value: String, start: Int, quote: Char, minecraft: Boolean) {
+        val prefix = requireNotNull(coordinates.keys.singleOrNull { value.startsWith(it) }) {
+            "Ambiguous dependency coordinate"
+        }
+        val (owner, artifact) = coordinates.getValue(prefix)
+        require((owner == "minecraft") == minecraft) { "Unproven Minecraft configuration" }
+        val version = value.removePrefix(prefix)
+        require('$' !in version || quote == '"') { "Non-interpolating dependency" }
+        add(owner, artifact, version, start, value)
     }
 
     private fun add(owner: String, artifact: String?, version: String, start: Int, value: String) {

@@ -109,6 +109,25 @@ class ColdEvidence(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "tag moved"):
                 ci.accept(42, self.sha)
 
+    def test_strict_producer_must_be_a_bound_package_run_on_the_release_branch(self):
+        windows = dict(self.record, host="windows", environment=dict(self.env, os="Windows"))
+        runs = {"runs/42": self.final, "runs/41": self.original}
+        with patch.object(ci, "api", side_effect=lambda key: json.dumps(runs[key])), \
+                patch.object(rs, "git", return_value=self.head), \
+                patch.object(ci, "published_scope", return_value=self.plan), \
+                patch.object(ci, "download", side_effect=lambda run, host: json.dumps(
+                    windows if host == "windows" else self.record).encode()):
+            self.assertEqual(ci.accept(42, self.sha, producer=(41, self.old)), self.plan)
+            for change in (dict(id=43), dict(head_sha=self.head), dict(head_branch="other"),
+                           dict(conclusion="failure")):
+                runs["runs/41"] = dict(self.original, **change)
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    ci.accept(42, self.sha, producer=(41, self.old))
+            runs["runs/41"] = self.original
+            windows["proof"] = dict(self.proof, candidateSha256="f" * 64)
+            with self.assertRaisesRegex(ValueError, "Wrong package"):
+                ci.accept(42, self.sha, producer=(41, self.old))
+
     def test_docs_only_hit_skips_cold_job_even_after_a_checks_only_run(self):
         raw = json.dumps(self.record).encode()
         with tempfile.TemporaryDirectory() as temp, \

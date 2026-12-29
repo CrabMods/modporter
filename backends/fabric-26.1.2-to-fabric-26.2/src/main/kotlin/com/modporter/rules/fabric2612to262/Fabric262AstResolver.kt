@@ -59,13 +59,19 @@ internal class Fabric262AstResolver(
 ) {
     private val pkgName: String = cu.packageDeclaration.map { it.nameAsString }.orElse("")
 
-    private val explicitImports: Map<String, String> = buildMap {
+    private var explicitImports = readExplicitImports()
+
+    private fun readExplicitImports(): Map<String, String> = buildMap {
         for (imp in cu.imports) {
             if (!imp.isStatic && !imp.isAsterisk) {
                 val fqn = imp.nameAsString
                 put(fqn.substringAfterLast('.'), fqn)
             }
         }
+    }
+
+    fun refreshExplicitImports() {
+        explicitImports = readExplicitImports()
     }
 
     private val wildcardPackages: List<String> = buildList {

@@ -8,6 +8,7 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.attribute.BasicFileAttributes
+import java.security.MessageDigest
 
 /** Opt-in only. A pipeline must never mix staged and immediate writers. */
 interface StagedPass : Pass {
@@ -119,6 +120,19 @@ class StagedProject internal constructor(
         }
     }
 
+    private fun digest(path: Path): ByteArray {
+        val sha = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(path, NOFOLLOW_LINKS).use { input ->
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                sha.update(buffer, 0, count)
+            }
+        }
+        return sha.digest()
+    }
+
     private fun publishCopy(destination: Path) {
         require(!destination.startsWith(root) && !root.startsWith(destination)) { "Overlapping source and output" }
         val parent = requireNotNull(destination.parent)
@@ -134,6 +148,7 @@ class StagedProject internal constructor(
         bindDirectory(ancestor)
         val created = linkedMapOf<Path, EntryIdentity>()
         val scratch = linkedMapOf<Path, EntryIdentity>()
+        val expected = mutableMapOf<Path, ByteArray>()
         var complete = false
         var retain = false
         try {
@@ -151,7 +166,16 @@ class StagedProject internal constructor(
                 checkEntry(entry)
                 val target = copy.resolve(root.relativize(entry))
                 scratch.getValue(target.parent).verify(target.parent)
-            }) { path -> scratch[path] = EntryIdentity.read(path) }
+            }) { path ->
+                val id = EntryIdentity.read(path)
+                scratch[path] = id
+                if (!id.directory) {
+                    val source = owned(root, root.resolve(copy.relativize(path)))
+                    val edit = edits[source]
+                    expected[path] = if (edit == null) digest(source)
+                        else MessageDigest.getInstance("SHA-256").digest(edit.text.toByteArray())
+                }
+            }
             for ((file, edit) in edits) {
                 val target = owned(copy, copy.resolve(root.relativize(file)))
                 scratch.getValue(target).verify(target)
@@ -168,7 +192,19 @@ class StagedProject internal constructor(
             }
             try {
                 if (original != null) verifyEmpty(saved, original)
-                scratch.forEach { (path, id) -> id.verify(path) }
+                bindDirectory(parent)
+                workId.verify(work)
+                for ((path, id) in scratch) {
+                    if (path == work) continue
+                    id.verify(path)
+                    if (id.directory) {
+                        require(Files.list(path).use { entries -> entries.allMatch { it in scratch } }) {
+                            "Unexpected entry in staged copy"
+                        }
+                    } else {
+                        require(digest(path).contentEquals(expected.getValue(path))) { "Staged copy content changed" }
+                    }
+                }
                 bindDirectory(parent)
                 workId.verify(work)
                 scratch.getValue(copy).verify(copy)

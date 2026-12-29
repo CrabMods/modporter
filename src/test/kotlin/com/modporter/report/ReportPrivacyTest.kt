@@ -26,8 +26,17 @@ class ReportPrivacyTest {
     }
 
     @Test
+    fun redactsPunctuationLedRootsWithoutConsumingDivisionOperators() {
+        val operators = """Expected "/" "/=" "*" "+" """
+        for (root in listOf("/@private", "/+private", "/=private", "/#private", "//@private")) {
+            val actual = ReportPaths.clean(operators + "at '$root/project/Bad.java'")
+            assertTrue(actual == operators + "at '[host-path]'", actual)
+        }
+    }
+
+    @Test
     fun redactsUnixWindowsAndUncInDecisionsDiagnosticsAndSnippets() {
-        val roots = listOf("/tmp/modporter-preview-privateRoot/project", "/home/privateRoot/dev",
+        val roots = listOf("/tmp/modporter-preview-privateRoot/project", "/home/privateRoot/dev", "/@privateRoot/project",
             """D:\privateRoot\repo""", "C:/privateRoot/checkout", """\\privateRoot\share""")
         for ((index, root) in roots.withIndex()) {
             val file = Path.of("src/Mod.java")

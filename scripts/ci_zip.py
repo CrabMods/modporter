@@ -152,7 +152,7 @@ def reusable(host, plan, sha, current):
     return None
 
 
-def accept(run_id, sha):
+def accept(run_id, sha, *, producer=None):
     require(run_id > 0 and re.fullmatch("[0-9a-f]{64}", sha), "Missing accepted CI run or ZIP digest")
     head = scope.git("rev-parse", "HEAD")
     tag = os.environ["MODPORTER_RELEASE_TAG"]
@@ -162,6 +162,15 @@ def accept(run_id, sha):
     require(run["id"] == run_id and run["head_sha"] == head, "Accepted CI must match the exact tag")
     successful(run, head, run["head_branch"])
     plan = published_scope(head, publishing=True)
+    if producer is not None:
+        producer_id, commit = producer
+        candidate = json.loads(api(f"runs/{producer_id}"))
+        require(candidate["id"] == producer_id and candidate["head_sha"] == commit,
+                "Wrong Strict producer run or commit")
+        successful(candidate, head, run["head_branch"])
+        # Strict may predate the report commit. Bind its Windows package independently
+        # of the final run's cold checks, which may have been refreshed since then.
+        evidence(candidate, "windows", dict(plan, head=commit), sha)
     for host in HOSTS:
         evidence(run, host, plan, sha)
     return plan

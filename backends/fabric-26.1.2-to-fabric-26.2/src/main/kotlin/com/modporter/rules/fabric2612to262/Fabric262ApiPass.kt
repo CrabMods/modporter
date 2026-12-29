@@ -632,7 +632,9 @@ internal class Fabric262ApiPass(
                 for (ann in md.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
                     when {
-                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodNames(ann, referencedMethods)
+                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodLiterals(ann).forEach {
+                            referencedMethods.add(normalizeMixinMethodName(it.value))
+                        }
                         annSimple == "Overwrite" -> referencedMethods.add(md.nameAsString)
                         annSimple == "Shadow" -> referencedMethods.add(md.nameAsString)
                         annSimple == "Invoker" -> {
@@ -697,6 +699,8 @@ internal class Fabric262ApiPass(
                     val useSimple = resolver.isSimpleNameSafeAt(mixinAnn, "Hud", targetFqn, willImportTarget = true, allowVarCollision = true)
                     val newType = if (useSimple) {
                         ensureImport(cu, targetFqn)
+                        // proveMixins resolves the rewritten class literal using this same resolver.
+                        resolver.refreshExplicitImports()
                         ClassOrInterfaceType(null, "Hud")
                     } else {
                         resolver.buildQualifiedType(targetFqn)
@@ -734,20 +738,6 @@ internal class Fabric262ApiPass(
             }
         }
         return didReplace
-    }
-
-    private fun extractMixinMethodNames(ann: AnnotationExpr, out: MutableSet<String>) {
-        val expr: Expression? = when (ann) {
-            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
-            else -> null
-        }
-        if (expr == null) return
-        when (expr) {
-            is StringLiteralExpr -> out.add(normalizeMixinMethodName(expr.value))
-            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>().forEach {
-                out.add(normalizeMixinMethodName(it.value))
-            }
-        }
     }
 
     private fun extractSingleStringAttr(ann: AnnotationExpr, key: String): String? = when (ann) {
@@ -843,14 +833,7 @@ internal class Fabric262ApiPass(
                 val localsExpr = injectAnn.pairs.firstOrNull { it.nameAsString == "locals" }?.value
                 if (localsExpr != null && !localsExpr.toString().endsWith("NO_CAPTURE")) continue
 
-                val methodPair = injectAnn.pairs.firstOrNull { it.nameAsString == "method" } ?: continue
-                val methodLits = when (val mv = methodPair.value) {
-                    is StringLiteralExpr -> listOf(mv)
-                    is ArrayInitializerExpr -> mv.values.filterIsInstance<StringLiteralExpr>()
-                    else -> emptyList()
-                }
-                if (methodLits.size != 1) continue
-                val methodLit = methodLits.single()
+                val methodLit = extractMixinMethodLiterals(injectAnn).singleOrNull() ?: continue
                 val rawSpec = methodLit.value
                 val methodName = normalizeMixinMethodName(rawSpec)
                 val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
@@ -1015,6 +998,14 @@ internal class Fabric262ApiPass(
                     val annLine = ann.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
                     if (isOptionalMixinAnnotation(ann)) continue
 
+                    if (annSimple in setOf("Accessor", "Invoker") &&
+                        (ann is SingleMemberAnnotationExpr || ann is NormalAnnotationExpr &&
+                            ann.pairs.any { it.nameAsString == "value" }) &&
+                        extractSingleStringAttr(ann, "value") == null) {
+                        refuseOnce(annLine, "selector:$annSimple", "[AMBIGUOUS_TARGET] Required @$annSimple needs a literal selector.")
+                        continue
+                    }
+
                     if (annSimple == "Accessor") {
                         val explicitField = extractSingleStringAttr(ann, "value")
                         if (explicitField != null &&
@@ -1031,7 +1022,16 @@ internal class Fabric262ApiPass(
                     }
 
                     val targetMethodSpecs: List<Pair<StringLiteralExpr?, String>> = when {
-                        annSimple in MIXIN_METHOD_ANNOTATIONS -> extractMixinMethodLiterals(ann)
+                        annSimple in MIXIN_METHOD_ANNOTATIONS -> {
+                            val literals = extractMixinMethodLiterals(ann)
+                            if (literals.isEmpty() || hasOpaqueInjectionPoint(ann) ||
+                                literals.any { '*' in it.value || normalizeMixinMethodName(it.value).isEmpty() }) {
+                                refuseOnce(annLine, "selector:$annSimple",
+                                    "[AMBIGUOUS_TARGET] Required @$annSimple needs exact literal Mixin selectors.")
+                                continue
+                            }
+                            literals.map { it to it.value }
+                        }
                         annSimple == "Overwrite" || annSimple == "Shadow" -> listOf(null to md.nameAsString)
                         annSimple == "Invoker" -> extractSingleStringAttr(ann, "value")?.let { listOf(null to it) } ?: emptyList()
                         else -> emptyList()
@@ -1039,7 +1039,6 @@ internal class Fabric262ApiPass(
                     if (targetMethodSpecs.isEmpty()) continue
 
                     for ((litExpr, rawSpec) in targetMethodSpecs) {
-                        if ('*' in rawSpec) continue
                         val methodName = normalizeMixinMethodName(rawSpec)
                         if (methodName.isEmpty()) continue
                         val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
@@ -1225,16 +1224,20 @@ internal class Fabric262ApiPass(
         return req is IntegerLiteralExpr && req.asNumber().toInt() == 0
     }
 
-    private fun extractMixinMethodLiterals(ann: AnnotationExpr): List<Pair<StringLiteralExpr?, String>> {
-        val expr: Expression? = when (ann) {
-            is NormalAnnotationExpr -> ann.pairs.firstOrNull { it.nameAsString == "method" }?.value
-            else -> null
+    private fun hasOpaqueInjectionPoint(ann: AnnotationExpr): Boolean =
+        ann.findAll(AnnotationExpr::class.java).any { at ->
+            at.nameAsString.substringAfterLast('.') == "At" &&
+                (extractSingleStringAttr(at, "value") == null ||
+                    at is NormalAnnotationExpr && at.pairs.any {
+                        it.nameAsString == "target" && it.value !is StringLiteralExpr
+                    })
         }
-        return when (expr) {
-            is StringLiteralExpr -> listOf(expr to expr.value)
-            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>().map { it to it.value }
-            else -> emptyList()
-        }
+
+    private fun extractMixinMethodLiterals(ann: AnnotationExpr): List<StringLiteralExpr> {
+        val expr = (ann as? NormalAnnotationExpr)?.pairs?.singleOrNull { it.nameAsString == "method" }?.value
+            ?: return emptyList()
+        val values: List<Expression> = if (expr is ArrayInitializerExpr) expr.values else listOf(expr)
+        return values.map { it as? StringLiteralExpr ?: return emptyList() }
     }
 
     private fun parseMixinAtTarget(raw: String, isField: Boolean): Triple<String, String, String?>? {

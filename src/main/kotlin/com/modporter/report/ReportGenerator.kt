@@ -11,7 +11,7 @@ import kotlin.io.path.writeText
 /** Redact before JSON escaping. Paths may be from a different OS than the reporter. */
 internal object ReportPaths {
     private val absolute = Regex(
-        """(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]|\\\\|(?<![\w./\\])(?:(?<!:)//(?=[\p{L}\p{N}_.~-])|/(?=[\p{L}\p{N}_.~-]))|(?<![\w.\\])\\(?=\w))[^\r\n"'<>\x60|]*"""
+        """(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]|\\\\|(?<![\w./\\])(?:(?<!:)//|/(?!/))(?!=?(?:[\s"'<>\x60|]|$))|(?<![\w.\\])\\(?=\w))[^\r\n"'<>\x60|]*"""
     )
 
     fun clean(text: String): String = absolute.replace(text, "[host-path]")

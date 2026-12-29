@@ -748,6 +748,10 @@ def verify_fabric262_publication(suite, producer, tag):
           and plan.get("tag") == tag and plan.get("route") == "fabric-26.1.2-to-fabric-26.2"
           and suite.get("sourcePlanSha256") == hashlib.sha256(raw).hexdigest(),
           "Wrong Fabric 26.2 source plan")
+    check(type(plan.get("producerRun")) is int and plan["producerRun"] == suite["producerRun"]
+          and plan.get("producerCommit") == suite["producerCommit"] != "0" * 40
+          and plan.get("producerSha256") == producer,
+          "Fabric 26.2 producer does not match the reviewed CI run, commit and ZIP")
     cases, refusals = suite["cases"], suite["refusals"]
     sources = {r["id"]: r["source"] for r in cases}
     controls = {r["id"]: r["source"] for r in refusals}
@@ -768,15 +772,21 @@ def verify_fabric262_publication(suite, producer, tag):
         check(type(row["portExit"]) is int and digest(row.get("beforeTreeSha256"))
               and row["beforeTreeSha256"] == row.get("afterTreeSha256"),
               "Missing paired full-tree refusal digests")
+    receipt_fields = ("serverBoot1Sha256", "serverBoot2Sha256", "clientSha256",
+                      "gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256")
+    seen_receipts = set()
     for row in cases:
         check(row["dependencyPayloads"] and row.get("gameTestsPassed") is True
               and row.get("worldContentRestored") is True and row.get("diagnosticsPassed") is True
-              and all(digest(row.get(k)) for k in ("gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256")),
+              and all(digest(row.get(k)) for k in receipt_fields),
               "Incomplete native Fabric 26.2 evidence")
+        receipts = {row[k] for k in receipt_fields}
+        check(len(receipts) == len(receipt_fields) and seen_receipts.isdisjoint(receipts),
+              f"Replayed Fabric 26.2 phase receipt for {row['id']}")
+        seen_receipts.update(receipts)
     for group, fields in ((rows, ("source", "reportSha256", "portLogSha256")),
                           (refusals, ("beforeTreeSha256",)),
-                          (cases, ("jarSha256", "runtimeKey", "projectDigest", "builtPayload",
-                                   "gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256"))):
+                          (cases, ("jarSha256", "runtimeKey", "projectDigest", "builtPayload"))):
         for field in fields:
             check(len({r[field] for r in group}) == len(group), f"Replayed Fabric 26.2 {field}")
 
@@ -835,7 +845,8 @@ def verify_fabric_observations(suite, producer, tag, pair, schema, loader_versio
           and isinstance(tag, str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", tag))
           and suite.get("tag") == tag
           and digest(producer) and suite.get("producerSha256") == producer
-          and suite.get("policy") == "verified-upstream-and-vanilla.v2"
+          and (suite.get("policy") == "verified-upstream-and-vanilla.v2"
+               or pair == FABRIC262 and suite.get("policy") == "verified-upstream-and-vanilla.v4")
           and suite.get("host") == "Windows"
           and digest(suite.get("componentsZipSha256"))
           and digest(suite.get("sdkLockSha256"))
@@ -1354,6 +1365,7 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
         verify_neo2612_backport_publication(backport, digest, args.tag)
+    fabric262_producer = None
     for pair, suffix, verify in (
         (FABRIC262, "fabric262", verify_fabric262_publication),
         (FABRIC1182, "fabric1182", verify_fabric1182_publication),
@@ -1364,6 +1376,8 @@ def main():
             suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-{suffix}.json").read_bytes(),
                                object_pairs_hook=zip_consumer.unique)
             verify(suite, digest, args.tag)
+            if pair == FABRIC262:
+                fabric262_producer = (suite["producerRun"], suite["producerCommit"])
     if list(FABRIC_TO_NEO1211) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         f2n = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric-to-neoforge-1211.json").read_bytes())
@@ -1388,7 +1402,8 @@ def main():
         verify_fabric_publication(report, digest, args.tag, fabric)
     if args.ci_run is not None:
         from ci_zip import accept
-        check(accept(args.ci_run, digest) == scope, "Release baseline or CI scope changed after staging")
+        check(accept(args.ci_run, digest, producer=fabric262_producer) == scope,
+              "Release baseline or CI scope changed after staging")
     else:
         check(args.receipts is not None, "Missing verification receipts")
         for host in ("ubuntu", "windows"):

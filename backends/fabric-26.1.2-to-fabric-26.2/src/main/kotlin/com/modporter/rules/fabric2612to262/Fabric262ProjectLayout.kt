@@ -3,6 +3,8 @@ package com.modporter.rules.fabric2612to262
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslStatementKind
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -19,6 +21,25 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 
 internal object Fabric262ProjectLayout {
+    /** Inspect the declaration header only, never strings or calls on the right hand side. */
+    fun shadows(stmt: GradleDslStatement, name: String): Boolean {
+        val lhs = stmt.tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
+        val index = lhs.indexOfFirst { it.text.removeSurrounding("`") == name }
+        if (index < 0) return false
+        if (stmt.statementKind == GradleDslStatementKind.ASSIGNMENT || stmt.headName == "import") {
+            return index == lhs.lastIndex
+        }
+        if (stmt.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION || stmt.headName == "fun") {
+            // A parameter of an unrelated method cannot shadow a build-level call.
+            return lhs.take(index).none { it.text == "(" || it.text == ":" } ||
+                lhs.getOrNull(1)?.text == "("
+        }
+        // Groovy typed method or generic closure declaration.
+        return index > 0 && lhs[index - 1].let { it.kind == GradleDslTokenKind.IDENTIFIER || it.text == ">" } &&
+            (stmt.trailingBlock != null && lhs.getOrNull(index + 1)?.text == "(" ||
+                index == lhs.lastIndex && lhs.size < stmt.tokens.size)
+    }
+
     data class MixinDeclaration(
         val configName: String,
         val environment: String,
@@ -76,6 +97,9 @@ internal object Fabric262ProjectLayout {
             }
         }.toMap()
         val doc = GradleDslParser.parse(text, dialect).requireBalanced()
+        val fileShadowed = doc.allStatements.any {
+            (it.ownerChain.isEmpty() || it.ownerChain == listOf("ext")) && shadows(it, "file")
+        }
         val operations = setOf("srcDir", "srcDirs", "setSrcDirs")
         val message = "Opaque Gradle source root declaration"
 
@@ -124,7 +148,7 @@ internal object Fabric262ProjectLayout {
                 val values = mutableListOf<Path>()
                 do {
                     val file = take("file")
-                    if (file) require(take("(")) { message }
+                    if (file) require(!fileShadowed && take("(")) { message }
                     val tok = requireNotNull(tokens.getOrNull(i++)) { message }
                     require('\\' !in tok.text) { message }
                     val literal = requireNotNull(tok.unquotedLiteralOrNull(dialect)) { message }
