@@ -387,12 +387,19 @@ final class TypedMigration {
             TypeMirror type = trees.getTypeMirror(path);
             if (type == null) return null;
             TypeKind kind = type.getKind();
-            // javac leaves an implicitly unboxed operand at its declared type. Recover
-            // the numeric width before looking up aliases, including those without a form.
-            if (type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner) {
-                kind = integralKind(owner);
-                if (kind == TypeKind.NONE) return null;
-            } else if (!kind.isPrimitive()) return null;
+            Element element = expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
+                expr instanceof MethodInvocationTree ? trees.getElement(path) : null;
+            if (!kind.isPrimitive()) {
+                kind = type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner
+                    ? integralKind(owner) : TypeKind.NONE;
+                if (kind == TypeKind.NONE) {
+                    // A reference upcast can hide the box's width, but cannot change its value.
+                    // Carry only existing provenance through aliases, casts and parentheses.
+                    if (!(expr instanceof TypeCastTree || expr instanceof ParenthesizedTree ||
+                            (element != null && verticalAliases.containsKey(element)))) return null;
+                    kind = TypeKind.DECLARED;
+                }
+            }
             Long value = type.getKind().isPrimitive() ? constant(expr, path, kind) : null;
             if (expr instanceof BinaryTree binary) {
                 ExpressionTree left = binary.getLeftOperand(), right = binary.getRightOperand();
@@ -455,13 +462,11 @@ final class TypedMigration {
                         !horizontalArgument(parent, expr)) {
                     fixedBound = expr;
                 }
-            } else if (expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
-                       expr instanceof MethodInvocationTree) {
-                Element element = trees.getElement(path);
+            } else if (element != null) {
                 ExpressionTree operand = expr instanceof MethodInvocationTree call ? integralOperand(call, element) : null;
                 if (operand != null && vertical.contains(operand)) {
                     recordVertical(expr, forms.get(operand), kind);
-                } else if (element != null && (verticalAliases.containsKey(element) || verticalSource(element))) {
+                } else if (verticalAliases.containsKey(element) || verticalSource(element)) {
                     recordVertical(expr, verticalAliases.getOrDefault(element, new Vertical(1, 0, kind, null)), kind);
                 }
             }

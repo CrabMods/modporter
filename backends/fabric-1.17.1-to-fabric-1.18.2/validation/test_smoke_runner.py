@@ -61,6 +61,15 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 smoke.validate_reports(text, json.dumps(self.ledger), yarn_changed=False)
 
+    def test_only_original_summary_lines_are_canonical(self):
+        data = self.ledger
+        report = self.summary + tables(data)
+        raw = json.dumps(data)
+        smoke.validate_reports(report + "- [Route details](#summary): see above", raw, yarn_changed=False)
+        for key in ("**Mode**", "**Total changes**", "**Total skipped**", "**Total errors**", "- Route"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                smoke.validate_reports(report.replace(key, "  " + key, 1), raw, yarn_changed=False)
+
     def test_rejects_nested_and_inline_summary_duplicates(self):
         data = self.ledger
         report = self.summary + tables(data)
@@ -72,7 +81,15 @@ class ReceiptTest(unittest.TestCase):
             for value in (same, other):
                 for line in (f"- *{key}*: {value}", f"* _{key}_: {value}", f"- - {key}: {value}",
                              f"1. + 2) * - `**_{spaced}_**`: `{value}`", f"`{key}`: {value}",
-                             f"+ {key[0]}*{key[1:]}*: {value}", f"Note — _{spaced}_: {value}"):
+                             f"+ {key[0]}*{key[1:]}*: {value}", f"Note — _{spaced}_: {value}",
+                             f"- [{key}](#summary): {value}", f"- [{key}][summary]: {value}",
+                             f"- [ ] [{key}](#summary): {value}", f"- [x] [{key}][id]: {value}",
+                             f"- {key[0]}<!-- hidden -->{key[1:]}: {value}", f"- <{key}>: {value}",
+                             f"1. [**{key}**](#summary): {value}", f"* [`{key}`][]: {value}",
+                             f"> [{key}](#part(2)): {value}", f"Note — [{key}][id]: {value}",
+                             f"- <b>{key}</b>: {value}", f"- <span id='s'>{key}: {value}",
+                             f"> «{key.replace(' ', '—')}»： {value}",
+                             f"- [{key[0]}](#a)[{key[1:]}][b]: {value}"):
                     with self.subTest(line=line), self.assertRaises(ValueError):
                         smoke.validate_reports(report + line, json.dumps(data), yarn_changed=False)
 

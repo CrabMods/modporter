@@ -594,6 +594,35 @@ class Fabric1171MigrationTest {
         assertEquals(0, run(preview = true).totalErrors)
     }
 
+    @Test fun referenceAliasesCannotHideVerticalCompoundUpdates() {
+        val original = javaFile.readText()
+        fun body(alias: String) = javaFile.writeText(original.replace(
+            "int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $alias long h = 32L; h += ((Integer) y).intValue(); return h > 31L; }"))
+        for (type in listOf("Object", "Comparable<?>", "java.io.Serializable", "Number", "var")) {
+            body("$type y = Integer.valueOf(world.floorOld());")
+            refused("yarn", "Unresolved vertical bound")
+            body("$type y = Integer.valueOf(3);")
+            assertEquals(0, run(preview = true).totalErrors, type)
+        }
+        body("Object y; y = world.floorOld();")
+        refused("yarn", "Unresolved vertical bound")
+        body("var y = (Object) (Comparable<?>) Integer.valueOf(world.floorOld());")
+        refused("yarn", "Unresolved vertical bound")
+    }
+
+    @Test fun referenceCastsPreserveProvedVerticalComparisonWidths() {
+        val original = javaFile.readText()
+        fun body(op: String) = javaFile.writeText(original.replace(
+            "int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { Object box = Integer.valueOf(world.floorOld()); " +
+                "var y = (java.io.Serializable) (box); return ((Number) y).longValue() + 32L $op 31L; }"))
+        body(">")
+        refused("yarn", "Fixed vertical bound")
+        body(">=")
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
     @Test fun integralConversionsRetainTheProvedComparisonWidth() {
         val original = javaFile.readText()
         for (term in listOf("Integer.valueOf(world.floorOld()).intValue()",
