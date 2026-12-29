@@ -76,6 +76,9 @@ internal class Neo2612To1211BuildPass(
         var propertyPlugin = false
         var sqlJetVersion: String? = null
         try {
+            val loaderVersion = requireNotNull(context.target.loaderVersion?.takeIf { it.isNotBlank() }) {
+                "Target NeoForge profile requires an explicit loaderVersion"
+            }
             if (propsFile.isRegularFile()) {
                 edit(propsFile) { before ->
                     val withMc = replaceExactPin(
@@ -90,7 +93,7 @@ internal class Neo2612To1211BuildPass(
                         "Expected one unambiguous NeoForge 26.1.2.* version property"
                     }
                     val withNeo = neoRegex.replace(withMc) { m ->
-                        m.groupValues[1] + (context.target.loaderVersion ?: "21.1.230") + m.groupValues[2].takeLastWhile { it == ' ' || it == '\t' }
+                        m.groupValues[1] + loaderVersion + m.groupValues[2].takeLastWhile { it == ' ' || it == '\t' }
                     }
                     // Update optional range pins only when exact canonical literals match.
                     var next = withNeo
@@ -116,7 +119,7 @@ internal class Neo2612To1211BuildPass(
                     val bounded = uniqueProperty(next, loaderKeys)
                     if (bounded != null && bounded.startsWith("[26") && ',' in bounded && !bounded.endsWith(",)")) {
                         require(bounded == "[26.1,26.2)") { "Unverified bounded NeoForge range" }
-                        val tested = "[${requireNotNull(context.target.loaderVersion)}]"
+                        val tested = "[$loaderVersion]"
                         next = replaceExactPin(next, loaderKeys, bounded, tested)
                         require(uniqueProperty(next, loaderKeys) == tested) { "Ambiguous NeoForge range" }
                     }

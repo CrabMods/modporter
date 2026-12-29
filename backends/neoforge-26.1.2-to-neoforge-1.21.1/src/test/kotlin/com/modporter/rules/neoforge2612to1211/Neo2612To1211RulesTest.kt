@@ -3578,4 +3578,98 @@ class Neo2612To1211RulesTest {
         )
         assertTrue(badLoader.totalErrors > 0, "Third-party kotlinforforge loader must be refused")
     }
+
+    @Test
+    fun `missing or blank target loader version refuses before editing pins`() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val file = temp.resolve("gradle.properties")
+        file.writeText(pins)
+        val original = context()
+        for (version in listOf(null, "", "  ")) {
+            val ctx = original.copy(target = original.target.copy(loaderVersion = version))
+            val result = Neo2612To1211BuildPass(ctx, PipelineOptions(offline = true).portCandidates).apply(temp)
+            assertTrue(result.errors.any { "loaderVersion" in it })
+            assertTrue(result.changes.isEmpty())
+            assertEquals(pins, file.readText())
+        }
+    }
+
+    @Test
+    fun `offline source classpath pins valid cached launcher manifest and refuses missing corrupt duplicate or symlinked manifests`() {
+        val validSha1 = "0123456789abcdef0123456789abcdef01234567"
+        val validEntry = """{"id":"26.1.2","type":"release","url":"https://piston-meta.mojang.com/v1/packages/$validSha1/26.1.2.json","sha1":"$validSha1"}"""
+
+        // Trigger positive: valid cached launcher manifest with unique 26.1.2 entry resolves to canonical file:// URI
+        val goodHome = temp.resolve("nfrt-offline-good")
+        val goodManifest = goodHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        goodManifest.parent.createDirectories()
+        goodManifest.writeText("""{"versions":[$validEntry]}""")
+        val uri = Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(goodHome, "26.1.2")
+        assertTrue(uri.startsWith("file:/"), uri)
+        assertEquals(goodManifest.toRealPath().toUri().toString(), uri)
+        assertTrue("modporter.offlineLauncherManifestUri" in Neo2612SourceClasspath.OFFLINE_MANIFEST_INIT_SNIPPET)
+        assertTrue("launcherManifestUrl.set(uri)" in Neo2612SourceClasspath.OFFLINE_MANIFEST_INIT_SNIPPET)
+
+        // Refusal counterexample 1: missing cached manifest fails closed
+        val emptyHome = temp.resolve("nfrt-offline-empty").apply { createDirectories() }
+        val missingEx = assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(emptyHome, "26.1.2")
+        }
+        assertTrue("cached NeoFormRuntime launcher manifest" in (missingEx.message ?: ""), missingEx.message)
+
+        // Refusal counterexample 2: manifest missing target 26.1.2 entry fails closed
+        val missingVerHome = temp.resolve("nfrt-offline-missing-ver")
+        val missingVerManifest = missingVerHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        missingVerManifest.parent.createDirectories()
+        missingVerManifest.writeText("""{"versions":[{"id":"1.21.1","url":"https://piston-meta.mojang.com/v1/packages/$validSha1/1.21.1.json","sha1":"$validSha1"}]}""")
+        val missingVerEx = assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(missingVerHome, "26.1.2")
+        }
+        assertTrue("does not contain Minecraft version '26.1.2'" in (missingVerEx.message ?: ""), missingVerEx.message)
+
+        // Refusal counterexample 3a: corrupt JSON fails closed
+        val corruptJsonHome = temp.resolve("nfrt-offline-corrupt-json")
+        val corruptJsonManifest = corruptJsonHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        corruptJsonManifest.parent.createDirectories()
+        corruptJsonManifest.writeText("{not valid json")
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(corruptJsonHome, "26.1.2")
+        }
+
+        // Refusal counterexample 3b: corrupt 26.1.2 entry (non-HTTPS URL or invalid sha1) fails closed
+        val badUrlHome = temp.resolve("nfrt-offline-bad-url")
+        val badUrlManifest = badUrlHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        badUrlManifest.parent.createDirectories()
+        badUrlManifest.writeText("""{"versions":[{"id":"26.1.2","url":"http://insecure.example/26.1.2.json","sha1":"$validSha1"}]}""")
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(badUrlHome, "26.1.2")
+        }
+        badUrlManifest.writeText("""{"versions":[{"id":"26.1.2","url":"https://piston-meta.mojang.com/v1/packages/$validSha1/26.1.2.json","sha1":"not-hex"}]}""")
+        assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(badUrlHome, "26.1.2")
+        }
+
+        // Refusal counterexample 4: duplicate 26.1.2 entries fail closed
+        val dupHome = temp.resolve("nfrt-offline-dup")
+        val dupManifest = dupHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        dupManifest.parent.createDirectories()
+        dupManifest.writeText("""{"versions":[$validEntry,$validEntry]}""")
+        val dupEx = assertFailsWith<IllegalArgumentException> {
+            Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(dupHome, "26.1.2")
+        }
+        assertTrue("duplicate entries (2)" in (dupEx.message ?: ""), dupEx.message)
+
+        // Refusal counterexample 5: symlinked manifest file fails closed
+        val linkHome = temp.resolve("nfrt-offline-link").apply { createDirectories() }
+        val outside = linkHome.resolve("outside.json")
+        outside.writeText("""{"versions":[$validEntry]}""")
+        val linkedManifest = linkHome.resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+        linkedManifest.parent.createDirectories()
+        val created = runCatching { java.nio.file.Files.createSymbolicLink(linkedManifest, outside) }.isSuccess
+        if (created) {
+            assertFailsWith<IllegalArgumentException> {
+                Neo2612SourceClasspath.resolveOfflineLauncherManifestUri(linkHome, "26.1.2")
+            }
+        }
+    }
 }

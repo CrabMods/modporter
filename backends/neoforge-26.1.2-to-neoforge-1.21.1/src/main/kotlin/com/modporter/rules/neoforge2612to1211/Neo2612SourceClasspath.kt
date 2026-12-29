@@ -125,7 +125,15 @@ class Neo2612SourceClasspath internal constructor(
                 val init = scratch.resolve("resolve.init.gradle")
                 val initStream = javaClass.getResourceAsStream("/platforms/neoforge/source-classpath.init.gradle")
                     ?: error("Missing shared init script /platforms/neoforge/source-classpath.init.gradle")
-                init.writeBytes(initStream.use { it.readBytes() })
+                val initBytes = initStream.use { it.readBytes() }
+                val offlineManifestUri = if (offline) {
+                    resolveOfflineLauncherManifestUri(resolveGradleUserHome(), profile.coordinate.minecraft)
+                } else null
+                if (offlineManifestUri != null) {
+                    init.writeBytes(initBytes + OFFLINE_MANIFEST_INIT_SNIPPET.toByteArray(Charsets.UTF_8))
+                } else {
+                    init.writeBytes(initBytes)
+                }
                 val manifest = scratch.resolve("classpath-current.json")
                 val taskPrefix = projectDir.toAbsolutePath().normalize().relativize(leaf.toAbsolutePath().normalize())
                     .joinToString(":").takeIf { it.isNotEmpty() }?.let { ":$it:" } ?: ":"
@@ -136,7 +144,10 @@ class Neo2612SourceClasspath internal constructor(
                     "-Dorg.gradle.java.home=$javaHome",
                     "--console=plain", "--no-daemon", "--no-configuration-cache", "--no-build-cache"
                 )
-                if (offline) args += "--offline"
+                if (offlineManifestUri != null) {
+                    args += "-Dmodporter.offlineLauncherManifestUri=$offlineManifestUri"
+                    args += "--offline"
+                }
                 val log = Files.createFile(scratch.resolve("resolve-current.log"))
                 val proc = buildGradleProcess(projectDir, args, javaHome)
                     .redirectErrorStream(true)
@@ -254,6 +265,75 @@ class Neo2612SourceClasspath internal constructor(
 
     companion object {
         internal const val LOCALE_JAVA_TOOL_OPTIONS = "-Duser.language=en -Duser.country=US"
+        private val SHA1_HEX = Regex("^[0-9a-fA-F]{40}$")
+
+        internal const val OFFLINE_MANIFEST_INIT_SNIPPET = "\n" +
+            "allprojects { p ->\n" +
+            "    p.afterEvaluate {\n" +
+            "        def uri = System.getProperty('modporter.offlineLauncherManifestUri')\n" +
+            "        if (uri != null && !uri.isEmpty()) {\n" +
+            "            p.tasks.matching { t -> t.metaClass.hasProperty(t, 'launcherManifestUrl') != null }.configureEach { t ->\n" +
+            "                t.launcherManifestUrl.set(uri)\n" +
+            "            }\n" +
+            "        }\n" +
+            "    }\n" +
+            "}\n"
+
+        internal fun resolveGradleUserHome(
+            envGradleUserHome: String? = System.getenv("GRADLE_USER_HOME"),
+            userHome: String = System.getProperty("user.home")
+        ): Path = envGradleUserHome?.takeIf { it.isNotBlank() }?.let(Path::of)
+            ?: Path.of(userHome, ".gradle")
+
+        internal fun resolveOfflineLauncherManifestUri(
+            gradleUserHome: Path,
+            minecraftVersion: String
+        ): String {
+            val manifest = gradleUserHome.toAbsolutePath().normalize()
+                .resolve("caches/neoformruntime/artifacts/minecraft_launcher_manifest.json")
+            require(Files.isRegularFile(manifest, NOFOLLOW_LINKS)) {
+                "Offline source classpath resolution requires a cached NeoFormRuntime launcher manifest at $manifest"
+            }
+            val real = manifest.toRealPath()
+            val doc = runCatching { Json.parseToJsonElement(real.readText()).jsonObject }.getOrElse {
+                throw IllegalArgumentException("Cached NeoFormRuntime launcher manifest is not valid JSON: $manifest", it)
+            }
+            val versions = doc["versions"]?.let { runCatching { it.jsonArray }.getOrNull() }
+            require(versions != null && versions.isNotEmpty()) {
+                "Cached NeoFormRuntime launcher manifest is missing a non-empty 'versions' array: $manifest"
+            }
+            val matches = versions.mapNotNull { elem ->
+                val obj = runCatching { elem.jsonObject }.getOrNull()
+                    ?: throw IllegalArgumentException("Cached NeoFormRuntime launcher manifest contains a non-object version entry: $manifest")
+                val id = obj["id"]?.let { runCatching { it.jsonPrimitive }.getOrNull() }?.takeIf { it.isString }?.content?.trim()
+                require(!id.isNullOrEmpty()) {
+                    "Cached NeoFormRuntime launcher manifest contains an entry missing string 'id': $manifest"
+                }
+                if (id == minecraftVersion) obj else null
+            }
+            require(matches.isNotEmpty()) {
+                "Cached NeoFormRuntime launcher manifest does not contain Minecraft version '$minecraftVersion': $manifest"
+            }
+            require(matches.size == 1) {
+                "Cached NeoFormRuntime launcher manifest contains duplicate entries (${matches.size}) for Minecraft version '$minecraftVersion': $manifest"
+            }
+            val entry = matches.single()
+            val rawUrl = entry["url"]?.let { runCatching { it.jsonPrimitive }.getOrNull() }?.takeIf { it.isString }?.content?.trim().orEmpty()
+            val parsedUrl = runCatching { java.net.URI(rawUrl) }.getOrNull()
+            require(
+                parsedUrl != null &&
+                    parsedUrl.scheme == "https" &&
+                    !parsedUrl.host.isNullOrBlank() &&
+                    parsedUrl.path?.endsWith(".json") == true
+            ) {
+                "Cached NeoFormRuntime launcher manifest entry for '$minecraftVersion' has an invalid HTTPS JSON url: $manifest"
+            }
+            val sha1 = entry["sha1"]?.let { runCatching { it.jsonPrimitive }.getOrNull() }?.takeIf { it.isString }?.content?.trim().orEmpty()
+            require(SHA1_HEX.matches(sha1)) {
+                "Cached NeoFormRuntime launcher manifest entry for '$minecraftVersion' has a missing or invalid sha1: $manifest"
+            }
+            return real.toUri().toString()
+        }
 
         internal fun mergeJavaToolOptions(existing: String?, localeOpts: String = LOCALE_JAVA_TOOL_OPTIONS): String {
             val base = existing.orEmpty().trim()
