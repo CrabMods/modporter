@@ -19,6 +19,19 @@ OUT_DIR = ROOT / "backends" / "forge-1.18.2-to-forge-1.16.5" / "src" / "main" / 
 SRG_FIELD_RE = re.compile(r"^field_\d+_[a-zA-Z0-9_]+$")
 SRG_METHOD_RE = re.compile(r"^func_\d+_[a-zA-Z0-9_]+$")
 
+# Forward diffs omit unchanged MCP names. These exact SRG bindings were checked in
+# de.oceanlabs.mcp:mcp_snapshot:20210309-1.16.5 methods.csv (archive SHA-256
+# 10f594cba619b5380e78886adfa9c5dc453106abb7ab0f19db9ee320b3cd57e7).
+# Absence of an MCP row alone is never evidence for reusing the Mojang name.
+REVIEWED_MCP_IDENTITIES = {
+    "func_148195_a": "updateOnlineServers",
+    "func_184133_a": "playSound",
+    "func_71410_x": "getInstance",
+    "func_77973_b": "getItem",
+    "func_175599_af": "getItemRenderer",
+    "func_201520_a": "init",
+}
+
 # Classes whose 1.16.5 <-> 1.18.2 contract changed semantically (not a drop-in rename).
 # These are excluded from automatic class renaming and handled explicitly/refused in AST passes.
 SEMANTIC_NON_DROPIN_CLASSES = {
@@ -157,6 +170,11 @@ def build() -> dict[str, int]:
             m_srg1182_by_target[key].add(srg1182)
         if SRG_METHOD_RE.match(old_name):
             m_srg_by_target[key].add(old_name)
+            if old_name in REVIEWED_MCP_IDENTITIES:
+                verified = REVIEWED_MCP_IDENTITIES[old_name]
+                if verified != moj_name:
+                    raise ValueError(f"Reviewed MCP binding changed: {old_name} -> {moj_name}")
+                m_mcp_by_target[key].add(verified)
         else:
             m_mcp_by_target[key].add(old_name)
 

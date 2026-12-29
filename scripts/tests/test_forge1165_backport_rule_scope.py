@@ -53,6 +53,11 @@ class Forge1165BackportRuleScopeTest(unittest.TestCase):
         with gzip.open(TABLES_DIR / "method-renames.tsv.gz", "rt", encoding="utf-8") as f:
             m_rows = [l.rstrip("\n").split("\t") for l in f if l.strip()]
         self.assertTrue(all(len(r) == 6 for r in m_rows), "Expected 6 columns in method-renames.tsv.gz")
+        self.assertEqual(
+            [r[1:] for r in m_rows if r[5] == "func_148195_a"],
+            [["updateOnlineServers", "1", "updateOnlineServers",
+              "(Lnet/minecraft/client/multiplayer/ServerList;)V", "func_148195_a"]],
+        )
         m_keys = [(r[0], r[1], r[4]) for r in m_rows]
         self.assertEqual(len(m_keys), len(set(m_keys)), "Duplicate keys in method-renames.tsv.gz")
         self.assertNotIn(

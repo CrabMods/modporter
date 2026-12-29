@@ -1101,6 +1101,7 @@ class Forge1182ToForge1165Test {
                 "net.minecraft.client.gui.recipebook.RecipeBookGui" to classBytes(
                     "net.minecraft.client.gui.recipebook.RecipeBookGui",
                     methods = listOf(
+                        "init" to "(IILnet/minecraft/client/Minecraft;ZLnet/minecraft/inventory/container/RecipeBookContainer;)V",
                         "updateScreenPosition" to "(ZII)I",
                         "initSearchBar" to "(Z)V",
                     ),
@@ -1538,8 +1539,10 @@ class Forge1182ToForge1165Test {
                         "fontRenderer" to "Lnet/minecraft/client/gui/FontRenderer;",
                         "currentScreen" to "Lnet/minecraft/client/gui/screen/Screen;",
                     ),
+                    staticMethods = setOf("getInstance"),
                     methods = listOf(
                         "getInstance" to "()Lnet/minecraft/client/Minecraft;",
+                        "getItemRenderer" to "()Lnet/minecraft/client/renderer/ItemRenderer;",
                         "clickMouse" to "()V",
                         "isGameFocused" to "()Z",
                     ),
@@ -2902,6 +2905,7 @@ class Forge1182ToForge1165Test {
         assertTrue("Object btn = btnDeleteServer;" in mpOut, mpOut)
 
         val sslOut = Files.readString(sslMixin)
+        assertTrue("updateOnlineServers(Lnet/minecraft/client/multiplayer/ServerList;)V" in sslOut, sslOut)
         assertTrue("private MultiplayerScreen owner;" in sslOut, sslOut)
         assertTrue("private List<ServerSelectionList.NormalEntry> serverListInternet;" in sslOut, sslOut)
         assertTrue("abstract void setList();" in sslOut, sslOut)
@@ -3127,7 +3131,7 @@ class Forge1182ToForge1165Test {
             public class MixinLivingEntity {
                 @ModifyArg(
                     at = @At(value = "INVOKE", target = "net/minecraft/world/entity/LivingEntity.setSharedFlag(IZ)V"),
-                    method = "updateFallFlying"
+                    method = "updateFallFlying()V"
                 )
                 private boolean checkFlight(boolean flag) {
                     return flag;
@@ -3139,7 +3143,7 @@ class Forge1182ToForge1165Test {
         val res = pass.apply(project)
         assertTrue(res.errors.isEmpty(), "Unexpected errors: ${res.errors}")
         val out = Files.readString(file)
-        assertTrue("method = \"updateElytra\"" in out, out)
+        assertTrue("method = \"updateElytra()V\"" in out, out)
         assertTrue("target = \"net/minecraft/entity/LivingEntity.setFlag(IZ)V\"" in out, out)
 
         // Negative: missing dot-format target method must fail closed with [MISSING_TARGET_SDK]
@@ -3160,7 +3164,7 @@ class Forge1182ToForge1165Test {
             public class BadDotMixin {
                 @ModifyArg(
                     at = @At(value = "INVOKE", target = "net/minecraft/world/entity/LivingEntity.noSuchMethod1182(IZ)V"),
-                    method = "updateFallFlying"
+                    method = "updateFallFlying()V"
                 )
                 private boolean checkFlight(boolean flag) {
                     return flag;
@@ -6122,5 +6126,142 @@ class Forge1182ToForge1165Test {
         val standalone = Forge1182ToForge1165ResourcePass(Forge1182BackportSdkContext(makeSdkPair()))
         assertTrue(standalone.analyze(module).errors.isEmpty())
         assertTrue(standalone.analyze(unrelated).errors.isEmpty())
+    }
+
+    @Test
+    fun authoredOverlayBridgeCollisionLeavesWholeProjectUntouched() {
+        val sdk = makeSdkPair()
+        val project = Files.createDirectory(tempDir.resolve("project"))
+        val dir = Files.createDirectories(project.resolve("src/main/java/demo"))
+        Files.writeString(dir.resolve("ModPorterOverlayBridge.java"),
+            "package demo; public class ModPorterOverlayBridge { int authored; }")
+        Files.writeString(dir.resolve("Hud.java"), """
+            package demo;
+            import net.minecraftforge.client.gui.OverlayRegistry;
+            class Hud {
+                private OverlayRegistry.OverlayEntry stored;
+                boolean visible() { return stored.isEnabled(); }
+            }
+        """.trimIndent())
+        Files.writeString(dir.resolve("Other.java"), "package demo; import net.minecraft.core.BlockPos; class Other { BlockPos pos; }")
+        fun snapshot() = Files.walk(project).use { stream ->
+            stream.toList().associateWith { if (Files.isRegularFile(it)) sha256(it) else "directory" }
+        }
+        val before = snapshot()
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(sdk)).apply(project)
+        assertTrue(result.errors.any { "authored overlay bridge" in it }, result.toString())
+        assertEquals(0, result.changeCount)
+        assertEquals(before, snapshot())
+    }
+
+    @Test
+    fun injectorSelectorsMustBeCompletelyLiteral() {
+        val sdk = makeSdkPair()
+        for ((method, at) in listOf(
+            "TARGET" to "@At(\"HEAD\")",
+            "{\"updateFallFlying()V\", TARGET}" to "@At(\"HEAD\")",
+            "{}" to "@At(\"HEAD\")",
+            "\"updateFallFlying()V\"" to "@At(value = \"INVOKE\", target = CALL)",
+        )) {
+            val file = source("""
+                import net.minecraft.world.entity.LivingEntity;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.Inject;
+                import org.spongepowered.asm.mixin.injection.At;
+                import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                @Mixin(LivingEntity.class)
+                class Example {
+                    static final String TARGET = "updateFallFlying()V";
+                    static final String CALL = "Lnet/minecraft/world/entity/LivingEntity;setSharedFlag(IZ)V";
+                    @Inject(method = $method, at = $at)
+                    void hook(CallbackInfo ci) {}
+                }
+            """)
+            val before = sha256(file)
+            val result = migrate(sdk)
+            assertTrue(result.errors.any { "literal" in it }, result.toString())
+            assertEquals(before, sha256(file))
+        }
+    }
+
+    @Test
+    fun shadowCallRenamingUsesTheResolvedDeclaration() {
+        val file = source("""
+            import net.minecraft.world.entity.Entity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin(Entity.class)
+            abstract class Example {
+                @Shadow abstract void setSharedFlag(int bit, boolean state);
+                void setSharedFlag(String local, boolean state) {}
+                void use() {
+                    this.setSharedFlag(1, true);
+                    setSharedFlag("local", false);
+                }
+            }
+        """)
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        val out = Files.readString(file)
+        assertTrue("this.setFlag(1, true);" in out, out)
+        assertTrue("setSharedFlag(\"local\", false);" in out, out)
+        assertTrue("void setSharedFlag(String local, boolean state)" in out, out)
+    }
+
+    @Test
+    fun unboundShadowReferencesCannotBeRenamedByIdentifier() {
+        val file = source("""
+            import net.minecraft.world.entity.Entity;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin(Entity.class)
+            abstract class Example {
+                @Shadow abstract void setSharedFlag(int bit, boolean state);
+                void setSharedFlag(String local, boolean state) {}
+                MissingFunctionalInterface use() { return this::setSharedFlag; }
+            }
+        """)
+        val before = sha256(file)
+        val result = migrate()
+        assertTrue(result.errors.any { "AMBIGUOUS_TARGET" in it }, result.toString())
+        assertEquals(before, sha256(file))
+    }
+
+    @Test
+    fun missingSdkOverrideCallAndReferenceAreExplicitRefusals() {
+        val file = source("""
+            import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
+            abstract class Example extends SelectWorldScreen {
+                @Override public void onlyIn1182Method() {}
+                void run(SelectWorldScreen s) {
+                    s.onlyIn1182Method();
+                    java.util.function.Consumer<SelectWorldScreen> reference = SelectWorldScreen::onlyIn1182Method;
+                }
+            }
+        """)
+        val before = sha256(file)
+        val result = migrate()
+        val refused = result.refusals.map { it.ruleId }.toSet()
+        assertTrue(Forge1182ToForge1165TypedApiPass.RULE_OVERRIDE_RENAME in refused, result.toString())
+        assertTrue(Forge1182ToForge1165TypedApiPass.RULE_METHOD_RENAME in refused, result.toString())
+        assertTrue(Forge1182ToForge1165TypedApiPass.RULE_METHOD_REF_RENAME in refused, result.toString())
+        assertEquals(before, sha256(file))
+    }
+
+    @Test
+    fun verifiedMcpIdentityCannotBeReplacedWithAnSrgOnlyMethod() {
+        val owner = "net.minecraft.client.gui.screens.multiplayer.ServerSelectionList"
+        val target = "net.minecraft.client.gui.screen.ServerSelectionList"
+        val list = "net.minecraft.client.multiplayer.ServerList"
+        val desc = "(Lnet/minecraft/client/multiplayer/ServerList;)V"
+        fun index(file: String, type: String, method: String) = Forge1182BackportSdkIndex.of(
+            buildSyntheticJar(tempDir.resolve(file), listOf(
+                type to classBytes(type, methods = listOf(method to desc)), list to classBytes(list))))
+        val mappings = Forge1182ToForge1165Mappings.INSTANCE
+        val source = index("source.jar", owner, "updateOnlineServers")
+        val bad = index("srg.jar", target, "func_148195_a")
+        val good = index("mcp.jar", target, "updateOnlineServers")
+        assertNull(mappings.selectorTarget(owner, "updateOnlineServers", desc, source, bad))
+        assertEquals("updateOnlineServers", mappings.selectorTarget(owner, "updateOnlineServers", desc, source, good)?.name)
     }
 }

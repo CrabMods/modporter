@@ -242,16 +242,21 @@ internal class Forge1182ToForge1165TypedApiPass(
             val pkgPath = bridgePackage.replace('.', '/')
             val bridgeFile = mainJavaRoot.resolve(pkgPath).resolve("${Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME}.java")
             val relBridge = project.relativize(bridgeFile)
-            changes += Change(
-                relBridge,
-                1,
-                "Generate Forge 1.16.5 RenderGameOverlayEvent bridge for verified 1.18.2 OverlayRegistry/IIngameOverlay usages",
-                "OverlayRegistry",
-                "$bridgePackage.${Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME}",
-                Confidence.HIGH,
-                Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
-            )
-            pendingWrites[bridgeFile] = Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage)
+            val generated = Forge1182OverlayRegistryBackport.generateBridgeSource(bridgePackage)
+            if (bridgeFile in pendingWrites || !sdkContext.ownsGeneratedDestination(bridgeFile, generated)) {
+                errors += "$relBridge: [AMBIGUOUS_TARGET] Refusing to overwrite authored overlay bridge"
+            } else {
+                changes += Change(
+                    relBridge,
+                    1,
+                    "Generate Forge 1.16.5 RenderGameOverlayEvent bridge for verified 1.18.2 OverlayRegistry/IIngameOverlay usages",
+                    "OverlayRegistry",
+                    "$bridgePackage.${Forge1182OverlayRegistryBackport.BRIDGE_SIMPLE_NAME}",
+                    Confidence.HIGH,
+                    Forge1182OverlayRegistryBackport.RULE_OVERLAY_REGISTRY,
+                )
+                pendingWrites[bridgeFile] = generated
+            }
         }
 
         val published = sdkContext.commitOrStage(pendingWrites, changes, apply, errors.isNotEmpty() || refusals.isNotEmpty())
@@ -381,6 +386,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         // 2b. Semantic rewriters (SLF4J->Log4j2, Block/NBT constants, BlockEntity->TileEntity, SRG reflection, Java 8 stdlib)
+        fun overrides(method: MethodDeclaration) =
+            method.annotations.any { it.nameAsString.substringAfterLast('.') == "Override" }
+        val originalOverrides = cu.findAll(MethodDeclaration::class.java).filter(::overrides)
         val neededImports = Forge1182SemanticRewriters.applyPreImportRewrites(
             cu = cu,
             rel = rel,
@@ -488,6 +496,18 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
 
         // 4. SDK-verified reverse method renames (qualified, this., super., unqualified) + refusals
+        fun sdkMethodOwner(owner: String, name: String, arity: Int? = null): String? =
+            (listOf(owner) + ancestorsOf(owner)).firstNotNullOfOrNull { candidate ->
+                val bin = sourceIndex.resolveBinaryName(candidate) ?: return@firstNotNullOfOrNull null
+                if (!bin.startsWith("net.minecraft.") && !bin.startsWith("net.minecraftforge.") &&
+                    !bin.startsWith("com.mojang.")) return@firstNotNullOfOrNull null
+                bin.takeIf {
+                    sourceIndex.findMethodsByName(bin, name).any {
+                        arity == null || it.arity == arity || (it.isVarArgs && arity >= it.arity - 1)
+                    }
+                }
+            }
+        val unresolvedCalls = mutableListOf<Pair<MethodCallExpr, String>>()
         val methodEdits = mutableListOf<Triple<MethodCallExpr, String, String>>()
         for (mc in cu.findAll(MethodCallExpr::class.java)) {
             val line = mc.begin.map { it.line }.orElse(1)
@@ -555,7 +575,11 @@ internal class Forge1182ToForge1165TypedApiPass(
             } else {
                 mapMethodAcrossHierarchy(primaryOwner, methodName, arity, argHints, hierarchy, sourceIndex, targetIndex)
             }
-            if (mappedMethod != null && mappedMethod != methodName) {
+            if (mappedMethod == null) {
+                sdkMethodOwner(primaryOwner, methodName, arity)?.let { owner ->
+                    unresolvedCalls += mc to "$owner#$methodName"
+                }
+            } else if (mappedMethod != methodName) {
                 methodEdits += Triple(mc, mappedMethod, primaryOwner)
             }
         }
@@ -564,6 +588,8 @@ internal class Forge1182ToForge1165TypedApiPass(
         val overrideEdits = mutableListOf<Triple<MethodDeclaration, String, String>>()
         for (md in cu.findAll(MethodDeclaration::class.java)) {
             if (md.isStatic || md.isPrivate) continue
+            // A semantic rule can explicitly convert an override into an ordinary project method.
+            if (!overrides(md) && originalOverrides.any { it === md }) continue
             val methodName = md.nameAsString
             val arity = md.parameters.size
             val (_, ancs) = enclosingTypeAncestors(md)
@@ -581,7 +607,10 @@ internal class Forge1182ToForge1165TypedApiPass(
             }
             val paramHints = md.parameters.map { it.typeAsString.substringBefore('<').substringAfterLast('.') }
             val mappedMethod = mappings.mapMethodByArity(mcBin, methodName, arity, sourceIndex, targetIndex, paramHints)
-            if (mappedMethod != null && mappedMethod != methodName) {
+            if (mappedMethod == null && sdkMethodOwner(mcBin, methodName, arity) != null) {
+                refusals += RuleRefusal(RULE_OVERRIDE_RENAME, rel, line,
+                    "[MISSING_TARGET_SDK] Unverified override descriptor for $mcBin#$methodName")
+            } else if (mappedMethod != null && mappedMethod != methodName) {
                 overrideEdits += Triple(md, mappedMethod, mcBin)
             }
         }
@@ -604,7 +633,10 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
             val mappedMethod = mapMethodAnyArityAcrossHierarchy(owner1182, ident, hierarchy, sourceIndex, targetIndex)
-            if (mappedMethod != null && mappedMethod != ident) {
+            if (mappedMethod == null && sdkMethodOwner(owner1182, ident) != null) {
+                refusals += RuleRefusal(RULE_METHOD_REF_RENAME, rel, mr.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Unverified method reference descriptor for $owner1182::$ident")
+            } else if (mappedMethod != null && mappedMethod != ident) {
                 methodRefEdits += Triple(mr, mappedMethod, owner1182)
             }
         }
@@ -622,6 +654,13 @@ internal class Forge1182ToForge1165TypedApiPass(
             errors = errors,
             refusals = refusals,
         )
+
+        for ((call, member) in unresolvedCalls) {
+            if (postExprEdits.none { it.call === call }) {
+                refusals += RuleRefusal(RULE_METHOD_RENAME, rel, call.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Unverified call descriptor for $member")
+            }
+        }
 
         // 4e. Plan paired-SDK Mixin verification & lossless remaps (@Mixin, @Accessor, @Shadow, @Inject, @Invoker, @At)
         val mixinEdits = Forge1182MixinRewriter.planMixinRewrites(
@@ -1572,7 +1611,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         if (isModMethodShadowed(owner1182, methodName, arity, hierarchy, sourceIndex)) return null
         for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
             val bin = sourceIndex.resolveBinaryName(anc) ?: continue
-            mappings.mapMethodByArity(bin, methodName, arity, sourceIndex, targetIndex, paramHints, subtypeCheck)?.let { return it }
+            if (sourceIndex.findMethodByArity(bin, methodName, arity).isNotEmpty()) {
+                return mappings.mapMethodByArity(bin, methodName, arity, sourceIndex, targetIndex, paramHints, subtypeCheck)
+            }
         }
         return null
     }
@@ -1591,7 +1632,9 @@ internal class Forge1182ToForge1165TypedApiPass(
         }
         for (anc in collectAncestors(owner1182, hierarchy.directParents, sourceIndex)) {
             val bin = sourceIndex.resolveBinaryName(anc) ?: continue
-            mappings.mapMethodAnyArity(bin, methodName, sourceIndex, targetIndex)?.let { return it }
+            if (sourceIndex.findMethodsByName(bin, methodName).isNotEmpty()) {
+                return mappings.mapMethodAnyArity(bin, methodName, sourceIndex, targetIndex)
+            }
         }
         return null
     }

@@ -182,13 +182,34 @@ internal class Forge1182ToForge1165Mappings private constructor(
             methodRenames[MethodKey(ancestor, source.name, source.desc)]?.let {
                 names += it.mcpName.ifEmpty { it.srgName }
             }
-            FORGE_REVERSE_METHOD_RENAMES[Triple(ancestor, source.name, source.arity)]?.let { names += it }
+            val rule = FORGE_REVERSE_METHOD_RENAMES[Triple(ancestor, source.name, source.arity)]
+            if (rule != null && sourceIndex.declaredMethods(ancestor).singleOrNull {
+                    it.name == source.name && it.arity == source.arity
+                }?.desc == source.desc) names += rule
         }
         val name = if (names.isEmpty()) source.name else names.singleOrNull() ?: return null
         val candidates = if (name == "<init>" || name == "<clinit>") {
             targetIndex.declaredMethods(targetOwner).filter { it.name == name }
         } else targetIndex.findMethodsByName(targetOwner, name)
-        return candidates.singleOrNull { it.desc == desc && it.isStatic == source.isStatic }
+        return mostSpecific(candidates.filter { it.desc == desc && it.isStatic == source.isStatic }, targetIndex)
+    }
+
+    // A declaration inherited through an override is not another callable overload.
+    // Unrelated declaring owners and incompatible return types remain ambiguous.
+    private fun mostSpecific(
+        candidates: List<Forge1182BackportSdkIndex.Member>,
+        index: Forge1182BackportSdkIndex,
+    ): Forge1182BackportSdkIndex.Member? {
+        fun reference(desc: String) = desc.removePrefix("L").removeSuffix(";").replace('/', '.')
+        return candidates.singleOrNull { member ->
+            candidates.all { other ->
+                member === other || (member.params == other.params && member.isStatic == other.isStatic &&
+                    member.owner != other.owner && index.isSubtype(member.owner, other.owner) &&
+                    (member.returnType == other.returnType ||
+                        (member.returnType.startsWith("L") && other.returnType.startsWith("L") &&
+                            index.isSubtype(reference(member.returnType), reference(other.returnType)))))
+            }
+        }
     }
 
     /** A target spelling needs a unique, explicit reverse relationship in addition to bytecode. */
@@ -223,9 +244,9 @@ internal class Forge1182ToForge1165Mappings private constructor(
         projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): String? {
         val candidates = sourceIndex.findMethodByArity(owner1182, mojName, arity)
-        val source = candidates.singleOrNull { method ->
+        val source = mostSpecific(candidates.filter { method ->
             paramTypeHints == null || descriptorMatchesHints(method.desc, paramTypeHints, sourceIndex, projectSubtypeCheck)
-        } ?: return null
+        }, sourceIndex) ?: return null
         return verifiedMethod(owner1182, source, sourceIndex, targetIndex)?.name
     }
 
@@ -271,16 +292,12 @@ internal class Forge1182ToForge1165Mappings private constructor(
                 else -> false
             }
         }
-        // Varargs / array compatibility (e.g. ChatFormatting passed to ChatFormatting...)
-        if (param.endsWith("[]") && !hint.endsWith("[]")) {
-            val elem = param.removeSuffix("[]")
-            if (hintMatchesParam(hint, elem, sourceIndex, projectSubtypeCheck)) return true
-        }
+        // An array parameter is not a scalar overload. Expanded varargs need separate proof.
+        if (param.endsWith("[]") && !hint.endsWith("[]")) return false
         // Simple-name hint (from MethodDeclaration overrides)
         if ('.' !in hint && hint !in primitives) {
             val paramSimple = param.substringAfterLast('.').substringAfterLast('$')
             if (hint == paramSimple) return true
-            if (param.endsWith("[]") && hint == param.removeSuffix("[]").substringAfterLast('.').substringAfterLast('$')) return true
             return false
         }
         // Reference subtype check against 1.18.2 SDK + whole-project subclass hierarchy
@@ -344,7 +361,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
     ): String? {
-        val source = sourceIndex.findMethodsByName(owner1182, mojName).singleOrNull() ?: return null
+        val source = mostSpecific(sourceIndex.findMethodsByName(owner1182, mojName), sourceIndex) ?: return null
         return verifiedMethod(owner1182, source, sourceIndex, targetIndex)?.name
     }
 

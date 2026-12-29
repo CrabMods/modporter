@@ -8,7 +8,7 @@ import java.nio.file.attribute.BasicFileAttributes
 /** Validate the original spelling before normalization and every existing component before use. */
 internal class ProjectPaths(project: Path) {
     val root: Path = project.toAbsolutePath().normalize()
-    private val identity = attributes(root).fileKey()
+    private val identity = requireNotNull(attributes(root).fileKey()) { "Missing project root identity" }
 
     init {
         require(root.toRealPath() == root && attributes(root).isDirectory) { "Invalid project root: $project" }

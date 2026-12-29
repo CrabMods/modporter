@@ -263,34 +263,35 @@ internal object Forge1182MixinRewriter {
         val out = mutableListOf<ResolvedMixinTarget>()
         val line = mixinAnn.begin.map { it.line }.orElse(1)
 
-        fun collectClassExprs(expr: Expression): List<ClassExpr> = when (expr) {
-            is ClassExpr -> listOf(expr)
-            is ArrayInitializerExpr -> expr.values.filterIsInstance<ClassExpr>()
-            else -> emptyList()
-        }
-
-        fun collectStringLiterals(expr: Expression): List<StringLiteralExpr> = when (expr) {
-            is StringLiteralExpr -> listOf(expr)
-            is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>()
-            else -> emptyList()
+        fun <T : Expression> literals(expr: Expression, type: Class<T>): List<T> {
+            val values = if (expr is ArrayInitializerExpr) expr.values.toList() else listOf(expr)
+            if (values.isEmpty() || values.any { !type.isInstance(it) }) {
+                errors += "$rel:$line: [AMBIGUOUS_TARGET] @Mixin requires complete literal targets"
+                return emptyList()
+            }
+            return values.map { type.cast(it) }
         }
 
         val classExprs = mutableListOf<ClassExpr>()
         val targetStrings = mutableListOf<StringLiteralExpr>()
         when (mixinAnn) {
-            is SingleMemberAnnotationExpr -> classExprs += collectClassExprs(mixinAnn.memberValue)
+            is SingleMemberAnnotationExpr -> classExprs += literals(mixinAnn.memberValue, ClassExpr::class.java)
             is NormalAnnotationExpr -> {
                 for (pair in mixinAnn.pairs) {
                     when (pair.nameAsString) {
-                        "value" -> classExprs += collectClassExprs(pair.value)
-                        "targets" -> targetStrings += collectStringLiterals(pair.value)
+                        "value" -> classExprs += literals(pair.value, ClassExpr::class.java)
+                        "targets" -> targetStrings += literals(pair.value, StringLiteralExpr::class.java)
                     }
                 }
             }
         }
 
         for (ce in classExprs) {
-            val fqn1182 = resolveTypeFqn(ce.type as? ClassOrInterfaceType) ?: continue
+            val fqn1182 = resolveTypeFqn(ce.type as? ClassOrInterfaceType)
+            if (fqn1182 == null) {
+                errors += "$rel:$line: [AMBIGUOUS_TARGET] Cannot resolve @Mixin class $ce"
+                continue
+            }
             val bin1182 = sourceIndex.resolveBinaryName(fqn1182) ?: fqn1182
             resolveAndRecordTarget(bin1182, null, line, rel, sourceIndex, targetIndex, mappings, out, edits, errors)
         }
@@ -369,6 +370,11 @@ internal object Forge1182MixinRewriter {
     ) {
         val line = md.begin.map { it.line }.orElse(1)
         val explicitVal = extractAnnotationString(ann, "value")
+        if ((ann is SingleMemberAnnotationExpr || (ann is NormalAnnotationExpr && ann.pairs.any { it.nameAsString == "value" })) &&
+            explicitVal.isNullOrBlank()) {
+            errors += "$rel:$line: [AMBIGUOUS_TARGET] @${ann.nameAsString} requires a literal member selector"
+            return
+        }
         val isGetter = md.parameters.isEmpty() && !md.type.isVoidType
         val isSetter = md.parameters.size == 1 && md.type.isVoidType
         if (!isGetter && !isSetter) {
@@ -514,8 +520,6 @@ internal object Forge1182MixinRewriter {
         val rawMethodName = md.nameAsString
         val hasPrefix = prefix.isNotEmpty() && rawMethodName.startsWith(prefix)
         val srcMethodName = if (hasPrefix) rawMethodName.removePrefix(prefix) else rawMethodName
-        val arity = md.parameters.size
-
         val resolvedNames = LinkedHashSet<String>()
         for (target in targets) {
             val mapped = verifyDeclaredMethod(
@@ -540,6 +544,7 @@ internal object Forge1182MixinRewriter {
         val tgtMethod = resolvedNames.single()
         if (tgtMethod != srcMethodName) {
             val newMethodName = if (hasPrefix) "$prefix$tgtMethod" else tgtMethod
+            val usages = planMethodUsages(mixinType, md, newMethodName, rel, errors)
             edits += PlannedMixinEdit(
                 line = line,
                 description = "Remap @Shadow method '$rawMethodName' -> '$newMethodName' (target ${targets.first().tgt1165})",
@@ -548,7 +553,7 @@ internal object Forge1182MixinRewriter {
                 ruleId = RULE_MIXIN_SHADOW,
                 applyAction = {
                     md.setName(newMethodName)
-                    renameShadowMethodUsages(mixinType, rawMethodName, newMethodName, arity)
+                    usages.forEach { it() }
                 },
             )
         }
@@ -568,8 +573,6 @@ internal object Forge1182MixinRewriter {
     ) {
         val line = md.begin.map { it.line }.orElse(1)
         val srcMethodName = md.nameAsString
-        val arity = md.parameters.size
-
         val resolvedNames = LinkedHashSet<String>()
         for (target in targets) {
             val mapped = verifyDeclaredMethod(
@@ -593,6 +596,7 @@ internal object Forge1182MixinRewriter {
         }
         val tgtMethod = resolvedNames.single()
         if (tgtMethod != srcMethodName) {
+            val usages = planMethodUsages(mixinType, md, tgtMethod, rel, errors)
             edits += PlannedMixinEdit(
                 line = line,
                 description = "Remap @Overwrite method '$srcMethodName' -> '$tgtMethod' (target ${targets.first().tgt1165})",
@@ -601,7 +605,7 @@ internal object Forge1182MixinRewriter {
                 ruleId = RULE_MIXIN_OVERWRITE,
                 applyAction = {
                     md.setName(tgtMethod)
-                    renameShadowMethodUsages(mixinType, srcMethodName, tgtMethod, arity)
+                    usages.forEach { it() }
                 },
             )
         }
@@ -624,6 +628,11 @@ internal object Forge1182MixinRewriter {
     ) {
         val line = md.begin.map { it.line }.orElse(1)
         val explicitVal = extractAnnotationString(ann, "value")
+        if ((ann is SingleMemberAnnotationExpr || (ann is NormalAnnotationExpr && ann.pairs.any { it.nameAsString == "value" })) &&
+            explicitVal.isNullOrBlank()) {
+            errors += "$rel:$line: [AMBIGUOUS_TARGET] @${ann.nameAsString} requires a literal member selector"
+            return
+        }
         val inferredName = inferInvokerMethodName(md.nameAsString)
         val srcMethodName = explicitVal ?: inferredName
         if (srcMethodName == null) {
@@ -701,9 +710,17 @@ internal object Forge1182MixinRewriter {
         edits: MutableList<PlannedMixinEdit>,
         errors: MutableList<String>,
     ) {
-        val normAnn = ann as? NormalAnnotationExpr ?: return
-        val methodPair = normAnn.pairs.firstOrNull { it.nameAsString == "method" }
-        val methodLiterals = methodPair?.value?.let { extractStringLiterals(it) }.orEmpty()
+        val normAnn = ann as? NormalAnnotationExpr
+        val selector = normAnn?.pairs?.singleOrNull { it.nameAsString == "method" }?.value
+        val methodLiterals = when (selector) {
+            is StringLiteralExpr -> listOf(selector)
+            is ArrayInitializerExpr -> selector.values.map { it as? StringLiteralExpr }
+            else -> emptyList()
+        }
+        if (normAnn == null || methodLiterals.isEmpty() || methodLiterals.any { it == null || it.value.isBlank() }) {
+            errors += "$rel:${md.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] @$annSimple requires complete literal method selectors"
+            return
+        }
 
         // Extract handler parameter hints and callback type (CallbackInfo vs CallbackInfoReturnable) for @Inject
         val injectCallbackSimple: String? = if (annSimple == "Inject") {
@@ -713,10 +730,9 @@ internal object Forge1182MixinRewriter {
         } else {
             null
         }
-        for (lit in methodLiterals) {
+        for (lit in methodLiterals.requireNoNulls()) {
             val raw = lit.value.trim()
             val line = lit.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
-            if (raw.isEmpty()) continue
             if ('*' in raw) {
                 errors += "$rel:$line: [AMBIGUOUS_TARGET] @$annSimple wildcard target selector '$raw' cannot be statically verified on 1.16.5"
                 continue
@@ -802,8 +818,13 @@ internal object Forge1182MixinRewriter {
         for (atAnn in normAnn.findAll(AnnotationExpr::class.java)) {
             if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
             val atNorm = atAnn as? NormalAnnotationExpr ?: continue
-            val atTargetPair = atNorm.pairs.firstOrNull { it.nameAsString == "target" } ?: continue
-            val targetLit = atTargetPair.value as? StringLiteralExpr ?: continue
+            val targetsAt = atNorm.pairs.filter { it.nameAsString == "target" }
+            if (targetsAt.isEmpty()) continue
+            val targetLit = targetsAt.singleOrNull()?.value as? StringLiteralExpr
+            if (targetLit == null || targetLit.value.isBlank()) {
+                errors += "$rel:${atNorm.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] @At requires a literal target"
+                continue
+            }
             val atValue = extractAnnotationString(atNorm, "value")?.uppercase() ?: ""
             planAtTarget(
                 targetLit = targetLit,
@@ -860,7 +881,11 @@ internal object Forge1182MixinRewriter {
         }
 
         val parsed = parseSelector(raw)
-        val ownerInternal = parsed.ownerInternal ?: return
+        val ownerInternal = parsed.ownerInternal
+        if (ownerInternal == null) {
+            errors += "$rel:$line: [AMBIGUOUS_TARGET] @At target lacks a verified owner: $raw"
+            return
+        }
         val ownerFqn = ownerInternal.replace('/', '.')
         val ownerBin = sourceIndex.resolveBinaryName(ownerFqn) ?: ownerFqn
         if (!sourceIndex.has(ownerBin) && !isMinecraftOrForgeClass(ownerBin)) return
@@ -1274,28 +1299,46 @@ internal object Forge1182MixinRewriter {
         }
     }
 
-    private fun renameShadowMethodUsages(
+    // Bind on the intact AST, before any declaration or usage is renamed. A same-name
+    // overload (including a method reference) is never evidence of this declaration.
+    private fun planMethodUsages(
         mixinType: ClassOrInterfaceDeclaration,
-        oldName: String,
+        declaration: MethodDeclaration,
         newName: String,
-        arity: Int,
-    ) {
-        for (mc in mixinType.findAll(MethodCallExpr::class.java)) {
-            if (mc.nameAsString != oldName || mc.arguments.size != arity) continue
-            val scope = mc.scope.orElse(null)
-            if (scope == null || (scope is ThisExpr && belongsToMixinType(scope, mixinType))) {
-                if (belongsToMixinType(mc, mixinType)) {
-                    mc.setName(newName)
-                }
+        rel: Path,
+        errors: MutableList<String>,
+    ): List<() -> Unit> {
+        val actions = mutableListOf<() -> Unit>()
+        val oldName = declaration.nameAsString
+        fun binds(node: Node, resolve: () -> Node?): Boolean {
+            val resolved = try {
+                resolve()
+            } catch (failure: RuntimeException) {
+                errors += "$rel:${node.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] Cannot bind '$oldName': ${failure.message}"
+                return false
             }
-        }
-        for (mr in mixinType.findAll(MethodReferenceExpr::class.java)) {
-            if (mr.identifier != oldName) continue
-            val scope = mr.scope
-            if (scope is ThisExpr && belongsToMixinType(scope, mixinType)) {
-                mr.setIdentifier(newName)
+            if (resolved == null) {
+                errors += "$rel:${node.begin.map { it.line }.orElse(1)}: [AMBIGUOUS_TARGET] No declaration proof for '$oldName'"
             }
+            return resolved === declaration
         }
+        for (call in mixinType.findAll(MethodCallExpr::class.java)) {
+            if (call.nameAsString != oldName) continue
+            val scope = call.scope.orElse(null)
+            if (scope != null && scope !is ThisExpr) continue
+            if (!belongsToMixinType(scope ?: call, mixinType)) continue
+            if (binds(call) { call.resolve().toAst().orElse(null) }) actions.add { call.setName(newName) }
+        }
+        for (reference in mixinType.findAll(MethodReferenceExpr::class.java)) {
+            if (reference.identifier != oldName || reference.scope !is ThisExpr ||
+                !belongsToMixinType(reference.scope, mixinType)) continue
+            if (binds(reference) {
+                    // A method reference needs its functional interface to select an overload.
+                    reference.calculateResolvedType().asReferenceType()
+                    reference.resolve().toAst().orElse(null)
+                }) actions.add { reference.setIdentifier(newName) }
+        }
+        return actions
     }
 
     private fun belongsToMixinType(node: Node, mixinType: ClassOrInterfaceDeclaration): Boolean {
@@ -1319,12 +1362,6 @@ internal object Forge1182MixinRewriter {
         is SingleMemberAnnotationExpr -> if (key == "value") (ann.memberValue as? StringLiteralExpr)?.value else null
         is NormalAnnotationExpr -> (ann.pairs.firstOrNull { it.nameAsString == key }?.value as? StringLiteralExpr)?.value
         else -> null
-    }
-
-    private fun extractStringLiterals(expr: Expression): List<StringLiteralExpr> = when (expr) {
-        is StringLiteralExpr -> listOf(expr)
-        is ArrayInitializerExpr -> expr.values.filterIsInstance<StringLiteralExpr>()
-        else -> emptyList()
     }
 
     private fun setAnnotationValue(ann: AnnotationExpr, newValue: String) {
