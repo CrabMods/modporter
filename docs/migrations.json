@@ -167,6 +167,17 @@
     "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
   },
   {
+    "id": "neoforge-26.1.2-to-fabric-26.1.2",
+    "from": "neoforge@26.1.2",
+    "to": "fabric@26.1.2",
+    "rulePacks": [
+      "neoforge2612-fabric2612"
+    ],
+    "validationProfile": "fabric-26.1.2",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares the unobfuscated NeoForge 26.1.2 and Fabric 26.1.2 (Java 25) SDKs automatically. A custom --sdk-lock is optional."
+  },
+  {
     "id": "neoforge-26.2-to-neoforge-26.1.2",
     "from": "neoforge@26.2",
     "to": "neoforge@26.1.2",
