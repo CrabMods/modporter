@@ -385,9 +385,21 @@ final class TypedMigration {
             }
             if (!(tree instanceof ExpressionTree expr)) return null;
             TypeMirror type = trees.getTypeMirror(path);
-            if (type == null || !type.getKind().isPrimitive()) return null;
+            if (type == null) return null;
             TypeKind kind = type.getKind();
-            Long value = constant(expr, path, kind);
+            // javac leaves an implicitly unboxed operand at its declared type. Recover
+            // the numeric width before looking up aliases, including those without a form.
+            if (type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner) {
+                kind = switch (owner.getQualifiedName().toString()) {
+                    case "java.lang.Byte" -> TypeKind.BYTE;
+                    case "java.lang.Short" -> TypeKind.SHORT;
+                    case "java.lang.Integer" -> TypeKind.INT;
+                    case "java.lang.Long" -> TypeKind.LONG;
+                    default -> kind;
+                };
+            }
+            if (!kind.isPrimitive()) return null;
+            Long value = type.getKind().isPrimitive() ? constant(expr, path, kind) : null;
             if (expr instanceof BinaryTree binary) {
                 ExpressionTree left = binary.getLeftOperand(), right = binary.getRightOperand();
                 boolean comparison = switch (binary.getKind()) {

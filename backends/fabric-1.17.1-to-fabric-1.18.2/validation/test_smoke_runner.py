@@ -61,6 +61,16 @@ class ReceiptTest(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 smoke.validate_reports(text, json.dumps(self.ledger), yarn_changed=False)
 
+    def test_rejects_alternate_summary_keys_and_bullets(self):
+        report = self.summary + tables(self.ledger)
+        for key, value in (("Route", "other"), ("Mode", "DRY RUN"), ("Total changes", "999"),
+                           ("Total skipped", "1"), ("Total errors", "1")):
+            for line in (f"* {key}: {value}", f"- {key}: {value}", f"+ **{key}**: {value}",
+                         f"**{key.replace(' ', '  ')}**: {value}", f"  -  ** {key} ** : {value}",
+                         f"1. __{key}__: {value}", "**" + key.replace(" ", "\t") + "**: " + value):
+                with self.subTest(line=line), self.assertRaises(ValueError):
+                    smoke.validate_reports(report + line, json.dumps(self.ledger), yarn_changed=False)
+
     def test_no_indented_contradictions_or_disguised_rows(self):
         report = self.summary + tables(self.ledger)
         for extra in ("  **Total errors**: 1", "\t**Mode**: DRY RUN", " **Total changes**: 999",

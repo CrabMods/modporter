@@ -550,6 +550,34 @@ class Fabric1171MigrationTest {
         assertEquals(0, run(preview = true).totalErrors)
     }
 
+    @Test fun boxedVerticalAliasesCannotEscapeCompoundUpdates() {
+        val original = javaFile.readText()
+        fun body(code: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $code return h > 31L; }"))
+        for (alias in listOf("Integer y = world.floorOld();", "Long y = (long) world.floorOld();",
+            "Short y = world.shortOld();", "Byte y = world.byteOld();",
+            "Integer y; y = world.floorOld();")) {
+            body("$alias long h = 32L; h += y;")
+            refused("yarn", "Unresolved vertical bound")
+        }
+        body("Long h = (long) world.floorOld(); h += 32L;")
+        refused("yarn", "Unresolved vertical bound")
+        body("Integer y = 3; long h = 32L; h += y;")
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun boxedVerticalAliasesPreserveProvedComparisonWidths() {
+        val original = javaFile.readText()
+        for (alias in listOf("Integer y = world.floorOld();", "Long y = (long) world.floorOld();")) {
+            fun body(op: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+                "boolean height(World world) { $alias return (y) + 32L $op 31L; }"))
+            body(">")
+            refused("yarn", "Fixed vertical bound")
+            body(">=")
+            assertEquals(0, run(preview = true).totalErrors, alias)
+        }
+    }
+
     @Test fun refusesComparisonsWithoutASingleProvedVerticalTerm() {
         val original = javaFile.readText()
         for (condition in listOf(
@@ -883,8 +911,11 @@ class Fabric1171MigrationTest {
             type("net.minecraft.nbt.NbtCompound", "public String read$prefix(Object s) { return null; } $extra")
             tiny.append("\tm\t(Ljava/lang/Object;)Ljava/lang/String;\tmethod_1\tread$prefix\n")
             if (extra.isNotEmpty()) tiny.append("\tm\t(Ljava/lang/String;)Ljava/lang/String;\tmethod_5\treadNew\n")
-            type("net.minecraft.world.World", "public int floor$prefix() { return 1; }")
+            type("net.minecraft.world.World", "public int floor$prefix() { return 1; } " +
+                "public short short$prefix() { return 1; } public byte byte$prefix() { return 1; }")
             tiny.append("\tm\t()I\tmethod_2\tfloor$prefix\n")
+            tiny.append("\tm\t()S\tmethod_7\tshort$prefix\n")
+            tiny.append("\tm\t()B\tmethod_8\tbyte$prefix\n")
             type("net.minecraft.util.math.BlockPos", "public BlockPos(int x, int y, int z) {} " +
                 "public int getX(){return 0;} public int getY(){return 0;} public int getZ(){return 0;}")
             for (axis in listOf("X", "Y", "Z")) tiny.append("\tm\t()I\tmethod_$axis\tget$axis\n")

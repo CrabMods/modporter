@@ -53,8 +53,9 @@ def validate_markdown(markdown, ledger):
             rules.append([row["pass"], f"`{rule['ruleId']}`", "Yes" if rule["registered"] else "\u2014",
                           str(rule["changes"]), str(rule["hiddenChanges"]), str(rule["accepted"]),
                           str(rule["fallbacks"]), str(rule["refused"])])
-    fields = [line for line in markdown.splitlines()
-              if re.match(r"^\s*(?:\*\*(?:Mode|Total\b)|-\s*Route\s*:)", line, re.I)]
+    # Detect alternate spellings before comparing the original lines exactly.
+    field = re.compile(r"^\s*(?:[-+*]\s*|\d+[.)]\s+)?(?:(?:\*\*|__)\s*)?(?:Mode|Route|Total)(?:\b|__)", re.I)
+    fields = [line for line in markdown.splitlines() if field.match(line)]
     if fields != ["**Mode**: APPLIED", f"**Total changes**: {total}", "**Total skipped**: 0",
                   "**Total errors**: 0", f"- Route: `{ledger['route']}`"]:
         raise ValueError("Unexpected migration summary")
