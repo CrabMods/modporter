@@ -1386,8 +1386,16 @@ class ProtocolTest(unittest.TestCase):
                       + params + ' -> tmp.writeText(data) } }')
             self.fabric_pair(source, source.replace("tmp: Path", "other: Path"), "unjournaled_loop")
 
-    def test_fabric_branch_local_aliases_and_conditional_journals(self):
-        template = '''fun flush() {
+    def test_fabric_labeled_stream_lambdas(self):
+        for use, loop in [("use publish@", "forEach"), ("use publish@", "forEach chunk@"),
+                          ("use", "forEach chunk@")]:
+            source = ("fun flush() { Files.newBufferedWriter(file)." + use + " { sink -> chunks."
+                      + loop + " { ((sink))?.append(it) } } }")
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+
+    def fabric_journal(self, prefix, after=""):
+        return '''fun flush() {
             val marker = "${"/*"}"
             val alias = linkedMapOf<Path, String>()
             PREFIX
@@ -1401,14 +1409,26 @@ class ProtocolTest(unittest.TestCase):
                 for ((p, old) in journal.entries.toList().asReversed()) { Files.writeString(p, old) }
                 throw e
             }
-        }'''
+        }'''.replace("PREFIX", prefix).replace("AFTER", after)
+
+    def test_fabric_self_shadowing_initializers(self):
+        for local in ["val live = live; again = live",
+                      "val a = live; if (next) { val a = a; again = a } else { again = other }",
+                      "val a = live; if (next) { val a: Path = ((a)); again = a } else { again = other }"]:
+            prefix = ("val journal = alias; val again: Path; if (flag) { " + local
+                      + " } else { again = other }")
+            source = self.fabric_journal(prefix)
+            self.fabric_pair(source, self.fabric_journal(prefix.replace("= live;", "= staged;", 1)),
+                             "unjournaled_loop")
+
+    def test_fabric_branch_local_aliases_and_conditional_journals(self):
         local = "{ val branchAlias = live; again = branchAlias }"
         for branch in ["if (c) ARM else { again = other }", "if (c) again = other else ARM",
                        "when (c) { true -> ARM; else -> again = other }",
                        "try ARM catch (e: Exception) { again = other }",
                        "if (c) ARM else { val branchAlias = other; again = branchAlias }"]:
             prefix = "val journal = alias; val again: Path; " + branch.replace("ARM", local)
-            source = template.replace("PREFIX", prefix).replace("AFTER", "")
+            source = self.fabric_journal(prefix)
             self.fabric_pair(source, source.replace("branchAlias = live", "branchAlias = staged"),
                              "unjournaled_loop")
         for expr in ["if (c) alias else linkedMapOf<Path, String>()",
@@ -1416,7 +1436,7 @@ class ProtocolTest(unittest.TestCase):
                      "when (c) { true -> other; else -> (alias) }",
                      "try { other } catch (e: IOException) { alias } finally { cleanup() }"]:
             prefix = "val again = staged; val journal = " + expr
-            source = template.replace("PREFIX", prefix).replace("AFTER", "alias.clear()")
+            source = self.fabric_journal(prefix, "alias.clear()")
             self.fabric_pair(source, source.replace("alias.clear()", "unrelated.clear()"), "unjournaled_loop")
 
     def test_fabric_nested_template_cannot_hide_finally(self):
@@ -1429,6 +1449,18 @@ class ProtocolTest(unittest.TestCase):
             }'''.replace("PARAM", param)
             self.fabric_pair(source, source.replace("finally {", "finally { cleanup() }; run {"),
                              "sequential_replace")
+
+    def test_fabric_grouped_move_options(self):
+        for option in ["(REPLACE_EXISTING)", "((StandardCopyOption.REPLACE_EXISTING))",
+                       "( ( java.nio.file.StandardCopyOption . REPLACE_EXISTING ) )"]:
+            source = '''fun publish() {
+                try { work() } catch (e: IOException) {
+                    if (flag) { Files.move(live, backup, OPTION); throw e }
+                } finally { Files.move(staged, live, OPTION) }
+            }'''.replace("OPTION", option)
+            self.fabric_pair(source, source.replace("finally {", "finally { cleanup() }; run {"),
+                             "sequential_replace")
+            self.fabric_pair(source, source.replace(option, "choose(" + option + ")"), "sequential_replace")
 
     def test_fabric_conditional_regex_values(self):
         for expr in ['if (ok) "x" else "//"', 'if (ok) { "//" } else "x"',
@@ -1456,6 +1488,33 @@ class ProtocolTest(unittest.TestCase):
                              "missing registeredRuleIds")
             self.fabric_pair(source.replace("VALUE", 'setOf("probe", "probe")'),
                              source.replace("VALUE", 'setOf("probe")'), "duplicate rule ID in pass registration")
+
+    def test_fabric_getter_returns_after_statements(self):
+        for body in [
+            "check(ready); return VALUE",
+            'if (flag) { return VALUE }; return setOf("other")',
+            'fun local(): Set<String> { return emptySet() }\n'
+            'items.map pick@ { return@pick setOf("dup", "dup") }\n'
+            'if (flag) return setOf("probe")\nreturn VALUE',
+            'if (flag) return ((VALUE)) else return setOf("other")',
+            'check(ready); return if (flag) setOf("other") else (VALUE)',
+            'when (mode) { 1 -> { check(ready); return VALUE }; else -> return setOf("other") }',
+        ]:
+            source = ("class Probe : Pass { override val registeredRuleIds: Set<String>\n"
+                      "get(): Set<String> { " + body + " } }")
+            good = source.replace("VALUE", 'setOf("probe")')
+            self.fabric_pair(source.replace("VALUE", "emptySet()"), good, "missing registeredRuleIds")
+            self.fabric_pair(source.replace("VALUE", 'setOf("probe", "probe")'), good,
+                             "duplicate rule ID in pass registration")
+        source = '''class First : Pass { override val registeredRuleIds = setOf("first") }
+            class Second : Pass {
+                override val registeredRuleIds: Set<String> get() {
+                    if (ready) return setOf("second")
+                    check(other); return setOf("first")
+                }
+            }'''
+        self.fabric_pair(source, source.replace('return setOf("first")', 'return setOf("second")'),
+                         "duplicate rule ID in pass registration")
 
     def test_legacy_lexer_delta_is_not_a_pin_or_a_file_exemption(self):
         root = protocol.ROOT

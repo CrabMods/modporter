@@ -662,8 +662,10 @@ PUBLISH = re.compile(
     r'|\b(?P<extension>writeText|writeBytes|writeLines|appendText|appendBytes|copyTo|outputStream|bufferedWriter|'
     r'FileOutputStream|FileWriter)\s*\(')
 STREAM_NAME = re.compile(r'out|output|stream|writer|os|fos|\w*(?:OutputStream|Writer)')
+LAMBDA_BRACE = r'(?:\(\s*\)\s*)?(?:(?:[^\W\d]\w*|`[^`\n]+`)\s*@\s*)?\{'
+USE_LAMBDA = re.compile(r'\.\s*use\b\s*' + LAMBDA_BRACE)
 LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEachOrdered|(?:forEach|onEach|flatMap|map)'
-                  r'(?:Indexed)?(?:NotNull)?)\s*(?:\{|\()')
+                  r'(?:Indexed)?(?:NotNull)?)\b\s*(?:' + LAMBDA_BRACE + r'|\()')
 FAILURE = re.compile(r'\s*catch\s*\(\s*(?:(\w+)\s*:\s*(?:Throwable|Exception|IOException)'
                      r'|(?:Throwable|Exception|IOException)\s+(\w+))\s*\)\s*\{')
 
@@ -715,6 +717,14 @@ def call_args(code, pairs, call):
     yield code[start:end].strip()
 
 
+def replace_option(option):
+    """Peel only parentheses enclosing the entire option, never a call's arguments."""
+    tokens = Kotlin(option)
+    first, end = tokens.unwrap(0, len(tokens.words))
+    value = option[tokens.starts[first]:tokens.starts[end]].strip()
+    return re.fullmatch(r'(?:\w+\s*\.\s*)*REPLACE_EXISTING', value) is not None
+
+
 def restores_preimage(operation, options):
     """Only default writes implicitly truncate. Explicit options must prove replacement."""
     args = [arg.strip() for arg in options.split(",")[1:]]
@@ -751,19 +761,22 @@ def journal_bindings(tokens, pos, journal):
     limit = tokens.at(pos)
     links, views, initial = defaultdict(set), defaultdict(set), defaultdict(set)
     declarations = defaultdict(list)
-    events = list(tokens.bindings(limit))
-    for start, name, stop, _ in events:
-        if not declarations[name] or declarations[name][-1][0] != start:
-            declarations[name].append((start, stop))
+    assignments = defaultdict(list)
+    for start, name, stop, rhs in tokens.bindings(limit):
+        # A local shadows its enclosing binding only after its initializer.
+        # Later assignments to the same declaration do not move that boundary.
+        arms, visible = [], start + 1
+        if rhs is not None and rhs < limit:
+            arms, visible = tokens.value_arms(rhs, min(stop, limit))
+        if start not in assignments:
+            declarations[name].append((start, visible, stop))
+        assignments[start].extend(arms)
 
     def resolve(name, at):
-        return next((start for start, stop in reversed(declarations[name]) if start < at < stop), name)
+        return next((start for start, visible, stop in reversed(declarations[name]) if visible <= at < stop), name)
 
     names = set(declarations) | {journal}
-    for target, _, stop, rhs in events:
-        if rhs is None or rhs >= limit:
-            continue
-        arms, _ = tokens.value_arms(rhs, min(stop, limit))
+    for target, arms in assignments.items():
         for first, end in arms:
             root = first
             while tokens.word(root) == "(":
@@ -806,7 +819,7 @@ def single_visit_batch(header, target, values):
     """A map overwrites the first preimage on a second visit. A reverse list retains both."""
     loop = re.fullmatch(rf'\s*for\s*\(\s*{target}\s+in\s+(.+)\)\s*\{{\s*', header, re.S)
     if not loop:
-        loop = re.fullmatch(rf'\s*(.+)\.\s*(?:forEach|onEach|map)\s*\{{\s*{target}\s*->\s*', header, re.S)
+        loop = re.fullmatch(rf'\s*(.+)\.\s*(?:forEach|onEach|map)\b\s*{LAMBDA_BRACE}\s*{target}\s*->\s*', header, re.S)
     if not loop:
         return False
     batch = loop[1].strip()
@@ -1010,9 +1023,10 @@ def stream_write(code, pairs, tokens, pos, owner, name):
             i += 1
         elif tokens.words[i:i + 2] == ["!", "!"]:
             i += 2
-        if tokens.words[i:i + 3] == [".", "use", "{"] and i + 2 in tokens.close:
-            params = tokens.parameters(i + 3) or {"it"}
-            if name in params and tokens.starts[i + 2] < pos < tokens.starts[tokens.close[i + 2]]:
+        if use := USE_LAMBDA.match(code, tokens.starts[i], pos):
+            body = tokens.at(use.end() - 1)
+            params = tokens.parameters(body + 1) or {"it"}
+            if name in params and body in tokens.close and pos < tokens.starts[tokens.close[body]]:
                 return True
     if re.search(rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
                  rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix):
@@ -1105,7 +1119,7 @@ def publication_risks(text, code, pairs, tokens, scope, journaled):
                 continue
             dest = args[1]
         if moving:
-            replace = any(re.fullmatch(r'(?:\w+\.)*REPLACE_EXISTING', opt) for opt in args[2:])
+            replace = any(map(replace_option, args[2:]))
             for first, src, dst, replaced in moves[owner]:
                 if any(a <= first < b and c <= pos < d for a, b, c, d in alternatives):
                     continue
@@ -1270,9 +1284,9 @@ def registration_index(sources):
                 types[header.body] = header.name
         owners = [(start, pairs[start], name) for start, name in sorted(types.items()) if name and start in pairs]
 
-        def context(pos):
+        def context(pos, limit=None):
             classes = tuple(name for begin, end, name in owners if begin <= pos < end)
-            return Expression(text, code, pos, package, classes, imports)
+            return Expression(text, code[:limit], pos, package, classes, imports)
 
         # Exclude function locals, including shadows of imported constants.
         blocks = iter(sorted((start, end) for start, end in pairs.items() if code[start] == "{" and start not in types))
@@ -1291,13 +1305,17 @@ def registration_index(sources):
                 for extra in re.finditer(r',\s*(\w+)\s*=\s*', code[decl.end():end]):
                     fields[prefix + extra[1]].append(context(decl.end() + extra.end()))
         forwarded = set(forwarded_ids(code, pairs))
-        for _, rhs in id_properties(tokens):
-            if rhs is None:
-                continue
-            pos = tokens.starts[rhs]
-            # Dynamic builders and method calls still need runtime registration evidence.
-            if pos not in forwarded and (SET_CALL.match(code, pos) or VALUE.match(code, pos)):
-                registrations.append(context(pos))
+        for _, results in id_properties(tokens):
+            choices = []
+            for rhs, stop in results:
+                pos = tokens.starts[rhs]
+                # End a returned expression before its closing group or the next else arm.
+                end = tokens.starts[stop] if stop is not None else len(code)
+                # Dynamic builders and method calls still need runtime registration evidence.
+                if pos not in forwarded and (SET_CALL.match(code, pos, end) or VALUE.match(code, pos, end)):
+                    choices.append(context(pos, end))
+            if choices:
+                registrations.append(choices)
     return fields, registrations
 
 
@@ -1368,17 +1386,24 @@ def registration_groups(sources, errors=None):
                 result += value
         return result
 
-    for ctx in registrations:
-        try:
-            values = evaluate(ctx, set())
-            require(isinstance(values, tuple) and values and all(isinstance(v, str) for v in values),
-                    "empty or invalid set")
-            expr = VALUE.match(ctx.code, ctx.pos)
-            yield bool(expr and re.fullmatch(REFERENCE, expr[0])), values
-        except (ValueError, RecursionError):
-            if errors is None:
-                raise
-            errors.append("unresolved or empty rule ID in pass registration")
+    for choices in registrations:
+        # Alternative exits of one getter can advertise the same ID. Preserve
+        # repetitions within any one result and collisions with other passes.
+        groups = defaultdict(Counter)
+        for ctx in choices:
+            try:
+                values = evaluate(ctx, set())
+                require(isinstance(values, tuple) and values and all(isinstance(v, str) for v in values),
+                        "empty or invalid set")
+                expr = VALUE.match(ctx.code, ctx.pos)
+                reference = bool(expr and re.fullmatch(REFERENCE, expr[0]))
+                groups[reference] |= Counter(values)
+            except (ValueError, RecursionError):
+                if errors is None:
+                    raise
+                errors.append("unresolved or empty rule ID in pass registration")
+        for reference, counts in groups.items():
+            yield reference, tuple(counts.elements())
 
 
 def literal_registrations(sources):
@@ -1468,11 +1493,32 @@ def class_headers(tokens):
         yield Header(tokens.starts[i], end, body, name, abstract, parents)
 
 
+def getter_returns(tokens, body):
+    """Walk getter control flow, skipping nested function, class and lambda bodies."""
+    def block_head(brace):
+        # Skip the condition or catch parameter immediately before a block.
+        return tokens.word(tokens.open.get(brace - 1, brace) - 1)
+
+    i = body + 1
+    end = tokens.close.get(body, body)
+    while i < end:
+        if tokens.word(i) == "return" and tokens.word(i + 1) != "@":
+            arms, _ = tokens.value_arms(i + 1, end)
+            yield from arms
+        elif tokens.word(i) == "{" and i in tokens.close:
+            head = block_head(i)
+            if (head in ("if", "else", "when", "try", "catch", "finally", "for", "while", "do", "switch")
+                    or (head == "->" and block_head(body) in ("when", "switch"))):
+                yield from getter_returns(tokens, i)
+            i = tokens.close[i]
+        i += 1
+
+
 def id_properties(tokens):
-    """Yield the registration site and initializer token (if statically available)."""
+    """Yield each registration site and its possible result spans."""
     for i, word in enumerate(tokens.words):
         if word == "getRegisteredRuleIds" and tokens.words[i + 1:i + 4] == ["(", ")", "{"]:
-            yield tokens.starts[i], i + 5 if tokens.word(i + 4) == "return" else None
+            yield tokens.starts[i], tuple(getter_returns(tokens, i + 3))
         if word != "override":
             continue
         j = tokens.annotations(i + 1)
@@ -1486,15 +1532,13 @@ def id_properties(tokens):
             j += 3
             if tokens.word(j) == ":":
                 j = tokens.type_end(j + 1)
-            if tokens.words[j:j + 2] == ["{", "return"]:
-                yield tokens.starts[i], j + 2
+            if tokens.word(j) == "{":
+                yield tokens.starts[i], tuple(getter_returns(tokens, j))
                 continue
-        yield tokens.starts[i], j + 1 if tokens.word(j) == "=" else None
+        yield tokens.starts[i], ((j + 1, None),) if tokens.word(j) == "=" else ()
 
 
 def empty_ids(tokens, i):
-    if i is None:
-        return False
     while tokens.word(i) == "(":
         i += 1
     if tokens.words[i:i + 4] == ["kotlin", ".", "collections", "."]:
@@ -1512,8 +1556,8 @@ def pass_declarations(code):
     properties = list(id_properties(tokens))
 
     def registered(start, end):
-        sites = [rhs for pos, rhs in properties if start <= pos < end and code[pos] != " "]
-        return bool(sites and not any(empty_ids(tokens, rhs) for rhs in sites)
+        sites = [results for pos, results in properties if start <= pos < end and code[pos] != " "]
+        return bool(sites and not any(empty_ids(tokens, rhs) for results in sites for rhs, _ in results)
                     and not re.search(r'\babstract\s+(?:override\s+)?val\s+registeredRuleIds\b', code[start:end]))
 
     # A child's registration cannot satisfy its enclosing pass or vice versa.
