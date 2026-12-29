@@ -49,8 +49,6 @@ import kotlinx.serialization.json.jsonObject
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + JLS symbol-ownership pass applying verified unobfuscated
@@ -247,7 +245,8 @@ internal class Fabric262To2612ApiPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val inputs = sdk.inputs(root)
+        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
         val stagedWrites = linkedMapOf<Path, String>()
@@ -267,7 +266,7 @@ internal class Fabric262To2612ApiPass(
         val parsed = linkedMapOf<Path, CompilationUnit>()
         var parseErrors = 0
         for (file in info.allJavaFiles) {
-            val result = Fabric262To2612ProjectLayout.parseJavaFile(parser, file)
+            val result = Fabric262To2612ProjectLayout.parseJavaSource(parser, inputs.readText(file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 parseErrors++
                 exec.match(RULE_PARSE_CHECK, file, 1).refuse(
@@ -519,9 +518,7 @@ internal class Fabric262To2612ApiPass(
                     sdk.stagedWrites[path.toAbsolutePath().normalize()] = content
                 }
             } else if (write) {
-                for ((path, content) in stagedWrites) {
-                    path.writeText(content, UTF_8)
-                }
+                inputs.commit(stagedWrites.mapValues { it.value.toByteArray() })
             }
         }
         return result
@@ -2573,7 +2570,7 @@ internal class Fabric262To2612ApiPass(
             return true
         }
         val fmj = info.fabricModJson?.takeIf { it.isRegularFile() } ?: return false
-        val rootObj = runCatching { Json.parseToJsonElement(fmj.readText(UTF_8)).jsonObject }.getOrNull() ?: return false
+        val rootObj = runCatching { Json.parseToJsonElement(sdk.inputs(info.root).readText(fmj)).jsonObject }.getOrNull() ?: return false
         val deps = rootObj["depends"] as? JsonObject ?: return false
         return "fabric-api" in deps || "fabric" in deps || "fabric-object-builder-api-v1" in deps
     }

@@ -1,5 +1,8 @@
 package com.modporter.rules.fabric262to2612
 
+import com.modporter.core.pipeline.ProjectFileJournal
+import java.nio.file.Files
+import kotlin.test.assertFailsWith
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -134,5 +137,104 @@ class Fabric262To2612ManagedLoomTest {
         assertTrue(after.contains("""id("$id").version("1.17.21")"""), after)
         assertTrue(after.contains("""minecraft("com.mojang:minecraft:26.1.2")"""), after)
         assertTrue(after.contains("""/* options.release = 27; implementation("com.mojang:minecraft:26.2") */"""), after)
+    }
+
+    @Test
+    fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
+        val project = Files.createDirectory(root.resolve("project"))
+        val resources = Files.createDirectories(project.resolve("src/main/resources"))
+        val external = Files.createDirectory(root.resolve("outside"))
+        val sentinel = external.resolve("config.json")
+        sentinel.writeText("""{"compatibilityLevel":"JAVA_21"}""")
+        val original = sentinel.readText()
+        val descriptor = resources.resolve("fabric.mod.json")
+        val build = project.resolve("build.gradle")
+        build.writeText("")
+        Files.createSymbolicLink(resources.resolve("linked"), external)
+        Files.createSymbolicLink(resources.resolve("alias.json"), sentinel)
+        for (name in listOf("../../../../outside/config.json", sentinel.toString(), "linked/config.json", "alias.json")) {
+            descriptor.writeText("""{"id":"sample","mixins":[${kotlinx.serialization.json.JsonPrimitive(name)}]}""")
+            assertFailsWith<IllegalArgumentException> { Fabric262To2612ProjectLayout.inspect(project) }
+            assertEquals(original, sentinel.readText())
+        }
+        descriptor.writeText("""{"id":"sample"}""")
+        Files.createSymbolicLink(project.resolve("linked"), external)
+        for (dir in listOf("../outside", external.toString(), "linked/src")) {
+            build.writeText("sourceSets.main.java.srcDirs += ['$dir']")
+            assertFailsWith<IllegalArgumentException> { Fabric262To2612ProjectLayout.inspect(project) }
+        }
+        build.writeText("// sourceSets.main.java.srcDirs += ['../outside']")
+        Fabric262To2612ProjectLayout.inspect(project)
+    }
+
+    @Test
+    fun `only direct dependency arguments own coordinates`() {
+        val file = root.resolve("build.gradle")
+        val mc = "com.mojang:minecraft:26.2"
+        val script = """
+            def message = '$mc'
+            dependencies {
+                println '$mc'
+                def sample = '$mc'
+                minecraft '$mc'
+                implementation('com.example:stable:1.0') { because '$mc' }
+            }
+            tasks.register('other') { dependencies { minecraft '$mc' } }
+        """.trimIndent()
+        file.writeText(script)
+        val result = pass.apply(root)
+        assertTrue(result.refusals.isEmpty(), result.toString())
+        assertEquals(script.replaceFirst("minecraft '$mc'", "minecraft 'com.mojang:minecraft:26.1.2'"), file.readText())
+    }
+
+    @Test
+    fun `late failure restores earlier edits and never overwrites a foreign occupant`() {
+        for (swap in listOf(false, true)) {
+            val dir = Files.createDirectory(root.resolve("swap-$swap"))
+            val first = dir.resolve("first").also { it.writeText("original") }
+            val last = dir.resolve("last").also { it.writeText("last") }
+            val inputs = ProjectFileJournal(dir)
+            inputs.readText(first)
+            inputs.readText(last)
+            val failure = assertFailsWith<java.io.IOException> {
+                inputs.commit(linkedMapOf(first to "edited".toByteArray(), last to "end".toByteArray()),
+                    before = { step, path ->
+                        if (step == ProjectFileJournal.Step.INSTALL && path == last) {
+                            assertEquals("edited", first.readText())
+                            if (swap) Files.move(Files.copy(first, dir.resolve("other")), first,
+                                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                            throw java.io.IOException("fault")
+                        }
+                    })
+            }
+            assertEquals("last", last.readText())
+            assertEquals(if (swap) "edited" else "original", first.readText())
+            assertEquals(if (swap) 1 else 0, failure.suppressed.size)
+            if (swap) {
+                val recovery = Files.list(dir).use { paths ->
+                    paths.toList().single { it.fileName.toString().startsWith(".modporter-recovery-") }
+                }
+                assertEquals("original", recovery.readText())
+            }
+        }
+    }
+
+    @Test
+    fun `validation refuses an unowned staged path and a stale analysed build`() {
+        val project = Files.createDirectory(root.resolve("staging"))
+        val build = project.resolve("build.gradle")
+        val outside = root.resolve("outside").also { it.writeText("original") }
+        for (external in listOf(true, false)) {
+            build.writeText("dependencies { minecraft 'com.mojang:minecraft:26.2' }")
+            val sdk = Fabric262To2612SdkContext(deferFlush = true)
+            assertEquals(0, Fabric262To2612GradleAndResourcePass(sdk).apply(project).errorCount)
+            assertTrue(build in sdk.stagedWrites)
+            if (external) sdk.stagedWrites[outside] = "changed" else build.writeText("// concurrent edit")
+            val prior = build.readText()
+            assertFailsWith<IllegalArgumentException> { Fabric262To2612ValidationPass(sdk).apply(project) }
+            assertEquals(prior, build.readText())
+            assertEquals("original", outside.readText())
+            assertTrue(sdk.stagedWrites.isEmpty())
+        }
     }
 }

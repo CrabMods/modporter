@@ -13,7 +13,6 @@ import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Post-migration AST + paired-SDK verification pass confirming zero 26.2-only or unmigrated
@@ -84,7 +83,8 @@ internal class Fabric262To2612ValidationPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val inputs = sdk.inputs(root)
+        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
         val exec = RuleExecution()
         val parser = JavaParser(
             ParserConfiguration()
@@ -99,7 +99,7 @@ internal class Fabric262To2612ValidationPass(
             val result = if (stagedText != null) {
                 Fabric262To2612ProjectLayout.parseJavaSource(parser, stagedText)
             } else {
-                Fabric262To2612ProjectLayout.parseJavaFile(parser, file)
+                Fabric262To2612ProjectLayout.parseJavaSource(parser, inputs.readText(file))
             }
             if (!result.isSuccessful || result.result.isEmpty) {
                 exec.match(RULE_VALIDATE_NO_262_ONLY_APIS, file, 1).refuse(
@@ -406,16 +406,17 @@ internal class Fabric262To2612ValidationPass(
                 registeredRuleIds = registeredRuleIds,
             )
         )
-        if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
-            sdk.hasPriorRefusal = true
-            sdk.stagedWrites.clear()
-        } else if (sdk.deferFlush) {
-            if (write && !sdk.hasPriorRefusal) {
-                for ((path, content) in sdk.stagedWrites) {
-                    path.writeText(content, UTF_8)
-                }
+        try {
+            if (result.refusals.isNotEmpty() || result.errors.isNotEmpty()) {
+                sdk.hasPriorRefusal = true
+            } else if (sdk.deferFlush && write && !sdk.hasPriorRefusal) {
+                val retained = inputs.commit(sdk.stagedWrites.mapValues { it.value.toByteArray() })
+                if (retained > 0) return result.copy(notes = result.notes + ReportNote(
+                    "Cleanup warning", "Project committed. $retained temporary file(s) retained. See the private log."
+                ))
             }
-            sdk.stagedWrites.clear()
+        } finally {
+            sdk.discard()
         }
         return result
     }

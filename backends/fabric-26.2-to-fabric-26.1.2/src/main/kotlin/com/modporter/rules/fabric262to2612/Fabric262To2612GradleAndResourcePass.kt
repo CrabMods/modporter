@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric262to2612
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
@@ -22,8 +23,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Backports unobfuscated Fabric 26.2 Gradle/Loom/metadata/pack resources to
@@ -124,7 +123,8 @@ internal class Fabric262To2612GradleAndResourcePass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric262To2612ProjectLayout.inspect(root)
+        val inputs = sdk.inputs(root)
+        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
         val stagedWrites = linkedMapOf<Path, String>()
@@ -152,9 +152,9 @@ internal class Fabric262To2612GradleAndResourcePass(
         }
 
         // 1. gradle-wrapper.properties -> Gradle 9.5.0 with pinned SHA-256
-        val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val wrapperProps = ProjectFileJournal.child(root, "gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
-            val orig = wrapperProps.readText()
+            val orig = inputs.readText(wrapperProps)
             var updated = Regex("""(?m)^(distributionUrl\s*=\s*).*$""").replace(orig) { m ->
                 "${m.groupValues[1]}https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip"
             }
@@ -187,10 +187,12 @@ internal class Fabric262To2612GradleAndResourcePass(
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
         if (maskedOrigBuild.isNotEmpty()) {
+            val dependencies = dependencyArguments(origBuildText, buildDialect)
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                 val modId = modPair.first
                 val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}['"]""")
-                for (pm in propRx.findAll(maskedOrigBuild)) {
+                for (arg in dependencies) {
+                    val pm = propRx.matchEntire(arg.text) ?: continue
                     dynamicDepModByProp.putIfAbsent(pm.groupValues[1], modId)
                 }
             }
@@ -230,7 +232,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         val placeholderPropRx = Regex("""^\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}$""")
         val embeddedPlaceholderPropRx = Regex("""\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}""")
         info.fabricModJson?.takeIf { it.isRegularFile() }?.let { fmjFile ->
-            runCatching { Json.parseToJsonElement(fmjFile.readText()).jsonObject }.getOrNull()?.let { rootObj ->
+            runCatching { Json.parseToJsonElement(inputs.readText(fmjFile)).jsonObject }.getOrNull()?.let { rootObj ->
                 val fmjDeps = rootObj["depends"] as? JsonObject
                 fun collectPlaceholders(el: kotlinx.serialization.json.JsonElement?, out: MutableSet<String>) {
                     when (el) {
@@ -258,7 +260,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         val propsFile = root.resolve("gradle.properties")
         val effectiveProps = linkedMapOf<String, String>()
         if (propsFile.isRegularFile()) {
-            val orig = propsFile.readText()
+            val orig = inputs.readText(propsFile)
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             val outLines = mutableListOf<String>()
             var changed = false
@@ -339,7 +341,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                 // Keep the settings script, helper expressions and other subprojects intact.
                 val lineNo = lineNumberAt(updated, request.idSpan.startOffset)
                 val match = exec.match(RULE_LOOM_PLUGIN, buildFile, lineNo)
-                if (!hasManagedLoomDefault(root)) {
+                if (!hasManagedLoomDefault(root, inputs)) {
                     match.refuse("[NON_LOSSLESS_FEATURE] Unversioned Loom requires one unambiguous pluginManagement default.")
                 } else {
                     val before = request.idSpan.slice(updated)
@@ -385,14 +387,15 @@ internal class Fabric262To2612GradleAndResourcePass(
                 }
             }
             // Literal Minecraft coordinate & known Fabric dependency Maven coordinates (comment-safe span edits via GradleDslParser)
-            val maskedForCoords = GradleDslParser.maskCode(updated, buildDialect, maskStrings = false)
+            val coordinates = dependencyArguments(updated, buildDialect)
             val coordEdits = mutableListOf<GradleDslTextEdit>()
             val mcLitRx = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
-            for (m in mcLitRx.findAll(maskedForCoords)) {
-                val lineNo = lineNumberAt(updated, m.range.first)
+            for (arg in coordinates) {
+                val m = mcLitRx.matchEntire(arg.text) ?: continue
+                val lineNo = lineNumberAt(updated, arg.startOffset)
                 val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
                 val rep = "${m.groupValues[1]}com.mojang:minecraft:$TARGET_MC_VERSION${m.groupValues[1]}"
-                coordEdits.add(GradleDslTextEdit(m.range.first, m.range.last + 1, rep))
+                coordEdits.add(GradleDslTextEdit(arg.startOffset, arg.endOffset, rep))
                 changes.add(
                     Change(
                         buildFile,
@@ -410,14 +413,15 @@ internal class Fabric262To2612GradleAndResourcePass(
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                 val (modId, newGroupArt) = modPair
                 val coordRx = Regex("""(['"])${Regex.escape(oldPrefix)}([^'"]+)\1""")
-                for (m in coordRx.findAll(maskedForCoords)) {
+                for (arg in coordinates) {
+                    val m = coordRx.matchEntire(arg.text) ?: continue
                     val oldVer = m.groupValues[2]
-                    val lineNo = lineNumberAt(updated, m.range.first)
+                    val lineNo = lineNumberAt(updated, arg.startOffset)
                     if (oldVer.startsWith("\${") || oldVer.startsWith("\$")) {
                         if (newGroupArt != oldPrefix.removeSuffix(":")) {
                             val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
                             val rep = "${m.groupValues[1]}$newGroupArt:$oldVer${m.groupValues[1]}"
-                            coordEdits.add(GradleDslTextEdit(m.range.first, m.range.last + 1, rep))
+                            coordEdits.add(GradleDslTextEdit(arg.startOffset, arg.endOffset, rep))
                             changes.add(
                                 Change(
                                     buildFile,
@@ -445,7 +449,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     val rep = "${m.groupValues[1]}$newGroupArt:${tgt.version}${m.groupValues[1]}"
                     if (rep != m.value) {
                         val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
-                        coordEdits.add(GradleDslTextEdit(m.range.first, m.range.last + 1, rep))
+                        coordEdits.add(GradleDslTextEdit(arg.startOffset, arg.endOffset, rep))
                         changes.add(
                             Change(
                                 buildFile,
@@ -474,7 +478,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         // 4. fabric.mod.json -> update depends.minecraft (26.2 ranges -> 26.1.2) & depends.fabricloader
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
+            val orig = inputs.readText(fmj)
             val obj = try {
                 Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             } catch (ex: Exception) {
@@ -608,7 +612,7 @@ internal class Fabric262To2612GradleAndResourcePass(
             val cfgPath = decl.configPath ?: continue
             if (!cfgPath.isRegularFile()) continue
             val obj = try {
-                Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+                Json.parseToJsonElement(inputs.readText(cfgPath)).jsonObject.toMutableMap()
             } catch (ex: Exception) {
                 exec.match(RULE_MIXIN_COMPAT_LEVEL, cfgPath, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid mixin JSON: ${ex.message}")
                 continue
@@ -640,10 +644,10 @@ internal class Fabric262To2612GradleAndResourcePass(
         val resourceFormat = buildJsonArray { add(JsonPrimitive(TARGET_RESOURCE_MAJOR)); add(JsonPrimitive(TARGET_RESOURCE_MINOR)) }
         val dataFormat = buildJsonArray { add(JsonPrimitive(TARGET_DATA_MAJOR)); add(JsonPrimitive(TARGET_DATA_MINOR)) }
         for (resRoot in info.resourceRoots) {
-            val metadata = resRoot.resolve("pack.mcmeta")
+            val metadata = ProjectFileJournal.child(resRoot, "pack.mcmeta")
             if (!metadata.isRegularFile()) continue
             val document = try {
-                Json.parseToJsonElement(metadata.readText()).jsonObject
+                Json.parseToJsonElement(inputs.readText(metadata)).jsonObject
             } catch (ex: Exception) {
                 exec.match(RULE_PACK_MCMETA, metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON: ${ex.message}")
                 continue
@@ -703,9 +707,7 @@ internal class Fabric262To2612GradleAndResourcePass(
                     sdk.stagedWrites[path.toAbsolutePath().normalize()] = content
                 }
             } else {
-                for ((path, content) in stagedWrites) {
-                    path.writeText(content)
-                }
+                inputs.commit(stagedWrites.mapValues { it.value.toByteArray() })
             }
         }
         return result
@@ -847,15 +849,40 @@ internal class Fabric262To2612GradleAndResourcePass(
         return LoomRequests(ids, overrides)
     }
 
-    private fun hasManagedLoomDefault(root: Path): Boolean {
-        val settings = listOf("settings.gradle", "settings.gradle.kts").map { root.resolve(it) }
+    private fun hasManagedLoomDefault(root: Path, inputs: ProjectFileJournal): Boolean {
+        val settings = listOf("settings.gradle", "settings.gradle.kts").map { ProjectFileJournal.child(root, it) }
             .singleOrNull { Files.isRegularFile(it, java.nio.file.LinkOption.NOFOLLOW_LINKS) } ?: return false
-        val script = settings.readText()
+        val script = inputs.readText(settings)
         val dialect = GradleDslDialect.fromFileName(settings.fileName.toString())
         val defaults = loomRequests(script, dialect, listOf("pluginManagement", "plugins"))
         if (defaults.overrides) return false
         val request = defaults.ids.singleOrNull() ?: return false
         return request.isValidManagedDefault
+    }
+
+    /** Only a direct single string argument in a project dependencies block owns a coordinate. */
+    private fun dependencyArguments(script: String, dialect: GradleDslDialect): List<GradleDslToken> {
+        val doc = GradleDslParser.parse(script, dialect)
+        require(doc.diagnostics.isEmpty()) { "Cannot establish Gradle dependency scope" }
+        val configurations = setOf(
+            "minecraft", "implementation", "api", "compileOnly", "compileOnlyApi", "runtimeOnly",
+            "modImplementation", "modApi", "modCompileOnly", "modRuntimeOnly", "include", "shadow",
+        )
+        val result = mutableListOf<GradleDslToken>()
+        for (block in doc.topLevelBlocks) {
+            if (block.qualifiedHeader != "dependencies" || block.closureParameters.isNotEmpty()) continue
+            for (call in block.statements) {
+                if (call.callTarget !in configurations) continue
+                val tokens = call.tokens
+                val arg = when {
+                    tokens.size == 2 && dialect == GradleDslDialect.GROOVY -> tokens[1]
+                    tokens.size == 4 && tokens[1].text == "(" && tokens[3].text == ")" -> tokens[2]
+                    else -> continue
+                }
+                if (arg.kind == GradleDslTokenKind.STRING) result.add(arg)
+            }
+        }
+        return result
     }
 
     private fun checkThirdParty262Dependencies(
@@ -865,9 +892,6 @@ internal class Fabric262To2612GradleAndResourcePass(
         effectiveProps: Map<String, String>,
         exec: RuleExecution,
     ) {
-        val depConfigRx = Regex(
-            """(?:^|[\s{(])(implementation|api|compileOnly|compileOnlyApi|runtimeOnly|modImplementation|modApi|modCompileOnly|modRuntimeOnly|include|shadow)\b"""
-        )
         val coordRx = Regex("""(['"])([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([^'"\s]+)\1""")
         val propRefRx = Regex("""\$\{(?:project\.)?(?:property\(['"]([A-Za-z0-9_.-]+)['"]\)|([A-Za-z0-9_.-]+))\}|\$([A-Za-z0-9_.-]+)""")
         val knownSdkPrefixes = DEP_MOD_BY_COORD.map { it.first }.toSet() + DEP_MOD_BY_COORD.map { "${it.second.second}:" }.toSet()
@@ -877,41 +901,38 @@ internal class Fabric262To2612GradleAndResourcePass(
             effectiveProps[key] ?: m.value
         }
 
-        val masked = GradleDslParser.maskCode(buildText, dialect, maskStrings = false)
         val reported = mutableSetOf<String>()
-        for ((idx, rawLine) in masked.split(Regex("""\r?\n""")).withIndex()) {
-            if (!depConfigRx.containsMatchIn(rawLine)) continue
-            val lineNo = idx + 1
-            for (m in coordRx.findAll(rawLine)) {
-                val group = m.groupValues[2]
-                val artifact = m.groupValues[3]
-                val rawVer = m.groupValues[4]
-                if (group in setOf("com.mojang", "net.fabricmc", "net.fabricmc.fabric-api")) continue
-                if ("$group:$artifact:" in knownSdkPrefixes) continue
-                val resolvedVer = resolvePropPlaceholders(rawVer)
-                val coordKey = "$group:$artifact:$resolvedVer"
-                if (coordKey in reported) continue
+        for (arg in dependencyArguments(buildText, dialect)) {
+            val lineNo = lineNumberAt(buildText, arg.startOffset)
+            val m = coordRx.matchEntire(arg.text) ?: continue
+            val group = m.groupValues[2]
+            val artifact = m.groupValues[3]
+            val rawVer = m.groupValues[4]
+            if (group in setOf("com.mojang", "net.fabricmc", "net.fabricmc.fabric-api")) continue
+            if ("$group:$artifact:" in knownSdkPrefixes) continue
+            val resolvedVer = resolvePropPlaceholders(rawVer)
+            val coordKey = "$group:$artifact:$resolvedVer"
+            if (coordKey in reported) continue
 
-                if (Fabric262To2612SdkContext.is262TargetVersion(resolvedVer)) {
+            if (Fabric262To2612SdkContext.is262TargetVersion(resolvedVer)) {
+                reported.add(coordKey)
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' explicitly targets Minecraft 26.2 and has no verified 26.1.2 target SDK mapping."
+                )
+                continue
+            }
+            if (!resolvedVer.contains('$')) {
+                val inspection = sdk.inspectCachedTransitive262Deps(group, artifact, resolvedVer)
+                if (inspection.incompatible262.isNotEmpty()) {
                     reported.add(coordKey)
                     exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                        "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' explicitly targets Minecraft 26.2 and has no verified 26.1.2 target SDK mapping."
+                        "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${inspection.incompatible262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
                     )
-                    continue
-                }
-                if (!resolvedVer.contains('$')) {
-                    val inspection = sdk.inspectCachedTransitive262Deps(group, artifact, resolvedVer)
-                    if (inspection.incompatible262.isNotEmpty()) {
-                        reported.add(coordKey)
-                        exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                            "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${inspection.incompatible262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
-                        )
-                    } else if (inspection.inspectionErrors.isNotEmpty()) {
-                        reported.add(coordKey)
-                        exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                            "[AMBIGUOUS_OWNERSHIP] Cannot prove 26.1.2 compatibility for cached dependency '$coordKey' due to unreadable/malformed metadata or unsupported version predicate(s): ${inspection.inspectionErrors.joinToString(", ")}."
-                        )
-                    }
+                } else if (inspection.inspectionErrors.isNotEmpty()) {
+                    reported.add(coordKey)
+                    exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                        "[AMBIGUOUS_OWNERSHIP] Cannot prove 26.1.2 compatibility for cached dependency '$coordKey' due to unreadable/malformed metadata or unsupported version predicate(s): ${inspection.inspectionErrors.joinToString(", ")}."
+                    )
                 }
             }
         }

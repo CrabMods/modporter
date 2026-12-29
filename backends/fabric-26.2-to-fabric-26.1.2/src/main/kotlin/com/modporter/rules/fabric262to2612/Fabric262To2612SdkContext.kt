@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric262to2612
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
@@ -86,6 +87,19 @@ internal class Fabric262To2612SdkContext(
      * [Fabric262To2612ValidationPass.apply] ONLY when zero refusals/errors occurred across all passes.
      */
     val stagedWrites: LinkedHashMap<Path, String> = linkedMapOf()
+    private var journal: ProjectFileJournal? = null
+
+    fun inputs(root: Path): ProjectFileJournal {
+        if (!deferFlush) return ProjectFileJournal(root)
+        val active = journal ?: ProjectFileJournal(root).also { journal = it }
+        require(active.root == root) { "Project changed across staged passes" }
+        return active
+    }
+
+    fun discard() {
+        stagedWrites.clear()
+        journal = null
+    }
 
     val sourceClassIndex: Set<String> by lazy {
         val jars = listOfNotNull(sourceJarOverride ?: sdkPair?.source) + sdkPair?.sourceClasspath.orEmpty()
