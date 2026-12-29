@@ -11,6 +11,7 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
+import org.junit.jupiter.api.Assumptions
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -247,6 +248,58 @@ class CliTest {
 
         val currentContent = projectDir.resolve("src/main/java/com/example/Mini.java").readText()
         assertTrue(originalContent == currentContent, "Dry-run port should not modify source")
+    }
+
+    private fun directoryLink(target: Path): Path = try {
+        Files.createSymbolicLink(tempDir.resolve("alias"), target)
+    } catch (unsupported: UnsupportedOperationException) {
+        Assumptions.abort<Path>(unsupported.toString())
+    } catch (unavailable: java.io.IOException) {
+        if (target.fileSystem.separator != "\\") throw unavailable
+        Assumptions.abort<Path>(unavailable.toString())
+    }
+
+    @Test
+    fun `port rejects a linked output ancestor before creating the missing suffix`() {
+        val source = setupMiniMod()
+        val physical = tempDir.resolve("physical").createDirectory()
+        val existing = physical.resolve("existing").createDirectory()
+        val out = directoryLink(physical).resolve("existing/new/project")
+
+        val error = assertFailsWith<UsageError> {
+            PortCommand().parse(listOf("--src", source.toString(), "--out", out.toString()))
+        }
+        assertEquals("Indirect output root", error.message)
+        assertTrue(Files.list(existing).use { it.findAny().isEmpty })
+    }
+
+    private fun assertCompositionRejected(source: Path, expected: String) {
+        val output = tempDir.resolve("rejected")
+        val common = listOf("--src", source.toString(), "--from", "forge@1.18.2", "--to", "forge@1.20.1",
+            "--experimental")
+        for (mode in listOf(
+            listOf("--plan-json", "--plan-out", output.resolve("plan.json").toString()),
+            listOf("--explain-plan", "--plan-out", output.resolve("explain.json").toString()),
+            listOf("--intermediate-root", output.resolve("hops").toString(),
+                "--out", output.resolve("final").toString(), "--receipt", output.resolve("receipt.json").toString())
+        )) {
+            val error = assertFailsWith<UsageError> { MultiHopCommand().parse(common + mode) }
+            assertEquals(expected, error.message)
+            assertTrue(Files.notExists(output, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        }
+    }
+
+    @Test
+    fun `composition rejects source traversal before inspection or output`() {
+        val source = setupMiniMod()
+        assertCompositionRejected(source.resolve("src/.."), "Project root contains traversal")
+    }
+
+    @Test
+    fun `composition rejects a linked source ancestor before inspection or output`() {
+        val physical = tempDir.resolve("physical").createDirectory()
+        Files.move(setupMiniMod(), physical.resolve("project"))
+        assertCompositionRejected(directoryLink(physical).resolve("project"), "Indirect project root")
     }
 
     @Test
