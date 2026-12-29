@@ -999,40 +999,43 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
 
 internal fun StructuralRefactorPass.migrateLiquidBlockSupplierLambdaArguments(source: String): String {
     if (!source.contains("LiquidBlock") || !source.contains("->")) return source
-    val executable = maskJavaCommentsAndLiterals(source)
-    val hasVanillaLiquidBlockImport =
-        Regex("""(?m)^\s*import\s+net\.minecraft\.world\.level\.block\.(?:LiquidBlock|\*)\s*;""").containsMatchIn(executable) ||
-            executable.contains("net.minecraft.world.level.block.LiquidBlock")
-    if (!hasVanillaLiquidBlockImport) return source
+    val parser = JavaParser(ParserConfiguration().setLanguageLevel(ParserConfiguration.LanguageLevel.BLEEDING_EDGE))
+    val parsed = parser.parse(source)
+    if (!parsed.isSuccessful) return source
+    val unit = parsed.result.orElse(null) ?: return source
+    val vanilla = "net.minecraft.world.level.block.LiquidBlock"
+    val explicit = unit.imports.filter { !it.isAsterisk && it.name.identifier == "LiquidBlock" }
+    val local = unit.findAll(com.github.javaparser.ast.body.TypeDeclaration::class.java)
+        .any { it.nameAsString == "LiquidBlock" } ||
+        unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java).any { it.nameAsString == "LiquidBlock" }
+    val samePackage = unit.packageDeclaration.map { it.nameAsString + ".LiquidBlock" }.orElse("LiquidBlock")
+    val ownsSimpleName = !local && when {
+        explicit.isNotEmpty() -> explicit.singleOrNull()?.let { !it.isStatic && it.nameAsString == vanilla } == true
+        samePackage in projectValueFacts.types -> samePackage == vanilla
+        else -> unit.imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == vanilla.substringBeforeLast('.') }
+    }
 
-    val ctorPattern = Regex("""\bnew\s+(?:net\.minecraft\.world\.level\.block\.)?LiquidBlock\s*\(""")
+    val typing = SourceValueTypes(this, source)
+    val lineStarts = buildList {
+        add(0)
+        source.forEachIndexed { index, ch -> if (ch == '\n') add(index + 1) }
+    }
     val edits = mutableListOf<Triple<Int, Int, String>>()
-    for (match in ctorPattern.findAll(executable)) {
-        val openParen = match.range.last
-        var depth = 0
-        var firstComma = -1
-        var closeParen = -1
-        var i = openParen
-        while (i < executable.length) {
-            when (executable[i]) {
-                '(' -> depth++
-                ')' -> {
-                    depth--
-                    if (depth == 0) {
-                        closeParen = i
-                        break
-                    }
-                }
-                ',' -> if (depth == 1 && firstComma < 0) firstComma = i
-            }
-            i++
-        }
-        if (firstComma <= openParen || closeParen <= firstComma) continue
-        val argStart = openParen + 1
-        val argRaw = source.substring(argStart, firstComma)
-        val lambdaMatch = Regex("""^(\s*)\(\s*\)\s*->\s*([^;{}]+?)(\s*)$""").find(argRaw) ?: continue
-        val unwrapped = lambdaMatch.groupValues[1] + lambdaMatch.groupValues[2].trim() + lambdaMatch.groupValues[3]
-        edits += Triple(argStart, firstComma, unwrapped)
+    for (ctor in unit.findAll(ObjectCreationExpr::class.java)) {
+        if (ctor.scope.isPresent || ctor.arguments.size != 2) continue
+        val type = ctor.type.nameWithScope
+        if (type != vanilla && !(type == "LiquidBlock" && ownsSimpleName)) continue
+        val lambda = ctor.arguments[0] as? LambdaExpr ?: continue
+        if (lambda.parameters.isNotEmpty()) continue
+        val value = lambda.expressionBody.orElse(null) ?: continue
+        val begin = lambda.begin.orElse(null) ?: continue
+        val body = value.begin.orElse(null) ?: continue
+        val start = lineStarts[begin.line - 1] + begin.column - 1
+        val end = lineStarts[body.line - 1] + body.column - 1
+        if (!Regex("""\(\s*\)\s*->\s*""").matches(source.substring(start, end))) continue
+        // Includes get() only when its receiver and readable generic value are source-proven.
+        if (typing.typeOf(value.toString(), end) != "net.minecraft.world.level.material.FlowingFluid") continue
+        edits += Triple(start, end, "")
     }
     if (edits.isEmpty()) return source
     val sb = StringBuilder(source)

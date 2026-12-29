@@ -119,6 +119,106 @@ class ResourceMigratorCollisionSafetyTest {
         return Pipeline(listOf(resourcePass), dryRun = dryRun).run(projectDir).passResults.single()
     }
 
+    private fun projectWithPendingChanges(name: String, tag: String = "probe_blocks"): Path {
+        val project = newProject(name)
+        writeFile(project, "gradle.properties", "mod_id=probe\nmc_version=1.20.1\nforge_version=47.2.0\n")
+        writeFile(project, "build.gradle", """
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft { runs { client {} } }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent() + "\n")
+        writeFile(project, "src/main/java/example/Probe.java", """
+            package example;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            @Mod("probe")
+            public class Probe {
+                static final Object TAG = BlockTags.create(new ResourceLocation("probe", "$tag"));
+            }
+        """.trimIndent() + "\n")
+        writeFile(project, "src/main/resources/data/probe/recipes/probe.json", """{"type":"probe:recipe"}""")
+        return project
+    }
+
+    private fun fullPipeline(project: Path, dryRun: Boolean): List<PassResult> {
+        val route = requireNotNull(MigrationRoutes.get("forge-1.20.1-to-neoforge-1.21.1"))
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target))
+        val passes = Forge1201ToNeo1211RulePackProvider().create(ctx, PipelineOptions(offline = true, resolveDeps = false), db)
+        return Pipeline(passes, dryRun = dryRun, migrationContext = ctx).run(project).passResults
+    }
+
+    private fun assertPreflightRefusal(project: Path, reason: String) {
+        val before = treeManifest(project)
+        for (dryRun in listOf(true, false)) {
+            val results = fullPipeline(project, dryRun)
+            assertEquals("Legacy migration dependency inventory", results.first().passName)
+            assertTrue(results.first().errors.any { reason in it }, results.toString())
+            assertTrue(results.all { it.changes.isEmpty() }, results.toString())
+            assertEquals(before, treeManifest(project), "No Java, build, layout or other project writes")
+        }
+        val resourceOnly = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(resourceOnly.errors.any { reason in it }, resourceOnly.errors.toString())
+        assertEquals(before, treeManifest(project), "Direct resource migration must refuse before publication")
+    }
+
+    @Test
+    fun `invalid JSON and unsafe source tags stop the full pipeline before Java or build writes`() {
+        val control = projectWithPendingChanges("valid-control")
+        val before = treeManifest(control)
+        val results = fullPipeline(control, dryRun = false)
+        assertTrue(results.all { it.errors.isEmpty() }, results.toString())
+        val after = treeManifest(control)
+        for (file in listOf("build.gradle", "src/main/java/example/Probe.java")) {
+            assertTrue(before.getValue(file) != after.getValue(file), "Expected a real pending edit to $file")
+        }
+
+        val invalid = projectWithPendingChanges("invalid-json")
+        writeFile(invalid, "src/main/resources/data/probe/recipes/bad.json", """{"broken":""")
+        assertPreflightRefusal(invalid, "res-json-strict")
+        val invalidAsset = projectWithPendingChanges("invalid-asset")
+        writeFile(invalidAsset, "src/main/resources/assets/probe/models/item/bad.json", "{} trailing")
+        assertPreflightRefusal(invalidAsset, "res-json-strict")
+        val badBytes = projectWithPendingChanges("invalid-utf8")
+        Files.write(badBytes.resolve("src/main/resources/data/probe/recipes/probe.json"), byteArrayOf(0xC3.toByte(), 0x28))
+        assertPreflightRefusal(badBytes, "malformed UTF-8")
+        assertPreflightRefusal(projectWithPendingChanges("unsafe-tag", "../escaped"), "unsafe path segments")
+    }
+
+    @Test
+    fun `escaped GLM and nested advancement keys collide before layout publication`() {
+        val keys = listOf(
+            """"conditi\u006fns":[],"neoforge:conditions":[]""",
+            """"conditions":[],"neoforge\u003aconditions":[]"""
+        )
+        for ((index, pair) in keys.withIndex()) {
+            val glm = projectWithPendingChanges("escaped-glm-$index")
+            writeFile(glm, "src/main/resources/data/probe/loot_modifiers/test.json", """{"type":"probe:glm",$pair}""")
+            assertPreflightRefusal(glm, "after global loot modifier rename")
+            val adv = projectWithPendingChanges("escaped-adv-$index")
+            writeFile(adv, "src/main/resources/data/probe/advancements/test.json", """{"criteria":{"test":{$pair}}}""")
+            assertPreflightRefusal(adv, "after advancement condition rename")
+        }
+    }
+
+    @Test
+    fun `main and generated data roots plan one missing source tag in both modes`() {
+        val project = projectWithPendingChanges("two-data-roots")
+        writeFile(project, "src/generated/resources/data/probe/recipe/generated.json", """{"type":"probe:recipe"}""")
+        val before = treeManifest(project)
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertEquals(before, treeManifest(project))
+        val applied = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(applied.errors.isEmpty(), applied.errors.toString())
+        assertDryRunApplyParity(dry, applied)
+        val relative = "resources/data/probe/tags/block/probe_blocks.json"
+        for (result in listOf(dry, applied)) {
+            assertEquals(project.resolve("src/main/$relative"), result.changes.single { it.ruleId == "res-source-defined-block-tag" }.file)
+        }
+        assertTrue(project.resolve("src/main/$relative").exists())
+        assertFalse(project.resolve("src/generated/$relative").exists())
+    }
+
     @Test
     fun `dual file forge and c tags with matching replace merge losslessly with dry-run parity`() {
         val project = newProject("dual-tag-compatible")

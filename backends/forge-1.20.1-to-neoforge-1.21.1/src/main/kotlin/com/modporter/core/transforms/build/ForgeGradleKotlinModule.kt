@@ -2,6 +2,7 @@ package com.modporter.core.transforms.build
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.transforms.util.JavaSourceText
 import java.nio.file.Path
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -49,11 +50,11 @@ internal object ForgeGradleKotlinModule {
         val reobfVariants = statements.any { Regex("""addVariantsFromConfiguration\s*\(\s*reobf""").containsMatchIn(it) }
         val skippedDefaults = Regex("""withVariantsFromConfiguration\s*\(\s*configurations\s*\[\s*"(?:apiElements|runtimeElements)"\s*]\s*\)\s*\{\s*skip\(\)\s*}""")
         val runClasspathParents = runClasspathParents(statements)
-        val consumedTopLevelRunConfigs = collectConsumedTopLevelRunConfigVars(statements)
+        val runConfigs = planRunConfigs(statements, runClasspathParents)
         val migrated = statements
             .filterNot { reobfVariants && skippedDefaults.containsMatchIn(it) }
-            .filterNot { isConsumedTopLevelRunConfigDecl(it, consumedTopLevelRunConfigs) }
-            .mapNotNull { statement -> migrateStatement(statement, statements, modId, neoForgeVersion, newline, runClasspathParents, dataPlan) }
+            .filterNot { it in runConfigs.consumed }
+            .mapNotNull { statement -> migrateStatement(statement, runConfigs, modId, neoForgeVersion, newline, runClasspathParents, dataPlan) }
             // the resource migration renames the mod metadata the build expands
             .map { it.replace("\"META-INF/mods.toml\"", "\"META-INF/neoforge.mods.toml\"") }
         val result = migrated.joinToString("").replace(Regex("""(\r?\n){3,}"""), "$newline$newline")
@@ -71,9 +72,13 @@ internal object ForgeGradleKotlinModule {
      * (`extendsFrom(...)` arguments of its `configurations.create`), or empty when there is none.
      */
     private fun runClasspathParents(statements: List<String>): List<String> {
-        val token = statements.firstNotNullOfOrNull {
-            Regex("""lazyToken\s*\(\s*"minecraft_classpath"\s*\)\s*\{\s*(\w+)\s*\.\s*resolve\(\)""").find(it)?.groupValues?.get(1)
-        } ?: return emptyList()
+        val classpath = Regex("""lazyToken\s*\(\s*"minecraft_classpath"\s*\)\s*\{\s*(\w+)\s*\.\s*resolve\(\)""")
+        val tokens = statements.flatMap { statement ->
+            val code = JavaSourceText.maskCommentsAndLiterals(statement)
+            classpath.findAll(statement).filter { code[it.range.first] == 'l' }.map { it.groupValues[1] }.toList()
+        }.distinct()
+        require(tokens.size <= 1) { "Ambiguous RunConfig classpath" }
+        val token = tokens.singleOrNull() ?: return emptyList()
         val creation = statements.firstOrNull { Regex("""^\s*val\s+${Regex.escape(token)}\s*=\s*configurations\.create\(""").containsMatchIn(it) }
             ?: return emptyList()
         return Regex("""extendsFrom\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)""").findAll(creation).map { it.groupValues[1].trim() }.toList()
@@ -81,7 +86,7 @@ internal object ForgeGradleKotlinModule {
 
     private fun migrateStatement(
         statement: String,
-        allStatements: List<String>,
+        runConfigs: RunConfigs,
         modId: String,
         neoForgeVersion: String,
         newline: String,
@@ -95,7 +100,7 @@ internal object ForgeGradleKotlinModule {
                 .replace(Regex("""id\s*\(\s*"net\.minecraftforge\.gradle"\s*\)"""), "id(\"net.neoforged.moddev\")")
                 .replace(Regex("""(?m)^[ \t]*id\s*\(\s*"org\.spongepowered\.mixin"\s*\)[^\r\n]*\r?\n"""), "")
             DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn("\n$code") ->
-                neoForgeBlock(statement, allStatements, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
+                neoForgeBlock(statement, runConfigs, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
             Regex("""^configure\s*<\s*(?:[\w.]+\.)?MixinExtension\s*>""").containsMatchIn(code) -> null
             Regex("""\breobf|RenameJarInPlace""").containsMatchIn(code) -> null
             code.startsWith("repositories") && code.contains("maven.minecraftforge.net") && !hasOtherRepository(code) -> null
@@ -119,171 +124,138 @@ internal object ForgeGradleKotlinModule {
     private fun hasOtherRepository(code: String): Boolean =
         Regex("""\bmaven\s*\{""").findAll(code).count() > 1 || Regex("""\b(?:mavenCentral|mavenLocal|google)\s*\(""").containsMatchIn(code)
 
-    private fun collectConsumedTopLevelRunConfigVars(allStatements: List<String>): Set<String> {
-        val userDevStmt = allStatements.firstOrNull {
-            DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn("\n${it.trim()}")
-        } ?: return emptySet()
-        val vars = linkedSetOf<String>()
-        for (runName in listOf("client", "server")) {
-            val refMatch = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"$runName"\s*,\s*(\w+)\s*\)""").find(userDevStmt)
-                ?: continue
-            val varName = refMatch.groupValues[1]
-            if (Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(userDevStmt)) {
-                continue
-            }
-            if (allStatements.any { stmt ->
-                    stmt !== userDevStmt &&
-                        Regex("""^\s*val\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(stmt)
-                }
-            ) {
-                vars += varName
-            }
-        }
-        return vars
+    private data class RunConfigs(
+        val extras: Map<String, List<String>> = emptyMap(),
+        val consumed: Set<String> = emptySet()
+    )
+
+    fun preflightRunConfigs(script: String) {
+        val statements = KotlinScriptStatements.split(script)
+        planRunConfigs(statements, runClasspathParents(statements))
     }
 
-    private fun isConsumedTopLevelRunConfigDecl(statement: String, consumedVars: Set<String>): Boolean {
-        if (consumedVars.isEmpty()) return false
-        val code = statement.trim()
-        return consumedVars.any { varName ->
-            Regex("""^val\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(code)
+    // A declaration becomes removable only after every statement has a target representation.
+    private fun planRunConfigs(statements: List<String>, classpathParents: List<String>): RunConfigs {
+        val userDev = statements.firstOrNull {
+            DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn(JavaSourceText.maskCommentsAndLiterals(it))
+        } ?: return RunConfigs()
+        val code = JavaSourceText.maskCommentsAndLiterals(userDev)
+        val extras = linkedMapOf<String, List<String>>()
+        val consumed = linkedSetOf<String>()
+        val reference = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"(client|server)"\s*,\s*(\w+)\s*\)""")
+        for (ref in reference.findAll(userDev)) {
+            if (code[ref.range.first] != userDev[ref.range.first]) continue
+            val (run, variable) = ref.destructured
+            require(run !in extras) { "Ambiguous RunConfig actions for $run" }
+            val declaration = Regex("""\bval\s+${Regex.escape(variable)}\s*=\s*Action(?:\s*<\s*(?:[\w.]+\.)?RunConfig\s*>)?\s*\{""")
+            val candidates = statements.mapNotNull { statement ->
+                val masked = JavaSourceText.maskCommentsAndLiterals(statement)
+                val matches = declaration.findAll(masked).toList()
+                require(matches.size <= 1) { "Ambiguous RunConfig declaration $variable" }
+                val match = matches.singleOrNull() ?: return@mapNotNull null
+                if (statement !== userDev && masked.take(match.range.first).isNotBlank()) return@mapNotNull null
+                Triple(statement, masked, match.range.last)
+            }
+            val (statement, masked, open) = requireNotNull(candidates.singleOrNull()) {
+                "Cannot prove RunConfig action $variable for $run"
+            }
+            val close = JavaSourceText.matchingBrace(masked, open)
+            require(close > open) { "Unbalanced RunConfig action $variable" }
+            extras[run] = extractRunConfigStatements(statement.substring(open + 1, close), classpathParents)
+            if (statement !== userDev) {
+                require(masked.substring(close + 1).trim().removeSuffix(";").isBlank()) {
+                    "Unconsumed code after RunConfig action $variable"
+                }
+                val otherUse = Regex("""\b${Regex.escape(variable)}\b""")
+                require(statements.none {
+                    it !== statement && it !== userDev && otherUse.containsMatchIn(JavaSourceText.maskCommentsAndLiterals(it))
+                }) { "RunConfig action $variable is still referenced outside the migrated block" }
+                consumed += statement
+            }
         }
+        return RunConfigs(extras, consumed)
     }
 
-    private fun splitActionBodyStatements(body: String): List<String> {
-        val parts = mutableListOf<String>()
-        val current = StringBuilder()
-        var parenDepth = 0
-        var braceDepth = 0
-        var bracketDepth = 0
-        var inString = false
-        var lineComment = false
-        var blockComment = false
-        var i = 0
-        while (i < body.length) {
-            val ch = body[i]
-            val next = body.getOrNull(i + 1)
-            when {
-                lineComment -> {
-                    if (ch == '\n') {
-                        lineComment = false
-                        if (parenDepth == 0 && braceDepth == 0 && bracketDepth == 0) {
-                            parts += current.toString()
-                            current.clear()
-                        }
-                    }
-                }
-                blockComment -> {
-                    if (ch == '*' && next == '/') {
-                        blockComment = false
-                        i += 2
-                        continue
-                    }
-                }
-                inString -> {
-                    current.append(ch)
-                    if (ch == '\\' && next != null) {
-                        current.append(next)
-                        i += 2
-                        continue
-                    }
-                    if (ch == '"') inString = false
-                }
-                ch == '/' && next == '/' -> {
-                    lineComment = true
-                    i += 2
-                    continue
-                }
-                ch == '/' && next == '*' -> {
-                    blockComment = true
-                    i += 2
-                    continue
-                }
-                ch == '"' -> {
-                    inString = true
-                    current.append(ch)
-                }
-                ch == '(' -> { parenDepth++; current.append(ch) }
-                ch == ')' -> { if (parenDepth > 0) parenDepth--; current.append(ch) }
-                ch == '{' -> { braceDepth++; current.append(ch) }
-                ch == '}' -> { if (braceDepth > 0) braceDepth--; current.append(ch) }
-                ch == '[' -> { bracketDepth++; current.append(ch) }
-                ch == ']' -> { if (bracketDepth > 0) bracketDepth--; current.append(ch) }
-                (ch == ';' || ch == '\n') && parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 -> {
-                    parts += current.toString()
-                    current.clear()
-                }
-                else -> current.append(ch)
-            }
-            i++
+    private fun extractRunConfigStatements(body: String, classpathParents: List<String>): List<String> {
+        val code = JavaSourceText.maskCommentsAndLiterals(body)
+        val result = mutableListOf<String>()
+        val call = Regex("""(args|arg|jvmArgs|jvmArg|property)\s*\(""")
+        val workDir = Regex("""workingDirectory\s*=\s*project\.file\(\s*"run"\s*\)\.canonicalPath""")
+        val mainSource = Regex("""source\s*\(\s*sourceSets\s*\[\s*"main"\s*]\s*\)""")
+        val classpath = Regex(
+            """lazyToken\s*\(\s*"minecraft_classpath"\s*\)\s*\{\s*(\w+)\.resolve\(\)\s*""" +
+                """\.joinToString\(\s*File\.pathSeparator\s*\)\s*\{\s*it\.absolutePath\s*}\s*}"""
+        )
+        fun nextStatement(end: Int): Int {
+            var next = end
+            while (next < code.length && code[next] in " \t\r") next++
+            require(next == code.length || code[next] in ";\n") { "Unexpected code after RunConfig statement" }
+            return next
         }
-        if (current.isNotEmpty()) parts += current.toString()
-        return parts.map { it.trim() }.filter { it.isNotEmpty() }
-    }
-
-    /**
-     * Extract static `args(...)`, `arg(...)`, `property(k, v)`, `jvmArg(...)`, `jvmArgs(...)`
-     * statements from a named Kotlin `val <varName> = Action<RunConfig> { ... }` (or `Action { ... }`)
-     * block — whether declared inside `configure<UserDevExtension>` OR as a separate top-level
-     * statement, and supporting both multi-line and single-line semicolon-separated statements (P1-2).
-     */
-    private fun extractRunConfigStatements(statement: String, allStatements: List<String>, runName: String): List<String> {
-        val refMatch = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"$runName"\s*,\s*(\w+)\s*\)""").find(statement)
-            ?: return emptyList()
-        val varName = refMatch.groupValues[1]
-        val declRegex = Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""")
-        val (containerText, declMatch) = declRegex.find(statement)?.let { statement to it }
-            ?: allStatements.firstNotNullOfOrNull { stmt -> declRegex.find(stmt)?.let { stmt to it } }
-            ?: return emptyList()
-        val openBrace = declMatch.range.last
-        var depth = 0
-        var closeBrace = -1
-        for (i in openBrace until containerText.length) {
-            if (containerText[i] == '{') depth++
-            else if (containerText[i] == '}') {
-                depth--
-                if (depth == 0) {
-                    closeBrace = i
-                    break
+        var cursor = 0
+        while (cursor < code.length) {
+            if (code[cursor].isWhitespace() || code[cursor] == ';') {
+                cursor++
+                continue
+            }
+            // The module's mods block and additionalRuntimeClasspath already represent
+            // these two exact ForgeGradle declarations. Reject alternate bodies.
+            val moduleSetting = workDir.matchAt(body, cursor) ?: mainSource.matchAt(body, cursor)
+                ?: classpath.matchAt(body, cursor)
+            if (moduleSetting != null) {
+                when {
+                    moduleSetting.value.startsWith("workingDirectory") ->
+                        result += """gameDirectory.set(project.file("run"))"""
+                    moduleSetting.value.startsWith("lazyToken") ->
+                        require(classpathParents.isNotEmpty()) { "Unproven RunConfig classpath" }
+                }
+                cursor = nextStatement(moduleSetting.range.last + 1)
+                continue
+            }
+            val head = requireNotNull(call.matchAt(code, cursor)) { "Unsupported RunConfig statement at $cursor" }
+            val open = head.range.last
+            val close = JavaSourceText.matchingParen(code, open)
+            require(close > open) { "Unbalanced RunConfig arguments" }
+            val name = head.groupValues[1]
+            val arguments = mutableListOf<String>()
+            var start = open + 1
+            var depth = 0
+            for (i in start..close) {
+                val ch = code[i]
+                if (i == close || (ch == ',' && depth == 0)) {
+                    val argument = code.substring(start, i).trim()
+                    require(argument.isNotEmpty() && (!argument.startsWith('"') || argument == "\"")) {
+                        "Malformed RunConfig argument for $name"
+                    }
+                    arguments += body.substring(start, i).trim()
+                    start = i + 1
+                } else when (ch) {
+                    '(' -> depth++
+                    ')' -> depth--
+                    ';', '[', ']', '{', '}' -> error("Unsupported RunConfig argument for $name")
                 }
             }
+            val target = when (name) {
+                "args" -> "programArguments.addAll"
+                "jvmArgs" -> "jvmArguments.addAll"
+                "arg", "jvmArg" -> {
+                    require(arguments.size == 1) { "Expected one RunConfig argument for $name" }
+                    if (name == "arg") "programArgument" else "jvmArgument"
+                }
+                else -> {
+                    require(arguments.size == 2) { "Expected RunConfig property key and value" }
+                    "systemProperty"
+                }
+            }
+            result += "$target(${arguments.joinToString(", ")})"
+            cursor = nextStatement(close + 1)
         }
-        if (closeBrace <= openBrace) return emptyList()
-        val body = containerText.substring(openBrace + 1, closeBrace)
-        val out = mutableListOf<String>()
-        for (stmt in splitActionBodyStatements(body)) {
-            val argsMatch = Regex("""^args\s*\(([^)]+)\)$""").find(stmt)
-            if (argsMatch != null) {
-                out += "programArguments.addAll(${argsMatch.groupValues[1].trim()})"
-                continue
-            }
-            val argMatch = Regex("""^arg\s*\(([^)]+)\)$""").find(stmt)
-            if (argMatch != null) {
-                out += "programArgument(${argMatch.groupValues[1].trim()})"
-                continue
-            }
-            val jvmArgsMatch = Regex("""^jvmArgs\s*\(([^)]+)\)$""").find(stmt)
-            if (jvmArgsMatch != null) {
-                out += "jvmArguments.addAll(${jvmArgsMatch.groupValues[1].trim()})"
-                continue
-            }
-            val jvmArgMatch = Regex("""^jvmArg\s*\(([^)]+)\)$""").find(stmt)
-            if (jvmArgMatch != null) {
-                out += "jvmArgument(${jvmArgMatch.groupValues[1].trim()})"
-                continue
-            }
-            val propMatch = Regex("""^property\s*\(\s*("[^"]+")\s*,\s*("[^"]+")\s*\)$""").find(stmt)
-            if (propMatch != null) {
-                out += "systemProperty(${propMatch.groupValues[1]}, ${propMatch.groupValues[2]})"
-                continue
-            }
-        }
-        return out
+        return result
     }
 
     private fun neoForgeBlock(
         statement: String,
-        allStatements: List<String>,
+        runConfigs: RunConfigs,
         modId: String,
         neoForgeVersion: String,
         newline: String,
@@ -293,8 +265,8 @@ internal object ForgeGradleKotlinModule {
         val accessTransformers = Regex("""accessTransformer\s*\(\s*(file\s*\(\s*"[^"]+"\s*\)|"[^"]+")\s*\)""").findAll(statement)
             .map { it.groupValues[1] }.toList()
         val runNames = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"(\w+)"""").findAll(statement).map { it.groupValues[1] }.toSet()
-        val clientRunConfigExtras = extractRunConfigStatements(statement, allStatements, "client")
-        val serverRunConfigExtras = extractRunConfigStatements(statement, allStatements, "server")
+        val clientRunConfigExtras = runConfigs.extras["client"].orEmpty()
+        val serverRunConfigExtras = runConfigs.extras["server"].orEmpty()
         val lines = mutableListOf("neoForge {", "    version = \"$neoForgeVersion\"")
         if (accessTransformers.isNotEmpty()) {
             lines += ""

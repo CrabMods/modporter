@@ -465,9 +465,36 @@ class BuildSystemPass(
         val keysPattern = lookups.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
         val callHeadPattern = Regex("""\b((?:find|has|gradle)?[Pp]roperty\s*\(|(?:properties|ext)\s*\[)""")
         val exactQuotedKey = Regex("""^\s*(['"])($keysPattern)\1(?=\s*[)\]])""")
-        val allowedProjectReceivers = setOf("project", "rootProject", "this", "parent", "it")
+        // Resolve the innermost closure only. A nested each/configure closure rebinds it.
+        data class Closure(val owner: String, val parameter: String?)
+        val closures = mutableListOf<Closure>()
+        var cursor = 0
+        val runBlock = Regex("""(?:client|clientWorld|server|data|gameTestServer|configureEach|all|(?:register|create|named|maybeCreate)\s*\(\s*\))""")
+        val parameter = Regex("""\s*(?:[\w.]+\s+)?([A-Za-z_]\w*)\s*->""")
+        fun enterClosure(open: Int) {
+            val start = codeOnly.lastIndexOfAny(charArrayOf('{', '}', ';', '\n'), open - 1) + 1
+            val header = codeOnly.substring(start, open).trim()
+            val parent = closures.lastOrNull()?.owner
+            val name = parameter.matchAt(codeOnly, open + 1)?.groupValues?.get(1)
+            val owner = when {
+                parent == null && header in setOf("minecraft", "legacyForge", "neoForge") -> "extension"
+                parent == "extension" && header == "runs" -> "runs"
+                parent == null && header in setOf("minecraft.runs", "legacyForge.runs", "neoForge.runs") -> "runs"
+                parent == "runs" && runBlock.matches(header) -> "run"
+                else -> "unknown"
+            }
+            closures.add(Closure(owner, name))
+        }
         val edits = mutableListOf<Triple<Int, Int, String>>()
         for (head in callHeadPattern.findAll(codeOnly)) {
+            while (cursor < head.range.first) {
+                when (codeOnly[cursor]) {
+                    '{' -> enterClosure(cursor)
+                    '}' -> if (closures.isNotEmpty()) closures.removeAt(closures.lastIndex)
+                }
+                cursor++
+            }
+            val closure = closures.lastOrNull()
             val headText = head.groupValues[1]
             // Validate receiver ownership before the call/subscript head so unrelated objects
             // (e.g. `myConfig.property('mc_version')`, `customMap.properties['mc_version']`) are untouched.
@@ -483,12 +510,19 @@ class BuildSystemPass(
                     recvStart--
                 }
                 val receiver = if (recvEnd >= 0) codeOnly.substring(recvStart + 1, recvEnd + 1) else ""
+                while (recvStart >= 0 && codeOnly[recvStart].isWhitespace()) recvStart--
+                val chained = codeOnly.getOrNull(recvStart) == '.'
                 val receiverAllowed = when {
-                    headText.startsWith("gradleProperty") -> receiver == "providers"
-                    else -> receiver in allowedProjectReceivers
+                    headText.startsWith("gradleProperty") -> receiver == "providers" && closures.none { it.parameter == receiver } &&
+                        (!chained || Regex("""(?<![.\w])(?:project|rootProject)\s*\.\s*$""")
+                            .containsMatchIn(codeOnly.substring(0, recvStart + 1)))
+                    chained -> false
+                    closure?.owner == "run" && receiver == (closure.parameter ?: "it") -> true
+                    receiver == "project" || receiver == "rootProject" -> closures.none { it.parameter == receiver }
+                    else -> false
                 }
                 if (!receiverAllowed) continue
-            } else if (headText.startsWith("gradleProperty")) {
+            } else if (headText.startsWith("gradleProperty") || (closure != null && closure.owner != "run")) {
                 continue
             }
 
@@ -599,6 +633,7 @@ class BuildSystemPass(
             if (file.fileName.toString() == "build.gradle.kts" && ForgeGradleKotlinModule.applies(content)) {
                 try {
                     val plan = DataRunInputs.analyzeKotlinScript(content)
+                    ForgeGradleKotlinModule.preflightRunConfigs(content)
                     if (plan != null) {
                         resourceRootsByModule[file.parent.toAbsolutePath().normalize()] = plan.resourceRoots
                     }

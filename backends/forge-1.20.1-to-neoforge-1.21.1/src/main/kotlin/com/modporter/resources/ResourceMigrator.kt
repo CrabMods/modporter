@@ -203,39 +203,17 @@ class ResourceMigrationPass(
 
     private fun readJavaSourceText(file: Path): String = dryRunOverlay?.readText(file) ?: Files.readString(file)
 
-    /**
-     * Project-level pre-write gate for symlinked resource roots and escaping ancestors (called by
-     * `LegacyMigrationInventoryPrepass` at order = -1 so no earlier Java/build pass mutates files
-     * when a resource root symlink is present).
-     */
+    // The order -1 inventory callback must run the same read-only plan as the resource pass.
+    // Rebuild it at order 5 against the current Java sources (including the dry-run overlay).
     internal fun preflightResourceRootSymlinks(projectDir: Path): List<String> {
         val blockers = mutableListOf<String>()
         val moduleDir = com.modporter.core.pipeline.GradleModLayout.modModule(projectDir)
         val roots = linkedSetOf(projectDir, moduleDir)
         for (root in roots) {
-            val normalizedProjectRoot = root.toAbsolutePath().normalize()
-            val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
-            for (rawResourceDir in findResourceDirs(root)) {
-                val normalizedResourceDir = rawResourceDir.toAbsolutePath().normalize()
-                validateAncestorChain(
-                    normalizedResourceDir,
-                    normalizedProjectRoot,
-                    canonicalProjectRoot,
-                    normalizedResourceDir.toString(),
-                    blockers
-                )
-                if (Files.isSymbolicLink(normalizedResourceDir)) {
-                    blockers.add("Resource migration refused: resource root $normalizedResourceDir is a symbolic link")
-                } else if (Files.exists(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS) &&
-                    !Files.isDirectory(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS)
-                ) {
-                    blockers.add("Resource migration refused: resource root $normalizedResourceDir is not a directory")
-                } else if (canonicalProjectRoot != null && Files.exists(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS)) {
-                    val realRoot = runCatching { normalizedResourceDir.toRealPath() }.getOrNull()
-                    if (realRoot == null || !realRoot.startsWith(canonicalProjectRoot)) {
-                        blockers.add("Resource migration refused: resource root $normalizedResourceDir resolves outside project root")
-                    }
-                }
+            try {
+                blockers.addAll(planResourceLayout(root, findResourceDirs(root), templateDirs(root)).blockers)
+            } catch (failure: Exception) {
+                blockers.add("Resource migration refused during preflight of $root: ${failure.message}")
             }
         }
         return blockers.distinct()
@@ -247,19 +225,12 @@ class ResourceMigrationPass(
     private fun processResources(projectDir: Path, dryRun: Boolean): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
-        val renames = mappingDb.getAllResourceRenames()
-        val folderRenames = renames.filter { it.key != "META-INF/mods.toml" }
-
-        // Find resource directories
         val resourceDirs = findResourceDirs(projectDir)
-        val templateDirs = listOf(
-            projectDir.resolve("src/main/templates"),
-            projectDir.resolve("src/generated/templates")
-        )
+        val templateDirs = templateDirs(projectDir)
         val museumItemRegistry by lazy { LegacyMuseumItemRegistry(collectJavaSourceInfos(projectDir).map { it.content }) }
 
         // Preflight all layout moves, merges, tag normalizations, and mods.toml renames before any mutation.
-        val layoutPlan = planResourceLayout(projectDir, resourceDirs, templateDirs, folderRenames)
+        val layoutPlan = planResourceLayout(projectDir, resourceDirs, templateDirs)
         if (!layoutPlan.accepted) {
             return PassResult(name, layoutPlan.changes, layoutPlan.blockers)
         }
@@ -295,14 +266,6 @@ class ResourceMigrationPass(
                 } else null
                 transformDataJsonFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
                 transformDataFunctionFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
-                generateMissingSourceDefinedBlockTags(
-                    projectDir,
-                    resourceDir,
-                    changes,
-                    errors,
-                    dryRun,
-                    postLayoutDataFiles = if (dryRun) layoutPlan.postLayoutDataFiles else null
-                )
                 migrateBannerPatternDataResources(projectDir, dataDir, changes, errors, dryRun)
                 migrateMuseumExhibits(projectDir, dataDir, changes, errors, dryRun) { item -> museumItemRegistry.blockEntityType(item) }
             }
@@ -616,12 +579,27 @@ class ResourceMigrationPass(
         }
     }
 
+    private fun preflightJson(path: Path, bytes: ByteArray, blockers: MutableList<String>): String? {
+        val text = decodeUtf8Strict(bytes)
+        val reason = if (text == null) "malformed UTF-8" else validateStrictRfc8259Json(text)
+        if (reason == null) return text
+        if (blockers.none { path.toString() in it && reason in it }) {
+            blockers.add("Resource migration refused [res-json-strict] $path: $reason in JSON $path")
+        }
+        return null
+    }
+
+    private fun templateDirs(projectDir: Path) = listOf(
+        projectDir.resolve("src/main/templates"),
+        projectDir.resolve("src/generated/templates")
+    )
+
     private fun planResourceLayout(
         projectDir: Path,
         resourceDirs: List<Path>,
-        templateDirs: List<Path>,
-        folderRenames: Map<String, String>
+        templateDirs: List<Path>
     ): ResourceLayoutPlan {
+        val folderRenames = mappingDb.getAllResourceRenames().filterKeys { it != "META-INF/mods.toml" }
         val normalizedProjectRoot = projectDir.toAbsolutePath().normalize()
         val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
         val changes = mutableListOf<Change>()
@@ -632,7 +610,7 @@ class ResourceMigrationPass(
         val deleteWitnesses = linkedMapOf<Path, Pair<Path, String>>()
         val requiredDirs = linkedSetOf<Path>()
         val candidatePrunedDirs = linkedSetOf<Path>()
-        val postLayoutDataFiles = linkedMapOf<Path, Map<Path, ByteArray>>()
+        val postLayoutDataFiles = linkedMapOf<Path, MutableMap<Path, ByteArray>>()
 
         for (rawResourceDir in resourceDirs.map { it.toAbsolutePath().normalize() }.distinct()) {
             // P0-3: Unconditionally validate the resource root itself and all of its ancestors
@@ -714,6 +692,8 @@ class ResourceMigrationPass(
             val packMcmetaPath = rawResourceDir.resolve("pack.mcmeta").normalize()
             if (Files.isSymbolicLink(packMcmetaPath)) {
                 blockers.add("Resource migration refused: pack.mcmeta $packMcmetaPath is a symbolic link")
+            } else if (Files.isRegularFile(packMcmetaPath, LinkOption.NOFOLLOW_LINKS)) {
+                preflightJson(packMcmetaPath, Files.readAllBytes(packMcmetaPath), blockers)
             }
 
             val assetsDir = rawResourceDir.resolve("assets").normalize()
@@ -726,6 +706,10 @@ class ResourceMigrationPass(
                         val normalized = entry.toAbsolutePath().normalize()
                         if (Files.isSymbolicLink(normalized)) {
                             blockers.add("Resource migration refused: symbolic link inside assets directory $normalized")
+                        } else if (normalized.toString().endsWith(".json") &&
+                            Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)
+                        ) {
+                            preflightJson(normalized, Files.readAllBytes(normalized), blockers)
                         }
                     }
                 }
@@ -833,40 +817,23 @@ class ResourceMigrationPass(
                 // rejects invalid UTF-8, leading UTF-8 BOM, trailing garbage after root JSON value, duplicate object keys,
                 // AND post-rename key collisions (recipes/conditions, loot tables, global loot modifiers, AND nested advancements).
                 for ((path, bytes) in sortedPostLayout) {
+                    if (path.toString().endsWith(".mcfunction") && decodeUtf8Strict(bytes) == null) {
+                        blockers.add("Resource migration refused: malformed UTF-8 in function $path")
+                    }
                     if (!path.toString().endsWith(".json")) continue
-                    val text = decodeUtf8Strict(bytes)
-                    if (text == null) {
-                        blockers.add(
-                            "Resource migration refused [res-json-strict] $path: malformed UTF-8 in JSON $path"
-                        )
-                        continue
-                    }
-                    val strictErr = validateStrictRfc8259Json(text)
-                    if (strictErr != null) {
-                        if (blockers.none { path.toString() in it && strictErr in it }) {
-                            blockers.add(
-                                "Resource migration refused [res-json-strict] $path: $strictErr in JSON $path"
-                            )
-                        }
-                        continue
-                    }
+                    val text = preflightJson(path, bytes, blockers) ?: continue
                     val fp = path.toString().replace("\\", "/")
                     val isAdv = fp.contains("/advancement/")
                     val isLt = fp.contains("/loot_table/") || fp.contains("/loot_tables/")
                     val isLm = fp.contains("/loot_modifiers/") && !fp.endsWith("/global_loot_modifiers.json")
-                    if (isLm && text.contains("\"neoforge:conditions\"") && text.contains("\"conditions\"")) {
+                    // JSON escapes are spelling differences, not distinct keys.
+                    if (isLm || isAdv) {
                         val parsed = parseResourceJson(text)
-                        val collision = parsed?.let { findPostRenameAdvancementOrGlmCollision(it, isAdvancement = false) }
-                        if (collision != null) {
-                            blockers.add(
-                                "Resource migration refused [res-json-post-rename-duplicate-key] $path: $collision in $path"
-                            )
+                        if (parsed == null) {
+                            blockers.add("Resource migration refused [res-json-strict] $path: cannot decode JSON keys")
                             continue
                         }
-                    }
-                    if (isAdv && text.contains("\"neoforge:conditions\"") && text.contains("\"conditions\"")) {
-                        val parsed = parseResourceJson(text)
-                        val collision = parsed?.let { findPostRenameAdvancementOrGlmCollision(it, isAdvancement = true) }
+                        val collision = findPostRenameAdvancementOrGlmCollision(parsed, isAdvancement = isAdv)
                         if (collision != null) {
                             blockers.add(
                                 "Resource migration refused [res-json-post-rename-duplicate-key] $path: $collision in $path"
@@ -988,8 +955,18 @@ class ResourceMigrationPass(
             deleteWitnesses[modsToml] = target to sha256Hex(transformed)
         }
 
+        // Plan tags once, after both data trees have their final names. The layout transaction
+        // publishes them with the same exclusive-create and rollback checks as other new files.
+        if (blockers.isEmpty() && postLayoutDataFiles.isNotEmpty()) {
+            planSourceDefinedBlockTags(projectDir, postLayoutDataFiles, writes, changes, blockers)
+        }
+
         // Validate target paths and ALL existing ancestors up to project root even when intermediate dirs are absent (P0-3)
         for (target in writes.keys) {
+            val conflictingParent = generateSequence(target.parent) { it.parent }.firstOrNull { it in writes }
+            if (conflictingParent != null || target in requiredDirs) {
+                blockers.add("Resource migration refused: planned file and directory conflict at ${conflictingParent ?: target}")
+            }
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) &&
                 !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
             ) {
@@ -2054,17 +2031,20 @@ class ResourceMigrationPass(
         return segments.isNotEmpty() && segments.all { it.isNotBlank() && it != "." && it != ".." && !it.contains('\\') }
     }
 
-    private fun generateMissingSourceDefinedBlockTags(
+    private fun planSourceDefinedBlockTags(
         projectDir: Path,
-        resourceDir: Path,
+        postLayoutDataFiles: Map<Path, MutableMap<Path, ByteArray>>,
+        writes: MutableMap<Path, ByteArray>,
         changes: MutableList<Change>,
-        errors: MutableList<String>,
-        dryRun: Boolean,
-        postLayoutDataFiles: Map<Path, Map<Path, ByteArray>>? = null
+        errors: MutableList<String>
     ) {
         try {
-            val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
-            val canonicalProjectRoot = runCatching { lexicalProjectRoot.toRealPath() }.getOrNull()
+            val dataRoot = postLayoutDataFiles.keys.first()
+            val planned = postLayoutDataFiles.getValue(dataRoot)
+            // A test source set cannot supply a missing production tag.
+            val tagRoots = listOf("main", "generated").map {
+                projectDir.resolve("src/$it/resources/data").toAbsolutePath().normalize()
+            }
             val javaSources = collectJavaSourceInfos(projectDir)
             if (javaSources.isEmpty()) return
             val ownedNamespaces = detectJavaModIds(javaSources.map { it.file to it.content })
@@ -2083,14 +2063,14 @@ class ResourceMigrationPass(
                     )
                     continue
                 }
-                if (sourceDefinedBlockTagExists(projectDir, tag, postLayoutDataFiles)) continue
-                val target = resourceDir.resolve("data/${tag.namespace}/tags/block/${tag.path}.json")
-                val pathBlockers = mutableListOf<String>()
-                validateAncestorChain(target, lexicalProjectRoot, canonicalProjectRoot, target.toString(), pathBlockers)
-                if (pathBlockers.isNotEmpty()) {
-                    errors.addAll(pathBlockers)
-                    continue
-                }
+                val relative = "${tag.namespace}/tags/block/${tag.path}.json"
+                val target = dataRoot.resolve(relative)
+                if (target in planned || tagRoots.any { root ->
+                        postLayoutDataFiles[root]?.containsKey(root.resolve(relative)) == true
+                    }) continue
+                val bytes = emptyTagJson().toByteArray(Charsets.UTF_8)
+                planned[target] = bytes
+                writes[target] = bytes
                 changes.add(Change(
                     file = target,
                     line = 0,
@@ -2100,9 +2080,6 @@ class ResourceMigrationPass(
                     confidence = Confidence.HIGH,
                     ruleId = "res-source-defined-block-tag"
                 ))
-                if (!dryRun) {
-                    writeOwnedResourceText(target, emptyTagJson(), lexicalProjectRoot, canonicalProjectRoot, createParents = true)
-                }
             }
         } catch (e: Exception) {
             errors.add("Failed to generate source-defined block tag resources: ${e.message}")
@@ -2113,8 +2090,8 @@ class ResourceMigrationPass(
         val tags = linkedSetOf<SourceDefinedBlockTag>()
         val literalPairPatterns = listOf(
             Regex("""\b(?:[A-Za-z_$][\w$]*\.)?(?:modBlockTag|blockTag)\s*\(\s*"([a-z0-9_.-]+)"\s*,\s*"([a-z0-9_./-]+)"\s*\)"""),
-            Regex("""\bBlockTags\.create\s*\(\s*(?:ResourceLocation|net\.minecraft\.resources\.ResourceLocation)\.fromNamespaceAndPath\s*\(\s*"([a-z0-9_.-]+)"\s*,\s*"([a-z0-9_./-]+)"\s*\)\s*\)"""),
-            Regex("""\bTagKey\.create\s*\(\s*(?:Registries|net\.minecraft\.core\.registries\.Registries)\.BLOCK\s*,\s*(?:ResourceLocation|net\.minecraft\.resources\.ResourceLocation)\.fromNamespaceAndPath\s*\(\s*"([a-z0-9_.-]+)"\s*,\s*"([a-z0-9_./-]+)"\s*\)\s*\)""")
+            Regex("""\bBlockTags\.create\s*\(\s*(?:new\s+(?:net\.minecraft\.resources\.)?ResourceLocation|(?:net\.minecraft\.resources\.)?ResourceLocation\.fromNamespaceAndPath)\s*\(\s*"([a-z0-9_.-]+)"\s*,\s*"([a-z0-9_./-]+)"\s*\)\s*\)"""),
+            Regex("""\bTagKey\.create\s*\(\s*(?:Registries|net\.minecraft\.core\.registries\.Registries)\.BLOCK\s*,\s*(?:new\s+(?:net\.minecraft\.resources\.)?ResourceLocation|(?:net\.minecraft\.resources\.)?ResourceLocation\.fromNamespaceAndPath)\s*\(\s*"([a-z0-9_.-]+)"\s*,\s*"([a-z0-9_./-]+)"\s*\)\s*\)""")
         )
         for (source in javaSources) {
             val executableCode = source.executableCode
@@ -2131,34 +2108,12 @@ class ResourceMigrationPass(
                         !executableSegment.contains("Registries.BLOCK")) {
                         return@forEach
                     }
-                    val path = match.groupValues[2].trim('/')
-                    if (path.isNotBlank()) {
-                        tags += SourceDefinedBlockTag(match.groupValues[1], path)
-                    }
+                    tags += SourceDefinedBlockTag(match.groupValues[1], match.groupValues[2])
                 }
             }
         }
         return tags
     }
-
-    private fun sourceDefinedBlockTagExists(
-        projectDir: Path,
-        tag: SourceDefinedBlockTag,
-        postLayoutDataFiles: Map<Path, Map<Path, ByteArray>>? = null
-    ): Boolean =
-        listOf(
-            projectDir.resolve("src/main/resources"),
-            projectDir.resolve("src/generated/resources")
-        ).any { root ->
-            val dataRoot = root.resolve("data").toAbsolutePath().normalize()
-            val target = root.resolve("data/${tag.namespace}/tags/block/${tag.path}.json").toAbsolutePath().normalize()
-            val planned = postLayoutDataFiles?.get(dataRoot)
-            if (planned != null) {
-                target in planned
-            } else {
-                Files.exists(target, LinkOption.NOFOLLOW_LINKS)
-            }
-        }
 
     private fun emptyTagJson(): String = "{\n    \"values\": []\n}\n"
 
@@ -3332,10 +3287,7 @@ class ResourceMigrationPass(
                         }
                     }
 
-                    // Advancement trigger: "neoforge:conditions" → "conditions", "tag" → "items" with # prefix
-                    if (isLootModifierFile &&
-                        (content.contains("\"neoforge:conditions\"") || content.contains("\"condition\""))
-                    ) {
+                    if (isLootModifierFile) {
                         val newContent = migrateGlobalLootModifierJson(content)
                         if (newContent != content) {
                             content = newContent
@@ -3353,7 +3305,7 @@ class ResourceMigrationPass(
 
                     if (isAdvancementFile) {
                         // Fix over-renamed trigger conditions while preserving top-level NeoForge load conditions.
-                        if (content.contains("\"neoforge:conditions\"")) {
+                        if (content.contains("\"neoforge:conditions\"") || content.contains("\\u")) {
                             val newContent = migrateAdvancementConditionKeys(content)
                             if (newContent != content) {
                                 content = newContent

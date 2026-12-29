@@ -135,6 +135,87 @@ class DataRunInputsTest {
 
     // ─── Positive Matrix ──────────────────────────────────────────────
 
+    @Test
+    fun `consumed Kotlin actions preserve quoted parentheses and refuse incomplete extraction`() {
+        val file = root.resolve("build.gradle.kts")
+        fun scriptWithAction(body: String) = """
+            import net.minecraftforge.gradle.userdev.UserDevExtension
+            import net.minecraftforge.gradle.common.util.RunConfig
+            plugins { id("net.minecraftforge.gradle") }
+            val clientConfig = Action<RunConfig> { $body }
+            configure<UserDevExtension>() {
+                runs { create("client", clientConfig) }
+            }
+        """.trimIndent() + "\n"
+        file.writeText(scriptWithAction(
+            """args("--username", "Dev (local)"); property("k", "v"); jvmArg(option("a,b", ") }"))"""
+        ))
+        ForgeGradleKotlinModule.migrate(file, "sample", "21.1.1", dryRun = false)
+        val migrated = file.readText()
+        assertContains(migrated, """programArguments.addAll("--username", "Dev (local)")""")
+        assertContains(migrated, """systemProperty("k", "v")""")
+        assertContains(migrated, """jvmArgument(option("a,b", ") }"))""")
+        assertFalse("clientConfig" in migrated)
+
+        for (invalid in listOf(
+            """args("ok"); unknown("lost")""",
+            """args("one" "two")""",
+            """args("ok"); source(sourceSets["other"])""",
+            """args("ok"); property("missing-value")""",
+            """args("ok"); arg("bad"))""",
+            """args("ok"); jvmArg("bad" """,
+            """args("ok"); property("k", )""",
+            """args("ok").unexpected()"""
+        )) {
+            val original = scriptWithAction(invalid)
+            file.writeText(original)
+            val before = snapshotProject(root)
+            for (dryRun in listOf(true, false)) {
+                assertFails { ForgeGradleKotlinModule.migrate(file, "sample", "21.1.1", dryRun) }
+                assertEquals(before, snapshotProject(root), invalid)
+            }
+        }
+    }
+
+    @Test
+    fun `quoted property rewrites require project or immediate run ownership`() {
+        val project = root.resolve("closure-property").createDirectories()
+        project.resolve("gradle.properties").writeText("mod_id=sample\nmc_version=1.20.1\nforge_version=47.2.0\n")
+        val file = project.resolve("build.gradle")
+        file.writeText(script(
+            "args '--mod', mod_id, '--server', '--output', file('src/generated/resources')",
+            extra = """
+                configs.each {
+                    it.property('mc_version')
+                    property('mc_version')
+                    other.project.property('mc_version')
+                    project.property('mc_version')
+                    rootProject.property('mc_version')
+                }
+                configs.each { project -> project.property('mc_version') }
+                neoForge.runs {
+                    client {
+                        it.property('mc_version')
+                        property('mc_version')
+                        configs.each { it.property('mc_version') }
+                    }
+                }
+            """.trimIndent()
+        ))
+        val result = BuildSystemPass().apply(project)
+        assertTrue(result.errors.isEmpty(), result.errors.toString())
+        val out = file.readText()
+        assertContains(out, "project.property('minecraft_version')")
+        assertContains(out, "rootProject.property('minecraft_version')")
+        assertContains(out, "other.project.property('mc_version')")
+        assertContains(out, "configs.each { project -> project.property('mc_version') }")
+        assertContains(out, "configs.each { it.property('mc_version') }")
+        assertEquals(2, Regex("""\bit\.property\('mc_version'\)""").findAll(out).count(), out)
+        assertContains(out, "it.property('minecraft_version')")
+        assertTrue(Regex("""(?m)^\s*property\('mc_version'\)""").containsMatchIn(out), out)
+        assertTrue(Regex("""(?m)^\s*property\('minecraft_version'\)""").containsMatchIn(out), out)
+    }
+
     @Test fun defaultScenarioWithoutDataArgsUsesStandardDefaults() {
         val proj = root.resolve("default_no_args").createDirectories()
         proj.resolve("gradle.properties").writeText("mod_id=sample\nminecraft_version=1.20.1\n")
