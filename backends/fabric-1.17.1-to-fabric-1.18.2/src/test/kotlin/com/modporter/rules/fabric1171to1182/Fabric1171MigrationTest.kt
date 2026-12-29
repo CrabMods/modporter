@@ -175,9 +175,33 @@ class Fabric1171MigrationTest {
         assertEquals("not a lock", outside.readText())
     }
 
+    @Test fun validLockRejectsLinkedArtifactAndLinkedIntermediateDirectory() {
+        val pair = lockedPair()
+        val dir = pair.source.parent
+        val lock = dir.resolve("sdk-lock.json")
+        val original = lock.readText()
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
+            PlatformCoordinate.parse("fabric@1.18.2")), allowExperimental = true)
+        val outside = temp.resolve("external-sdk").createDirectories()
+        val library = pair.targetClasspath.last()
+        val copy = Files.copy(library, outside.resolve(library.fileName))
+        val before = Files.readAllBytes(copy)
+        Files.createSymbolicLink(dir.resolve("linked.jar"), copy)
+        Files.createSymbolicLink(dir.resolve("indirect"), outside)
+        for (alias in listOf("linked.jar", "indirect/" + library.fileName)) {
+            lock.writeText(original.replace(library.fileName.toString(), alias))
+            val error = assertFailsWith<IllegalArgumentException> { SdkPair.resolve(lock, context) }
+            assertEquals("SDK artifact outside the lock directory", error.message)
+            assertTrue(before.contentEquals(Files.readAllBytes(copy)))
+        }
+        lock.writeText(original)
+        assertEquals(library, requireNotNull(SdkPair.resolve(lock, context)).targetClasspath.last())
+    }
+
     @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
         val route = requireNotNull(MigrationRoutes.get("fabric-1.17.1-to-fabric-1.18.2"))
-        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val facts = listOf("/private/sdk-canary", "/private/sdk-canary: loader=fabric", "src/../sdk-canary: minecraft=1.17.1",
+            "C:\\private\\sdk-canary: loader=fabric", "src/main/resources/fabric.mod.json: loader=fabric")
         val context = com.modporter.routes.MigrationContext(route,
             com.modporter.platforms.PlatformProfiles.get(route.source),
             com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
@@ -185,6 +209,7 @@ class Fabric1171MigrationTest {
         val markdown = temp.resolve("evidence.md")
         ReportGenerator().generate(result, markdown)
         assertTrue("sdk-canary" !in markdown.readText())
+        assertEquals(facts.size - 1, markdown.readText().lines().count { it == "- Source evidence: [redacted]" })
         assertTrue(facts.last() in markdown.readText())
         for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
             val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
@@ -260,7 +285,36 @@ class Fabric1171MigrationTest {
         }
     }
 
-    private fun lockedPair(manifestIn: String? = null, swap: Boolean = false): SdkPair {
+    @Test fun compilerNamespaceIsConfinedAcrossBothEndpointsAndAllArchiveRoles() {
+        val gameClass = "net/minecraft/item/ItemStack.class"
+        for (version in listOf("1.17.1", "1.18.2")) {
+            val game = "game-$version.jar"
+            for (name in listOf(game, "loader-$version.jar", "yarn-$version+build.1-v2.jar")) {
+                fun load(entry: String) = Fabric1171Sdk.load(lockedPair(extra = name to entry))
+                for (alias in listOf("/$gameClass", "net//minecraft/item/ItemStack.class",
+                    "net/./minecraft/item/ItemStack.class", "other/../$gameClass", "net\\minecraft\\Bad.class",
+                    "META-INF/versions/16//$gameClass", "other//Bad.class")) {
+                    val error = assertFailsWith<IllegalArgumentException>("$name $alias") { load(alias) }
+                    assertEquals("Noncanonical SDK class entry", error.message)
+                }
+                for (release in listOf(16, 17, 21)) {
+                    val entry = "META-INF/versions/$release/$gameClass"
+                    val error = assertFailsWith<IllegalArgumentException>(name) { load(entry) }
+                    assertEquals("Conflicting SDK owner $entry", error.message)
+                }
+                if (name == game) {
+                    assertEquals("0.16.10", load(gameClass).targetLoader)
+                } else {
+                    val error = assertFailsWith<IllegalArgumentException>(name) { load(gameClass) }
+                    assertEquals("Conflicting SDK owner $gameClass", error.message)
+                }
+                assertEquals("0.16.10", load("META-INF/versions/17/other/Helper.class").targetLoader)
+            }
+        }
+    }
+
+    private fun lockedPair(manifestIn: String? = null, swap: Boolean = false,
+                           extra: Pair<String, String>? = null): SdkPair {
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
             PlatformCoordinate.parse("fabric@1.18.2")), allowExperimental = true)
         val dir = temp.resolve("sdk").createDirectories()
@@ -272,7 +326,8 @@ class Fabric1171MigrationTest {
                     out.write("Manifest-Version: 1.0\r\nClass-Path: unlisted.jar\r\n\r\n".toByteArray())
                     out.closeEntry()
                 }
-                for ((path, value) in entries) {
+                val contents = if (extra != null && extra.first == name) entries + (extra.second to "fixture") else entries
+                for ((path, value) in contents) {
                     out.putNextEntry(JarEntry(path))
                     out.write(value.toByteArray())
                     out.closeEntry()
@@ -455,6 +510,46 @@ class Fabric1171MigrationTest {
         }
     }
 
+    @Test fun orderedSplitsRespectOperandOrderCoefficientAndWidening() {
+        val original = javaFile.readText()
+        fun body(code: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $code }"))
+        for (condition in listOf(
+            "world.floorOld() + 32L > 31L", "31L < world.floorOld() + 32L",
+            "world.floorOld() + 32 <= 31L", "31 >= world.floorOld() + 32",
+            "32L - world.floorOld() < 33", "33 > 32 - world.floorOld()",
+            "32 - world.floorOld() >= 33L", "33L <= 32L - world.floorOld()",
+            "world.floorOld() + 17L > 400L", "12 - world.floorOld() >= 77",
+            "(long) (32 - world.floorOld()) + 10 < 43L",
+            "-(long) (32 - world.floorOld()) > -33L",
+            "world.floorOld() + 2147483640 > -2147483402"
+        )) {
+            body("return $condition;")
+            refused("yarn", "Fixed vertical bound")
+        }
+        for (condition in listOf("world.floorOld() + 32L >= 31L", "31L > world.floorOld() + 32L",
+            "32 - world.floorOld() <= 33", "33L < 32 - world.floorOld()",
+            "world.floorOld() + 32L == 31L", "world.floorOld() + 32L != 31L",
+            "world.floorOld() + 2147483640L > -2147483402L",
+            "world.floorOld() + 32 > Long.MAX_VALUE", "32 - world.floorOld() < Long.MIN_VALUE")) {
+            body("return $condition;")
+            assertEquals(0, run(preview = true).totalErrors, condition)
+        }
+    }
+
+    @Test fun compoundUpdatesRefuseVerticalDataOnEitherSide() {
+        val original = javaFile.readText()
+        fun body(code: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $code return h > -128; }"))
+        for (update in listOf("int h = 128; h -= world.floorOld();", "int h = world.floorOld(); h += 1;",
+            "int h = 3; long y = world.floorOld(); h ^= (y + 2);")) {
+            body(update)
+            refused("yarn", "Unresolved vertical bound")
+        }
+        body("int h = 128; h -= 3;")
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
     @Test fun refusesComparisonsWithoutASingleProvedVerticalTerm() {
         val original = javaFile.readText()
         for (condition in listOf(
@@ -600,6 +695,75 @@ class Fabric1171MigrationTest {
         assertEquals("Cleanup warnings", note.section)
         assertTrue(requireNotNull(retained).fileName.toString() in note.text && temp.toString() !in note.text)
         assertTrue(Files.exists(requireNotNull(retained)))
+    }
+
+    @Test fun cleanupPreservesReoccupiedStageNameAfterMoveThrows() {
+        val before = snapshot()
+        val failure = IOException("post-rename")
+        lateinit var reused: Path
+        val removed = mutableListOf<Path>()
+        val error = assertFailsWith<IOException> {
+            twoEdits().publish(remove = { removed.add(it); Files.deleteIfExists(it) }) { from, to ->
+                install(from, to)
+                if (to == mod) {
+                    reused = from
+                    from.writeText("new occupant")
+                    throw failure
+                }
+            }
+        }
+        assertTrue(error === failure)
+        assertTrue(reused !in removed)
+        assertEquals(before + (project.relativize(reused) to "new occupant"), snapshot())
+        assertTrue(error.suppressed.any { reused.fileName.toString() in it.message.orEmpty() })
+    }
+
+    @Test fun cleanupChecksBackupIdentityEvenWhenContentsAreIdentical() {
+        val original = build.readText()
+        val held = temp.resolve("original-backup")
+        lateinit var reused: Path
+        val removed = mutableListOf<Path>()
+        val notes = twoEdits().publish(remove = { removed.add(it); Files.deleteIfExists(it) }) { from, to ->
+            install(from, to)
+            if (to == build) {
+                reused = Files.list(project).use { files ->
+                    files.filter { it.fileName.toString().endsWith(".tmp") && it.readText() == original }
+                        .toList().single()
+                }
+                Files.move(reused, held)
+                Files.copy(held, reused, StandardCopyOption.COPY_ATTRIBUTES)
+                assertTrue(!Files.isSameFile(held, reused))
+            }
+        }
+        assertTrue(reused !in removed)
+        assertEquals(original, reused.readText())
+        assertEquals("changed build", build.readText())
+        assertEquals("changed descriptor", mod.readText())
+        assertEquals("Cleanup warnings", notes.single().section)
+        assertTrue(reused.fileName.toString() in notes.single().text)
+    }
+
+    @Test fun cleanupRechecksEachAnchorImmediatelyBeforeRemovingIt() {
+        val outside = temp.resolve("outside")
+        outside.writeText("unrelated")
+        lateinit var anchor: Path
+        var swapped = false
+        val notes = twoEdits().publish(remove = { file ->
+            if (!swapped) {
+                assertTrue(file != anchor)
+                Files.move(anchor, temp.resolve("held-anchor"))
+                Files.createSymbolicLink(anchor, outside)
+                swapped = true
+            }
+            Files.deleteIfExists(file)
+        }) { from, to ->
+            if (to == mod) anchor = from.resolveSibling("${from.fileName}.identity")
+            install(from, to)
+        }
+        assertTrue(swapped && Files.isSymbolicLink(anchor))
+        assertEquals("unrelated", outside.readText())
+        assertEquals("Cleanup warnings", notes.single().section)
+        assertTrue(anchor.fileName.toString() in notes.single().text)
     }
 
     @Test fun exceptionAfterLastRenameRollsBackThatFileToo() {

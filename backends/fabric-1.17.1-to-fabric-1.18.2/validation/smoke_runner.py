@@ -22,7 +22,7 @@ PROBE = Path("src/main/java/example/Probe.java")
 def unique_object(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("Duplicate rule ledger key")
+        raise ValueError("Duplicate JSON key")
     return obj
 
 
@@ -49,12 +49,6 @@ def validate_reports(markdown, ledger, *, yarn_changed):
     if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("Unexpected migration rule ledger")
     validate_markdown(markdown, actual)
-    lines = markdown.splitlines()
-    for prefix, value in (("**Mode**: ", "APPLIED"), ("**Total errors**: ", "0"),
-                          ("**Total skipped**: ", "0"), ("**Total changes**: ", str(4 + yarn_changed)),
-                          ("- Route: ", f"`{ROUTE}`")):
-        if [line for line in lines if line.startswith(prefix)] != [prefix + value]:
-            raise ValueError("Unexpected migration summary")
 
 
 def receipt_path(work, file):
@@ -146,6 +140,21 @@ public final class Probe implements ModInitializer {
 """, encoding="utf8")
 
 
+def validate_artifact(jar):
+    with zipfile.ZipFile(jar) as archive:
+        if archive.namelist().count("fabric.mod.json") != 1:
+            raise RuntimeError("Expected one packaged Fabric descriptor")
+        deps = json.loads(archive.read("fabric.mod.json"), object_pairs_hook=unique_object)["depends"]
+        # The probe declares an exact Loader dependency. Check the packaged value
+        # against the target profile independently of the migrated Gradle files.
+        if deps.get("fabricloader") != "0.16.10":
+            raise RuntimeError("Wrong packaged Fabric Loader dependency")
+        if (deps["minecraft"] != "1.18.2" or deps["java"] != ">=17" or
+                json.loads(archive.read("pack.mcmeta"))["pack"]["pack_format"] != 8 or
+                int.from_bytes(archive.read("example/Probe.class")[6:8], "big") != 61 or archive.testzip()):
+            raise RuntimeError("Wrong target metadata, class version or archive")
+
+
 def main():
     parser = argparse.ArgumentParser()
     for name in ("distribution", "work", "result"):
@@ -184,12 +193,7 @@ def main():
             markdown != report.read_bytes() or outcomes != ledger.read_bytes()):
         raise RuntimeError("Expected unchanged inputs, reports and one remapped artifact")
     artifact = receipt_path(work, jars[0])
-    with zipfile.ZipFile(jars[0]) as archive:
-        deps = json.loads(archive.read("fabric.mod.json"))["depends"]
-        if (deps["minecraft"] != "1.18.2" or deps["java"] != ">=17" or
-                json.loads(archive.read("pack.mcmeta"))["pack"]["pack_format"] != 8 or
-                int.from_bytes(archive.read("example/Probe.class")[6:8], "big") != 61 or archive.testzip()):
-            raise RuntimeError("Wrong target metadata, class version or archive")
+    validate_artifact(jars[0])
     with args.result.open("x", encoding="utf8") as receipt:
         json.dump(dict(passed=True, route=ROUTE, producer=producer, sdkLock=lock_digest, project="ported",
                        report=markdown_path, ruleReport=ledger_path, built=[artifact],

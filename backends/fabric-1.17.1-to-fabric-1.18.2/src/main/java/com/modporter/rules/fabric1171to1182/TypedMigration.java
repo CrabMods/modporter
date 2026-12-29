@@ -116,6 +116,27 @@ final class TypedMigration {
                 return narrow == null ? isLimit(bound, true) : narrow.fixedAt(bound);
             }
 
+            int coefficient() { return sign * (narrow == null ? 1 : narrow.coefficient()); }
+
+            boolean fixedComparison(Tree.Kind op, boolean onLeft, long scalar) {
+                if (fixedAt(scalar)) return true;
+                if (op == Tree.Kind.EQUAL_TO || op == Tree.Kind.NOT_EQUAL_TO) return false;
+                // Put the term on the left. For increasing terms, > and <= split at
+                // scalar + 1. For decreasing terms, < and >= split at scalar - 1.
+                // Invert that first value on the higher-y side through every width.
+                boolean splitAbove = switch (op) {
+                    case GREATER_THAN, LESS_THAN_EQUAL -> onLeft;
+                    case LESS_THAN, GREATER_THAN_EQUAL -> !onLeft;
+                    default -> throw new IllegalArgumentException("Expected comparison");
+                };
+                if (wrapsAtLimit()) return true;
+                int step = coefficient();
+                if (splitAbove != (step > 0)) return false;
+                // Do not wrap an adjacent comparison point into the opposite extreme.
+                if (step > 0 ? scalar == Long.MAX_VALUE : scalar == Long.MIN_VALUE) return false;
+                return fixedAt(scalar + step);
+            }
+
             // Ordered comparisons can also change truth at the signed wrap itself.
             boolean wrapsAtLimit() {
                 long min = width == TypeKind.INT ? Integer.MIN_VALUE : Long.MIN_VALUE;
@@ -358,8 +379,8 @@ final class TypedMigration {
                 verticalAliases.put(trees.getElement(new TreePath(path, assignment.getVariable())), null);
                 vertical.add(tree);
             }
-            if (tree instanceof CompoundAssignmentTree update && vertical.contains(update.getVariable())) {
-                checkBound(update.getExpression(), false);
+            if (tree instanceof CompoundAssignmentTree update &&
+                    (vertical.contains(update.getVariable()) || vertical.contains(update.getExpression()))) {
                 throw reject(tree, "Unresolved vertical bound");
             }
             if (!(tree instanceof ExpressionTree expr)) return null;
@@ -383,8 +404,7 @@ final class TypedMigration {
                     long scalar = constants.get(other);
                     Vertical form = requireForm(term);
                     if (comparison) {
-                        boolean ordered = binary.getKind() != Tree.Kind.EQUAL_TO && binary.getKind() != Tree.Kind.NOT_EQUAL_TO;
-                        if (form.fixedAt(scalar) || (ordered && form.wrapsAtLimit())) {
+                        if (form.fixedComparison(binary.getKind(), leftY, scalar)) {
                             throw reject(expr, "Fixed vertical bound");
                         }
                     } else {

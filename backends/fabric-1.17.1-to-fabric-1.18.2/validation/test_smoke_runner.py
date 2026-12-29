@@ -1,8 +1,10 @@
 """Offline checks. No SDK, build, subprocess or migration is launched."""
+import io
 import json
 from pathlib import Path
 import sys
 import unittest
+import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import smoke_runner as smoke
@@ -20,14 +22,19 @@ def tables(data):
             registered = "Yes" if rule["registered"] else "\u2014"
             rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
                          f"0 | {rule['accepted']} | 0 | 0 |")
-    return "\n".join(["## Migration path", "## Summary by Pass", *summary,
-                      "## Observed Rule Outcomes", *rules, "## Changes Requiring Automated Validation", ""])
+    return "\n".join(["## Summary by Pass",
+                      "| Pass | Changes | High | Medium | Low | Skipped | Errors |",
+                      "|------|---------|------|--------|-----|---------|--------|", *summary,
+                      "## Observed Rule Outcomes",
+                      "| Pass | Rule | Registered | Reported changes | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |",
+                      "|------|------|------------|------------------|----------------------|------------------|-----------|------------|",
+                      *rules, "## Changes Requiring Automated Validation", ""])
 
 
 class ReceiptTest(unittest.TestCase):
     def setUp(self):
         self.summary = ("**Mode**: APPLIED\n**Total changes**: 4\n**Total skipped**: 0\n"
-                        "**Total errors**: 0\n- Route: `fabric-1.17.1-to-fabric-1.18.2`\n")
+                        "**Total errors**: 0\n## Migration path\n- Route: `fabric-1.17.1-to-fabric-1.18.2`\n")
         self.ledger = {
             "route": "fabric-1.17.1-to-fabric-1.18.2", "schemaVersion": 1, "dryRun": False,
             "requiredWorldGates": ["modporter.dimension-visits.v1", "modporter.world-content.v1"],
@@ -53,6 +60,33 @@ class ReceiptTest(unittest.TestCase):
                      report.replace("| Yes |", "| No |", 1), report + "## Selected Fallbacks"):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 smoke.validate_reports(text, json.dumps(self.ledger), yarn_changed=False)
+
+    def test_no_indented_contradictions_or_disguised_rows(self):
+        report = self.summary + tables(self.ledger)
+        for extra in ("  **Total errors**: 1", "\t**Mode**: DRY RUN", " **Total changes**: 999",
+                      "**Total skipped**:1", "   - Route: `other`", "| Pass | forged | 1 |",
+                      "|---forged|", "| Pass | Changes | High | Medium | Low | Skipped | Errors |",
+                      "Pass | forged | 1"):
+            forged = report.replace("## Observed Rule Outcomes", extra + "\n## Observed Rule Outcomes")
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                smoke.validate_reports(forged, json.dumps(self.ledger), yarn_changed=False)
+
+    def test_packaged_loader_must_match_exact_target(self):
+        def jar(loader):
+            blob = io.BytesIO()
+            deps = {"minecraft": "1.18.2", "java": ">=17"}
+            if loader is not None:
+                deps["fabricloader"] = loader
+            with zipfile.ZipFile(blob, "w") as archive:
+                archive.writestr("fabric.mod.json", json.dumps({"depends": deps}))
+                archive.writestr("pack.mcmeta", '{"pack":{"pack_format":8}}')
+                archive.writestr("example/Probe.class", bytes.fromhex("cafebabe0000003d"))
+            return blob
+
+        smoke.validate_artifact(jar("0.16.10"))
+        for loader in (None, "0.16.14", ">=0.16.10", "*", ["0.16.10"]):
+            with self.subTest(loader=loader), self.assertRaisesRegex(RuntimeError, "Fabric Loader"):
+                smoke.validate_artifact(jar(loader))
 
     def test_deferred_changes_require_paired_proof_even_without_java_edits(self):
         self.check()

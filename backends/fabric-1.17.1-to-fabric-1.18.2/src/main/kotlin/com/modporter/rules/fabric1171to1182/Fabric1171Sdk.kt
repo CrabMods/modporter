@@ -30,6 +30,32 @@ internal data class Fabric1171Sdk(
         private data class Endpoint(val side: YarnNames.Side, val yarn: String, val loader: String, val api: String?,
                                     val apiIds: Set<String>)
 
+        private const val VERSIONS = "META-INF/versions/"
+        private val releaseNumber = Regex("[1-9][0-9]*")
+
+        // javac opens a ZIP filesystem. Reject aliases before comparing raw JarFile
+        // names, and never permit a release overlay to supply a Minecraft class.
+        private fun checkClasses(jar: JarFile, primary: Boolean, seen: MutableSet<String>) {
+            for (entry in jar.entries().asSequence()) {
+                val name = entry.name
+                if (!name.trimEnd('/').endsWith(".class")) continue
+                require('\\' !in name && ':' !in name && '\u0000' !in name &&
+                    name.split('/').none { it.isEmpty() || it == "." || it == ".." }) {
+                    "Noncanonical SDK class entry"
+                }
+                val versioned = name.startsWith(VERSIONS)
+                val effective = if (versioned) {
+                    val rest = name.removePrefix(VERSIONS)
+                    require('/' in rest && releaseNumber.matches(rest.substringBefore('/')) &&
+                        !rest.substringAfter('/').startsWith(VERSIONS)) { "Noncanonical SDK class entry" }
+                    rest.substringAfter('/')
+                } else name
+                if (effective.startsWith("net/minecraft/")) {
+                    require(primary && !versioned && seen.add(effective)) { "Conflicting SDK owner $name" }
+                }
+            }
+        }
+
         private fun endpoint(game: Path, libraries: List<Path>, version: String): Endpoint {
             val seen = hashSetOf<String>()
             var yarn: String? = null
@@ -41,6 +67,7 @@ internal data class Fabric1171Sdk(
                 require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) {
                     "Unlocked SDK manifest class path"
                 }
+                checkClasses(jar, path == game, seen)
                 fun json(file: String) = jar.getInputStream(requireNotNull(jar.getJarEntry(file)) {
                     "Missing $file in $path"
                 }).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
@@ -48,11 +75,6 @@ internal data class Fabric1171Sdk(
                     require(json("version.json")["id"]?.jsonPrimitive?.content == version &&
                         jar.getJarEntry("net/minecraft/world/World.class") != null) {
                         "Expected a named $version Minecraft development jar"
-                    }
-                }
-                for (entry in jar.entries().asSequence()) {
-                    if (entry.name.startsWith("net/minecraft/") && entry.name.endsWith(".class")) {
-                        require(path == game && seen.add(entry.name)) { "Conflicting SDK owner ${entry.name}" }
                     }
                 }
                 val mapping = jar.getJarEntry("mappings/mappings.tiny")

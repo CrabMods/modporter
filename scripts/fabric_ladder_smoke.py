@@ -44,15 +44,41 @@ def validate_markdown(markdown, ledger):
                     "## Changes Requiring Automated Validation"]:
         raise ValueError("Missing, repeated or contradictory migration section")
     summary, rules = [], []
+    total = 0
     for row in ledger["passes"]:
         count = sum(rule["changes"] for rule in row["rules"])
+        total += count
         summary.append([row["pass"], str(count), str(count), "0", "0", "0", "0"])
         for rule in row["rules"]:
             rules.append([row["pass"], f"`{rule['ruleId']}`", "Yes" if rule["registered"] else "\u2014",
                           str(rule["changes"]), str(rule["hiddenChanges"]), str(rule["accepted"]),
                           str(rule["fallbacks"]), str(rule["refused"])])
-    rows = [[cell.strip() for cell in line.strip().split("|")[1:-1]]
-            for line in markdown.splitlines() if line.strip().startswith("|")
-            and not line.startswith(("| Pass |", "|---"))]
-    if rows != summary + rules:
+    fields = [line for line in markdown.splitlines()
+              if re.match(r"^\s*(?:\*\*(?:Mode|Total\b)|-\s*Route\s*:)", line, re.I)]
+    if fields != ["**Mode**: APPLIED", f"**Total changes**: {total}", "**Total skipped**: 0",
+                  "**Total errors**: 0", f"- Route: `{ledger['route']}`"]:
+        raise ValueError("Unexpected migration summary")
+    expected = {
+        "## Summary by Pass": [
+            "| Pass | Changes | High | Medium | Low | Skipped | Errors |",
+            "|------|---------|------|--------|-----|---------|--------|",
+            *("| " + " | ".join(row) + " |" for row in summary),
+        ],
+        "## Observed Rule Outcomes": [
+            "| Pass | Rule | Registered | Reported changes | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |",
+            "|------|------|------------|------------------|----------------------|------------------|-----------|------------|",
+            *("| " + " | ".join(row) + " |" for row in rules),
+        ],
+    }
+    tables = {heading: [] for heading in expected}
+    section = None
+    for line in markdown.splitlines():
+        stripped = line.strip()
+        if stripped in headings:
+            section = stripped
+        if "|" in line:
+            if section not in tables:
+                raise ValueError("Unexpected migration table")
+            tables[section].append(line)
+    if tables != expected:
         raise ValueError("Pass or rule rows disagree with the ledger")

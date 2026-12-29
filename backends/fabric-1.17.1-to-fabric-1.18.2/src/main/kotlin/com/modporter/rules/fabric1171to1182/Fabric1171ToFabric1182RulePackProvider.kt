@@ -203,16 +203,34 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
         val backups = linkedMapOf<Path, Path>()
         val anchors = linkedMapOf<Path, Path>()
         val journal = linkedMapOf<Path, Snapshot>()
-        val temporary = mutableSetOf<Path>()
+        // A reserved name alone never authorizes deletion. A copy can replace
+        // the reservation's inode, and a failed mover can leave a new occupant.
+        val temporary = linkedMapOf<Path, Snapshot?>()
+        val witnesses = linkedMapOf<Path, Path>()
         val warnings = mutableListOf<ReportNote>()
         var primary: Exception? = null
-        fun temp(path: Path) = Files.createTempFile(path.parent, ".modporter-", ".tmp").also { temporary.add(it) }
+        fun temp(path: Path) = Files.createTempFile(path.parent, ".modporter-", ".tmp").also {
+            temporary[it] = null
+            temporary[it] = snapshot(it)
+        }
         fun stageCopy(path: Path): Path {
             val stage = temp(path)
-            return Files.copy(path, stage, REPLACE_EXISTING, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+            Files.copy(path, stage, REPLACE_EXISTING, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+            val copy = snapshot(stage)
+            require(copy.text == originals.getValue(path).text) { "Input changed during analysis" }
+            temporary[stage] = copy
+            return stage
         }
-        fun displace(path: Path): Path {
+        fun anchor(file: Path): Path {
+            val link = Files.createLink(file.resolveSibling("${file.fileName}.identity"), file)
+            temporary[link] = temporary.getValue(file)
+            witnesses[link] = file
+            return link
+        }
+        fun displace(path: Path, installed: Snapshot, link: Path): Path {
             val target = temp(path)
+            temporary[target] = installed
+            witnesses[link] = target
             return Files.move(path, target, ATOMIC_MOVE, REPLACE_EXISTING)
         }
         fun compare(path: Path, expected: Snapshot) {
@@ -221,7 +239,7 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
         }
         fun validateInventory(includeContents: Boolean) {
             current = root
-            require(inventory(temporary) == initialInventory + journal.mapValues { it.value.stamp }) {
+            require(inventory(temporary.keys) == initialInventory + journal.mapValues { it.value.stamp }) {
                 "Project inventory changed"
             }
             if (includeContents) for ((path, old) in originals) {
@@ -245,10 +263,10 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
                 if (live == old) return // A move failed before changing the destination.
                 val anchor = anchors.getValue(path)
                 require(live == installed && Files.isSameFile(path, anchor)) { "Destination changed after install" }
-                require(snapshot(backup).text == old.text) { "Recovery copy changed" }
+                require(snapshot(backup) == temporary.getValue(backup)) { "Recovery copy changed" }
                 // A writer can arrive between the check and the rename. Inspect the displaced
                 // inode, then link into an absent name only. Never REPLACE an author's new file.
-                val displaced = displace(path)
+                val displaced = displace(path, installed, anchor)
                 try {
                     require(snapshot(displaced) == installed && Files.isSameFile(displaced, anchor)) {
                         "Destination changed during rollback"
@@ -272,25 +290,29 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
                 current = path
                 val backup = stageCopy(path)
                 backups[path] = backup
-                require(snapshot(backup).text == originals.getValue(path).text) { "Input changed during analysis" }
+                if (temporary.getValue(backup)?.stamp?.key == null) anchor(backup)
                 val stage = stageCopy(path)
                 staged[path] = Files.writeString(stage, text, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, NOFOLLOW_LINKS)
+                val written = snapshot(stage)
+                require(written.text == text && written.stamp.key == temporary.getValue(stage)?.stamp?.key) {
+                    "Staged output changed"
+                }
+                temporary[stage] = written
                 // Prove hard-link support before any install, and keep the inode alive until cleanup.
-                val anchor = Files.createLink(stage.resolveSibling("${stage.fileName}.identity"), stage)
-                temporary.add(anchor)
-                anchors[path] = anchor
+                anchors[path] = anchor(stage)
             }
             for ((path, file) in staged) {
                 validateInventory(includeContents = journal.isEmpty())
                 current = path
                 val replacement = snapshot(file)
-                require(replacement.text == replacements.getValue(path) && Files.isSameFile(file, anchors.getValue(path))) {
+                require(replacement == temporary.getValue(file) && Files.isSameFile(file, anchors.getValue(path))) {
                     "Staged output changed"
                 }
                 compare(path, originals.getValue(path))
                 // Journal before calling the mover: it may throw after completing the rename.
                 journal[path] = replacement
                 move(file, path)
+                witnesses[anchors.getValue(path)] = path
                 temporary.remove(file)
             }
             validateInventory(includeContents = true)
@@ -299,16 +321,34 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
             for ((path, installed) in journal.entries.toList().asReversed()) rollback(path, installed, failure)
             throw failure
         } finally {
-            for (file in temporary) {
+            fun cleanup(file: Path, witness: Path? = null) {
+                var removing = file
                 try {
+                    if (Files.notExists(file, NOFOLLOW_LINKS) && witness == null) return
+                    val expected = requireNotNull(temporary.getValue(file))
+                    require(snapshot(file) == expected) { "Temporary file changed" }
+                    if (witness != null) {
+                        // Keyless providers need both names alive for the identity check.
+                        require(snapshot(witness) == expected && Files.isSameFile(file, witness)) {
+                            "Cannot prove temporary file identity"
+                        }
+                    } else require(expected.stamp.key != null) { "Cannot prove temporary file identity" }
                     remove(file)
+                    if (witness != null && witness in temporary) {
+                        removing = witness
+                        require(snapshot(witness) == expected) { "Temporary file changed" }
+                        remove(witness)
+                    }
                 } catch (cleanup: Exception) {
-                    val note = ReportNote("Cleanup warnings", "Could not remove ${reportFile(root, file)}")
+                    val note = ReportNote("Cleanup warnings", "Could not remove ${reportFile(root, removing)}")
                     val failure = primary
                     if (failure == null) warnings.add(note)
                     else failure.addSuppressed(PublicationIssue(note, false, cleanup))
                 }
             }
+            val pairs = witnesses.filterKeys { temporary[it]?.stamp?.key == null }
+            val paired = pairs.values.toSet()
+            for (file in temporary.keys) if (file !in paired) cleanup(file, pairs[file])
         }
         return warnings
     }
