@@ -8,6 +8,7 @@ repositories { mavenCentral() }
 dependencies {
     api("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")
     api("io.github.microutils:kotlin-logging-jvm:3.0.5")
+    implementation("net.java.dev.jna:jna:5.13.0")
 }
 kotlin {
     jvmToolchain(17)

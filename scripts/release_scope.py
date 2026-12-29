@@ -146,7 +146,77 @@ def smoke_routes(catalog, affected, paths):
     return [list(key(catalog.routes[r])) for r in catalog.closure(ids)]
 
 
+# Keep these in sync with MappingCompletenessTest. Neither of the Markdown
+# human-review contexts applies to verification JSON.
+FORBIDDEN_SURFACE_PATTERNS = {
+    "manual": r"\bmanual\b",
+    "manual review": r"manual\s+review",
+    "manual migration": r"manual\s+migration",
+    "manual intervention": r"manual\s+intervention",
+    "manual follow-up": r"manual\s+follow[- ]up",
+    "follow-up": r"follow[- ]ups?",
+    "by hand": r"\bby\s+hand\b",
+    "hand edit": r"hand[- ]edit",
+    "requires human": r"requires\s+human",
+    "needs human": r"needs\s+human",
+    "human verification": r"human\s+verification",
+    "human review": r"human\s+review",
+    "human-in-the-loop": r"human[- ]in[- ]the[- ]loop",
+    "comment out": r"comment\s+out",
+    "commented out": r"commented\s+out",
+    "placeholder": r"\bplaceholder\b",
+}
+HISTORICAL_MOUSE_LIMITS = {
+    "docs/verification-0.5.21-fabric1192.json": (
+        0, "Crafting checks used a native 3 by 3 crafting inventory on the integrated server. "
+           "Manual mouse interaction and creative tab navigation were outside the test."),
+    "docs/verification-0.5.22-fabric1182.json": (
+        2, "No audio playback or manual mouse timing checks."),
+}
+
+
+def _reject_constant(token):
+    raise ValueError(f"Invalid JSON constant: {token}")
+
+
+def _verification_strings(value, path=()):
+    # Keep object names and array indices distinct, even for keys like "0".
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = (*path, key)
+            yield child_path, key
+            yield from _verification_strings(child, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _verification_strings(child, (*path, index))
+    elif isinstance(value, str):
+        yield path, value
+
+
+def check_verification_document(relative_path: str, text: str):
+    """Check a proposed document before writing it or accepting its release."""
+    try:
+        document = json.loads(text, object_pairs_hook=zip_consumer.unique, parse_constant=_reject_constant)
+    except ValueError as exc:
+        raise ValueError(f"{relative_path}: {exc}") from exc
+    limit = HISTORICAL_MOUSE_LIMITS.get(relative_path)
+    offenders = {}
+    for path, value in _verification_strings(document):
+        if limit and path == ("limits", limit[0]) and value == limit[1]:
+            continue
+        for label, pattern in FORBIDDEN_SURFACE_PATTERNS.items():
+            if re.search(pattern, value, re.IGNORECASE):
+                offenders.setdefault(label, None)
+    check(not offenders, f"{relative_path} contains {', '.join(offenders)}")
+
+
+def check_verification_docs(root=Path(".")):
+    for path in sorted((root / "docs").glob("verification-*.json")):
+        check_verification_document(path.relative_to(root).as_posix(), path.read_text(encoding="utf-8"))
+
+
 def release_scope(base_tag, head):
+    check_verification_docs()
     check(re.fullmatch(r"v\d+\.\d+\.\d+", base_tag), "Invalid baseline tag")
     base = git("rev-parse", f"refs/tags/{base_tag}^{{commit}}")
     notes = Path("docs/releases/impact.json")
@@ -1257,7 +1327,12 @@ def main():
     parser.add_argument("--receipts", type=Path)
     parser.add_argument("--ci-run", type=int)
     parser.add_argument("--verify-forge1192-suite", type=Path)
+    parser.add_argument("--check-verification-docs", action="store_true",
+                        help="Check verification documents without building a release")
     args = parser.parse_args()
+    if args.check_verification_docs:
+        check_verification_docs()
+        return
     if args.verify_forge1192_suite:
         check(args.components_zip is not None, "--components-zip is required with --verify-forge1192-suite")
         digest = verify_forge1192_package_binding(args.verify_forge1192_suite, args.components_zip)
@@ -1267,6 +1342,7 @@ def main():
     if args.baseline:
         print(json.dumps(release_scope(args.baseline, head), separators=(",", ":")))
         return
+    check_verification_docs()
     scope = json.loads(args.scope)
     check(scope["head"] == head, "Receipt scope does not match the tag")
     check(args.components_zip is not None, "Release verification requires a component ZIP")

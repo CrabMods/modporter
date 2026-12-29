@@ -1,5 +1,9 @@
 package com.modporter.rules.fabric1211toneoforge1211
 
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.io.PhysicalFileIdentity.DefaultSystemProbe
+import com.modporter.core.io.PhysicalFileIdentity.SystemProbe
+import com.modporter.core.io.PhysicalFileIdentity.WindowsHandleInfo
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -17,6 +21,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.BasicFileAttributes
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
@@ -156,6 +161,52 @@ class Fabric1211PublicationTest {
         assertEquals(original, fresh.read(file))
         fresh.publish(mapOf(file to "maven_group=changed\n"), emptySet(), emptySet())
         assertEquals("maven_group=changed\n", file.readText())
+    }
+
+    @Test
+    fun simulatedWindowsNullFileKeyCommitsAndRejectsSameBytesReplacement() {
+        val root = project("win-ntfs").toRealPath()
+        val file = root.resolve("gradle.properties")
+        val nextId = java.util.concurrent.atomic.AtomicLong(10L)
+        val assigned = mutableMapOf<Any, Long>()
+        val probe = object : SystemProbe {
+            override fun isWindowsFileSystem(path: Path): Boolean = true
+            override fun toRealPath(path: Path): Path = DefaultSystemProbe.toRealPath(path)
+            override fun readBasicAttributes(path: Path): BasicFileAttributes {
+                val real = DefaultSystemProbe.readBasicAttributes(path)
+                return object : BasicFileAttributes by real {
+                    override fun fileKey(): Any? = null
+                }
+            }
+            override fun unixLinkCount(path: Path): Long? = null
+            override fun probeWindowsHandle(path: Path, expectedDirectory: Boolean): WindowsHandleInfo {
+                val realKey = PhysicalFileIdentity.Default.requireEntry(path).key
+                val id = assigned.getOrPut(realKey) { nextId.incrementAndGet() }
+                return WindowsHandleInfo(
+                    isDirectory = expectedDirectory,
+                    isReparsePoint = false,
+                    linkCount = 1,
+                    volumeSerial = 0x7777L,
+                    fileIdLow = id,
+                    fileIdHigh = 0L,
+                )
+            }
+        }
+        val winIdentity = PhysicalFileIdentity(probe)
+        val replacement = Files.copy(file, temp.resolve("win-replacement"))
+        val projectFiles = Fabric1211ProjectFiles(root, winIdentity)
+        val original = projectFiles.read(file)
+        assertFailsWith<FabricProjectProblem> {
+            projectFiles.publish(mapOf(file to "maven_group=win_changed\n"), emptySet(), emptySet()) { step, _ ->
+                if (step == Step.PREPARED) Files.move(replacement, file, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
+        assertEquals(original, file.readText())
+
+        val fresh = Fabric1211ProjectFiles(root, winIdentity)
+        assertEquals(original, fresh.read(file))
+        fresh.publish(mapOf(file to "maven_group=win_changed\n"), emptySet(), emptySet())
+        assertEquals("maven_group=win_changed\n", file.readText())
     }
 
     @Test
