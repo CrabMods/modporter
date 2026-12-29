@@ -842,6 +842,98 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun anyVerticalArgumentReachesReferenceArgumentsReceiversAndBackingStorage() {
+        checkVerticalFlows(
+            """
+                Integer[] a = {7};
+                var view = java.util.Arrays.asList(a);
+                java.util.Collections.replaceAll(view, 7, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
+            """
+                class Writer {
+                    static void containsAll(int n, Integer[] first, java.util.List<Integer> last) {
+                        first[0] = n;
+                        last.set(0, n);
+                    }
+                }
+                Integer[] a = {7}, b = {7};
+                var view = java.util.Arrays.asList(a);
+                Writer.containsAll(Math.max(3, world.floorOld()), b, java.util.Collections.synchronizedList(view));
+                return a[0] + 32L > 31L;
+            """,
+            """
+                class Writer { void copy(Integer[] a, int n, Integer[] b) { a[0] = b[0] = n; } }
+                Integer[] a = {7}, b = {7};
+                var view = java.util.Arrays.asList(a);
+                new Writer().copy(a, world.floorOld(), b);
+                return view.get(0) + 32L > 31L;
+            """,
+            """
+                class Writer { int n; void copy(Integer[] a, int v) { n = a[0] = v; } int read() { return n; } }
+                var writer = new Writer();
+                var alias = writer;
+                alias.copy(new Integer[1], world.floorOld());
+                return writer.read() + 32L > 31L;
+            """
+        )
+    }
+
+    @Test fun forwardingCallsPropagateThroughNestedAndWrappedFunctionalTargets() {
+        val list = "var a = new java.util.ArrayList<Integer>(); a.add(world.floorOld());"
+        val predicate = "java.util.function.Predicate<Integer>"
+        checkVerticalFlows(
+            """
+                $list
+                $predicate p = v -> v + 32L > 31L;
+                return a.stream().anyMatch(x -> p.test(x));
+            """,
+            """
+                $list
+                java.util.function.Function<Integer, Boolean> p = v -> v + 32L > 31L;
+                $predicate q = y -> p.apply(y);
+                $predicate r = z -> java.util.Objects.requireNonNull(q).test(z);
+                return a.stream().anyMatch(x -> r.test(x));
+            """,
+            """
+                long[] h = {32L};
+                $predicate p = v -> true;
+                $predicate q = v -> { h[0] += v; return true; };
+                return p.and(q).test(world.floorOld());
+            """,
+            """
+                $list
+                long[] h = {32L};
+                java.util.function.Consumer<Integer> p = v -> h[0] += v;
+                a.forEach(x -> p.accept(x));
+                return true;
+            """,
+            """
+                interface Gate { boolean check(int first, int second); }
+                Gate p = (u, v) -> v + 32L > 31L;
+                return p.check(7, world.floorOld());
+            """
+        )
+    }
+
+    @Test fun opaqueForwardingTargetBlocksFixedComparisonsOnlyWithVerticalInput() {
+        val predicate = "java.util.function.Predicate<Integer>"
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world, $predicate p) {
+                $predicate unused = v -> v + 32L > 31L;
+                var a = java.util.List.of(world.floorOld());
+                return a.stream().anyMatch(x -> p.test(x));
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(code.replace("var a =", "$predicate known = v -> true; var a =")
+            .replace("p.test(x)", "known.test(x)"))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
     @Test fun wrappedCallbacksReceiveVerticalParametersIncludingMethodReferences() {
         val list = "var a = new java.util.ArrayList<Integer>(); a.add(world.floorOld());"
         checkVerticalFlows(
@@ -909,6 +1001,14 @@ class Fabric1171MigrationTest {
     @Test fun readOnlyQueriesLeaveIndependentContainersAndCallbacksClean() {
         val original = javaFile.readText()
         for (query in listOf("a.contains(world.floorOld());",
+            "a.containsAll(java.util.List.of(world.floorOld()));",
+            """
+                var other = java.util.List.of(world.floorOld());
+                java.util.Objects.equals(other, a);
+                java.util.Collections.frequency(a, world.floorOld());
+                java.util.Collections.disjoint(a, other);
+                java.util.Arrays.equals(a.toArray(), other.toArray());
+            """,
             "a.indexOf(world.floorOld()); a.lastIndexOf(world.floorOld()); a.equals(world.floorOld());",
             "a.get(world.floorOld());")) {
             javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }", """
@@ -961,6 +1061,15 @@ class Fabric1171MigrationTest {
         body("int[] a = {3, 7}; a[0] = input; $loop")
         refused("yarn", "Fixed vertical bound")
         body("int[] a = {3, 7}; $loop")
+        assertEquals(0, run(preview = true).totalErrors)
+        for (length in listOf("(a).length", "((a)).length")) {
+            val wrapped = loop.replace("a.length", length)
+            body("int[] a = {3, 7}; $wrapped")
+            assertEquals(0, run(preview = true).totalErrors, length)
+            body("int[] a = {3, 7}; ((a))[0] = input; $wrapped")
+            refused("yarn", "Fixed vertical bound")
+        }
+        body("int[] a = {3, 7}; return ((a)).length > 0 && (a)[0] > 0;")
         assertEquals(0, run(preview = true).totalErrors)
         body("int[] a = {3, 7}; return a.length > 0 && a[0] > 0;")
         assertEquals(0, run(preview = true).totalErrors)
