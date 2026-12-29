@@ -958,6 +958,45 @@ class Fabric1211To1201MigrationTest {
     }
 
     @Test
+    fun `failed publication clears match credit and retry reports the preview exactly once`() {
+        val root = tempDir.resolve("retry")
+        writeProject(root, mapOf("Good.java" to good))
+        val initial = snapshot()
+        var failOnce = true
+        val sdk = fixtureSdk(stagedPipeline = true) { count ->
+            if (count == 2 && failOnce) {
+                failOnce = false
+                throw java.io.IOException("injected second install failure")
+            }
+        }
+        val stages = passes(sdk)
+        val preview = Pipeline(stages, dryRun = true).run(root)
+        assertEquals(0, preview.totalErrors, preview.passResults.toString())
+        assertTrue(preview.totalChanges > 0 && failOnce)
+        assertEquals(initial, snapshot())
+
+        val pipeline = Pipeline(stages)
+        val failed = pipeline.run(root)
+        assertFalse(failOnce)
+        assertEquals(1, failed.totalErrors)
+        assertTrue(failed.passResults.all { it.changes.isEmpty() && it.acceptedMatches.isEmpty() })
+        assertEquals(initial, snapshot())
+
+        val retry = pipeline.run(root)
+        assertEquals(0, retry.totalErrors, retry.passResults.toString())
+        assertTrue(retry.passResults.dropLast(1).all { it.changes.isEmpty() && it.acceptedMatches.isEmpty() })
+        val published = retry.passResults.last()
+        assertEquals(preview.passResults.last().changes, published.changes)
+        assertEquals(preview.passResults.last().acceptedMatches, published.acceptedMatches)
+        assertEquals(1, published.acceptedMatches.count { it == "fabric.b1211.gradle-wrapper" })
+        val declared = stages.flatMap { it.registeredRuleIds }.toSet()
+        assertTrue(published.acceptedMatches.all { it in declared })
+        assertTrue(published.changes.all { it.ruleId in declared })
+        assertTrue(published.ruleOutcomes().all { it.registered })
+        assertFalse(initial == snapshot())
+    }
+
+    @Test
     fun `cleanup fault preserves installed changes and reports a warning`() {
         val root = tempDir.resolve("cleanup")
         writeProject(root, mapOf("Good.java" to good))
