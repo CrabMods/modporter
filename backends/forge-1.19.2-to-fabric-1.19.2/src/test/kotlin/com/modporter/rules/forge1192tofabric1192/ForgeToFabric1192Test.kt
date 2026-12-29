@@ -929,4 +929,93 @@ class ForgeToFabric1192Test {
         })
         assertFailsWith<AssertionError> { verifyFixtureOutcomes(wrongFile) }
     }
+
+    // PENDING Linux JVM. Exercise the same admission checks through preview and apply.
+    @Test fun rejectTraversalAndSymlinkWithoutOpeningAnExternalOutput(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        val outside = Files.writeString(sandbox.resolve("external.txt"), "unchanged")
+        val before = snapshot(root)
+        for (key in listOf("../external.txt", "src/../build.gradle", "src//main", "src\\main", "C:/external.txt",
+            outside.toString())) {
+            assertFailsWith<IllegalArgumentException> { projectPath(root, key) }
+        }
+        assertFailsWith<IllegalArgumentException> { checkProjectPath(root, outside) }
+        val alias = root.resolve("src/..")
+        for (result in listOf(pass().analyze(alias), pass().apply(alias))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        }
+        assertEquals(before, snapshot(root))
+        val link = root.resolve("src/main/resources/assets/probe/link.txt")
+        Files.createDirectories(link.parent)
+        Files.createSymbolicLink(link, outside)
+        refused(root, LAYOUT)
+        assertEquals("unchanged", Files.readString(outside))
+    }
+
+    @Test fun vetoUnownedLoaderResourcesAndDatagen(@TempDir sandbox: Path) {
+        for (key in listOf("src/main/resources/assets/probe/hidden.refmap.json",
+            "src/main/resources/data/probe/access.aw", "src/main/resources/assets/probe/extra.mixins.json",
+            "src/main/resources/META-INF/accesstransformer.cfg", "src/generated/resources/data/probe/item.json",
+            "common/build.gradle", "settings.gradle.dcl")) {
+            val root = project(sandbox)
+            val file = root.resolve(key)
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "{}")
+            refused(root, LAYOUT)
+        }
+    }
+
+    @Test fun rejectJoinedGradleScopesEscapesAndExtraOwners(@TempDir sandbox: Path) {
+        for ((file, transform) in listOf<Pair<String, (String) -> String>>(
+            "settings.gradle" to { text: String -> text.replace(Regex("""}\s+rootProject"""), "} rootProject") },
+            "settings.gradle" to { text: String -> text.replace("rootProject.name", "rootProject.name +") },
+            "build.gradle" to { text: String -> text.replace("plugins", "plu\\u0067ins") },
+            "build.gradle" to { text: String -> text + "\nsourceSets { datagen { java.srcDir 'src/generated' } }\n" },
+            "build.gradle" to { text: String -> text + "\ndependencies { implementation 'unbound:library:1.0' }\n" },
+            "build.gradle" to { text: String -> text + "\n/* unterminated { " },
+        )) {
+            val root = project(sandbox)
+            val path = root.resolve(file)
+            val original = Files.readString(path)
+            val invalid = transform(original)
+            assertTrue(invalid != original)
+            Files.writeString(path, invalid)
+            refused(root, GRADLE)
+        }
+    }
+
+    @Test fun requireBothBindingsAndUniqueMetadataEntrypoints(@TempDir sandbox: Path) {
+        val path = project(sandbox)
+        val descriptor = path.resolve(TOML)
+        Files.writeString(descriptor, Files.readString(descriptor).substringBeforeLast("[[dependencies."))
+        refused(path, METADATA)
+        assertFailsWith<IllegalArgumentException> {
+            ForgeMetadataPass.render(emptyMap(), listOf("org.example.Main"), listOf("org.example.Main"))
+        }
+    }
+
+    @Test fun withdrawAllOutputsIfUnattributedJavaAppears(@TempDir sandbox: Path) {
+        val path = project(sandbox)
+        val late = path.resolve(java + "Late.java")
+        fun contents() = Files.walk(path).use { stream ->
+            stream.filter { Files.isRegularFile(it) && it != late }.toList().associateWith { Files.readString(it) }
+        }
+        val before = contents()
+        val worker = ForgeToFabricPass(context, sdk, beforeLink = { file ->
+            if (file == path.resolve(JSON)) Files.writeString(late, "package org.example; class Late {}")
+        })
+        assertFailsWith<IOException> { worker.apply(path) }
+        assertTrue(Files.isRegularFile(late))
+        assertEquals(before, contents())
+        Files.list(path).use { paths -> assertFalse(paths.anyMatch { it.fileName.toString().startsWith(".modporter-") }) }
+    }
+
+    @Test fun presenceOnBothClasspathsDoesNotProveMappingOrDependency(@TempDir sandbox: Path) {
+        for (owner in listOf("net.minecraft.unreviewed.SharedName", "unbound.external.Transitive")) {
+            val root = project(sandbox)
+            Files.writeString(root.resolve(java + "Extra.java"),
+                "package org.example; public class Extra { $owner unproven; }")
+            refused(root, JavaMigration.SCOPE)
+        }
+    }
 }

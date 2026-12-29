@@ -8,7 +8,7 @@ import kotlinx.serialization.json.putJsonObject
 
 /** Literal TOML subset. A table or key without an explicit destination blocks the transaction. */
 internal object ForgeMetadataPass {
-    private val field = Regex("""([a-zA-Z]+)\s*=\s*(?:"([^"\\$\p{Cntrl}]*)"|(true|false))""")
+    private val field = Regex("""([a-zA-Z]+)[ \t]*=[ \t]*(?:"([^"\\$\p{Cntrl}]*)"|(true|false))""")
 
     fun parse(text: String, build: BuildPlan): Map<String, String> {
         val header = linkedMapOf<String, String>()
@@ -53,7 +53,9 @@ internal object ForgeMetadataPass {
     }
 
     fun render(mod: Map<String, String>, main: List<String>, client: List<String>): String {
-        require(main.isNotEmpty())
+        require(main.isNotEmpty() && (main + client).distinct().size == main.size + client.size) {
+            "Missing or duplicate entrypoint"
+        }
         fun strings(values: List<String>) = buildJsonArray { values.forEach { add(JsonPrimitive(it)) } }
         return buildJsonObject {
             put("schemaVersion", 1)

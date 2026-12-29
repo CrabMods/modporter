@@ -11,7 +11,10 @@ import javax.tools.*;
 import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.jar.Attributes;
+import java.util.jar.JarFile;
 import java.util.*;
 import java.util.regex.Pattern;
 
@@ -87,6 +90,18 @@ final class JavaMigration {
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var output = new LinkedHashMap<String, String>();
         try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+            // javac can follow manifest Class-Path entries outside the verified lock.
+            for (Path jar : jars) {
+                if (!Files.isRegularFile(jar) || !jar.toRealPath().equals(jar)) {
+                    throw new IOException("Missing or indirect SDK artifact");
+                }
+                try (var archive = new JarFile(jar.toFile())) {
+                    var manifest = archive.getManifest();
+                    if (manifest != null && manifest.getMainAttributes().containsKey(Attributes.Name.CLASS_PATH)) {
+                        throw new IOException("SDK manifest supplies an unbound classpath");
+                    }
+                }
+            }
             files.setLocationFromPaths(StandardLocation.CLASS_PATH, jars);
             files.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
             var inputs = sources.entrySet().stream().map(e -> new Source(e.getKey(), e.getValue())).toList();
@@ -246,7 +261,7 @@ final class JavaMigration {
             }
             String pkg = tree.getPackageName().toString();
             require(!pkg.startsWith("net.minecraft") && !pkg.startsWith("net.fabricmc") &&
-                    !pkg.startsWith("org.spongepowered") && !pkg.startsWith("cpw.mods") &&
+                    !pkg.startsWith("com.llamalad7.mixinextras") && !pkg.startsWith("org.spongepowered") && !pkg.startsWith("cpw.mods") &&
                     !pkg.startsWith("net.neoforged") && !pkg.startsWith("com.mojang") &&
                     !pkg.startsWith("java.") && !Set.of("net", "java").contains(type.getSimpleName().toString()) &&
                     path.equals("src/main/java/" + pkg.replace('.', '/') + "/" + type.getSimpleName() + ".java"),
@@ -350,9 +365,17 @@ final class JavaMigration {
             for (var imp : tree.getImports()) {
                 String name = imp.getQualifiedIdentifier().toString();
                 require(!imp.isStatic() && !name.endsWith(".*"), SCOPE, imp, "Wildcard or static import: " + name);
-                require(!name.startsWith("org.spongepowered.asm.") && !name.startsWith("net.neoforged.") &&
+                require(!(target && name.startsWith("net.minecraftforge.")) && !name.startsWith("org.spongepowered.") && !name.startsWith("com.llamalad7.mixinextras.") && !name.startsWith("net.neoforged.") &&
                         !name.startsWith("cpw.mods.") && (target || !name.startsWith("net.fabricmc.")),
                         SCOPE, imp, "Unexpected loader import " + name);
+                require(name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("net.minecraft.") ||
+                        name.startsWith("net.minecraftforge.") || TYPES.containsKey(name) ||
+                        (target && name.startsWith("net.fabricmc.")) ||
+                        (symbol(imp.getQualifiedIdentifier()) instanceof TypeElement imported && trees.getPath(imported) != null),
+                        SCOPE, imp, "Unbound import " + name);
+                if (!target && (name.startsWith("net.minecraft.") || name.startsWith("com.mojang.blaze3d."))) {
+                    require(TYPES.containsKey(name), SCOPE, imp, "No reviewed Yarn type for " + name);
+                }
                 if (!target && (name.startsWith("net.minecraftforge.") || TYPES.containsKey(name))) {
                     require(TYPES.containsKey(name) || allowedForge(name), SCOPE, imp, "Unsupported Forge owner " + name);
                     replace(imp, "", SCOPE);
@@ -397,10 +420,17 @@ final class JavaMigration {
                             !owner.startsWith("com.mojang.blaze3d.") &&
                             !owner.startsWith("net.fabricmc.fabric.api.client.") && !clientEntries.contains(owner)),
                             SCOPE, node, "Client dependency in common code: " + owner);
-                    require(!owner.startsWith("org.spongepowered.asm.") && !owner.startsWith("net.neoforged.") &&
+                    require(!owner.startsWith("org.spongepowered.") && !owner.startsWith("com.llamalad7.mixinextras.") && !owner.startsWith("net.neoforged.") &&
                             !owner.startsWith("cpw.mods.") && (target || !owner.startsWith("net.fabricmc.")) &&
                             (!owner.startsWith("net.minecraftforge.") || (!target && allowedForge(owner))),
                             SCOPE, node, "Unsupported loader symbol " + owner);
+                    require(owner.startsWith("java.") || owner.startsWith("javax.") || owner.startsWith("net.minecraft.") ||
+                            owner.startsWith("net.minecraftforge.") || TYPES.containsKey(owner) ||
+                            (target && owner.startsWith("net.fabricmc.")) || trees.getPath(t) != null,
+                            SCOPE, node, "Unbound external type " + owner);
+                    if (!target && (owner.startsWith("net.minecraft.") || owner.startsWith("com.mojang.blaze3d."))) {
+                        require(TYPES.containsKey(owner), SCOPE, node, "No reviewed Yarn type for " + owner);
+                    }
                     if (!target && TYPES.containsKey(owner)) {
                         replace(node, TYPES.get(owner), SCOPE);
                         return true;

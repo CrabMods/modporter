@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
@@ -19,7 +20,9 @@ class ForgeToFabric1192RulePackProvider : RulePackProvider {
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.allowExperimental && context.route.id == "forge-1.19.2-to-fabric-1.19.2" &&
-            context.source.platform == "forge@1.19.2" && context.target.platform == "fabric@1.19.2")
+            context.source.platform == "forge@1.19.2" && context.target.platform == "fabric@1.19.2" &&
+            context.source == PlatformProfiles.get(context.route.source) &&
+            context.target == PlatformProfiles.get(context.route.target))
         return listOf(ForgeToFabricPass(context, options.sdkPair))
     }
 }
@@ -63,6 +66,7 @@ internal class ForgeToFabricPass(
             changes += Change(reportPath(path), line, "Convert [$owner]", from, to, Confidence.MEDIUM, owner)
         }
         try {
+            require(dir.none { it.toString() == ".." }) { "Project root contains traversal" }
             reviewed = inspect(root) { file = it }
             val before = reviewed.text
             rule = GRADLE
@@ -144,9 +148,14 @@ internal class ForgeToFabricPass(
         val images = mutableMapOf<String, FileImage>()
         val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
         val sourcePath = Regex("""src/main/java/(?:[A-Za-z_$][A-Za-z0-9_$]*/)+[A-Za-z_$][A-Za-z0-9_$]*\.java""")
+        val seen = mutableSetOf<String>()
         Files.walk(root).use { stream ->
             stream.sorted().forEach { path ->
                 val key = root.relativize(path).joinToString("/")
+                require(key.none { it == '\\' || it == ':' || it.isISOControl() } && seen.add(key.lowercase())) {
+                    "Non-portable path or case alias"
+                }
+                if (path.parent == root) require(!Files.isSymbolicLink(path)) { "Indirect root entry" }
                 if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
                 checking(key.ifEmpty { "." })
                 require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Indirect path" }
@@ -162,7 +171,9 @@ internal class ForgeToFabricPass(
                 when {
                     key in required || java -> read[key] = images.getOrPut(key) { FileImage.read(path) }.text()
                     key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
-                    lower.contains("mixin") || lower.contains("accesstransformer") ||
+                    lower.endsWith(".aw") || lower.endsWith(".at") || lower.contains("refmap") || lower.startsWith("build-logic/") ||
+                        lower.endsWith(".lockfile") || lower.endsWith(".versions.toml") ||
+                        lower.contains("mixin") || lower.contains("accesstransformer") ||
                         lower.contains("coremod") || lower.endsWith(".accesswidener") ||
                         lower.endsWith("mods.toml") || lower.endsWith("fabric.mod.json") ||
                         lower.endsWith("quilt.mod.json") || lower.contains("meta-inf/") ||

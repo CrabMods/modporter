@@ -2,7 +2,7 @@
   "module": "backend-forge-to-fabric-1192",
   "api": 1,
   "version": "1.0.0",
-  "order": 30,
+  "order": 31,
   "routes": [
     {
       "id": "forge-1.19.2-to-fabric-1.19.2",
@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.19.2",
       "status": "EXPERIMENTAL",
-      "note": "PROTOCOL_V1. Requires --experimental, a full JDK and --sdk-lock for Mojang Forge and Yarn Fabric 1.19.2. Linux compile and matrix verification pending."
+      "note": "Experimental single-project Java 17 route. Use --experimental with verified source and target SDKs. Linux JVM and native verification pending."
     }
   ],
   "packs": [

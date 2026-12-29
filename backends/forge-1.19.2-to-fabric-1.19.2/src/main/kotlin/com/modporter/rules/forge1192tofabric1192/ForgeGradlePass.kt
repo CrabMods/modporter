@@ -15,6 +15,9 @@ internal object ForgeGradlePass {
     const val LOADER = "0.16.10"
 
     private fun script(text: String): List<GradleDslStatement> {
+        require(text.all { it == '\n' || it == '\r' || it == '\t' || it in ' '..'~' } && '\\' !in text) {
+            "Unsupported Gradle escape or control character"
+        }
         val doc = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
         require(doc.tokens.none { it.isTrivia || it.kind in setOf(GradleDslTokenKind.UNKNOWN,
             GradleDslTokenKind.SEMICOLON, GradleDslTokenKind.ARROW) }) { "Unsupported Gradle tokens or comments" }
@@ -52,7 +55,7 @@ internal object ForgeGradlePass {
         val top = script(text)
         require(top.size == 2 && top[1].assignmentTarget == "rootProject.name")
         val name = top[1].words()
-        require(name.size == 5 && name.last().matches(Regex("'[A-Za-z0-9_-][A-Za-z0-9_.-]*'"))) {
+        require(name.dropLast(1) == listOf("rootProject", ".", "name", "=") && name.last().matches(Regex("'[A-Za-z0-9_-][A-Za-z0-9_.-]*'"))) {
             "Expected a literal project name"
         }
         val repos = top[0].block("pluginManagement").single().block("repositories")

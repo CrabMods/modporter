@@ -45,17 +45,17 @@ internal class ProjectPublication(
     private val beforeLink: (Path) -> Unit,
     private val unlink: (Path) -> Unit
 ) {
-    private val journal = try {
-        Files.createTempDirectory(root, ".modporter-")
-    } catch (cause: IOException) {
-        throw IOException("Could not create the publication journal", cause)
-    }
+    private val journal = root.resolve(".modporter-forge1192-fabric1192")
     private val retirement = journal.resolve("mods.toml")
     private val originals = linkedMapOf<String, Path>()
     private val installed = linkedMapOf<String, FileImage>()
     private val disposable = linkedSetOf<Path>()
 
     fun publish(writes: Map<String, String>): List<ReportNote> {
+        for (key in reviewed.keys + writes.keys) projectPath(root, key)
+        require(TOML in reviewed && TOML !in writes && JSON !in reviewed && JSON in writes &&
+            writes.keys.all { it == JSON || it in reviewed }) { "Unreviewed publication" }
+        Files.createDirectory(journal)
         var failure: IOException? = null
         try {
             val staged = writes.mapValues { (key, text) ->
@@ -66,12 +66,17 @@ internal class ProjectPublication(
                 check(image.text() == text) { "Staged output changed" }
                 temp to image
             }
+            val probe = Files.createLink(journal.resolve("link-probe"), staged.getValue(JSON).first)
+            disposable.add(probe)
+            Files.delete(probe)
+            disposable.remove(probe)
             claim(TOML)
             for ((key, output) in staged) {
                 val (temp, image) = output
                 if (key != JSON) claim(key)
                 val file = root.resolve(key)
                 beforeLink(file)
+                checkProjectPath(root, file)
                 Files.createLink(file, temp)
                 installed[key] = image
             }
@@ -101,6 +106,8 @@ internal class ProjectPublication(
         val file = root.resolve(key)
         val saved = if (key == TOML) retirement else journal.resolve("original-${originals.size}")
         beforeMove(file)
+        checkProjectPath(root, file)
+        if (FileImage.read(file) != reviewed.getValue(key)) throw PublicationConflict(key)
         Files.move(file, saved, ATOMIC_MOVE)
         originals[key] = saved
         if (FileImage.read(saved) != reviewed.getValue(key)) throw PublicationConflict(key)
@@ -109,6 +116,12 @@ internal class ProjectPublication(
     private fun verifyCommit() {
         for ((key, image) in installed) {
             if (key != JSON && FileImage.read(root.resolve(key)) != image) throw PublicationConflict(key)
+        }
+        verifyJavaInventory(root, reviewed.keys)
+        for ((key, image) in reviewed) {
+            if (key !in originals && !isResource(key) && FileImage.read(projectPath(root, key)) != image) {
+                throw PublicationConflict(key)
+            }
         }
         // Compare the entire tree, including names first seen after planning. The journal is outside
         // this tree, so only the two reviewed descriptor operations change the expected inventory.
@@ -145,6 +158,7 @@ internal class ProjectPublication(
             recover(key, slot) {
                 val file = root.resolve(key)
                 beforeMove(file)
+                checkProjectPath(root, file)
                 Files.move(file, slot, ATOMIC_MOVE)
                 // Inspect what we actually withdrew. Put an editor's save back, even on a read error.
                 var owned = false
@@ -158,7 +172,7 @@ internal class ProjectPublication(
         }
         for ((key, saved) in originals.entries.toList().asReversed()) {
             recover(key, saved) {
-                Files.createLink(root.resolve(key), saved)
+                Files.createLink(projectPath(root, key), saved)
                 disposable.add(saved)
             }
         }
