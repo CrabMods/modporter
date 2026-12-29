@@ -131,7 +131,7 @@ class MultiHopComposerTest {
         invokedEdges: MutableList<String> = mutableListOf(),
         failOnEdge: String? = null,
         failureMode: String = "refusal",
-        resolveSdk: (Path?, MigrationContext) -> SdkPair? = SdkPair::resolve
+        resolveSdk: (Path?, MigrationContext) -> SdkPair? = SdkPair.Companion::resolve
     ): MultiHopRunner {
         return MultiHopRunner(
             registeredRoutes = MigrationRoutes.all,
