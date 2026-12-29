@@ -107,7 +107,7 @@ class PublicSdkTests(unittest.TestCase):
         from hashlib import sha256
         content = b"mock mappings"
         relative = Path("jars/mojang-client-mappings-1.21.1.txt")
-        for route in ["fabric-1.21.1-to-neoforge-1.21.1","fabric-1.21.1-to-fabric-26.1.2"]:
+        for route in ["fabric-1.21.1-to-neoforge-1.21.1", "fabric-1.21.1-to-fabric-26.1.2", "neoforge-1.21.1-to-fabric-1.21.1"]:
             files = sdk.mapping_files(route)
             self.assertEqual(files[relative],"140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec")
 
@@ -135,8 +135,9 @@ class PublicSdkTests(unittest.TestCase):
     def test_missing_fabric_mapping_never_commits_an_incomplete_cache(self):
         with tempfile.TemporaryDirectory() as d, patch.object(sdk, "prepare", side_effect=self.example):
             cache = Path(d).resolve()
-            with self.assertRaisesRegex(ValueError, "SDK mapping"):
-                sdk.cached_pair("fabric-1.21.1-to-neoforge-1.21.1",False,cache,"test")
+            for route in ("fabric-1.21.1-to-neoforge-1.21.1", "neoforge-1.21.1-to-fabric-1.21.1"):
+                with self.assertRaisesRegex(ValueError, "SDK mapping"):
+                    sdk.cached_pair(route, False, cache, "test")
             self.assertEqual(list(cache.iterdir()), [])
 
     def test_zip_sdk_route_notes_forbid_mandatory_sdk_lock_prompts(self):

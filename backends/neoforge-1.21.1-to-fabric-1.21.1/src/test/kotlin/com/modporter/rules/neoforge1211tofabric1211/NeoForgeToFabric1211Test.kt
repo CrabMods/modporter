@@ -12,7 +12,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.attribute.BasicFileAttributes
+import com.modporter.core.io.PhysicalFileIdentity
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -68,7 +68,54 @@ class NeoForgeToFabric1211Test {
             overrideMappingTable = table,
             deferFlushToFinalPass = deferFlushToFinalPass,
             overrideTargetClasspath = testTargetSdkClasspath(),
+            fixtureSourceRoot = table?.let(::mappingFixtureSources),
         )
+
+    // The mapping text describes names. Supply actual source declarations to the
+    // symbol solver for tests of instance, generic and chained receivers.
+    private fun mappingFixtureSources(table: NeoForgeToFabricSdkContext.MappingTable): Path {
+        val root = Files.createTempDirectory(tempDir, "source-sdk-")
+        fun declare(fqn: String, body: String) {
+            val file = root.resolve(fqn.replace('.', '/') + ".java")
+            Files.createDirectories(file.parent)
+            file.writeText("package ${fqn.substringBeforeLast('.')}; public $body")
+        }
+        val classes = table.mojangToYarnClass.keys
+        for (fqn in classes) {
+            if ('$' in fqn || fqn.substringBeforeLast('.').substringAfterLast('.').first().isUpperCase()) continue
+            val simple = fqn.substringAfterLast('.')
+            val declaration = when (fqn) {
+                "net.minecraft.tags.TagKey" -> "class TagKey<T> {}"
+                "net.minecraft.network.protocol.common.custom.CustomPacketPayload" -> "interface CustomPacketPayload {}"
+                "net.minecraft.server.level.ServerPlayer" ->
+                    "class ServerPlayer { public net.minecraft.server.network.ServerGamePacketListenerImpl connection; }"
+                "net.minecraft.core.registries.BuiltInRegistries" ->
+                    "class BuiltInRegistries { public static net.minecraft.core.Registry<net.minecraft.world.level.block.Block> BLOCK; }"
+                "net.minecraft.core.Registry" ->
+                    "class Registry<T> { public java.util.Optional<T> getOptional(net.minecraft.resources.ResourceLocation id) { return null; } }"
+                "com.mojang.math.Axis" ->
+                    "interface Axis { org.joml.Quaternionf rotationDegrees(float degrees); }"
+                else -> "class $simple {}"
+            }
+            declare(fqn, declaration)
+        }
+        if ("net.minecraft.world.entity.EntityType.Builder" in classes) {
+            declare("net.minecraft.world.entity.EntityType", """class EntityType {
+                public static class Builder<T> {
+                    public static <T> Builder<T> of(Object a, Object b) { return null; }
+                    public Builder<T> sized(float w, float h) { return this; }
+                    public Builder<T> eyeHeight(float h) { return this; }
+                    public Builder<T> clientTrackingRange(int r) { return this; }
+                }
+            }""")
+        }
+        if ("com.mojang.blaze3d.vertex.PoseStack" in classes) {
+            declare("org.joml.Matrix4f", "class Matrix4f {}")
+            declare("org.joml.Quaternionf",
+                "class Quaternionf { public Quaternionf rotateAxis(float a, float x, float y, float z) { return this; } }")
+        }
+        return root
+    }
 
     private fun snapshotProjectTree(root: Path): Map<String, String> {
         val out = sortedMapOf<String, String>()
@@ -893,7 +940,28 @@ class NeoForgeToFabric1211Test {
         }
     }
 
-    private fun fileKey(path: Path) = Files.readAttributes(path, BasicFileAttributes::class.java).fileKey()
+    private fun fileKey(path: Path) = PhysicalFileIdentity.requireRegularFile(path).key
+
+    @Test
+    fun committedPublicationReportsBackupAndScratchCleanupFailures() {
+        val root = Files.createDirectory(tempDir.resolve("cleanup"))
+        val a = root.resolve("a").apply { writeText("old a") }
+        val b = root.resolve("b").apply { writeText("old b") }
+        val visited = mutableListOf<String>()
+        val warnings = publishProject(root, listOf(a, b).associateWith { OriginalFile.capture(root, it) },
+            mapOf(a to "committed", b to "also committed"), emptySet(), beforePublish = {}, cleanup = { path ->
+                visited.add(path.fileName.toString())
+                if (path.fileName.toString() == "old-0") throw IOException("private detail: $path")
+                Files.delete(path)
+            })
+        assertEquals("committed", a.readText())
+        assertEquals("also committed", b.readText())
+        assertEquals(3, visited.size)
+        assertEquals(2, warnings.size)
+        assertTrue(warnings.any { "backup" in it.text })
+        assertTrue(warnings.any { "scratch" in it.text })
+        assertTrue(warnings.all { "committed" in it.text && root.toString() !in it.text })
+    }
 
     private fun checkPublicationRollback(failAt: Int) {
         val root = Files.createDirectory(tempDir.resolve("rollback-$failAt"))
@@ -1922,7 +1990,54 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
-    fun `maps com mojang blaze3d classes and resolves chained fluent builder calls when generics obscure symbol solver`() {
+    fun missingOrConflictingSdkOwnersNeverAuthorizeMemberRewrites() {
+        val a = "net.minecraft.test.Owner"
+        val b = "net.minecraft.other.Owner"
+        val child = "net.minecraft.test.Child"
+        fun method(owner: String) = NeoForgeToFabricSdkContext.MappedMethod(owner, "probe", "mapped", "()V", "()V")
+        fun field(owner: String) = NeoForgeToFabricSdkContext.MappedField(owner, "flag", "mappedFlag", "I", "I")
+        val classes = mapOf(a to "net.minecraft.target.A", b to "net.minecraft.target.B", child to child)
+        val table = NeoForgeToFabricSdkContext.MappingTable(classes, classes.entries.associate { it.value to it.key },
+            mapOf((a to "probe") to listOf(method(a)), (b to "probe") to listOf(method(b)),
+                (a to "open") to listOf(NeoForgeToFabricSdkContext.MappedMethod(a, "open", "open",
+                    "()Lnet/minecraft/test/Owner;", "()Lnet/minecraft/target/A;"))),
+            mapOf((a to "flag") to listOf(field(a)), (b to "flag") to listOf(field(b))))
+        assertEquals(method(a), table.resolveUniqueMethod(child, "probe", 0, listOf(a)))
+        for (order in listOf(listOf(a, b), listOf(b, a))) {
+            assertNull(table.resolveUniqueMethod(child, "probe", 0, order))
+            assertNull(table.resolveUniqueField(child, "flag", order))
+        }
+        for ((index, source) in listOf(
+            // Only a mapping descriptor suggests the result of open. It has no source declaration.
+            "import $a; class Case { void f() { Owner.open().probe(); } }",
+            "import $a; import $b; class Case { void f(Owner o) { o.probe(); } }",
+            "import net.minecraft.test.*; import net.minecraft.other.*; class Case { Owner o; }",
+        ).withIndex()) {
+            val project = tempDir.resolve("unbound-$index")
+            writeNeoForgeProject(project, mapOf("demo/Case.java" to "package demo; $source"))
+            val before = snapshotProjectTree(project)
+            val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == "neo2fabric.map.ambiguous" }, source)
+            assertTrue(result.changes.isEmpty())
+            assertEquals(before, snapshotProjectTree(project))
+        }
+        val project = tempDir.resolve("bound")
+        writeNeoForgeProject(project, mapOf("demo/Case.java" to """
+            package demo;
+            import $a;
+            class Case {
+                static class Local { void probe() {} }
+                void f(Owner bound, Local other) { bound.probe(); other.probe(); }
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val output = project.resolve("src/main/java/demo/Case.java").readText()
+        assertTrue("bound.mapped()" in output && "other.probe()" in output, output)
+    }
+
+    @Test
+    fun `maps com mojang blaze3d classes and solver-bound fluent builder calls`() {
         val table = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
             """
             com.mojang.blaze3d.vertex.PoseStack -> fbi:
@@ -2683,6 +2798,29 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun hostEnvironmentReadsVetoEvenWhenVersionPropertiesArePresent() {
+        for ((index, expression) in listOf(
+            "version = System.getenv('PATH')",
+            "version = (System.getenv('MISSING') ?: '1.0')",
+            "version = providers.environmentVariable('PATH').get()",
+            """version = "${'$'}{System.getenv('PATH')}"""",
+            "def v = System /* gap */ . getenv('PATH')",
+        ).withIndex()) {
+            val project = tempDir.resolve("host-$index")
+            writeNeoForgeProject(project, emptyMap())
+            val file = project.resolve(if (index == 4) "settings.gradle" else "build.gradle")
+            file.writeText(expression + "\n")
+            val before = snapshotProjectTree(project)
+            val result = NeoForgeToFabricGradleBuildPass(testSdk()).apply(project)
+            assertTrue(result.refusals.any { "Host environment" in it.reason })
+            assertTrue(result.changes.isEmpty())
+            assertEquals(before, snapshotProjectTree(project))
+        }
+        assertFalse(NeoForgeToFabricProjectLayout.usesHostEnvironment(
+            "// System.getenv('ignored')\ndef example = 'System.getenv()'"))
+    }
+
+    @Test
     fun `evaluates source-backed Gradle version expression without guessing and fails closed when primaryModId is absent`() {
         val build = """
             plugins { id 'net.neoforged.moddev' version '1.0.14' }
@@ -2690,7 +2828,9 @@ class NeoForgeToFabric1211Test {
             group = mod_group_id
         """.trimIndent()
         val resolved = NeoForgeToFabricProjectLayout.extractGradleVersionExpression(build, mapOf("minecraft_version" to "1.21.1"))
-        assertEquals("0.0.0-local-1.21.1", resolved)
+        assertNull(resolved)
+        assertEquals("2.0-1.21.1", NeoForgeToFabricProjectLayout.extractGradleVersionExpression(
+            "version = '2.0-' + project.minecraft_version", mapOf("minecraft_version" to "1.21.1")))
         assertNull(NeoForgeToFabricProjectLayout.extractGradleVersionExpression("version = computeDynamicVersion()", emptyMap()))
 
         // P1.01: Shared GradleDslParser handles braces inside strings/comments and nested blocks accurately
@@ -4330,7 +4470,7 @@ class NeoForgeToFabric1211Test {
                 """.trimIndent(),
             )
         )
-        val posSdk = testSdk(deferFlushToFinalPass = true)
+        val posSdk = testSdk(itemStackMappings(), deferFlushToFinalPass = true)
         assertTrue(NeoForgeToFabricGradleBuildPass(posSdk).apply(posProj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricMappingsPass(posSdk).apply(posProj).refusals.isEmpty())
         assertTrue(NeoForgeToFabricApiPass(posSdk).apply(posProj).refusals.isEmpty())
@@ -4360,7 +4500,7 @@ class NeoForgeToFabric1211Test {
             )
         )
         val beforeSnap = snapshotProjectTree(negProj)
-        val negSdk = testSdk(deferFlushToFinalPass = true)
+        val negSdk = testSdk(itemStackMappings(), deferFlushToFinalPass = true)
         val refusals = buildList {
             addAll(NeoForgeToFabricGradleBuildPass(negSdk).apply(negProj).refusals)
             addAll(NeoForgeToFabricMappingsPass(negSdk).apply(negProj).refusals)

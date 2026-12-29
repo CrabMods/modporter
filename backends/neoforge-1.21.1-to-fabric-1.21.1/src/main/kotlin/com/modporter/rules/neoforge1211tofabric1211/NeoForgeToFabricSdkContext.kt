@@ -38,6 +38,7 @@ internal class NeoForgeToFabricSdkContext(
     private val overrideMappingTable: MappingTable? = null,
     val deferFlushToFinalPass: Boolean = false,
     private val overrideTargetClasspath: List<Path>? = null,
+    private val fixtureSourceRoot: Path? = null,
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
@@ -95,7 +96,7 @@ internal class NeoForgeToFabricSdkContext(
             if (semi < 0) return null
             val ownerInternal = rawTarget.substring(1, semi)
             if (!isMojangInternal(ownerInternal)) return null
-            val mappedOwner = mapClassInternal(ownerInternal) ?: ownerInternal
+            val mappedOwner = mapClassInternal(ownerInternal) ?: return null
             val rest = rawTarget.substring(semi + 1)
             if (rest.isEmpty()) {
                 return "L$mappedOwner;"
@@ -111,7 +112,7 @@ internal class NeoForgeToFabricSdkContext(
                 } else {
                     val arity = countDescriptorParams(desc)
                     val pTypes = descriptorParamTypes(desc)
-                    resolveUniqueMethod(ownerDot, mName, arity, supertypesLookup(ownerDot), pTypes)?.yarnName ?: mName
+                    resolveUniqueMethod(ownerDot, mName, arity, supertypesLookup(ownerDot), pTypes)?.yarnName ?: return null
                 }
                 return "L$mappedOwner;$mappedName$mappedDesc"
             }
@@ -120,7 +121,7 @@ internal class NeoForgeToFabricSdkContext(
                 val fName = rest.substring(0, colon)
                 val fDesc = rest.substring(colon + 1)
                 val mappedFieldDesc = mapDescriptor(fDesc)
-                val mappedFieldName = resolveUniqueField(ownerDot, fName, supertypesLookup(ownerDot))?.yarnName ?: fName
+                val mappedFieldName = resolveUniqueField(ownerDot, fName, supertypesLookup(ownerDot))?.yarnName ?: return null
                 return "L$mappedOwner;$mappedFieldName:$mappedFieldDesc"
             }
             return null
@@ -161,12 +162,10 @@ internal class NeoForgeToFabricSdkContext(
             supertypes: List<String> = emptyList(),
             paramTypeFqns: List<String>? = null,
         ): MappedMethod? {
-            val searchOrder = listOf(ownerMojang) + supertypes
+            val matches = mutableListOf<MappedMethod>()
+            val searchOrder = (listOf(ownerMojang) + supertypes).map { it.replace('$', '.') }.distinct()
             for (owner in searchOrder) {
-                val normalized = owner.replace('$', '.')
-                val candidates = methodsByOwnerAndName[normalized to mojangName]
-                    ?: methodsByOwnerAndName[owner to mojangName]
-                    ?: continue
+                val candidates = methodsByOwnerAndName[owner to mojangName] ?: continue
                 val exactArity = if (paramCount == null) candidates else candidates.filter { it.paramCount == paramCount }
                 val filtered = if (exactArity.isNotEmpty() || paramCount == null) {
                     exactArity
@@ -177,17 +176,18 @@ internal class NeoForgeToFabricSdkContext(
                     }
                 }
                 if (filtered.isEmpty()) continue
-                val distinctNames = filtered.map { it.yarnName }.distinct()
-                if (distinctNames.size == 1) return filtered.first()
-                if (paramTypeFqns != null && paramTypeFqns.size == paramCount) {
-                    val exactMatches = filtered.filter { m -> descriptorParamTypes(m.mojangDesc) == paramTypeFqns }
-                    val exactNames = exactMatches.map { it.yarnName }.distinct()
-                    if (exactNames.size == 1) return exactMatches.first()
+                if (mapClass(owner) == null) return null
+                val selected = if (filtered.map { it.yarnName }.distinct().size == 1) filtered else {
+                    if (paramTypeFqns == null || paramTypeFqns.size != paramCount) return null
+                    filtered.filter { descriptorParamTypes(it.mojangDesc) == paramTypeFqns }
                 }
-                // Ambiguous overload mapping for this arity — fail closed!
-                return null
+                if (selected.map { it.yarnName }.distinct().size != 1) return null
+                // A direct declaration shadows inherited declarations. Inherited
+                // candidates must identify a single declaring owner, regardless of order.
+                if (owner == searchOrder.first()) return selected.first()
+                matches.add(selected.first())
             }
-            return null
+            return matches.singleOrNull()
         }
 
         fun resolveUniqueField(
@@ -195,17 +195,16 @@ internal class NeoForgeToFabricSdkContext(
             mojangName: String,
             supertypes: List<String> = emptyList(),
         ): MappedField? {
-            val searchOrder = listOf(ownerMojang) + supertypes
+            val matches = mutableListOf<MappedField>()
+            val searchOrder = (listOf(ownerMojang) + supertypes).map { it.replace('$', '.') }.distinct()
             for (owner in searchOrder) {
-                val normalized = owner.replace('$', '.')
-                val candidates = fieldsByOwnerAndName[normalized to mojangName]
-                    ?: fieldsByOwnerAndName[owner to mojangName]
-                    ?: continue
-                val distinctNames = candidates.map { it.yarnName }.distinct()
-                if (distinctNames.size == 1) return candidates.first()
-                return null
+                val candidates = fieldsByOwnerAndName[owner to mojangName] ?: continue
+                if (mapClass(owner) == null) return null
+                val selected = candidates.distinct().singleOrNull() ?: return null
+                if (owner == searchOrder.first()) return selected
+                matches.add(selected)
             }
-            return null
+            return matches.singleOrNull()
         }
 
         /**
@@ -611,8 +610,11 @@ internal class NeoForgeToFabricSdkContext(
             runCatching {
                 val ct = pool.makeClass(ByteArrayInputStream(bytes), false)
                 loadedClassNames.add(ct.name)
+                loadedClassNames.add(ct.name.replace('$', '.'))
             }
         }
+
+        fun containsSdkClass(fqn: String): Boolean = fqn in loadedClassNames
 
         fun hasClass(fqn: String): Boolean =
             fqn in loadedClassNames ||
@@ -776,7 +778,10 @@ internal class NeoForgeToFabricSdkContext(
 
     fun createSourceSolver(info: NeoForgeToFabricProjectLayout.ProjectInfo): CombinedTypeSolver? {
         // Injected mapping fixtures still need Java source and JDK symbol ownership.
-        if (sdkPair == null && overrideMappingTable != null) return buildSolver(info, emptyList())
+        if (sdkPair == null && overrideMappingTable != null) {
+            val roots = info.javaRoots + listOfNotNull(fixtureSourceRoot)
+            return buildSolver(info.copy(javaRoots = roots), emptyList())
+        }
         val pair = sdkPair ?: return null
         return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
     }
@@ -968,8 +973,8 @@ internal class NeoForgeToFabricSdkContext(
         val pendingNotes = stagedNotes.getOrPut(root) { mutableListOf() }
         pendingNotes.addAll(decisions)
         if (deferFlushToFinalPass && !isFinalPass) return@synchronized result
-        flushStagedToDisk(root)
-        result.copy(changes = pending, notes = pendingNotes,
+        val warnings = flushStagedToDisk(root)
+        result.copy(changes = pending, notes = pendingNotes + warnings,
             registeredRuleIds = pass.registeredRuleIds + pending.map { it.ruleId })
     }
 
@@ -986,12 +991,13 @@ internal class NeoForgeToFabricSdkContext(
     private fun reportText(text: String): String =
         if (privateText.containsMatchIn(text)) "[private detail omitted]" else text.take(320)
 
-    fun flushStagedToDisk(project: Path, beforePublish: (Path) -> Unit = {}) {
+    fun flushStagedToDisk(project: Path, beforePublish: (Path) -> Unit = {}): List<ReportNote> {
         val root = project.toAbsolutePath().normalize()
-        synchronized(stagedWrites) {
-            publishProject(root, originals[root].orEmpty(), stagedWrites[root].orEmpty(),
+        return synchronized(stagedWrites) {
+            val warnings = publishProject(root, originals[root].orEmpty(), stagedWrites[root].orEmpty(),
                 stagedDeletes[root].orEmpty(), beforePublish)
             clearStaged(root)
+            warnings
         }
     }
 

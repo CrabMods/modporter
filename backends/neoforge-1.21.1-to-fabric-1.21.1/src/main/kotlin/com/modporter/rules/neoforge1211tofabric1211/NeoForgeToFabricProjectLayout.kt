@@ -98,9 +98,11 @@ internal object NeoForgeToFabricProjectLayout {
             }
 
         val explicitBuildVersion: String?
-            get() = (extractGradleLiteralAssignment(buildGradleText, "version")
-                ?: extractGradleVersionExpression(buildGradleText, properties))
-                ?.takeIf { it.isNotBlank() && !it.contains("\${") }
+            get() {
+                if (buildGradleText == null || usesHostEnvironment(buildGradleText)) return null
+                return extractGradleLiteralAssignment(buildGradleText, "version")
+                    ?: extractGradleVersionExpression(buildGradleText, properties)
+            }
 
         val explicitBuildGroup: String?
             get() = extractGradleLiteralAssignment(buildGradleText, "group")
@@ -372,14 +374,22 @@ internal object NeoForgeToFabricProjectLayout {
         return null
     }
 
-    /**
-     * Deterministically evaluates source-declared top-level Gradle `version = <expr>` expressions
-     * composed strictly of string literals (with `${prop}` from gradle.properties),
-     * `(System.getenv("VAR") ?: "fallback")`, or declared property names joined with `+`.
-     * Returns null (failing closed) on any unknown/unprovable expression.
-     */
+    private val environmentLookup = Regex("""\b(?:getenv|environmentVariable|environmentVariablesPrefixedBy)\b""")
+
+    // Inspect executable tokens and GString expressions, never comments or ordinary string data.
+    internal fun usesHostEnvironment(text: String): Boolean {
+        val tokens = GradleDslParser.parse(text, GradleDslDialect.GROOVY).tokens.filterNot { it.isTrivia }
+        return tokens.withIndex().any { (i, token) ->
+            (token.kind == GradleDslTokenKind.IDENTIFIER && environmentLookup.matches(token.text)) ||
+                (tokens.getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT &&
+                    token.unquotedLiteralOrNull(GradleDslDialect.GROOVY)?.let(environmentLookup::matches) == true) ||
+                token.interpolations.any { environmentLookup.containsMatchIn(it.slice(text)) }
+        }
+    }
+
+    /** Only literal strings and project properties joined with plus are reproducible. */
     internal fun extractGradleVersionExpression(buildText: String?, props: Map<String, String>): String? {
-        if (buildText.isNullOrBlank()) return null
+        if (buildText.isNullOrBlank() || usesHostEnvironment(buildText)) return null
         val doc = GradleDslParser.parse(buildText, GradleDslDialect.GROOVY)
         val targets = setOf("version", "project.version")
         val stmt = doc.topLevelStatements.firstOrNull {
@@ -392,7 +402,6 @@ internal object NeoForgeToFabricProjectLayout {
         val terms = splitTokensOnTopLevelPlus(rhsTokens)
         if (terms.isEmpty()) return null
 
-        val envNameRx = Regex("""^[A-Za-z0-9_]+$""")
         val out = StringBuilder()
         for (rawTerm in terms) {
             val term = stripOuterParens(rawTerm)
@@ -413,23 +422,6 @@ internal object NeoForgeToFabricProjectLayout {
             if (propName != null) {
                 val propVal = props[propName]?.takeIf { it.isNotBlank() } ?: return null
                 out.append(propVal)
-                continue
-            }
-            if (term.size == 8 &&
-                term[0].kind == GradleDslTokenKind.IDENTIFIER && term[0].text == "System" &&
-                term[1].kind == GradleDslTokenKind.DOT &&
-                term[2].kind == GradleDslTokenKind.IDENTIFIER && term[2].text == "getenv" &&
-                term[3].kind == GradleDslTokenKind.LPAREN &&
-                term[4].kind == GradleDslTokenKind.STRING && !term[4].hasInterpolation &&
-                term[5].kind == GradleDslTokenKind.RPAREN &&
-                term[6].kind == GradleDslTokenKind.OPERATOR && term[6].text == "?:" &&
-                term[7].kind == GradleDslTokenKind.STRING
-            ) {
-                val envName = term[4].unquotedLiteralOrNull(GradleDslDialect.GROOVY)
-                    ?.takeIf { envNameRx.matches(it) } ?: return null
-                val fallback = resolveGradleStringToken(term[7], props) ?: return null
-                val resolved = System.getenv(envName)?.takeIf { it.isNotBlank() } ?: fallback
-                out.append(resolved)
                 continue
             }
             return null

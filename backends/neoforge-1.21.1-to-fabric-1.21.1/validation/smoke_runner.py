@@ -168,13 +168,10 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    producer_group = parser.add_mutually_exclusive_group(required=True)
-    producer_group.add_argument("--jar", type=Path, default=None)
-    producer_group.add_argument("--components-zip", type=Path, default=None)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-21", type=Path, default=None)
     parser.add_argument("--java-25", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
@@ -184,52 +181,42 @@ def main(argv: list[str] | None = None) -> int:
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    producer_path = (args.components_zip or args.jar).resolve(strict=True)
-    producer_sha = _sha256(producer_path)
+    repo_root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_sha = _sha256(distribution)
+
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    repo_root = Path(__file__).resolve().parents[3]
 
     jdk21 = _resolve_java_home(args.java_21, "MODPORTER_GATE_JAVA_21_HOME", "MODPORTER_JAVA_21_HOME", "JAVA_HOME")
     jdk25 = _resolve_java_home(args.java_25, "MODPORTER_GATE_JAVA_25_HOME", "MODPORTER_JAVA_25_HOME")
     gradle_home = (args.gradle_home or Path(os.environ.get("GRADLE_USER_HOME", str(work / "gradle-user")))).resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock = args.sdk_lock
-    if sdk_lock is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from prepare_sdk import prepare_sdks
-
-        sdk_lock = Path(prepare_sdks(work / "sdk", repo_root, jdk21, jdk25, gradle_home)["sdkLock"])
-    sdk_lock = sdk_lock.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
     report_path = work / "report.md"
+    if ported_dir.exists():
+        raise FileExistsError(ported_dir)
     if not args.source:
         _write_smoke_fixture(input_dir, repo_root)
 
     port_env = _with_en_us_locale(dict(os.environ))
     port_env["JAVA_HOME"] = str(jdk21)
     port_env["PATH"] = f"{jdk21 / 'bin'}{os.pathsep}{port_env.get('PATH', '')}"
-    if args.components_zip is not None:
-        cli_dir = work / "components-cli"
-        if cli_dir.exists():
-            shutil.rmtree(cli_dir)
-        cli_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(producer_path) as zf:
-            zf.extractall(cli_dir)
-        launcher = cli_dir / ("modporter.cmd" if os.name == "nt" else "modporter")
-        if os.name != "nt":
-            launcher.chmod(0o755)
-        cli_cmd = [str(launcher)]
-    else:
-        cli_cmd = [_java_exe(jdk21), "-jar", str(producer_path)]
+    port_env["MODPORTER_JAVA_21_HOME"] = str(jdk21)
+    port_env["MODPORTER_JAVA_25_HOME"] = str(jdk25)
 
     subprocess.run(
-        cli_cmd
-        + [
-            "port",
+        [
+            cli, "port",
             "--src",
             str(input_dir),
             "--out",
@@ -239,15 +226,18 @@ def main(argv: list[str] | None = None) -> int:
             "--to",
             "fabric@1.21.1",
             "--experimental",
-            "--offline",
-            "--sdk-lock",
-            str(sdk_lock),
             "--report",
             str(report_path),
         ],
         env=port_env,
         check=True,
     )
+
+    if not sdk_lock.is_file():
+        raise RuntimeError(f"Expected public CLI auto-prepare to populate {sdk_lock}")
+    report_text = report_path.read_text(encoding="utf-8")
+    if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
+        raise RuntimeError(f"Port report recorded errors or skipped items in {report_path}")
 
     tgt_env = _gradle_env(os.environ, jdk25, gradle_home)
     subprocess.run(

@@ -1,5 +1,8 @@
 package com.modporter.rules.neoforge1211tofabric1211
 
+import com.modporter.core.io.FileKey
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -9,16 +12,12 @@ import java.nio.file.attribute.FileTime
 private fun attributes(path: Path): BasicFileAttributes =
     Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
 
-private data class Identity(val key: Any, val created: FileTime)
+private data class Identity(val key: FileKey, val created: FileTime)
 
 private fun identity(path: Path, directory: Boolean): Identity {
-    val attrs = attributes(path)
-    check(if (directory) attrs.isDirectory else attrs.isRegularFile) { "Unexpected file type or link: $path" }
-    check(path.toRealPath().toString() == path.toString()) { "Aliased path: $path" }
-    if (!directory && "unix" in path.fileSystem.supportedFileAttributeViews()) {
-        check(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) == 1) { "Hard-linked file: $path" }
-    }
-    return Identity(checkNotNull(attrs.fileKey()) { "Unknown physical identity: $path" }, attrs.creationTime())
+    val entry = if (directory) PhysicalFileIdentity.requireDirectory(path)
+        else PhysicalFileIdentity.requireRegularFile(path)
+    return Identity(entry.key, attributes(path).creationTime())
 }
 
 /** An absent target is a precondition too. Never read through a linked ancestor. */
@@ -77,9 +76,10 @@ internal fun publishProject(
     writes: Map<Path, String>,
     deletes: Set<Path>,
     beforePublish: (Path) -> Unit,
-) {
+    cleanup: (Path) -> Unit = Files::delete,
+): List<ReportNote> {
     val plan = (writes.keys + deletes).map { originals.getValue(it) }
-    if (plan.isEmpty()) return
+    if (plan.isEmpty()) return emptyList()
     originals.values.forEach { it.verify() }
     val scratch = Files.createTempDirectory(root, ".modporter-publish-")
     val journal = mutableListOf<() -> Unit>()
@@ -131,6 +131,18 @@ internal fun publishProject(
         runCatching { Files.delete(scratch) }.onFailure(failure::addSuppressed)
         throw failure
     }
-    backups.forEach { Files.delete(it) }
-    Files.delete(scratch)
+    // All installs have committed. Cleanup is independent of rollback and must
+    // attempt every entry even if an earlier backup remains locked.
+    val warnings = mutableListOf<ReportNote>()
+    fun retire(path: Path, kind: String) {
+        try {
+            cleanup(path)
+        } catch (failure: Exception) {
+            warnings.add(ReportNote("Publication",
+                "Warning: committed changes. Private $kind cleanup pending (${failure.javaClass.simpleName})."))
+        }
+    }
+    backups.forEach { retire(it, "backup") }
+    retire(scratch, "scratch")
+    return warnings
 }

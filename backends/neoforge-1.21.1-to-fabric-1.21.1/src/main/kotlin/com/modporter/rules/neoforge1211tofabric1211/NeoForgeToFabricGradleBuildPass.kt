@@ -83,6 +83,24 @@ internal class NeoForgeToFabricGradleBuildPass(
             return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
         }
         val buildText = info.buildGradleText.orEmpty()
+        val settingsFile = root.resolve("settings.gradle")
+        val settings = try {
+            OriginalFile.capture(root, settingsFile).also { sdk.rememberOriginal(root, it) }
+        } catch (failure: Exception) {
+            refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", settingsFile, 1,
+                "Cannot verify Gradle settings ownership (${failure.javaClass.simpleName})."))
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
+        }
+        val hostLookup = when {
+            NeoForgeToFabricProjectLayout.usesHostEnvironment(buildText) -> info.buildGradle
+            NeoForgeToFabricProjectLayout.usesHostEnvironment(settings.bytes?.decodeToString().orEmpty()) -> settingsFile
+            else -> null
+        }
+        if (hostLookup != null) {
+            refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", hostLookup, 1,
+                "Host environment lookups cannot supply reproducible Gradle metadata."))
+            return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
+        }
         val unmaskedBuildCode = if (buildText.isNotBlank()) {
             GradleDslParser.maskCode(buildText, GradleDslDialect.GROOVY, maskStrings = false)
         } else ""
@@ -284,7 +302,6 @@ internal class NeoForgeToFabricGradleBuildPass(
         }
 
         // 2. settings.gradle
-        val settingsFile = root.resolve("settings.gradle")
         val newSettings = """pluginManagement {
     repositories {
         mavenCentral()
