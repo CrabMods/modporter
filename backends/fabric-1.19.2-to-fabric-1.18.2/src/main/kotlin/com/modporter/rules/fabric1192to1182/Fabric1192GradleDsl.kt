@@ -1,7 +1,14 @@
 package com.modporter.rules.fabric1192to1182
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
+import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.GradleStringQuoteStyle
+
 /**
- * Comment-, string-, and brace-scope-aware Gradle Groovy/Kotlin DSL lexer and block parser.
+ * Backend block-scope view over the shared [GradleDslParser] Groovy/Kotlin lexer,
+ * structural balance diagnostics, and non-overlapping span edit applier.
  * Guarantees build-script rewrites touch only real code tokens in their valid Gradle DSL blocks
  * and never corrupt line/block comments, single/double/triple-quoted strings, assignments,
  * or unrelated blocks such as `ext`, `repositories`, `publishing`, or `buildscript`.
@@ -295,11 +302,65 @@ internal object Fabric1192GradleDsl {
     }
 
     fun parse(source: String, isKotlinDsl: Boolean): ParsedDsl {
-        val allTokens = tokenize(source, isKotlinDsl)
+        val dialect = if (isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY
+        val doc = GradleDslParser.parse(source, dialect)
+        val lineStarts = buildLineStarts(source)
+        val allTokens = doc.tokens.map { tok ->
+            val kind = when (tok.kind) {
+                GradleDslTokenKind.IDENTIFIER -> Kind.IDENT
+                GradleDslTokenKind.NUMBER -> Kind.NUMBER
+                GradleDslTokenKind.STRING -> Kind.STRING
+                GradleDslTokenKind.LINE_COMMENT, GradleDslTokenKind.BLOCK_COMMENT -> Kind.COMMENT
+                GradleDslTokenKind.LBRACE -> Kind.LBRACE
+                GradleDslTokenKind.RBRACE -> Kind.RBRACE
+                GradleDslTokenKind.LPAREN -> Kind.LPAREN
+                GradleDslTokenKind.RPAREN -> Kind.RPAREN
+                GradleDslTokenKind.LBRACKET -> Kind.LBRACKET
+                GradleDslTokenKind.RBRACKET -> Kind.RBRACKET
+                GradleDslTokenKind.DOT -> Kind.DOT
+                GradleDslTokenKind.ASSIGN -> Kind.EQ
+                GradleDslTokenKind.COLON -> Kind.COLON
+                GradleDslTokenKind.COMMA -> Kind.COMMA
+                GradleDslTokenKind.SEMICOLON -> Kind.SEMI
+                GradleDslTokenKind.NEWLINE -> Kind.NEWLINE
+                else -> Kind.OTHER
+            }
+            val quote = when (tok.quoteStyle) {
+                GradleStringQuoteStyle.SINGLE -> "'"
+                GradleStringQuoteStyle.DOUBLE -> "\""
+                GradleStringQuoteStyle.TRIPLE_SINGLE -> "'''"
+                GradleStringQuoteStyle.TRIPLE_DOUBLE -> "\"\"\""
+                null -> ""
+            }
+            val isMultiline = tok.quoteStyle == GradleStringQuoteStyle.TRIPLE_SINGLE ||
+                tok.quoteStyle == GradleStringQuoteStyle.TRIPLE_DOUBLE
+            val unquoted = if (kind == Kind.STRING && quote.isNotEmpty()) {
+                val delimLen = quote.length
+                if (tok.text.length >= delimLen * 2 && tok.text.endsWith(quote)) {
+                    tok.text.substring(delimLen, tok.text.length - delimLen)
+                } else if (tok.text.length >= delimLen) {
+                    tok.text.substring(delimLen)
+                } else {
+                    ""
+                }
+            } else {
+                ""
+            }
+            Token(
+                kind = kind,
+                text = tok.text,
+                start = tok.startOffset,
+                end = tok.endOffset,
+                line = lineOf(lineStarts, tok.startOffset),
+                quote = quote,
+                unquoted = unquoted,
+                isMultilineString = isMultiline,
+            )
+        }
         val codeTokens = allTokens.filter { it.kind != Kind.COMMENT }
         val blocks = mutableListOf<BlockScope>()
         val tokenBlockId = IntArray(codeTokens.size) { -1 }
-        var unbalanced = false
+        var unbalanced = !doc.isBalanced
 
         data class OpenBlock(
             val id: Int,
@@ -416,268 +477,20 @@ internal object Fabric1192GradleDsl {
         return rev
     }
 
-    fun applyEdits(source: String, edits: List<TextEdit>): String {
-        if (edits.isEmpty()) return source
-        val sorted = edits.sortedWith(compareByDescending<TextEdit> { it.start }.thenByDescending { it.end })
-        // Fail loudly on overlapping edits so two rules can never silently corrupt each other
-        for (idx in 0 until sorted.size - 1) {
-            val later = sorted[idx]
-            val earlier = sorted[idx + 1]
-            require(earlier.end <= later.start) {
-                "Overlapping Gradle DSL edits detected: [${earlier.start}, ${earlier.end}) overlaps [${later.start}, ${later.end})"
-            }
+    fun applyEdits(source: String, edits: List<TextEdit>): String =
+        GradleDslParser.applyEdits(source, edits.map { GradleDslTextEdit(it.start, it.end, it.replacement) })
+
+    private fun buildLineStarts(source: String): IntArray {
+        val starts = ArrayList<Int>(64)
+        starts.add(0)
+        for (idx in source.indices) {
+            if (source[idx] == '\n') starts.add(idx + 1)
         }
-        val sb = StringBuilder(source)
-        for (e in sorted) {
-            sb.replace(e.start, e.end, e.replacement)
-        }
-        return sb.toString()
+        return starts.toIntArray()
     }
 
-    fun tokenize(src: String, isKotlinDsl: Boolean): List<Token> {
-        val out = mutableListOf<Token>()
-        val n = src.length
-        var i = 0
-        var line = 1
-
-        fun countNewlines(from: Int, to: Int): Int {
-            var count = 0
-            for (k in from until to) if (src[k] == '\n') count++
-            return count
-        }
-
-        while (i < n) {
-            val c = src[i]
-            // Spaces / tabs
-            if (c == ' ' || c == '\t' || c == '\u000C') {
-                i++
-                continue
-            }
-            // Newlines
-            if (c == '\r' || c == '\n') {
-                val start = i
-                val startLine = line
-                if (c == '\r' && i + 1 < n && src[i + 1] == '\n') i += 2 else i++
-                line++
-                out.add(Token(Kind.NEWLINE, src.substring(start, i), start, i, startLine))
-                continue
-            }
-            // Line comment //
-            if (c == '/' && i + 1 < n && src[i + 1] == '/') {
-                val start = i
-                val startLine = line
-                i += 2
-                while (i < n && src[i] != '\n' && src[i] != '\r') i++
-                out.add(Token(Kind.COMMENT, src.substring(start, i), start, i, startLine))
-                continue
-            }
-            // Block comment /* ... */ (nested in Kotlin DSL)
-            if (c == '/' && i + 1 < n && src[i + 1] == '*') {
-                val start = i
-                val startLine = line
-                i += 2
-                var depth = 1
-                while (i < n && depth > 0) {
-                    if (isKotlinDsl && src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
-                        depth++
-                        i += 2
-                    } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
-                        depth--
-                        i += 2
-                    } else {
-                        if (src[i] == '\n') line++
-                        i++
-                    }
-                }
-                out.add(Token(Kind.COMMENT, src.substring(start, i), start, i, startLine))
-                continue
-            }
-            // Triple double-quoted string """..."""
-            if (c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"') {
-                val start = i
-                val startLine = line
-                i += 3
-                while (i < n) {
-                    if (!isKotlinDsl && src[i] == '\\' && i + 1 < n) {
-                        if (src[i + 1] == '\n') line++
-                        i += 2
-                    } else if (src[i] == '$' && i + 1 < n && src[i + 1] == '{') {
-                        val next = skipInterpolationBrace(src, i + 2, isKotlinDsl)
-                        line += countNewlines(i + 2, next)
-                        i = next
-                    } else if (src[i] == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"') {
-                        if (isKotlinDsl) {
-                            while (i + 3 < n && src[i + 3] == '"') i++
-                        }
-                        i += 3
-                        break
-                    } else {
-                        if (src[i] == '\n') line++
-                        i++
-                    }
-                }
-                val raw = src.substring(start, i)
-                val inner = if (raw.length >= 6 && raw.endsWith("\"\"\"")) raw.substring(3, raw.length - 3) else raw.substring(3)
-                out.add(Token(Kind.STRING, raw, start, i, startLine, quote = "\"\"\"", unquoted = inner, isMultilineString = true))
-                continue
-            }
-            // Triple single-quoted string '''...''' (Groovy)
-            if (!isKotlinDsl && c == '\'' && i + 2 < n && src[i + 1] == '\'' && src[i + 2] == '\'') {
-                val start = i
-                val startLine = line
-                i += 3
-                while (i < n) {
-                    if (src[i] == '\\' && i + 1 < n) {
-                        if (src[i + 1] == '\n') line++
-                        i += 2
-                    } else if (src[i] == '\'' && i + 2 < n && src[i + 1] == '\'' && src[i + 2] == '\'') {
-                        i += 3
-                        break
-                    } else {
-                        if (src[i] == '\n') line++
-                        i++
-                    }
-                }
-                val raw = src.substring(start, i)
-                val inner = if (raw.length >= 6 && raw.endsWith("'''")) raw.substring(3, raw.length - 3) else raw.substring(3)
-                out.add(Token(Kind.STRING, raw, start, i, startLine, quote = "'''", unquoted = inner, isMultilineString = true))
-                continue
-            }
-            // Double-quoted string "..."
-            if (c == '"') {
-                val start = i
-                val startLine = line
-                i++
-                while (i < n) {
-                    val ch = src[i]
-                    if (ch == '\\' && i + 1 < n) {
-                        if (src[i + 1] == '\n') line++
-                        i += 2
-                    } else if (ch == '$' && i + 1 < n && src[i + 1] == '{') {
-                        val next = skipInterpolationBrace(src, i + 2, isKotlinDsl)
-                        line += countNewlines(i + 2, next)
-                        i = next
-                    } else if (ch == '"') {
-                        i++
-                        break
-                    } else if (ch == '\n' || ch == '\r') {
-                        break
-                    } else {
-                        i++
-                    }
-                }
-                val raw = src.substring(start, i)
-                val inner = if (raw.length >= 2 && raw.endsWith("\"")) raw.substring(1, raw.length - 1) else raw.substring(1)
-                out.add(Token(Kind.STRING, raw, start, i, startLine, quote = "\"", unquoted = inner, isMultilineString = false))
-                continue
-            }
-            // Single-quoted string '...'
-            if (c == '\'') {
-                val start = i
-                val startLine = line
-                i++
-                while (i < n) {
-                    val ch = src[i]
-                    if (ch == '\\' && i + 1 < n) {
-                        if (src[i + 1] == '\n') line++
-                        i += 2
-                    } else if (ch == '\'') {
-                        i++
-                        break
-                    } else if (ch == '\n' || ch == '\r') {
-                        break
-                    } else {
-                        i++
-                    }
-                }
-                val raw = src.substring(start, i)
-                val inner = if (raw.length >= 2 && raw.endsWith("'")) raw.substring(1, raw.length - 1) else raw.substring(1)
-                out.add(Token(Kind.STRING, raw, start, i, startLine, quote = "'", unquoted = inner, isMultilineString = false))
-                continue
-            }
-            // Identifier
-            if (c.isLetter() || c == '_' || c == '$') {
-                val start = i
-                i++
-                while (i < n && (src[i].isLetterOrDigit() || src[i] == '_' || src[i] == '$')) i++
-                out.add(Token(Kind.IDENT, src.substring(start, i), start, i, line))
-                continue
-            }
-            // Number
-            if (c.isDigit()) {
-                val start = i
-                i++
-                while (i < n && (src[i].isDigit() || src[i] == '_')) i++
-                out.add(Token(Kind.NUMBER, src.substring(start, i), start, i, line))
-                continue
-            }
-            // Single-char punctuation
-            val kind = when (c) {
-                '{' -> Kind.LBRACE
-                '}' -> Kind.RBRACE
-                '(' -> Kind.LPAREN
-                ')' -> Kind.RPAREN
-                '[' -> Kind.LBRACKET
-                ']' -> Kind.RBRACKET
-                '.' -> Kind.DOT
-                '=' -> Kind.EQ
-                ':' -> Kind.COLON
-                ',' -> Kind.COMMA
-                ';' -> Kind.SEMI
-                else -> Kind.OTHER
-            }
-            out.add(Token(kind, c.toString(), i, i + 1, line))
-            i++
-        }
-        return out
-    }
-
-    /** Skips from right after `${` until the matching `}`, handling nested quotes, comments, and braces. */
-    private fun skipInterpolationBrace(src: String, startPos: Int, isKotlinDsl: Boolean): Int {
-        val n = src.length
-        var i = startPos
-        var depth = 1
-        while (i < n && depth > 0) {
-            val ch = src[i]
-            when {
-                ch == '/' && i + 1 < n && src[i + 1] == '/' -> {
-                    i += 2
-                    while (i < n && src[i] != '\n' && src[i] != '\r') i++
-                }
-                ch == '/' && i + 1 < n && src[i + 1] == '*' -> {
-                    i += 2
-                    var cDepth = 1
-                    while (i < n && cDepth > 0) {
-                        if (isKotlinDsl && src[i] == '/' && i + 1 < n && src[i + 1] == '*') {
-                            cDepth++; i += 2
-                        } else if (src[i] == '*' && i + 1 < n && src[i + 1] == '/') {
-                            cDepth--; i += 2
-                        } else i++
-                    }
-                }
-                ch == '\'' -> {
-                    i++
-                    while (i < n) {
-                        if (src[i] == '\\' && i + 1 < n) i += 2
-                        else if (src[i] == '\'') { i++; break }
-                        else i++
-                    }
-                }
-                ch == '"' -> {
-                    i++
-                    while (i < n) {
-                        if (src[i] == '\\' && i + 1 < n) i += 2
-                        else if (src[i] == '$' && i + 1 < n && src[i + 1] == '{') {
-                            i = skipInterpolationBrace(src, i + 2, isKotlinDsl)
-                        } else if (src[i] == '"') { i++; break }
-                        else i++
-                    }
-                }
-                ch == '{' -> { depth++; i++ }
-                ch == '}' -> { depth--; i++ }
-                else -> i++
-            }
-        }
-        return i
+    private fun lineOf(lineStarts: IntArray, offset: Int): Int {
+        val pos = lineStarts.binarySearch(offset)
+        return if (pos >= 0) pos + 1 else -pos - 1
     }
 }

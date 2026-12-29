@@ -469,23 +469,50 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     call.findAncestor(ClassOrInterfaceDeclaration::class.java).orElse(null)?.fullyQualifiedName?.orElse(null)
                 } else {
                     runCatching { scope.calculateResolvedType().asReferenceType().qualifiedName }.getOrNull()
+                        ?: resolver.resolveExprType(scope, sdkIdx)
                 }
                 val method = runCatching { call.resolve() }.getOrNull()
-                val owner = runCatching { method?.declaringType()?.qualifiedName }.getOrNull()
-                if (owner != null && owner !in chatOwners) continue // user or unrelated API
+                val resolvedOwner = runCatching { method?.declaringType()?.qualifiedName }.getOrNull()
+                if (resolvedOwner != null && resolvedOwner !in chatOwners) continue // user or unrelated API
                 fun refuseChat(detail: String) = addUniqueRefusal("fabric.1192.chat.send-message", line,
                     "[NON_LOSSLESS_FEATURE] sendMessage: $detail")
-                if (receiver == null || owner == null || method == null || sdkIdx == null || targetIdx == null) {
+                if (receiver == null || sdkIdx == null || targetIdx == null) {
                     refuseChat("unresolved receiver, declaration or SDK pair")
                     continue
                 }
                 val overlay = call.arguments.size == 2
                 val sourceDescriptor = if (overlay) "(Lnet/minecraft/text/Text;Z)V" else "(Lnet/minecraft/text/Text;)V"
-                val selected = runCatching {
-                    !method.isStatic && method.returnType.isVoid && method.numberOfParams == call.arguments.size &&
-                        method.getParam(0).type.describe() == "net.minecraft.text.Text" &&
-                        (!overlay || method.getParam(1).type.describe() == "boolean")
-                }.getOrDefault(false)
+                val owner: String?
+                val selected: Boolean
+                if (method != null && resolvedOwner != null) {
+                    owner = resolvedOwner
+                    selected = runCatching {
+                        !method.isStatic && method.returnType.isVoid && method.numberOfParams == call.arguments.size &&
+                            method.getParam(0).type.describe() == "net.minecraft.text.Text" &&
+                            (!overlay || method.getParam(1).type.describe() == "boolean")
+                    }.getOrDefault(false)
+                } else {
+                    // JavaParser symbol solver can fail to infer generic lambda parameter types (e.g. List<ServerPlayerEntity>.forEach);
+                    // prove receiver hierarchy, exact source SDK descriptor, and argument types fail-closed.
+                    val receiverHierarchy = resolver.expandHierarchy(receiver, sdkIdx)
+                    val projectShadow = receiverHierarchy.mapNotNull { allTypes[it] as? ClassOrInterfaceDeclaration }
+                        .any { cls -> cls.methods.any { it.nameAsString == "sendMessage" && it.parameters.size == call.arguments.size } }
+                    if (projectShadow) continue
+                    val arg0Type = resolver.resolveExprType(call.arguments[0], sdkIdx)
+                    val arg1Ok = !overlay || call.arguments[1] is BooleanLiteralExpr ||
+                        resolver.resolveExprType(call.arguments[1], sdkIdx) in setOf("boolean", "java.lang.Boolean")
+                    val candidateOwners = receiverHierarchy.filter {
+                        it in chatOwners && it !in allTypes && sdkIdx.publicInstanceMethod(it, "sendMessage", sourceDescriptor)
+                    }
+                    owner = candidateOwners.firstOrNull()
+                    selected = owner != null &&
+                        arg0Type != null && resolver.isSubtypeOf(arg0Type, "net.minecraft.text.Text", sdkIdx) &&
+                        arg1Ok
+                }
+                if (owner == null) {
+                    refuseChat("unresolved receiver, declaration or SDK pair")
+                    continue
+                }
                 if (!selected || owner in allTypes || !sdkIdx.publicInstanceMethod(owner, "sendMessage", sourceDescriptor)) {
                     refuseChat("unproved source descriptor")
                     continue

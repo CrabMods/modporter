@@ -151,10 +151,10 @@ internal object Fabric1192ProjectLayout {
                     .takeWhile { it.text != "}" && it.text != ";" }
                 val literals = args.filter { it.kind == Fabric1192GradleDsl.Kind.STRING }
                 if (literals.isEmpty() || args.withIndex().any { (index, tok) ->
-                        tok.text == "+" && (index != 0 || args.getOrNull(1)?.text != "=")
+                        tok.text == "+" || (tok.text == "+=" && index != 0)
                     } || args.any { it.kind != Fabric1192GradleDsl.Kind.STRING &&
                         it.kind != Fabric1192GradleDsl.Kind.NEWLINE &&
-                        it.text !in setOf("+", "=", "[", "]", "(", ")", ",", "listOf", "file", "setOf") }) {
+                        it.text !in setOf("+=", "=", "[", "]", "(", ")", ",", "listOf", "file", "setOf") }) {
                     throw InvalidProjectInput(build, "Unproved Gradle source root expression")
                 }
                 for (lit in literals) {

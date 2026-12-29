@@ -145,9 +145,9 @@ internal class Fabric1192ResourceAndValidationPass(
                             accepted.add("fabric.1192.mod-json")
                         }
                     }
-                    val dependsModified = updatedDepEntries != depends
-                    if (dependsModified) {
-                        val updatedRoot = JsonObject(parsed + ("depends" to JsonObject(updatedDepEntries)))
+                    val updatedDepends = JsonObject(updatedDepEntries)
+                    if (updatedDepends != depends) {
+                        val updatedRoot = JsonObject(parsed + ("depends" to updatedDepends))
                         var rendered = prettyJson.encodeToString(JsonObject.serializer(), updatedRoot) + "\n"
                         if (origFmjText.contains("\\u0024")) {
                             // Preserve Groovy processResources expand-safe \u0024 inner-class escapes (keep ${...} placeholders intact)

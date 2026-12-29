@@ -672,7 +672,18 @@ internal class Fabric1192GradleBuildPass(
                 }
 
                 val updated = Fabric1192GradleDsl.applyEdits(orig, edits)
-                if (updated != orig) pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+                if (Fabric1192GradleDsl.parse(updated, info.isKotlinDsl).unbalancedBraces) {
+                    refusals.add(
+                        RuleRefusal(
+                            "fabric.1192.loom-plugin",
+                            buildFile,
+                            1,
+                            "[UNSUPPORTED_LOADER_API] Rewritten ${buildFile.fileName} failed Gradle DSL balance check; refusing fail-closed."
+                        )
+                    )
+                } else if (updated != orig) {
+                    pendingWrites[buildFile.toAbsolutePath().normalize()] = updated
+                }
             }
         }
 
