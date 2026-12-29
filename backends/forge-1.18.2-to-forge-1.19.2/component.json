@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.19.2-strict10",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Forge development SDKs."
+      "note": "Requires --experimental. The component ZIP prepares the 1.18.2 and 1.19.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
     }
   ],
   "packs": [

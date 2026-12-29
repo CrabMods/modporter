@@ -10,11 +10,7 @@ import kotlin.io.path.*
  * Backports NeoForge 26.2 Gradle build files, properties, version catalogs, and literal
  * mod metadata dependency ranges to NeoForge 26.1.2 (26.1.2.126, ModDevGradle 2.0.148, Java 25, Gradle 9.2.1).
  */
-class Neo262To2612BuildPass internal constructor(
-    private val context: MigrationContext,
-    private val staging: Neo262To2612StagingCoordinator? = null,
-) : ProjectScopedPass {
-    constructor(context: MigrationContext) : this(context, null)
+class Neo262To2612BuildPass(private val context: MigrationContext) : Pass {
     override val name = "NeoForge 26.2 -> 26.1.2 build"
     override val order = 0
     override val migratesBuildRoot = true
@@ -23,19 +19,17 @@ class Neo262To2612BuildPass internal constructor(
         RULE_BUILD_SCRIPT,
         RULE_MODS_TOML,
         RULE_WRAPPER_REFUSED,
+        RULE_JEI_REFUSED,
     )
 
     init {
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) {
-        staging?.flushIfReady()
-    }
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = plan(projectDir).result
+    override fun apply(projectDir: Path) = plan(projectDir).apply(projectDir)
 
-    private fun process(root: Path, write: Boolean): PassResult {
+    internal fun plan(root: Path): Neo262Plan {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
@@ -49,21 +43,20 @@ class Neo262To2612BuildPass internal constructor(
 
         val modules = listOf(root, GradleModLayout.modModule(root)).distinct()
         if (modules.none { dir -> listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() } }) {
-            staging?.recordPass(name, write, emptyMap(), hasBlockingFindings = true)
-            return PassResult(
+            return Neo262Plan(PassResult(
                 name,
                 emptyList(),
-                errors = listOf("No supported Gradle build script found under $root"),
+                errors = listOf("No supported Gradle build script found in the project"),
                 registeredRuleIds = registeredRuleIds,
-            )
+            ))
         }
 
         for (dir in modules) {
             val props = dir.resolve("gradle.properties")
-            if (props.isRegularFile()) {
-                val before = props.readText()
-                val after = migrateProperties(before)
-                record(props, before, after, "Backport gradle.properties coordinates to NeoForge 26.1.2", RULE_PROPERTIES)
+            val sourceProperties = props.takeIf { it.isRegularFile() }?.readText()
+            if (sourceProperties != null) {
+                val after = migrateProperties(sourceProperties)
+                record(props, sourceProperties, after, "Backport gradle.properties coordinates to NeoForge 26.1.2", RULE_PROPERTIES)
             }
 
             val gradleScripts = Files.list(dir).use { entries ->
@@ -74,8 +67,8 @@ class Neo262To2612BuildPass internal constructor(
             }
             for (script in gradleScripts) {
                 val before = script.readText()
-                val after = migrateBuildScript(before, script.name.endsWith(".kts"))
-                record(script, before, after, "Backport Gradle plugin/version declarations to NeoForge 26.1.2", RULE_BUILD_SCRIPT)
+                val after = migrateBuildScript(before, script, sourceProperties.orEmpty(), refusals)
+                record(script, before, after, "Backport Gradle plugin, version and dependency declarations to NeoForge 26.1.2", RULE_BUILD_SCRIPT)
             }
 
             val versionCatalog = dir.resolve("gradle/libs.versions.toml")
@@ -115,16 +108,7 @@ class Neo262To2612BuildPass internal constructor(
             }
         }
 
-        val hasBlocking = errors.isNotEmpty() || refusals.isNotEmpty()
-        if (staging != null) {
-            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
-        } else if (write && !hasBlocking) {
-            for ((file, content) in edits) {
-                file.parent?.let { Files.createDirectories(it) }
-                file.writeText(content)
-            }
-        }
-        return PassResult(name, changes, errors = errors, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        return Neo262Plan(PassResult(name, changes, errors = errors, refusals = refusals, registeredRuleIds = registeredRuleIds), edits)
     }
 
     internal fun migrateProperties(text: String): String {
@@ -161,7 +145,52 @@ class Neo262To2612BuildPass internal constructor(
         return updated.joinToString(eol) + if (trailing) eol else ""
     }
 
-    internal fun migrateBuildScript(text: String, kotlinDsl: Boolean): String {
+    // Only this paired CoreLib API has been checked for the font-color signature
+    // change. Both coordinates must follow the same Minecraft property rewrite.
+    internal fun hasPairedCoreLibApi(project: Path): Boolean {
+        val script = project.resolve("build.gradle")
+        val props = project.resolve("gradle.properties")
+        if (!script.isRegularFile() || !props.isRegularFile() || project.resolve("build.gradle.kts").exists() ||
+            GradleModLayout.modModule(project) != project
+        ) return false
+        val properties = props.readLines()
+        fun exact(key: String, value: String): Boolean {
+            val candidates = properties.filter { it.trimStart().startsWith(key) &&
+                it.trimStart().drop(key.length).firstOrNull() in listOf(' ', '\t', '=', ':') }
+            return candidates.singleOrNull()?.let { PROP_LINE.matchEntire(it)?.groupValues?.get(4) } == value
+        }
+        if (!exact("minecraft_version", "26.2") || !exact("corelib_version", "2.1.12")) return false
+        val tokens = tokenizeGradleDsl(script.readText(), kotlinDsl = false)
+        val stack = ArrayDeque<String?>()
+        val coordinate = "de.maxhenkel.corelib:corelib:\${corelib_version}+\${minecraft_version}"
+        var api = 0
+        for ((i, token) in tokens.withIndex()) {
+            when (token.kind) {
+                DslTokenKind.LBRACE -> stack.addLast(detectBlockOwner(tokens, i))
+                DslTokenKind.RBRACE -> if (stack.isEmpty()) return false else stack.removeLast()
+                DslTokenKind.IDENT -> if (token.text in setOf("minecraft_version", "corelib_version") &&
+                    tokens.getOrNull(i + 1)?.kind == DslTokenKind.EQ
+                ) return false
+                DslTokenKind.STRING -> if ("de.maxhenkel.corelib:corelib:" in token.text) {
+                    if (stack.size != 1 || stack.first() != "dependencies" || i == 0 ||
+                        !isStatementStart(tokens, i - 1) || !isStatementEnd(tokens, i + 1)
+                    ) return false
+                    val config = tokens[i - 1].text
+                    when (token.text) {
+                        "\"$coordinate:api\"" -> if (config in setOf("shadow", "compileOnly", "implementation", "api")) api++ else return false
+                        "\"$coordinate\"" -> if (config != "runtimeOnly") return false
+                        "\"$coordinate:javadoc\"" -> if (config != "compileOnly") return false
+                        else -> return false
+                    }
+                }
+                else -> Unit
+            }
+        }
+        return stack.isEmpty() && api == 1
+    }
+
+    private fun migrateBuildScript(text: String, script: Path, properties: String, refusals: MutableList<RuleRefusal>): String {
+        val kotlinDsl = script.name.endsWith(".kts")
         val targetPlugin = context.target.buildPluginVersion ?: Neo262To2612Rules.TARGET_MODDEV_VERSION
         val targetNeo = context.target.loaderVersion ?: Neo262To2612Rules.TARGET_NEO_VERSION
         val tokens = tokenizeGradleDsl(text, kotlinDsl)
@@ -193,6 +222,16 @@ class Neo262To2612BuildPass internal constructor(
             }
 
             if (parenDepth != 0 || !isStatementStart(tokens, i) || tok.kind != DslTokenKind.IDENT) continue
+
+            if (blockStack.size == 1 && blockStack.first() == "dependencies" && tok.text in JEI_CONFIGURATIONS) {
+                migrateJeiDependency(tokens, i, kotlinDsl, properties, replacements) { reason ->
+                    refusals += RuleRefusal(
+                        RULE_JEI_REFUSED, script, text.take(tok.start).count { it == '\n' } + 1,
+                        "[AMBIGUOUS_TARGET] Cannot bind 26.2 JEI dependency: $reason",
+                    )
+                }
+                continue
+            }
 
             // 1. ModDevGradle plugin version strictly inside top-level plugins { ... } or pluginManagement { plugins { ... } }
             if (tok.text == "id" && isPluginsBlock(blockStack)) {
@@ -233,6 +272,59 @@ class Neo262To2612BuildPass internal constructor(
             sb.replace(start, end, value)
         }
         return sb.toString()
+    }
+
+    // Bind each declaration separately. A project may also use jei_version in unrelated coordinates.
+    private fun migrateJeiDependency(
+        tokens: List<DslToken>,
+        i: Int,
+        kotlinDsl: Boolean,
+        properties: String,
+        replacements: MutableList<Triple<Int, Int, String>>,
+        refuse: (String) -> Unit,
+    ) {
+        val parens = tokens.getOrNull(i + 1)?.kind == DslTokenKind.LPAREN
+        if (kotlinDsl && !parens) return
+        val arg = i + if (parens) 2 else 1
+        val token = tokens.getOrNull(arg)?.takeIf { it.kind == DslTokenKind.STRING } ?: return
+        val raw = token.text
+        if (raw.first() != raw.last() || raw.first() !in "\"'") return
+        val match = JEI_COORDINATE.matchEntire(raw.drop(1).dropLast(1)) ?: return
+        val (mc, module, version) = match.destructured
+        if (raw.first() == '\'' && '$' in raw) return // Groovy single quotes do not interpolate.
+        fun resolve(value: String): String? {
+            if (!value.startsWith("$")) return value
+            if (!JEI_PROPERTY.matches(value)) return null
+            val key = value.substring(2, value.length - 1)
+            if (tokens.indices.any { idx ->
+                    tokens[idx].kind == DslTokenKind.IDENT && tokens[idx].text == key &&
+                        (tokens.getOrNull(idx + 1)?.kind == DslTokenKind.EQ ||
+                            tokens.getOrNull(idx - 1)?.text in setOf("val", "var", "def", "String"))
+                }) return null
+            return properties.lineSequence().mapNotNull { PROP_LINE.matchEntire(it) }
+                .filter { it.groupValues[2] == key }.singleOrNull()?.groupValues?.get(4)
+        }
+        val sourceMc = resolve(mc) ?: return refuse("missing, duplicate or shadowed $mc")
+        if (sourceMc != "26.2") return
+        val sourceJei = resolve(version)
+        if (sourceJei == null || !JEI_30.matches(sourceJei)) return refuse("unverified JEI 30 version $version")
+        val last = if (parens) arg + 1 else arg
+        if ((parens && tokens.getOrNull(last)?.kind != DslTokenKind.RPAREN) || !isStatementEnd(tokens, last + 1)) {
+            return refuse("additional arguments or dependency configuration")
+        }
+        val target = "\"mezz.jei:jei-26.1.2-$module:29.53.0.115\""
+        if (module == "neoforge" && tokens[i].text in setOf("runtimeOnly", "localRuntime")) {
+            // JEI 29.53.0.115 embeds the exact MezzConfig 0.6.10 JAR. Exclude only its duplicate Maven edge.
+            val exclude = if (kotlinDsl) {
+                """exclude(group = "net.mezzdev.config", module = "mezz_config-26.1.2-neoforge")"""
+            } else {
+                """exclude(group: "net.mezzdev.config", module: "mezz_config-26.1.2-neoforge")"""
+            }
+            replacements += Triple(token.start, token.end, if (parens) target else "($target)")
+            replacements += Triple(tokens[last].end, tokens[last].end, " { $exclude }")
+        } else {
+            replacements += Triple(token.start, token.end, target)
+        }
     }
 
     internal fun migrateVersionCatalog(text: String): String {
@@ -769,6 +861,14 @@ class Neo262To2612BuildPass internal constructor(
         const val RULE_BUILD_SCRIPT = "neoforge-26.2-to-neoforge-26.1.2.build.build-script"
         const val RULE_MODS_TOML = "neoforge-26.2-to-neoforge-26.1.2.build.mods-toml"
         const val RULE_WRAPPER_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.gradle-wrapper-unsupported"
+        const val RULE_JEI_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.jei-dependency"
+
+        private val JEI_CONFIGURATIONS = setOf("compileOnly", "localRuntime", "runtimeOnly", "implementation", "api")
+        private val JEI_COORDINATE = Regex(
+            """mezz\.jei:jei-(26\.2|\$\{(?:mc_version|minecraft_version|jei_minecraft)\})-(common-api|neoforge-api|neoforge):(.+)""",
+        )
+        private val JEI_30 = Regex("""30\.\d+\.\d+\.\d+""")
+        private val JEI_PROPERTY = Regex("""\$\{[A-Za-z_][A-Za-z_0-9]*\}""")
 
         private val MODDEV_PLUGIN_IDS = setOf(
             "net.neoforged.moddev",

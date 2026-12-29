@@ -3,7 +3,23 @@
 Use this experimental step on a source copy. It converts a Forge project to
 Forge 47.4.0 on Java 17 with Gradle 8.8. It does not install mods or upgrade saves.
 
-## Prepare a lock
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+ and JDK 17.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.19.2 --to forge@1.20.1 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.19.2 --to forge@1.20.1` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Use the scripts from the same tag as the downloaded CLI. Supply a JDK 17
 home and an empty working directory outside your source tree. The first
@@ -13,9 +29,6 @@ component ZIP directory, adjusting the paths for your workspace.
 
 ~~~sh
 python -B scripts/prepare_forge1201_sdk.py --work-root /path/to/work --jdk-home /path/to/jdk17
-./modporter port --from forge@1.19.2 --to forge@1.20.1 --experimental --offline \
-  --sdk-lock /path/to/work/sdk/sdk-lock.json --src /path/to/original \
-  --out /path/to/converted --report /path/to/report.md
 ~~~
 
 Use .\modporter.cmd on Windows. Keep the lock with its bundle. For external
