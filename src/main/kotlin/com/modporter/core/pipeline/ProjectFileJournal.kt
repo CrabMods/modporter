@@ -26,7 +26,7 @@ import java.util.logging.Logger
 /**
  * One single-threaded analysis and publication. Register every input with [readBytes],
  * [readText] or [expectAbsent] before [commit]. All entries must be on one hard-link
- * capable filesystem. A failed proof leaves uncertain entries for manual recovery.
+ * capable filesystem. A failed proof leaves uncertain entries for external recovery.
  *
  * Callers must serialize writers and exclude untrusted namespace changes during filesystem
  * operations. NIO has no conditional unlink by file ID, directory-relative mkdir or link,
@@ -254,28 +254,46 @@ class ProjectFileJournal internal constructor(
                 verify(modeFrom, originals.getValue(modeFrom))
                 Files.getPosixFilePermissions(modeFrom, NOFOLLOW_LINKS)
             } else null
-            val key = withParent(path) { parent ->
-                val options = setOf<OpenOption>(CREATE_NEW, WRITE, NOFOLLOW_LINKS)
-                val attrs: Array<out FileAttribute<*>> = if (permissions == null) emptyArray()
-                    else arrayOf(PosixFilePermissions.asFileAttribute(permissions))
-                val channel = if (parent.stream == null) {
-                    Files.newByteChannel(path, options, *attrs)
-                } else {
-                    parent.stream.newByteChannel(path.fileName, options, *attrs)
+            var createdKey: FileKey? = null
+            try {
+                val key = withParent(path) { parent ->
+                    val options = setOf<OpenOption>(CREATE_NEW, WRITE, NOFOLLOW_LINKS)
+                    val attrs: Array<out FileAttribute<*>> = if (permissions == null) emptyArray()
+                        else arrayOf(PosixFilePermissions.asFileAttribute(permissions))
+                    val channel = if (parent.stream == null) {
+                        Files.newByteChannel(path, options, *attrs)
+                    } else {
+                        parent.stream.newByteChannel(path.fileName, options, *attrs)
+                    }
+                    channel.use {
+                        val empty = parent.verifier.requireRegularFile(path)
+                        require(empty.size == 0L)
+                        createdKey = empty.key
+                        val buffer = ByteBuffer.wrap(bytes)
+                        while (buffer.hasRemaining()) check(it.write(buffer) > 0) { "Incomplete journal write" }
+                        parent.verifier.verifyUnchanged(path, empty, requireUnchangedMetadata = false)
+                        empty.key
+                    }
                 }
-                channel.use {
-                    val empty = parent.verifier.requireRegularFile(path)
-                    require(empty.size == 0L)
-                    val buffer = ByteBuffer.wrap(bytes)
-                    while (buffer.hasRemaining()) check(it.write(buffer) > 0) { "Incomplete journal write" }
-                    parent.verifier.verifyUnchanged(path, empty, requireUnchangedMetadata = false)
-                    empty.key
+                val saved = requireNotNull(snapshot(path))
+                require(saved.identity.key == key && saved.bytes.contentEquals(bytes)) { "Unowned journal slot" }
+                slots[path] = saved
+                return Slot(path, saved)
+            } catch (failure: Throwable) {
+                val ownedKey = createdKey
+                if (ownedKey != null) {
+                    attempt(failure, "Retained partial publication entry $path") {
+                        guard()
+                        withParent(path) { parent ->
+                            guard()
+                            val current = parent.verifier.requireRegularFile(path)
+                            require(current.key == ownedKey) { "Unowned partial journal slot" }
+                            if (parent.stream == null) Files.delete(path) else parent.stream.deleteFile(path.fileName)
+                        }
+                    }
                 }
+                throw failure
             }
-            val saved = requireNotNull(snapshot(path))
-            require(saved.identity.key == key && saved.bytes.contentEquals(bytes)) { "Unowned journal slot" }
-            slots[path] = saved
-            return Slot(path, saved)
         }
 
         // Register the mutation before any fallible callback or second-link proof. A two-name

@@ -446,4 +446,52 @@ class ProjectFileJournalTest {
         assertEquals("after", input.readText())
         assertFailsWith<IllegalStateException> { other.commit(emptyMap()) }
     }
+
+    @Test
+    fun partialStagingFailureCleansOwnedSlotWithoutTouchingForeignReplacement() {
+        // 1. Post-CREATE_NEW failure on owned partial slot removes slot and empty journal cleanly.
+        val ownedTarget = file("owned")
+        var pendingProbes = 0
+        val failingProbe = object : SystemProbe by DefaultSystemProbe {
+            override fun toRealPath(path: Path): Path {
+                if (path.fileName?.toString() == "pending-0" && ++pendingProbes == 2) {
+                    throw IOException("simulated post-write staging failure")
+                }
+                return DefaultSystemProbe.toRealPath(path)
+            }
+        }
+        val ownedTx = ProjectFileJournal(root, failingProbe) { _, _, _ -> error("unexpected diagnostic") }
+        ownedTx.readBytes(ownedTarget)
+        val ownedFailure = assertFailsWith<PhysicalFileIdentityException> {
+            ownedTx.commit(mapOf(ownedTarget to next))
+        }
+        assertTrue(ownedFailure.suppressed.isEmpty())
+        assertEquals("before", ownedTarget.readText())
+        assertTrue(journals().isEmpty())
+
+        // 2. If pending-0 is swapped for a foreign file before post-write failure, cleanup refuses to delete it.
+        val swappedTarget = file("swapped")
+        var swapProbes = 0
+        val swapProbe = object : SystemProbe by DefaultSystemProbe {
+            override fun toRealPath(path: Path): Path {
+                if (path.fileName?.toString() == "pending-0" && ++swapProbes == 2) {
+                    val saved = Files.move(path, root.resolve("detached-pending"))
+                    Files.writeString(path, "foreign", CREATE_NEW)
+                    assertEquals("after", saved.readText())
+                }
+                return DefaultSystemProbe.toRealPath(path)
+            }
+        }
+        var diagnostics = 0
+        val swappedTx = ProjectFileJournal(root, swapProbe) { _, _, _ -> diagnostics++ }
+        swappedTx.readBytes(swappedTarget)
+        val swapFailure = assertFailsWith<Exception> {
+            swappedTx.commit(mapOf(swappedTarget to next))
+        }
+        assertTrue(swapFailure is IllegalArgumentException || swapFailure is PhysicalFileIdentityException)
+        assertTrue(swapFailure.suppressed.isNotEmpty())
+        assertTrue(diagnostics >= 1)
+        assertEquals("before", swappedTarget.readText())
+        assertEquals("foreign", journals().single().resolve("pending-0").readText())
+    }
 }
