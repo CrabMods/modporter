@@ -44,7 +44,10 @@ internal class Forge1182BackportSdkContext(
 
     fun bind(project: Path) {
         if (bound == null) bound = ProjectPaths(project)
-        require(paths.root == paths.check(project)) { "Project root changed during migration" }
+        val selected = paths.check(project)
+        require(selected == paths.root || selected == Forge1182BackportJavaLayout.forgeModuleRoot(paths.root)) {
+            "Unexpected module during migration: $project"
+        }
     }
 
     fun resetRunState() {

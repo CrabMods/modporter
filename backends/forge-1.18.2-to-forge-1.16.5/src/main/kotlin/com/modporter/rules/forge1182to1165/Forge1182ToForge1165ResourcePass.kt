@@ -58,6 +58,7 @@ internal class Forge1182ToForge1165ResourcePass(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        if (!sdkContext.deferFlush) sdkContext.resetRunState()
         sdkContext.bind(project)
         val paths = ProjectPaths(project)
         if (sdkContext.sdkPair == null) {

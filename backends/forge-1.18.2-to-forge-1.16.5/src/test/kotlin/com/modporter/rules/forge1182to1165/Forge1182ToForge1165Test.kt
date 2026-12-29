@@ -6108,4 +6108,19 @@ class Forge1182ToForge1165Test {
             assertEquals(source, result)
         }
     }
+
+    @Test
+    fun sharedContextAcceptsOnlyTheDeclaredForgeModuleAndStandalonePassesRebind() {
+        val module = Files.createDirectory(tempDir.resolve("forge"))
+        val unrelated = Files.createDirectory(tempDir.resolve("other"))
+        Files.writeString(tempDir.resolve("settings.gradle"), "include ':forge'")
+        Files.writeString(module.resolve("build.gradle"), "apply plugin: 'net.minecraftforge.gradle'")
+        val shared = Forge1182BackportSdkContext(deferFlush = true)
+        shared.bind(tempDir)
+        shared.bind(module)
+        assertThrows(IllegalArgumentException::class.java) { shared.bind(unrelated) }
+        val standalone = Forge1182ToForge1165ResourcePass(Forge1182BackportSdkContext(makeSdkPair()))
+        assertTrue(standalone.analyze(module).errors.isEmpty())
+        assertTrue(standalone.analyze(unrelated).errors.isEmpty())
+    }
 }

@@ -40,6 +40,9 @@ internal object Forge1182BackportJavaLayout {
         val raw = Files.readString(settingsFile)
         val doc = GradleDslParser.parse(raw, GradleDslDialect.GROOVY)
         require(doc.diagnostics.isEmpty()) { "Malformed settings.gradle" }
+        require(doc.allStatements.none { stmt -> stmt.tokens.any { it.text == "projectDir" } }) {
+            "Custom projectDir assignments require explicit module ownership"
+        }
         val out = linkedSetOf<String>()
         for (stmt in doc.calls(ownerChain = emptyList(), target = "include")) {
             val span = requireNotNull(stmt.callArgumentsSpan) { "Missing include arguments" }
@@ -64,7 +67,7 @@ internal object Forge1182BackportJavaLayout {
     }
 
     fun isForgeModule(dir: Path): Boolean {
-        if (!Files.isDirectory(dir)) return false
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) return false
         val build = ProjectPaths(dir).resolve("build.gradle")
         if (Files.isRegularFile(build)) {
             val doc = GradleDslParser.parse(Files.readString(build), GradleDslDialect.GROOVY)
@@ -82,12 +85,9 @@ internal object Forge1182BackportJavaLayout {
 
     fun forgeModuleRoot(project: Path): Path {
         val modules = settingsSubprojects(project)
-        if (isForgeModule(project)) return project
-        for (sp in modules) {
-            val dir = subprojectDir(project, sp)
-            if (isForgeModule(dir)) return dir
-        }
-        return project
+        val candidates = (listOf(project) + modules.map { subprojectDir(project, it) }).filter(::isForgeModule)
+        require(candidates.size <= 1) { "Ambiguous Forge modules: $candidates" }
+        return candidates.singleOrNull() ?: project
     }
 
     fun sourceRoots(project: Path, includeTests: Boolean = false, resources: Boolean = false): List<String> {
