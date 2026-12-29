@@ -6,8 +6,12 @@ import com.modporter.report.ReportGenerator
 import com.modporter.rules.fabric262toneoforge262.FabricToNeo262Publication.Step
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
@@ -2610,12 +2614,15 @@ class FabricToNeo262MigrationTest {
         assertTrue("it.options.release = 25" in root.resolve("build.gradle").readText())
     }
 
-    private fun storedJar(vararg entries: Pair<String, ByteArray>): ByteArray {
+    private fun storedJar(vararg entries: Pair<String, ByteArray>): ByteArray =
+        sdkJar(ZipEntry.STORED, *entries)
+
+    private fun sdkJar(compression: Int, vararg entries: Pair<String, ByteArray>): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         java.util.zip.ZipOutputStream(out).use { zip ->
             for ((name, data) in entries) {
-                zip.putNextEntry(java.util.zip.ZipEntry(name).apply {
-                    method = java.util.zip.ZipEntry.STORED
+                zip.putNextEntry(ZipEntry(name).apply {
+                    method = compression
                     size = data.size.toLong()
                     crc = java.util.zip.CRC32().apply { update(data) }.value
                 })
@@ -2658,6 +2665,57 @@ class FabricToNeo262MigrationTest {
         assertRejectedDirectAndNested(data, "Non-empty JAR directory: demo/")
         val corrupt = data.toString(Charsets.ISO_8859_1).replace("abcdef", "abcdeX").toByteArray(Charsets.ISO_8859_1)
         assertRejectedDirectAndNested(corrupt, "Bad SDK entry CRC:")
+    }
+
+    @Test
+    fun sdkRejectsDirectoryPayloadHiddenBehindZeroSizeAndCrc() {
+        val entry = "demo/Foo.class"
+        val payload = "same".toByteArray()
+        val hidden = "abcdef".toByteArray()
+        for (method in listOf(ZipEntry.STORED, ZipEntry.DEFLATED)) {
+            fun library(data: ByteArray) = sdkJar(method, "demo/" to data, entry to payload)
+            val genuine = Files.write(tempDir.resolve("genuine.jar"), library(byteArrayOf()))
+            val found = FabricToNeo262SdkContext.findClassBytesInJars(listOf(genuine), listOf(entry))
+            assertTrue(payload.contentEquals(found))
+
+            // An empty stream alone cannot prove that the central directory declares zero bytes.
+            val inconsistent = library(byteArrayOf())
+            val header = ByteBuffer.wrap(inconsistent).order(ByteOrder.LITTLE_ENDIAN)
+            header.putInt(header.getInt(inconsistent.size - 6) + 24, hidden.size)
+            assertRejectedDirectAndNested(inconsistent, "Non-empty JAR directory: demo/")
+
+            val forged = library(hidden)
+            val fields = ByteBuffer.wrap(forged).order(ByteOrder.LITTLE_ENDIAN)
+            // First local and central records, preserving the actual compressed size.
+            val central = fields.getInt(forged.size - 6)
+            fields.putInt(14, 0).putInt(22, 0)
+            fields.putInt(central + 16, 0).putInt(central + 24, 0)
+            if (method == ZipEntry.DEFLATED) {
+                // ZipOutputStream also writes the CRC and size in a signed data descriptor.
+                val start = 30 + fields.getShort(26).toInt() + fields.getShort(28).toInt()
+                val descriptor = start + fields.getInt(central + 20)
+                assertEquals(0x08074b50, fields.getInt(descriptor))
+                fields.putInt(descriptor + 4, 0).putInt(descriptor + 12, 0)
+            }
+            val direct = Files.write(tempDir.resolve("forged.jar"), forged)
+            ZipFile(direct.toFile()).use { zip ->
+                val directory = zip.getEntry("demo/")
+                assertEquals(0L, directory.size)
+                assertEquals(0L, directory.crc)
+                assertTrue(hidden.contentEquals(zip.getInputStream(directory).use { it.readBytes() }))
+            }
+            val jars = Files.write(tempDir.resolve("jars.jar"), storedJar("META-INF/jars/lib.jar" to forged))
+            val jarjar = Files.write(tempDir.resolve("jarjar.jar"), storedJar("META-INF/jarjar/lib.jar" to forged))
+            val middle = storedJar("META-INF/jars/middle.jar" to Files.readAllBytes(jarjar))
+            val double = Files.write(tempDir.resolve("double.jar"), middle)
+            for (paths in listOf(listOf(direct), listOf(jars), listOf(jarjar), listOf(double), listOf(genuine, jars))) {
+                val failure = kotlin.test.assertFailsWith<IllegalArgumentException>("method=$method paths=$paths") {
+                    FabricToNeo262SdkContext.findClassBytesInJars(paths, listOf(entry))
+                }
+                assertTrue("Bad SDK entry CRC:" in failure.message.orEmpty() &&
+                    failure.message.orEmpty().endsWith("!/demo/"), "$paths: $failure")
+            }
+        }
     }
 
     @Test

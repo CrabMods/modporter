@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 
@@ -208,7 +209,17 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                             input.transferTo(OutputStream.nullOutputStream())
                         }
                         require(crc.value == entry.crc) { "Bad SDK entry CRC: $label!/$name" }
-                        require(!entry.isDirectory || size == 0L) { "Non-empty JAR directory: $name in $label" }
+                        if (entry.isDirectory) {
+                            // JarFile reads by compressed size. Check the streamed count and both declarations.
+                            val validEncoding = when (entry.method) {
+                                ZipEntry.STORED -> entry.compressedSize == 0L
+                                ZipEntry.DEFLATED -> entry.compressedSize > 0L
+                                else -> false
+                            }
+                            require(size == 0L && entry.size == 0L && entry.crc == 0L && validEncoding) {
+                                "Non-empty JAR directory: $name in $label"
+                            }
+                        }
                         entrySha = hex.formatHex(digest.digest())
                     }
                     entryHashes.add(name to entrySha)

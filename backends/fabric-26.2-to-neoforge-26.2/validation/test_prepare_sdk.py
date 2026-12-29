@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+import struct
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -98,6 +99,85 @@ class SdkClasspathTest(unittest.TestCase):
         self.assert_rejected_direct_and_nested(data, "Non-empty JAR directory: demo/")
         self.assert_rejected_direct_and_nested(data.replace(b"abcdef", b"abcdeX"),
                                                "Bad CRC-32 for file 'demo/'", bad_crc=True)
+
+    def test_directory_payload_cannot_hide_behind_zero_size_and_crc(self):
+        def library(method, payload):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as jar:
+                jar.writestr("demo/", payload, compress_type=method)
+                jar.writestr("demo/Foo.class", b"same")
+            return out.getvalue()
+
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            genuine = self.root / "genuine.jar"
+            genuine.write_bytes(library(method, b""))
+            self.assertEqual(1, len(sdk._inspect_classpath([genuine])))
+            inconsistent = bytearray(genuine.read_bytes())
+            central = struct.unpack_from("<I", inconsistent, len(inconsistent) - 6)[0]
+            struct.pack_into("<I", inconsistent, central + 24, 6)
+            self.assert_rejected_direct_and_nested(inconsistent, "Non-empty JAR directory: demo/")
+
+            forged = bytearray(library(method, b"abcdef"))
+            # The first local and central records both lie. Keep the actual compressed size.
+            central = struct.unpack_from("<I", forged, len(forged) - 6)[0]
+            for offset in (14, 22, central + 16, central + 24):
+                struct.pack_into("<I", forged, offset, 0)
+            direct = self.root / "forged.jar"
+            direct.write_bytes(forged)
+            jars = self.jar("jars.jar", {"META-INF/jars/lib.jar": forged})
+            jarjar = self.jar("jarjar.jar", {"META-INF/jarjar/lib.jar": forged})
+            double = self.jar("double.jar", {"META-INF/jars/middle.jar": jarjar.read_bytes()})
+            for paths in ([direct], [jars], [jarjar], [double], [genuine, jars]):
+                with self.subTest(method=method, paths=[p.name for p in paths]):
+                    with self.assertRaisesRegex(ValueError, "Non-empty JAR directory: demo/"):
+                        sdk._inspect_classpath(paths)
+
+    def test_directory_local_header_and_deflate_boundaries(self):
+        path = self.root / "directory.jar"
+        stored = archive(**{"demo/": b""})
+        for offset in (0, 6, 8, 14, 18, 22):
+            with self.subTest(offset=offset), self.assertRaises(ValueError):
+                changed = bytearray(stored)
+                changed[offset] ^= 1 if offset != 6 else 8
+                path.write_bytes(changed)
+                sdk._inspect_classpath([path])
+
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as jar:
+            jar.writestr("demo/", b"")
+        raw = out.getvalue()
+        central = struct.unpack_from("<I", raw, len(raw) - 6)[0]
+        start = 30 + len("demo/")
+        stream = raw[start:central]
+        for invalid in (stream[:-1], stream + b"abcdef"):
+            # Preserve record boundaries so only the raw DEFLATE stream reveals the error.
+            changed = bytearray(raw[:start] + invalid + raw[central:])
+            new_central = start + len(invalid)
+            struct.pack_into("<I", changed, 18, len(invalid))
+            struct.pack_into("<I", changed, new_central + 20, len(invalid))
+            struct.pack_into("<I", changed, len(changed) - 6, new_central)
+            path.write_bytes(changed)
+            with self.subTest(stream=invalid), self.assertRaisesRegex(ValueError, "Incomplete|Trailing"):
+                sdk._inspect_classpath([path])
+
+    def test_directory_data_descriptors(self):
+        class StreamingOutput(io.BytesIO):
+            def seek(self, *args):
+                raise io.UnsupportedOperation("streaming")
+
+        path = self.root / "streaming.jar"
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            out = StreamingOutput()
+            with zipfile.ZipFile(out, "w", method) as jar:
+                jar.writestr("demo/", b"")
+            data = bytearray(out.getvalue())
+            if method == zipfile.ZIP_DEFLATED:
+                path.write_bytes(data)
+                self.assertEqual(1, len(sdk._inspect_classpath([path])))
+                data[data.index(b"PK\x07\x08") + 4] ^= 1
+            path.write_bytes(data)
+            with self.subTest(method=method), self.assertRaises(ValueError):
+                sdk._inspect_classpath([path])
 
     def test_empty_directory_is_valid_and_part_of_jij_membership(self):
         entries = {"demo/Foo.class": b"same", "demo/": b""}

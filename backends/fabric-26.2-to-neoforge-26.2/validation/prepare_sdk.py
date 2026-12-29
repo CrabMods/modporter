@@ -15,9 +15,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import urllib.request
 import zipfile
+import zlib
 
 UA = "ModPorter-Fabric2Neo262-SDK/1.0"
 ROUTE_ID = "fabric-26.2-to-neoforge-26.2"
@@ -105,6 +107,60 @@ def _canonical_manifest_bytes(raw: bytes) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+def _validate_directory(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, end: int, label: str) -> None:
+    """ZipExtFile clips output to file_size, so also verify the physical directory record."""
+    name = f"{entry.filename} in {label}"
+    if entry.file_size != 0 or entry.CRC != 0:
+        raise ValueError(f"Non-empty JAR directory: {name}")
+
+    raw = archive.fp
+    raw.seek(entry.header_offset)
+    header = raw.read(30)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise ValueError(f"Invalid JAR directory header: {name}")
+    flags, method, crc, compressed, size, name_len, extra_len = struct.unpack_from("<HH4xIIIHH", header, 6)
+    start = entry.header_offset + 30 + name_len + extra_len
+    descriptor = bool(flags & 0x08)
+    if method != entry.compress_type or descriptor != bool(entry.flag_bits & 0x08):
+        raise ValueError(f"Inconsistent JAR directory header: {name}")
+    if method == zipfile.ZIP_STORED:
+        if descriptor or crc or size or compressed or entry.compress_size or start != end:
+            raise ValueError(f"Non-empty JAR directory: {name}")
+        return
+    # Size fields may be deferred to a data descriptor or represented by ZIP64 sentinels.
+    remaining = entry.compress_size
+    if (crc or size not in (0, 0xFFFFFFFF)
+            or (compressed not in (remaining, 0xFFFFFFFF) and not (descriptor and compressed == 0))):
+        raise ValueError(f"Inconsistent JAR directory header: {name}")
+    trailer_size = end - start - remaining
+    if trailer_size < 0 or (not descriptor and trailer_size != 0):
+        raise ValueError(f"Invalid JAR directory data extent: {name}")
+    raw.seek(start)
+    inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+    while remaining:
+        # Bound input per call, never truncate the decoded output to the declared size.
+        chunk = raw.read(min(4096, remaining))
+        if not chunk:
+            raise ValueError(f"Truncated JAR directory: {name}")
+        remaining -= len(chunk)
+        if inflater.decompress(chunk):
+            raise ValueError(f"Non-empty JAR directory: {name}")
+        if inflater.unused_data or inflater.unconsumed_tail:
+            raise ValueError(f"Trailing JAR directory data: {name}")
+    if not inflater.eof:
+        raise ValueError(f"Incomplete JAR directory stream: {name}")
+    if descriptor:
+        # The optional signature precedes CRC and the two 32-bit or ZIP64 lengths.
+        if trailer_size not in (12, 16, 20, 24):
+            raise ValueError(f"Invalid JAR directory descriptor length: {name}")
+        trailer = raw.read(trailer_size)
+        fields = trailer.removeprefix(b"PK\x07\x08")
+        layout = "<III" if trailer_size <= 16 else "<IQQ"
+        if (len(trailer) != trailer_size or len(fields) != struct.calcsize(layout)
+                or struct.unpack(layout, fields) != (0, entry.compress_size, 0)):
+            raise ValueError(f"Invalid JAR directory data descriptor: {name}")
+
+
 def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
     """Retain the first Gradle occurrence of each archive and prove unique class ownership."""
     ordered: dict[str, tuple[Path, set[str]]] = {}
@@ -128,6 +184,8 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
                     seen_entries.add(entry.filename)
                 for entry in archive.infolist():
                     name = entry.filename
+                    if entry.is_dir() and entry.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                        raise ValueError(f"Unsupported JAR directory compression: {name} in {label}")
                     # Read to EOF for CRC verification, even for directories.
                     with archive.open(entry) as stream:
                         if name.endswith(".jar") and name.startswith(("META-INF/jars/", "META-INF/jarjar/")):
@@ -141,14 +199,18 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
                             h = hashlib.sha256()
                             while chunk := stream.read(65536):
                                 h.update(chunk)
-                            if entry.is_dir() and entry.file_size != 0:
-                                raise ValueError(f"Non-empty JAR directory: {name} in {label}")
                             entry_sha = h.hexdigest()
                     entry_hashes.append((name, entry_sha))
                     if (name.endswith(".class") and not name.startswith("META-INF/")
                             and name != "module-info.class"):
                         classes.add(name)
-        except (OSError, zipfile.BadZipFile, RuntimeError, EOFError) as exc:
+                # Inspect local records after CRC checks, before publishing any canonical digest.
+                end = archive.start_dir
+                for entry in sorted(archive.infolist(), key=lambda item: item.header_offset, reverse=True):
+                    if entry.is_dir():
+                        _validate_directory(archive, entry, end, label)
+                    end = entry.header_offset
+        except (OSError, zipfile.BadZipFile, RuntimeError, EOFError, zlib.error) as exc:
             raise ValueError(f"Unreadable SDK archive: {label}") from exc
         canon = hashlib.sha256()
         for name, entry_sha in sorted(entry_hashes):
