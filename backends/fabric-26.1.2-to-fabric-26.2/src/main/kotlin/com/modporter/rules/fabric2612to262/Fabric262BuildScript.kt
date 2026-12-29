@@ -36,6 +36,8 @@ internal class Fabric262BuildScript(
 
     init {
         require(document.isBalanced) { "Unbalanced Gradle build" }
+        val receivers = setOf("project", "rootProject", "ext", "extra", "dependencies",
+            "plugins", "inputs", "tasks", "processResources")
         for (parsedStmt in document.allStatements) {
             val headerEnd = parsedStmt.trailingBlock?.openBraceOffset ?: parsedStmt.endOffset
             val raw = statements.substring(parsedStmt.startOffset, headerEnd)
@@ -44,8 +46,7 @@ internal class Fabric262BuildScript(
             val offset = parsedStmt.startOffset + raw.takeWhile { it.isWhitespace() }.length
             val chain = parsedStmt.ownerChain
             if (chain.isEmpty() || chain == listOf("dependencies") || chain == listOf("ext")) {
-                require(!Fabric262ProjectLayout.shadows(parsedStmt, "minecraft") &&
-                    !Fabric262ProjectLayout.shadows(parsedStmt, "dependencies")) {
+                require(!Fabric262ProjectLayout.shadows(parsedStmt, "minecraft")) {
                     "Shadowed Gradle dependency binding"
                 }
             }
@@ -57,12 +58,8 @@ internal class Fabric262BuildScript(
                     "Foreign or shadowed Gradle block"
                 }
             }
-            if (parsedStmt.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION ||
-                parsedStmt.statementKind == GradleDslStatementKind.ASSIGNMENT) {
-                val lhs = parsedStmt.tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
-                require(lhs.lastOrNull()?.text !in setOf("project", "dependencies", "plugins", "inputs", "tasks", "processResources")) {
-                    "Shadowed Gradle receiver"
-                }
+            require(receivers.none { Fabric262ProjectLayout.shadows(parsedStmt, it) }) {
+                "Shadowed Gradle receiver"
             }
             if ("dependencies" in chain && coordinates.keys.any { it in stmt }) {
                 require(chain == listOf("dependencies")) { "Nested or split Gradle dependency statement" }
@@ -70,22 +67,33 @@ internal class Fabric262BuildScript(
             if ("plugins" in chain && "net.fabricmc.fabric-loom" in stmt) {
                 require(chain == listOf("plugins")) { "Opaque Loom plugin declaration" }
             }
-            // Qualified-name indexing stops at parentheses, including getRootProject().getDependencies().
+            // Find calls independently of the receiver. Qualified-name indexing stops at parentheses
+            // and cannot establish whether a local alias refers to the dependency handler.
             val tokens = parsedStmt.tokens
             val additions = tokens.indices.filter { i ->
-                if (tokens[i].text != "add" || tokens.getOrNull(i - 1)?.text !in setOf(".", "?.")) return@filter false
-                tokens.getOrNull(i - 2)?.text == "dependencies" ||
-                    tokens.getOrNull(i - 2)?.text == ")" && tokens.getOrNull(i - 3)?.text == "(" &&
-                    tokens.getOrNull(i - 4)?.text == "getDependencies"
+                val qualified = tokens.getOrNull(i - 1)?.text in setOf(".", "?.")
+                val name = tokens[i].text.removeSurrounding("`")
+                if (name != "add" && !(qualified && tokens[i].unquotedLiteralOrNull(dialect) == "add")) {
+                    return@filter false
+                }
+                val next = tokens.getOrNull(i + 1)
+                qualified || next?.text == "(" ||
+                    (dialect == GradleDslDialect.GROOVY &&
+                        next?.kind in setOf(GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER,
+                            GradleDslTokenKind.LBRACKET, GradleDslTokenKind.NUMBER))
             }
             if (additions.isNotEmpty()) {
-                require(additions.singleOrNull() == 2 &&
-                    parsedStmt.callTarget == "dependencies.add") { "Indirect Gradle dependency addition" }
+                val call = requireNotNull(additions.singleOrNull()) { "Multiple Gradle additions in one statement" }
+                var receiver = call - 2
+                while (tokens.getOrNull(receiver)?.text == ")") receiver--
+                require(tokens.getOrNull(receiver)?.text == "dependencies") { "Unproven Gradle addition receiver" }
+                require(receiver == 0 && call == 2 && tokens[1].text == "." && parsedStmt.callTarget == "dependencies.add" &&
+                    chain.isEmpty()) { "Indirect Gradle dependency addition" }
                 val configIndex = if (tokens.getOrNull(3)?.text == "(") 4 else 3
                 val config = tokens.getOrNull(configIndex)?.unquotedLiteralOrNull(dialect)
                 require(config != null && tokens.getOrNull(configIndex + 1)?.text == ",") { "Indirect Gradle configuration" }
                 if (config == "minecraft") {
-                    require(chain.isEmpty() && parsedStmt.trailingBlock == null && tokens.size == 8 &&
+                    require(parsedStmt.trailingBlock == null && tokens.size == 8 &&
                         tokens[3].text == "(" && tokens[5].text == "," && tokens[7].text == ")") {
                         "Opaque Minecraft dependency addition"
                     }

@@ -280,10 +280,8 @@ internal class Fabric262ApiPass(
                 }
             }
             val mixins = proveMixins(file, cu, resolver, info, retargeted, allClassRenames, exec)
-            if (migrateInjectAppendedParams(file, cu, resolver, mixins, classRenames, exec, changes)) {
-                fileModified = true
-            }
-            if (verifyAndMigrateMixinTargets(file, resolver, mixins, allClassRenames, methodRenames, exec, changes)) {
+            val appends = planInjectAppendedParams(file, cu, resolver, mixins, classRenames, exec, changes)
+            if (verifyAndMigrateMixinTargets(file, resolver, mixins, appends, allClassRenames, methodRenames, exec, changes)) {
                 fileModified = true
             }
 
@@ -801,8 +799,10 @@ internal class Fabric262ApiPass(
         }
     }
 
+    private class InjectAppend(val targetDescriptor: String, val applyEdit: () -> Unit)
+
     /**
-     * SDK-backed Mixin `@Inject` signature verifier & migrator.
+     * Plan edits without mutating the source selectors needed by the instruction verifier.
      *
      * For single-target Mixins whose `@Inject` handler explicitly captures target method
      * parameters before `CallbackInfo`/`CallbackInfoReturnable`:
@@ -813,7 +813,7 @@ internal class Fabric262ApiPass(
      * - If the target descriptor disappeared with no unique strict prefix extension, refuses
      *   fail-closed with `[NON_LOSSLESS_FEATURE]` or `[AMBIGUOUS_TARGET]`.
      */
-    private fun migrateInjectAppendedParams(
+    private fun planInjectAppendedParams(
         file: Path,
         cu: CompilationUnit,
         resolver: Fabric262AstResolver,
@@ -821,8 +821,9 @@ internal class Fabric262ApiPass(
         classRenames: Map<String, String>,
         exec: RuleExecution,
         changes: MutableList<Change>,
-    ): Boolean {
-        var changed = false
+    ): Map<AnnotationExpr, InjectAppend> {
+        // JavaParser nodes compare structurally. Identical annotations can belong to different handlers.
+        val appends = java.util.IdentityHashMap<AnnotationExpr, InjectAppend>()
         for ((td, rawTarget, _, srcMembers, dstMembers) in mixins) {
             for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                 val injectAnn = md.annotations.firstOrNull {
@@ -898,7 +899,7 @@ internal class Fabric262ApiPass(
                             "[AMBIGUOUS_TARGET] @Inject target $rawTarget.$methodName has ${extensions.size} prefix-extended overloads in 26.2 SDK."
                         )
                     }
-                    else -> {
+                    else -> appends[injectAnn] = InjectAppend(extensions.single().raw) {
                         val ext = extensions.single()
                         val addedRawJvmTypes = ext.rawParamJvmTypes.subList(expectedDstParamFqns.size, ext.rawParamJvmTypes.size)
                         val before = md.declarationAsString
@@ -938,12 +939,11 @@ internal class Fabric262ApiPass(
                             )
                         )
                         match.accept()
-                        changed = true
                     }
                 }
             }
         }
-        return changed
+        return appends
     }
 
     /**
@@ -961,6 +961,7 @@ internal class Fabric262ApiPass(
         file: Path,
         resolver: Fabric262AstResolver,
         mixins: List<ProvenMixin>,
+        appends: Map<AnnotationExpr, InjectAppend>,
         allClassRenames: Map<String, String>,
         methodRenames: Map<Triple<String, String, Int>, String>,
         exec: RuleExecution,
@@ -997,7 +998,9 @@ internal class Fabric262ApiPass(
                 for (ann in md.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
                     val annLine = ann.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
-                    if (isOptionalMixinAnnotation(ann)) continue
+                    val append = appends[ann]
+                    val optional = isOptionalMixinAnnotation(ann)
+                    if (optional && append == null) continue
 
                     if (annSimple in setOf("Accessor", "Invoker") &&
                         (ann is SingleMemberAnnotationExpr || ann is NormalAnnotationExpr &&
@@ -1026,6 +1029,7 @@ internal class Fabric262ApiPass(
                         resolveAtDescriptors(ann, resolver, rawTarget, dstTarget, allClassRenames)
                     } else emptyList()
                     if (descriptors == null) {
+                        if (optional) continue
                         refuseOnce(annLine, "selector:$annSimple",
                             "[AMBIGUOUS_TARGET] Required @$annSimple needs exact literal @At selectors.")
                         continue
@@ -1057,6 +1061,37 @@ internal class Fabric262ApiPass(
                             if (descriptors.isNotEmpty()) refuseOnce(annLine, "selector:$rawSpec",
                                 "[AMBIGUOUS_TARGET] Cannot verify @Desc selector in missing source method '$rawSpec'.")
                             continue
+                        }
+
+                        // Check the original overload before touching either the handler or its selector.
+                        val srcKeys = if (explicitDesc != null) {
+                            listOf("$methodName$explicitDesc")
+                        } else {
+                            srcDescs.map { "$methodName$it" }
+                        }
+                        val unproven = descriptors.filter { point ->
+                            val source = if (point.field) srcMembers.methodFields else srcMembers.methodInvokes
+                            srcKeys.any { point.source !in source[it].orEmpty() }
+                        }
+                        if (unproven.isNotEmpty()) {
+                            if (!optional) for (point in unproven) {
+                                refuseOnce(annLine, "desc:$rawSpec:${point.source}",
+                                    "[AMBIGUOUS_TARGET] Unproven @Desc selector '${point.source}' in $rawTarget.$rawSpec.")
+                            }
+                            continue
+                        }
+                        if (append != null) {
+                            // Leave an absent optional injection point untouched.
+                            if (optional) {
+                                val planned = if (explicitDesc != null) listOf(append.targetDescriptor)
+                                    else dstMembers.methodDescriptors[methodName].orEmpty()
+                                if (descriptors.any { point ->
+                                    val target = if (point.field) dstMembers.methodFields else dstMembers.methodInvokes
+                                    planned.any { point.destination !in target["$methodName$it"].orEmpty() }
+                                }) continue
+                            }
+                            append.applyEdit()
+                            changed = true
                         }
 
                         var activeMethodName = methodName
@@ -1112,8 +1147,16 @@ internal class Fabric262ApiPass(
                             }
                         }
 
-                        var activeDstDesc: String? = explicitDesc
-                        if (explicitDesc != null && explicitDesc in srcDescs) {
+                        var activeDstDesc = explicitDesc
+                        if (append != null && explicitDesc != null) {
+                            val rewritten = requireNotNull(litExpr).value
+                            activeDstDesc = rewritten.removePrefix(rawSpec.substringBefore('('))
+                            if (activeDstDesc != append.targetDescriptor || activeDstDesc !in dstDescs) {
+                                refuseOnce(annLine, "method-desc:$rewritten",
+                                    "[NON_LOSSLESS_FEATURE] Unverified appended @Inject descriptor '$rewritten' on $dstTarget.")
+                                continue
+                            }
+                        } else if (explicitDesc != null && explicitDesc in srcDescs) {
                             val mappedDesc = remapJvmDescriptor(explicitDesc, allClassRenames)
                             if (explicitDesc !in dstDescs) {
                                 if (mappedDesc != explicitDesc && mappedDesc in dstDescs && litExpr != null) {
@@ -1150,11 +1193,6 @@ internal class Fabric262ApiPass(
 
                         if (annSimple !in MIXIN_METHOD_ANNOTATIONS) continue
 
-                        val srcKeys = if (explicitDesc != null) {
-                            listOf("$methodName$explicitDesc")
-                        } else {
-                            srcDescs.map { "$methodName$it" }
-                        }
                         val dstKeys = if (activeDstDesc != null) {
                             listOf("$activeMethodName$activeDstDesc")
                         } else {
@@ -1162,17 +1200,13 @@ internal class Fabric262ApiPass(
                         }
                         // A descriptor must be proved even when a method has no decoded Code attribute.
                         for (point in descriptors) {
-                            val source = if (point.field) srcMembers.methodFields else srcMembers.methodInvokes
                             val target = if (point.field) dstMembers.methodFields else dstMembers.methodInvokes
-                            if (srcKeys.isEmpty() || srcKeys.any { point.source !in source[it].orEmpty() }) {
-                                refuseOnce(annLine, "desc:$rawSpec:${point.source}",
-                                    "[AMBIGUOUS_TARGET] Unproven @Desc selector '${point.source}' in $rawTarget.$rawSpec.")
-                            } else if (dstKeys.isEmpty() || dstKeys.any { point.destination !in target[it].orEmpty() }) {
+                            if (dstKeys.isEmpty() || dstKeys.any { point.destination !in target[it].orEmpty() }) {
                                 refuseOnce(annLine, "desc:$rawSpec:${point.destination}",
                                     "[NON_LOSSLESS_FEATURE] Missing @Desc selector '${point.destination}' in $dstTarget.$activeMethodName.")
                             }
                         }
-                        if (srcKeys.isEmpty() || dstKeys.isEmpty()) continue
+                        if (optional || srcKeys.isEmpty() || dstKeys.isEmpty()) continue
                         if (!srcKeys.all { it in srcMembers.methodInvokes } || !dstKeys.all { it in dstMembers.methodInvokes }) continue
 
                         val srcInvokes = srcKeys.flatMapTo(linkedSetOf()) { srcMembers.methodInvokes[it].orEmpty() }

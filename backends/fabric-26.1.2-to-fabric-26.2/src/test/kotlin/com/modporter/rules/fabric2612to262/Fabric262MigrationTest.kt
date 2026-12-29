@@ -354,8 +354,10 @@ class Fabric262MigrationTest {
 
         val fieldNameIdxs = fields.map { addUtf8(it) }
         val methodMeta = methods.map { m ->
-            val mNameIdx = addUtf8(m)
-            val mDescIdx = methodDescs[m]?.let { addUtf8(it) } ?: defaultMethodDescIdx
+            // An inline descriptor lets overloaded methods have distinct instruction lists.
+            val mNameIdx = addUtf8(m.substringBefore('('))
+            val mDescIdx = if ('(' in m) addUtf8(m.substring(m.indexOf('(')))
+                else methodDescs[m]?.let { addUtf8(it) } ?: defaultMethodDescIdx
             val invokeCpIdxs = methodInvokes[m]?.map { (owner, name, desc) -> addMethodRef(owner, name, desc) }
             Triple(mNameIdx, mDescIdx, invokeCpIdxs)
         }
@@ -1729,6 +1731,58 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsUnprovenAdditionReceiversEvenAlongsideValidMinecraftBindings() {
+        for (kotlin in listOf(false, true)) {
+            val alias = if (kotlin) "val" else "def"
+            val args = """("minecraft", "com.mojang:minecraft:26.1.2")"""
+            for ((i, addition) in listOf(
+                """(rootProject.dependencies).add("minecraft", "com.mojang:minecraft:1.21.1")""",
+                "(dependencies).add$args",
+                "((rootProject.dependencies))?.add$args",
+                "(getDependencies()).add$args",
+                "$alias deps = dependencies\ndeps.add(config, libs.game)",
+                "handler().add$args",
+                "dependencies { add$args }",
+                "add(config, libs.game)",
+                "dependencies.add(\"implementation\", handler.add$args)",
+            ).withIndex()) {
+                val case = tempDir.resolve("receiver-$kotlin-$i")
+                val root = case.resolve("input")
+                writeProject(root, kotlinDsl = kotlin)
+                val build = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+                build.writeText(build.readText() + addition + "\n")
+                val result = refused(case, root, case.resolve("output"), false)
+                assertTrue(result.passResults.flatMap { it.refusals }.any {
+                    it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
+                        "addition" in it.reason
+                }, "$addition $result")
+            }
+        }
+    }
+
+    @Test
+    fun rejectsGradleReceiverShadowsInLaterGroovyDeclarators() {
+        for ((i, declaration) in listOf(
+            "def n = 0, project = [:].withDefault { '1.21.1' }",
+            "def n = [1, 2], m = 0,\n    rootProject = [:]",
+            "def n = { -> 0 }, ext = [:]",
+            "def n = 0, extra, m = 1",
+            "def n = 0, m = 1, project = [:], other = 2",
+        ).withIndex()) {
+            val case = tempDir.resolve("receiver-shadow-$i")
+            val root = case.resolve("input")
+            writeProject(root)
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText().replace("dependencies {", "$declaration\ndependencies {"))
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
+                    "Shadowed Gradle receiver" in it.reason
+            }, "$declaration $result")
+        }
+    }
+
+    @Test
     fun verifiesEveryTopLevelMinecraftAdditionAlongsideBlockDependencies() {
         for (kotlin in listOf(false, true)) {
             val case = tempDir.resolve("add-$kotlin")
@@ -1823,6 +1877,7 @@ class Fabric262MigrationTest {
         val build = root.resolve("build.gradle")
         build.writeText(build.readText() + """
             def n = [1, projectDir], other = new File(projectDir, 'foo'), more = file('bar')
+            def receivers = [project, rootProject, ext], nested = Arrays.asList(1, project)
             def example = 'rootProject.dependencies.add("minecraft", "com.mojang:minecraft:1.21.1")'
             sourceSets.main.java.srcDir(file('extra'))
         """.trimIndent())
@@ -1894,6 +1949,63 @@ class Fabric262MigrationTest {
                 it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION &&
                     "[AMBIGUOUS_TARGET]" in it.reason && "selector" in it.reason
             }, "$selector $result")
+        }
+    }
+
+    @Test
+    fun verifiesAtDescOnTheOriginalAndAppendedInjectOverloads() {
+        val owner = "net/minecraft/client/gui/components/PlayerTabOverlay"
+        val original = "render(I)V"
+        val extended = "render(II)V"
+        fun jar(name: String, calls: Map<String, String>): Path {
+            val jar = tempDir.resolve("$name.jar")
+            JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                out.putNextEntry(JarEntry("$owner.class"))
+                out.write(minimalClassBytes(owner, emptyList(), calls.keys.toList(),
+                    methodInvokes = calls.mapValues { (_, method) -> listOf(Triple(owner, method, "()V")) }))
+                out.closeEntry()
+            }
+            return jar
+        }
+        val source = jar("source", mapOf(original to "tick"))
+        val target = jar("target", mapOf(extended to "tick"))
+        val wrongSource = jar("wrong-source", mapOf(original to "other", extended to "tick"))
+        val wrongTarget = jar("wrong-target", mapOf(extended to "other", "render(J)V" to "tick"))
+        for ((i, scenario) in listOf(
+            Triple(source, target, null),
+            Triple(wrongSource, target, "[AMBIGUOUS_TARGET]"),
+            Triple(source, wrongTarget, "[NON_LOSSLESS_FEATURE]"),
+        ).withIndex()) {
+            val (src, dst, reason) = scenario
+            val root = tempDir.resolve("appended-desc-$i")
+            writeProject(root, javaFiles = mapOf("M.java" to """
+                import net.minecraft.client.gui.components.PlayerTabOverlay;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.*;
+                import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+                @Mixin(PlayerTabOverlay.class) class M {
+                    @Inject(method = "$original", at = @At(value = "INVOKE", desc = @Desc("tick")))
+                    void onRender(int first, CallbackInfo ci) {}
+                    @Inject(method = "$original", at = @At(value = "INVOKE", desc = @Desc("tick")))
+                    void onRenderAgain(int second, CallbackInfo ci) {}
+                }
+            """.trimIndent()))
+            val before = snapshot(root)
+            val sdk = Fabric262SdkContext(sourceJarOverride = src, targetJarOverride = dst)
+            val result = Fabric262ApiPass(sdk).apply(root)
+            if (reason == null) {
+                assertTrue(result.refusals.isEmpty(), result.toString())
+                val output = root.resolve("src/main/java/M.java").readText()
+                assertTrue("\"$extended\"" in output && "\"$original\"" !in output, output)
+                assertTrue("int first, int mpAppendedArg0, CallbackInfo ci" in output, output)
+                assertTrue("int second, int mpAppendedArg0, CallbackInfo ci" in output, output)
+            } else {
+                assertEquals(before, snapshot(root))
+                assertTrue(result.refusals.any {
+                    it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION &&
+                        reason in it.reason && "@Desc" in it.reason
+                }, result.toString())
+            }
         }
     }
 
