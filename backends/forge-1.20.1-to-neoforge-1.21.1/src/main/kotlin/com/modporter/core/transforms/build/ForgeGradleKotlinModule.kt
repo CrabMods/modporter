@@ -33,7 +33,13 @@ internal object ForgeGradleKotlinModule {
     fun applies(script: String): Boolean =
         script.contains("net.minecraftforge.gradle") && (script.contains("UserDevExtension") || script.contains("\"minecraft\"("))
 
-    fun migrate(file: Path, modId: String, neoForgeVersion: String, dryRun: Boolean): List<Change> {
+    fun migrate(
+        file: Path,
+        modId: String,
+        neoForgeVersion: String,
+        dryRun: Boolean,
+        projectRoot: Path = file.parent
+    ): List<Change> {
         val original = file.readText()
         if (!applies(original)) return emptyList()
         val dataPlan = DataRunInputs.analyzeKotlinScript(original)
@@ -50,7 +56,7 @@ internal object ForgeGradleKotlinModule {
             .map { it.replace("\"META-INF/mods.toml\"", "\"META-INF/neoforge.mods.toml\"") }
         val result = migrated.joinToString("").replace(Regex("""(\r?\n){3,}"""), "$newline$newline")
         if (result == original) return emptyList()
-        if (!dryRun) file.writeText(result)
+        if (!dryRun) BuildSystemPass.writeOwnedBuildFileText(file, result, projectRoot)
         return listOf(
             Change(file, 0, "ForgeGradle Kotlin-DSL module build becomes a ModDevGradle build",
                 "net.minecraftforge.gradle + configure<UserDevExtension> + reobf", "net.neoforged.moddev + neoForge { }",
@@ -85,7 +91,7 @@ internal object ForgeGradleKotlinModule {
             code.startsWith("plugins") -> statement
                 .replace(Regex("""id\s*\(\s*"net\.minecraftforge\.gradle"\s*\)"""), "id(\"net.neoforged.moddev\")")
                 .replace(Regex("""(?m)^[ \t]*id\s*\(\s*"org\.spongepowered\.mixin"\s*\)[^\r\n]*\r?\n"""), "")
-            Regex("""^configure\s*<\s*(?:[\w.]+\.)?UserDevExtension\s*>""").containsMatchIn(code) ->
+            DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn("\n$code") ->
                 neoForgeBlock(statement, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
             Regex("""^configure\s*<\s*(?:[\w.]+\.)?MixinExtension\s*>""").containsMatchIn(code) -> null
             Regex("""\breobf|RenameJarInPlace""").containsMatchIn(code) -> null
@@ -110,6 +116,51 @@ internal object ForgeGradleKotlinModule {
     private fun hasOtherRepository(code: String): Boolean =
         Regex("""\bmaven\s*\{""").findAll(code).count() > 1 || Regex("""\b(?:mavenCentral|mavenLocal|google)\s*\(""").containsMatchIn(code)
 
+    /**
+     * Extract static `args(...)`, `arg(...)`, `property(k, v)`, `jvmArg(...)`, `jvmArgs(...)` lines
+     * from a named Kotlin `val <varName> = Action<RunConfig> { ... }` (or `Action { ... }`) block so
+     * `create("client", runConfig)` / `create("server", runConfig)` preserve their non-ForgeGradle config.
+     */
+    private fun extractRunConfigStatements(statement: String, runName: String): List<String> {
+        val refMatch = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"$runName"\s*,\s*(\w+)\s*\)""").find(statement)
+            ?: return emptyList()
+        val varName = refMatch.groupValues[1]
+        val declMatch = Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").find(statement)
+            ?: return emptyList()
+        val openBrace = declMatch.range.last
+        var depth = 0
+        var closeBrace = -1
+        for (i in openBrace until statement.length) {
+            if (statement[i] == '{') depth++
+            else if (statement[i] == '}') {
+                depth--
+                if (depth == 0) {
+                    closeBrace = i
+                    break
+                }
+            }
+        }
+        if (closeBrace <= openBrace) return emptyList()
+        val body = statement.substring(openBrace + 1, closeBrace)
+        val out = mutableListOf<String>()
+        Regex("""(?m)^\s*args\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
+            out += "programArguments.addAll(${m.groupValues[1].trim()})"
+        }
+        Regex("""(?m)^\s*arg\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
+            out += "programArgument(${m.groupValues[1].trim()})"
+        }
+        Regex("""(?m)^\s*jvmArgs\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
+            out += "jvmArguments.addAll(${m.groupValues[1].trim()})"
+        }
+        Regex("""(?m)^\s*jvmArg\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
+            out += "jvmArgument(${m.groupValues[1].trim()})"
+        }
+        Regex("""(?m)^\s*property\s*\(\s*("[^"]+")\s*,\s*("[^"]+")\s*\)""").findAll(body).forEach { m ->
+            out += "systemProperty(${m.groupValues[1]}, ${m.groupValues[2]})"
+        }
+        return out
+    }
+
     private fun neoForgeBlock(
         statement: String,
         modId: String,
@@ -120,7 +171,9 @@ internal object ForgeGradleKotlinModule {
     ): String {
         val accessTransformers = Regex("""accessTransformer\s*\(\s*(file\s*\(\s*"[^"]+"\s*\)|"[^"]+")\s*\)""").findAll(statement)
             .map { it.groupValues[1] }.toList()
-        val runNames = Regex("""\bcreate\s*\(\s*"(\w+)"""").findAll(statement).map { it.groupValues[1] }.toSet()
+        val runNames = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"(\w+)"""").findAll(statement).map { it.groupValues[1] }.toSet()
+        val clientRunConfigExtras = extractRunConfigStatements(statement, "client")
+        val serverRunConfigExtras = extractRunConfigStatements(statement, "server")
         val lines = mutableListOf("neoForge {", "    version = \"$neoForgeVersion\"")
         if (accessTransformers.isNotEmpty()) {
             lines += ""
@@ -128,7 +181,10 @@ internal object ForgeGradleKotlinModule {
         }
         lines += listOf("", "    runs {")
         if ("client" in runNames || runNames.isEmpty()) {
-            lines += listOf("        register(\"client\") {", "            client()", "        }")
+            lines += "        register(\"client\") {"
+            lines += "            client()"
+            clientRunConfigExtras.forEach { lines += "            $it" }
+            lines += "        }"
             lines += listOf(
                 "        register(\"clientWorld\") {",
                 "            client()",
@@ -137,7 +193,11 @@ internal object ForgeGradleKotlinModule {
             )
         }
         if ("server" in runNames || runNames.isEmpty()) {
-            lines += listOf("        register(\"server\") {", "            server()", "            programArgument(\"--nogui\")", "        }")
+            lines += "        register(\"server\") {"
+            lines += "            server()"
+            lines += "            programArgument(\"--nogui\")"
+            serverRunConfigExtras.forEach { lines += "            $it" }
+            lines += "        }"
         }
         if (dataPlan != null) {
             lines += listOf(

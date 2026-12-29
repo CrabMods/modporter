@@ -300,7 +300,8 @@ class BuildSystemPass(
      */
     private fun replaceGradlePropertyReferences(
         text: String,
-        rules: List<Pair<Regex, String>>
+        rules: List<Pair<Regex, String>>,
+        quotedPropertyLookups: Map<String, String> = emptyMap()
     ): String {
         fun applyRules(segment: String): String {
             var current = segment
@@ -416,7 +417,7 @@ class BuildSystemPass(
                             }
                             val exprEnd = i
                             if (exprEnd > exprStart) {
-                                out.append(replaceGradlePropertyReferences(text.substring(exprStart, exprEnd), rules))
+                                out.append(replaceGradlePropertyReferences(text.substring(exprStart, exprEnd), rules, quotedPropertyLookups))
                             }
                             if (i < n && text[i] == '}') {
                                 out.append('}')
@@ -443,7 +444,47 @@ class BuildSystemPass(
             }
         }
         flushCode()
-        return out.toString()
+        var rewritten = out.toString()
+        if (quotedPropertyLookups.isNotEmpty()) {
+            rewritten = replaceQuotedGradlePropertyLookups(rewritten, quotedPropertyLookups)
+        }
+        return rewritten
+    }
+
+    /**
+     * Rewrite exact Gradle property lookups in executable code (e.g. `project.property('mc_version')`,
+     * `findProperty("mc_version")`, `hasProperty('mc_version')`, `providers.gradleProperty('mc_version')`,
+     * `project.properties['mc_version']`, `ext['mc_version']`) WITHOUT touching file path literals
+     * such as `file('src/mc_version/out')` or quoted example strings.
+     */
+    private fun replaceQuotedGradlePropertyLookups(
+        text: String,
+        lookups: Map<String, String>
+    ): String {
+        val codeOnly = maskGradleCommentsAndAllStrings(text)
+        val keysPattern = lookups.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+        val callHeadPattern = Regex("""\b(?:(?:find|has|gradle)?[Pp]roperty\s*\(|(?:properties|ext)\s*\[)""")
+        val exactQuotedKey = Regex("""^[ \t]*(['"])($keysPattern)\1(?=[ \t]*[)\]])""")
+        val edits = mutableListOf<Triple<Int, Int, String>>()
+        for (head in callHeadPattern.findAll(codeOnly)) {
+            val afterHead = head.range.last + 1
+            if (afterHead >= text.length) continue
+            val m = exactQuotedKey.find(text.substring(afterHead)) ?: continue
+            val quote = m.groupValues[1]
+            val oldKey = m.groupValues[2]
+            val newKey = lookups[oldKey] ?: continue
+            val litStart = afterHead + m.groups[2]!!.range.first
+            val litEnd = afterHead + m.groups[2]!!.range.last + 1
+            if (text.getOrNull(litStart - 1) == quote[0] && text.getOrNull(litEnd) == quote[0]) {
+                edits += Triple(litStart, litEnd, newKey)
+            }
+        }
+        if (edits.isEmpty()) return text
+        val sb = StringBuilder(text)
+        for ((start, end, replacement) in edits.sortedByDescending { it.first }) {
+            sb.replace(start, end, replacement)
+        }
+        return sb.toString()
     }
 
     /**
@@ -509,6 +550,18 @@ class BuildSystemPass(
     private fun preflightDataRunInputs(projectDir: Path, moduleDir: Path): Pair<List<String>, Map<Path, List<String>>> {
         val errors = mutableListOf<String>()
         val resourceRootsByModule = mutableMapOf<Path, List<String>>()
+        val normalizedProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
+
+        // P0-1: Refuse symbolic links or external escapes across ALL managed build files and their
+        // ancestor directories (settings.gradle, gradle.properties, gradle/wrapper, build.gradle*) pre-write.
+        for (managedPath in managedBuildFilePaths(projectDir, moduleDir)) {
+            validateManagedBuildPath(managedPath, normalizedProjectRoot, canonicalProjectRoot, errors)
+        }
+        if (errors.isNotEmpty()) {
+            return errors.distinct() to resourceRootsByModule
+        }
+
         val candidates = linkedSetOf(
             moduleDir.resolve("build.gradle"),
             moduleDir.resolve("build.gradle.kts"),
@@ -516,7 +569,7 @@ class BuildSystemPass(
             projectDir.resolve("build.gradle.kts")
         )
         for (file in candidates) {
-            if (!file.exists()) continue
+            if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
             val content = file.readText()
             if (file.fileName.toString() == "build.gradle.kts" && ForgeGradleKotlinModule.applies(content)) {
                 try {
@@ -548,13 +601,18 @@ class BuildSystemPass(
                 }
             }
             if (!matchedForgeBlock) {
+                try {
+                    DataRunInputs.analyzeExternalOnly(active, codeOnly)
+                } catch (e: Exception) {
+                    errors.add("Failed to transform ${file.fileName}: ${e.message}")
+                }
                 val parentKey = file.parent.toAbsolutePath().normalize()
                 if (parentKey !in resourceRootsByModule) {
                     resourceRootsByModule[parentKey] = DataRunInputs.extractKnownStaticResourceRoots(active)
                 }
             }
         }
-        return errors to resourceRootsByModule
+        return errors.distinct() to resourceRootsByModule
     }
 
     private sealed interface ManagedFileSnapshot {
@@ -661,9 +719,9 @@ class BuildSystemPass(
         val errors = module.errors.toMutableList()
         for (settingsFile in listOf("settings.gradle", "settings.gradle.kts")) {
             val path = projectDir.resolve(settingsFile)
-            if (!path.exists()) continue
+            if (!Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
             try {
-                val result = transformSettingsGradle(path, dryRun)
+                val result = transformSettingsGradle(path, dryRun, projectDir)
                 changes.addAll(result.first)
                 errors.addAll(result.second)
             } catch (e: Exception) {
@@ -687,13 +745,15 @@ class BuildSystemPass(
             }
         }
         val gradleProperties = projectDir.resolve("gradle.properties")
-        if (gradleProperties.exists()) {
+        if (Files.isRegularFile(gradleProperties, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             try {
-                val result = transformGradleProperties(gradleProperties, dryRun)
+                val result = transformGradleProperties(gradleProperties, dryRun, projectDir)
                 changes.addAll(result.first)
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform gradle.properties: ${e.message}")
+                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
         return PassResult(name, changes, errors, module.skipped, notes = module.notes)
@@ -741,7 +801,7 @@ class BuildSystemPass(
         if (kotlinModuleModId != null) {
             // a module script of a multi-project build is migrated statement by statement
             try {
-                changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun))
+                changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun, projectDir))
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle.kts: ${e.message}")
                 if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
@@ -767,10 +827,10 @@ class BuildSystemPass(
         var hasSettings = false
         for (settingsFile in listOf("settings.gradle", "settings.gradle.kts")) {
             val path = projectDir.resolve(settingsFile)
-            if (path.exists()) {
+            if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 hasSettings = true
                 try {
-                    val result = transformSettingsGradle(path, dryRun)
+                    val result = transformSettingsGradle(path, dryRun, projectDir)
                     changes.addAll(result.first)
                     errors.addAll(result.second)
                 } catch (e: Exception) {
@@ -795,7 +855,7 @@ class BuildSystemPass(
             ))
             if (!dryRun) {
                 try {
-                    settingsPath.writeText(SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName))
+                    writeOwnedBuildFileText(settingsPath, SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName), projectDir)
                 } catch (e: Exception) {
                     errors.add("Failed to transform settings.gradle: ${e.message}")
                     if (rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
@@ -837,13 +897,15 @@ class BuildSystemPass(
                 errors.add("Failed strict removed-dependency receipt admission: ${e.message}")
             }
             val gradleProperties = projectDir.resolve("gradle.properties")
-            if (gradleProperties.exists()) {
+            if (Files.isRegularFile(gradleProperties, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 try {
-                    val result = transformGradleProperties(gradleProperties, dryRun)
+                    val result = transformGradleProperties(gradleProperties, dryRun, projectDir)
                     changes.addAll(result.first)
                     errors.addAll(result.second)
                 } catch (e: Exception) {
                     errors.add("Failed to transform gradle.properties: ${e.message}")
+                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    return PassResult(name, emptyList(), errors, notes = notes)
                 }
             }
             return PassResult(name, changes, errors, notes = notes)
@@ -1149,13 +1211,15 @@ class BuildSystemPass(
 
         // Handle gradle.properties
         val gradleProperties = projectDir.resolve("gradle.properties")
-        if (gradleProperties.exists()) {
+        if (Files.isRegularFile(gradleProperties, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             try {
-                val result = transformGradleProperties(gradleProperties, dryRun)
+                val result = transformGradleProperties(gradleProperties, dryRun, projectDir)
                 changes.addAll(result.first)
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform gradle.properties: ${e.message}")
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
 
@@ -1368,7 +1432,7 @@ class BuildSystemPass(
     /** Updates a Gradle wrapper older than ModDevGradle 2.x needs (Gradle 8.8+). */
     private fun updateGradleWrapper(projectDir: Path, dryRun: Boolean, changes: MutableList<Change>) {
         val wrapperProps = projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")
-        if (wrapperProps.exists()) {
+        if (Files.isRegularFile(wrapperProps, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             val wrapperContent = wrapperProps.readText()
             val versionMatch = Regex("""gradle-(\d+)\.(\d+)""").find(wrapperContent)
             val majorVersion = versionMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
@@ -1384,11 +1448,13 @@ class BuildSystemPass(
                     ruleId = "build-gradle-wrapper"
                 ))
                 if (!dryRun) {
-                    wrapperProps.writeText(
+                    writeOwnedBuildFileText(
+                        wrapperProps,
                         wrapperContent.replace(
                             Regex("""gradle-[\d.]+-(?:bin|all)\.zip"""),
                             "gradle-${targetProfile.gradleVersion}-bin.zip"
-                        )
+                        ),
+                        projectDir
                     )
                 }
             }
@@ -1848,6 +1914,12 @@ class BuildSystemPass(
                 Regex("""(?<!neo_)\bforge_version\b""") to "neo_forge_version",
                 Regex("""\bneoforge_version\b""") to "neo_forge_version",
                 Regex("""\bforgeVersion\b""") to "neoForgeVersion"
+            ),
+            quotedPropertyLookups = mapOf(
+                "forge_version_range" to "neoforge_version_range",
+                "forge_version" to "neo_forge_version",
+                "neoforge_version" to "neo_forge_version",
+                "forgeVersion" to "neoForgeVersion"
             )
         )
         // Also replace property key neoforge_version -> neo_forge_version in maps/references
@@ -2073,8 +2145,9 @@ class BuildSystemPass(
         }
         content = migrateForgeGradleReobfuscationDsl(content, changes, errors, file)
 
-        // 14. Replace old property references in build.gradle body (code and GString interpolations only;
-        // never rewrite plain quoted string paths like file('src/mc_version/out') or "src/mc_version/out").
+        // 14. Replace old property references in build.gradle body (code, GString interpolations, and
+        // exact Gradle property lookups like project.property('mc_version'); never rewrite plain
+        // file path literals like file('src/mc_version/out') or "src/mc_version/out").
         content = replaceGradlePropertyReferences(
             content,
             listOf(
@@ -2083,6 +2156,12 @@ class BuildSystemPass(
                 Regex("""\bmcversion\b""") to "minecraft_version",
                 Regex("""\bmcVersion\b""") to "minecraft_version",
                 Regex("""(?<!neo_)\bforgeversion\b""") to "neo_forge_version"
+            ),
+            quotedPropertyLookups = mapOf(
+                "mc_version" to "minecraft_version",
+                "mcversion" to "minecraft_version",
+                "mcVersion" to "minecraft_version",
+                "forgeversion" to "neo_forge_version"
             )
         )
 
@@ -2112,8 +2191,8 @@ class BuildSystemPass(
         content = ensureSourceJarTask(content, changes, file)
         content = content.replace(Regex("""\n{3,}"""), "\n\n")
 
-        if (content != original && !dryRun) {
-            file.writeText(content)
+        if (content != original && !dryRun && errors.none { it.startsWith("Unsupported top-level run configuration") }) {
+            writeOwnedBuildFileText(file, content, file.parent)
             buildFileAfterWriteHook?.invoke(file)
         }
 
@@ -2493,7 +2572,7 @@ tasks.register('sourceJar', Jar) {
     }
 
     private fun transformSettingsGradle(
-        file: Path, dryRun: Boolean
+        file: Path, dryRun: Boolean, projectRoot: Path = file.parent
     ): Pair<List<Change>, List<String>> {
         val changes = mutableListOf<Change>()
         var content = file.readText()
@@ -2544,7 +2623,7 @@ tasks.register('sourceJar', Jar) {
         }
 
         if (content != original && !dryRun) {
-            file.writeText(content)
+            writeOwnedBuildFileText(file, content, projectRoot)
         }
 
         return changes to emptyList()
@@ -7600,13 +7679,14 @@ $insertion}
             val blockEnd = findMatchingBrace(result, braceStart)
             if (blockEnd <= braceStart) break
             val body = result.substring(braceStart + 1, blockEnd)
-            val modsMatch = Regex("""\bmods\s*\{""").find(body)
-            val modsBraceStart = modsMatch?.let { body.indexOf('{', it.range.first) } ?: -1
-            val modsEnd = if (modsBraceStart >= 0) findMatchingBrace(body, modsBraceStart) else -1
+            val sanitizedBody = stripGradleCommentsAndMultilineStrings(body)
+            val modsMatch = Regex("""\bmods\s*\{""").find(sanitizedBody)
+            val modsBraceStart = modsMatch?.let { sanitizedBody.indexOf('{', it.range.first) } ?: -1
+            val modsEnd = if (modsBraceStart >= 0) findMatchingBrace(sanitizedBody, modsBraceStart) else -1
             val remainder = if (modsMatch != null && modsEnd > modsBraceStart)
-                (body.substring(0, modsMatch.range.first) + body.substring(modsEnd + 1)).trim() else body.trim()
+                (sanitizedBody.substring(0, modsMatch.range.first) + sanitizedBody.substring(modsEnd + 1)).trim() else sanitizedBody.trim()
             val entryPattern = Regex("""(\w+)\s*\{\s*source\s+([^\s{}]+)\s*\}""")
-            val modsBody = if (modsMatch != null && modsEnd > modsBraceStart) body.substring(modsBraceStart + 1, modsEnd) else ""
+            val modsBody = if (modsMatch != null && modsEnd > modsBraceStart) sanitizedBody.substring(modsBraceStart + 1, modsEnd) else ""
             val entries = entryPattern.findAll(modsBody).map { it.groupValues[1] to it.groupValues[2] }.toList()
             val leftover = entryPattern.replace(modsBody, "").trim()
             if (modsMatch == null || remainder.isNotEmpty() || entries.isEmpty() || leftover.isNotEmpty()) {
@@ -7829,7 +7909,7 @@ $body
     }
 
     private fun transformGradleProperties(
-        file: Path, dryRun: Boolean
+        file: Path, dryRun: Boolean, projectRoot: Path = file.parent
     ): Pair<List<Change>, List<String>> {
         val changes = mutableListOf<Change>()
         var content = file.readText()
@@ -8060,7 +8140,7 @@ $body
         }
 
         if (content != original && !dryRun) {
-            file.writeText(content)
+            writeOwnedBuildFileText(file, content, projectRoot)
         }
 
         return changes to emptyList()
@@ -12977,6 +13057,63 @@ public class AbstractRecipeSerializer<T extends AbstractRecipe> implements Recip
     }
 
     companion object {
+        internal fun validateManagedBuildPath(
+            path: Path,
+            normalizedProjectRoot: Path,
+            canonicalProjectRoot: Path?,
+            errors: MutableList<String>
+        ) {
+            val normalized = path.toAbsolutePath().normalize()
+            if (!normalized.startsWith(normalizedProjectRoot)) {
+                errors.add("Build system migration refused: managed build path $normalized is outside project root")
+                return
+            }
+            if (Files.isSymbolicLink(normalized)) {
+                errors.add("Build system migration refused: managed build file $normalized is a symbolic link")
+                return
+            }
+            if (Files.exists(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isRegularFile(normalized, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+            ) {
+                errors.add("Build system migration refused: managed build file $normalized is not a regular file")
+                return
+            }
+            var cursor: Path? = normalized.parent
+            while (cursor != null && cursor.startsWith(normalizedProjectRoot)) {
+                val current = cursor
+                if (Files.isSymbolicLink(current)) {
+                    errors.add("Build system migration refused: managed build path $normalized traverses symbolic link ancestor $current")
+                    return
+                }
+                if (Files.exists(current, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    if (!Files.isDirectory(current, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        errors.add("Build system migration refused: ancestor $current of $normalized is not a directory")
+                        return
+                    }
+                    if (canonicalProjectRoot != null) {
+                        val real = runCatching { current.toRealPath() }.getOrNull()
+                        if (real == null || !real.startsWith(canonicalProjectRoot)) {
+                            errors.add("Build system migration refused: ancestor $current of $normalized resolves outside project root")
+                            return
+                        }
+                    }
+                }
+                if (current == normalizedProjectRoot) break
+                cursor = current.parent
+            }
+        }
+
+        internal fun writeOwnedBuildFileText(file: Path, content: String, projectRoot: Path) {
+            val normalizedRoot = projectRoot.toAbsolutePath().normalize()
+            val canonicalRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull()
+            val writeErrors = mutableListOf<String>()
+            validateManagedBuildPath(file, normalizedRoot, canonicalRoot, writeErrors)
+            if (writeErrors.isNotEmpty()) {
+                throw IllegalStateException(writeErrors.first())
+            }
+            file.writeText(content)
+        }
+
         val EMPTY_GAMETEST_STRUCTURE_SNBT = """
 {
   DataVersion: 3953,

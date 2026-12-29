@@ -29,6 +29,14 @@ internal object DataRunInputs {
     private val argKeywords = setOf("args", "arg", "setArgs", "programArguments", "programArgument", "arguments")
     private val forbiddenRunOps = setOf("{", "}", "setArgs", "programArguments", "programArgument", "arguments")
     private val namedRunLookups = setOf("named", "getByName", "findByName", "getAt", "create", "register", "maybeCreate")
+    private val runControlFlowOrWrapperKeywords = setOf(
+        "if", "else", "for", "while", "switch", "when", "try", "catch", "finally",
+        "with", "configure", "tap", "apply", "run", "let", "also", "each", "forEach",
+        "configureEach", "all", "matching", "do"
+    )
+    val USER_DEV_BLOCK_HEADER_REGEX = Regex(
+        """(?:^|\n)[ \t]*(?:extensions\s*\.\s*)?configure\s*<\s*(?:[\w.]+\.)?UserDevExtension\s*>\s*(?:\(\s*\)\s*)?\{"""
+    )
     private val nonAliasKeywords = setOf(
         "if", "else", "for", "while", "return", "switch", "case", "catch", "class", "interface",
         "enum", "def", "val", "var", "final", "static", "public", "private", "protected", "import",
@@ -183,7 +191,16 @@ internal object DataRunInputs {
                         var depth = 0
                         while (j < tokens.size) {
                             val tok = tokens[j]
-                            if (depth == 0 && tok in setOf("\n", ";", "}", ",")) break
+                            if (depth == 0 && tok in setOf(";", "}", ",")) break
+                            if (depth == 0 && tok == "\n") {
+                                val lastTok = rhs.lastOrNull()
+                                val nextIdx = nextNonNl(tokens, j + 1)
+                                val nextTok = tokens.getOrNull(nextIdx)
+                                val continues = lastTok in setOf(".", "?", "(", "[") || nextTok == "."
+                                if (!continues) break
+                                j++
+                                continue
+                            }
                             if (tok in setOf("(", "[", "{")) depth++
                             else if (tok in setOf(")", "]", "}")) {
                                 if (depth == 0) break
@@ -347,8 +364,17 @@ internal object DataRunInputs {
                     refuse("multiple minecraft/legacyForge blocks")
                 }
             }
-            if (t in runAliases) {
-                val p1 = advancePastGroupingCloseParens(tokens, i, i + 1)
+            val receiverEndIdx: Int = when {
+                t in runAliases -> i
+                t == "getRuns" -> {
+                    val lp = nextNonNl(tokens, i + 1)
+                    val rp = if (lp < tokens.size && tokens[lp] == "(") matchingClose(tokens, lp, "(", ")") else -1
+                    if (rp >= 0 && tokens.subList(lp + 1, rp).all { it == "\n" }) rp else -1
+                }
+                else -> -1
+            }
+            if (receiverEndIdx >= 0) {
+                val p1 = advancePastGroupingCloseParens(tokens, i, receiverEndIdx + 1)
                 if (p1 < tokens.size) {
                     when (tokens[p1]) {
                         "." -> {
@@ -356,7 +382,7 @@ internal object DataRunInputs {
                             if (p2 < tokens.size) {
                                 when (tokens[p2]) {
                                     "data" -> {
-                                        val allowedEnd = allowedTopLevelRunModSourcesEnd(tokens, i, p2)
+                                        val allowedEnd = if (receiverEndIdx == i) allowedTopLevelRunModSourcesEnd(tokens, i, p2) else -1
                                         if (allowedEnd >= 0) {
                                             i = allowedEnd + 1
                                             continue
@@ -429,71 +455,118 @@ internal object DataRunInputs {
     }
 
     /**
-     * Depth-aware scan inside a `runs { ... }` body (excluding the canonical `data { ... }` block):
-     * - At brace depth 0 (run-container level): refuses `data({ ... })`, `data(...)`, `data.args`,
-     *   `'data' { ... }`, dynamic run names, and `named(...)` / `getByName(...)` / `create(...)` with
-     *   `'data'` or dynamic keys.
-     * - Inside sibling run blocks (brace depth > 0, e.g., `client { args '--username', 'data' }`):
-     *   NEVER treats string literal `'data'` as a `data` run key!
+     * Structural scan inside a `runs { ... }` body (excluding the canonical top-level `data { ... }` block):
+     * - Refuses `data({ ... })`, `data(...)`, `data.args`, `'data' { ... }`, dynamic run names,
+     *   and `named(...)` / `getByName(...)` / `create(...)` with `'data'` or dynamic keys.
+     * - Recurses into control-flow and wrapper blocks (`if (...) { ... }`, `else { ... }`, `for`,
+     *   `while`, `when`, `with`, `configure`, `tap`, `apply`, etc.) so `if (true) { data({ ... }) }`
+     *   and `if (true) { create("data") { ... } }` are ALWAYS refused pre-write.
+     * - Inside known non-`data` sibling run blocks (e.g., `client { args '--username', 'data' }`),
+     *   NEVER treats a plain string literal `'data'` as a `data` run key, while still running
+     *   `checkExternalRunTokens` inside sibling bodies.
      */
-    private fun checkRunsInnerLookups(runsOutsideData: List<String>, runAliases: Set<String>) {
+    private fun checkRunsInnerLookups(runsOutsideData: List<String>, runAliases: Set<String>, insideNestedControlFlow: Boolean = false) {
         var idx = 0
-        var braceDepth = 0
         while (idx < runsOutsideData.size) {
             val tok = runsOutsideData[idx]
-            if (tok == "{") {
-                braceDepth++
-                idx++
-                continue
+            if (tok == "data") {
+                val nx = nextNonNl(runsOutsideData, idx + 1)
+                if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf(".", "(")) {
+                    refuse("indirect data configuration")
+                }
+                if (insideNestedControlFlow && nx < runsOutsideData.size && runsOutsideData[nx] == "{") {
+                    refuse("conditional or indirect data configuration")
+                }
             }
-            if (tok == "}") {
-                if (braceDepth > 0) braceDepth--
-                idx++
-                continue
-            }
-            if (braceDepth == 0) {
-                if (tok == "data") {
-                    val nx = nextNonNl(runsOutsideData, idx + 1)
-                    if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf(".", "(")) {
+            if (isStringLiteral(tok)) {
+                if (isStaticStringLiteral(tok)) {
+                    if (unquote(tok) == "data") {
                         refuse("indirect data configuration")
                     }
-                }
-                if (isStringLiteral(tok)) {
-                    if (isStaticStringLiteral(tok)) {
-                        if (unquote(tok) == "data") {
-                            refuse("indirect data configuration")
-                        }
-                    } else {
-                        val nx = nextNonNl(runsOutsideData, idx + 1)
-                        if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf("{", "(", ".", "[")) {
-                            refuse("dynamic runs key configuration")
-                        }
+                } else {
+                    val nx = nextNonNl(runsOutsideData, idx + 1)
+                    if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf("{", "(", ".", "[")) {
+                        refuse("dynamic runs key configuration")
                     }
                 }
-                if (tok in namedRunLookups) {
-                    val lp = nextNonNl(runsOutsideData, idx + 1)
-                    if (lp < runsOutsideData.size && runsOutsideData[lp] == "(") {
-                        val rp = matchingClose(runsOutsideData, lp, "(", ")")
-                        if (rp < 0) refuse("unbalanced runs $tok call")
-                        val argSlice = runsOutsideData.subList(lp + 1, rp).filter { it != "\n" }
-                        val (keyArg, _) = firstCallArg(argSlice)
-                        checkRunKeySlice(keyArg, "runs.$tok")
-                        idx = rp + 1
+            }
+            if (tok in namedRunLookups) {
+                val lp = nextNonNl(runsOutsideData, idx + 1)
+                if (lp < runsOutsideData.size && runsOutsideData[lp] == "(") {
+                    val rp = matchingClose(runsOutsideData, lp, "(", ")")
+                    if (rp < 0) refuse("unbalanced runs $tok call")
+                    val argSlice = runsOutsideData.subList(lp + 1, rp).filter { it != "\n" }
+                    val (keyArg, _) = firstCallArg(argSlice)
+                    checkRunKeySlice(keyArg, "runs.$tok")
+                    val afterCall = nextNonNl(runsOutsideData, rp + 1)
+                    if (afterCall < runsOutsideData.size && runsOutsideData[afterCall] == "{") {
+                        val close = matchingClose(runsOutsideData, afterCall, "{", "}")
+                        if (close < 0) refuse("unbalanced runs $tok block")
+                        // Safe static non-data sibling run block: check external runs tokens only
+                        checkExternalRunTokens(runsOutsideData.subList(afterCall + 1, close), allowSecondRootCheck = false, runAliases = runAliases)
+                        idx = close + 1
                         continue
                     }
-                }
-                if (tok == "[") {
-                    val rb = matchingClose(runsOutsideData, idx, "[", "]")
-                    if (rb < 0) refuse("unbalanced runs[...] subscript")
-                    val keySlice = runsOutsideData.subList(idx + 1, rb).filter { it != "\n" }
-                    checkRunKeySlice(keySlice, "runs[...]")
-                    idx = rb + 1
+                    idx = rp + 1
                     continue
                 }
             }
+            if (tok == "[") {
+                val rb = matchingClose(runsOutsideData, idx, "[", "]")
+                if (rb < 0) refuse("unbalanced runs[...] subscript")
+                val prevTok = runsOutsideData.getOrNull(prevNonNl(runsOutsideData, idx - 1))
+                if (prevTok == null || prevTok == "this" || prevTok in runAliases || prevTok == ")") {
+                    val keySlice = runsOutsideData.subList(idx + 1, rb).filter { it != "\n" }
+                    checkRunKeySlice(keySlice, "runs[...]")
+                }
+                idx = rb + 1
+                continue
+            }
+            if (tok in runControlFlowOrWrapperKeywords) {
+                var pos = nextNonNl(runsOutsideData, idx + 1)
+                if (pos < runsOutsideData.size && runsOutsideData[pos] == "(") {
+                    val rp = matchingClose(runsOutsideData, pos, "(", ")")
+                    if (rp < 0) refuse("unbalanced $tok condition")
+                    pos = nextNonNl(runsOutsideData, rp + 1)
+                }
+                if (pos < runsOutsideData.size && runsOutsideData[pos] == "{") {
+                    val close = matchingClose(runsOutsideData, pos, "{", "}")
+                    if (close < 0) refuse("unbalanced $tok block")
+                    val body = runsOutsideData.subList(pos + 1, close)
+                    if (tok in setOf("configureEach", "all", "matching") && body.any { it in argKeywords }) {
+                        refuse("shared run arguments")
+                    }
+                    checkRunsInnerLookups(body, runAliases, insideNestedControlFlow = true)
+                    idx = close + 1
+                    continue
+                }
+                idx++
+                continue
+            }
+            if (tok == "{") {
+                val close = matchingClose(runsOutsideData, idx, "{", "}")
+                if (close < 0) refuse("unbalanced block inside runs")
+                val prevIdx = prevNonNl(runsOutsideData, idx - 1)
+                val prevTok = runsOutsideData.getOrNull(prevIdx)
+                val isSafeNamedSiblingRun = prevTok != null &&
+                    identifier.matches(prevTok) &&
+                    prevTok !in runControlFlowOrWrapperKeywords &&
+                    prevTok != "data" &&
+                    prevTok !in nonAliasKeywords
+                val body = runsOutsideData.subList(idx + 1, close)
+                if (isSafeNamedSiblingRun) {
+                    // Sibling run block (e.g., `client { args '--username', 'data' }`):
+                    // do not reject bare 'data' string args, but still check external runs.* / aliases.
+                    checkExternalRunTokens(body, allowSecondRootCheck = false, runAliases = runAliases)
+                } else {
+                    checkRunsInnerLookups(body, runAliases, insideNestedControlFlow = true)
+                }
+                idx = close + 1
+                continue
+            }
             idx++
         }
-        // Catch any nested `minecraft.runs.data` or aliased `r[...]` even inside sibling run blocks
+        // Catch any nested `minecraft.runs.data`, `minecraft.getRuns()`, or aliased `r[...]`
         checkExternalRunTokens(runsOutsideData, allowSecondRootCheck = false, runAliases = runAliases)
     }
 
@@ -844,7 +917,22 @@ internal object DataRunInputs {
                         if (close >= 0) close + 1 else toks.size
                     } else after
                 }
-                if (staticKey == "main" && !hasExtraArgs) {
+                if (staticKey == "main") {
+                    if (hasExtraArgs) {
+                        val extraTokens = argSlice.subList(keySlice.size + 1, argSlice.size)
+                        if (extraTokens.size >= 2 &&
+                            extraTokens.first() == "{" &&
+                            extraTokens.last() == "}" &&
+                            matchingClose(extraTokens, 0, "{", "}") == extraTokens.lastIndex
+                        ) {
+                            parseMainBlockTokens(extraTokens.subList(1, extraTokens.lastIndex), dirs, strictRefusal)
+                            return rp + 1
+                        }
+                        if (strictRefusal) {
+                            refuse("unprovable custom main.resources source directory configuration")
+                        }
+                        return rp + 1
+                    }
                     if (after < toks.size && toks[after] == "{") {
                         val close = matchingClose(toks, after, "{", "}")
                         if (close < 0) {
@@ -874,7 +962,7 @@ internal object DataRunInputs {
                     }
                 }
                 val scope = sliceBlockOrLine(toks, rp + 1)
-                if (strictRefusal && scope.any { it == "resources" }) {
+                if (strictRefusal && (argSlice.any { it == "resources" } || scope.any { it == "resources" })) {
                     refuse("unprovable custom main.resources source directory configuration")
                 }
                 return rp + 1 + scope.size
@@ -1210,6 +1298,31 @@ internal object DataRunInputs {
         )
     }
 
+    /**
+     * Preflight external `runs.data` / `minecraft.runs[...]` / `minecraft.getRuns()` / aliased
+     * data-run configurations even when a build script has NO primary `minecraft { ... }` or
+     * `legacyForge { ... }` block (e.g. convention-plugin builds). Any already-migrated top-level
+     * `neoForge { ... }` block is masked out so repeated runs on migrated scripts stay idempotent.
+     */
+    fun analyzeExternalOnly(fullActiveScript: String, codeOnlyScript: String) {
+        val neoForgeBlockRegex = Regex("""(?:^|\n)[ \t]*neoForge\s*\{""")
+        val neoMatch = neoForgeBlockRegex.find(codeOnlyScript)
+        val scanText = if (neoMatch != null) {
+            val braceStart = neoMatch.range.last
+            val blockEnd = findMatchingBraceOffset(codeOnlyScript, braceStart)
+            if (blockEnd > braceStart) {
+                fullActiveScript.substring(0, neoMatch.range.first) + "\n" + fullActiveScript.substring(blockEnd + 1)
+            } else {
+                fullActiveScript
+            }
+        } else {
+            fullActiveScript
+        }
+        val tokens = tokenize(scanText)
+        val runAliases = collectRunAliases(tokens)
+        checkExternalRunTokens(tokens, allowSecondRootCheck = false, runAliases = runAliases)
+    }
+
     fun analyze(fullActiveScript: String, blockStartOffset: Int, blockEndOffset: Int): DataRunPlan {
         val fullTokens = tokenize(fullActiveScript)
         val runAliases = collectRunAliases(fullTokens)
@@ -1382,9 +1495,11 @@ internal object DataRunInputs {
     fun analyzeKotlinScript(rawScript: String): DataRunPlan? {
         val active = stripCommentsAndRawStringsKotlin(rawScript)
         val codeOnly = maskCommentsAndStringsKotlin(rawScript)
-        val userDevRegex = Regex("""(?:^|\n)[ \t]*(?:extensions\s*\.\s*)?configure\s*<\s*(?:[\w.]+\.)?UserDevExtension\s*>\s*\{""")
-        val matches = userDevRegex.findAll(codeOnly).toList()
-        if (matches.isEmpty()) return null
+        val matches = USER_DEV_BLOCK_HEADER_REGEX.findAll(codeOnly).toList()
+        if (matches.isEmpty()) {
+            analyzeExternalOnly(active, codeOnly)
+            return null
+        }
         if (matches.size > 1) refuse("multiple configure<UserDevExtension> blocks")
 
         val match = matches.single()

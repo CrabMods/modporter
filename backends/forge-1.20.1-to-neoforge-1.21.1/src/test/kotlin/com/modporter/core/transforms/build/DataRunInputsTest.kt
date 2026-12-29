@@ -880,36 +880,88 @@ class DataRunInputsTest {
         assertEquals(snap1, snapshotProject(mcVerProj), "Repeated run must remain 100% idempotent!")
     }
 
-    // ─── P1-05: Unified Rollback Across Settings/Wrapper & NOFOLLOW_LINKS Symlink Preservation ─
+    // ─── P1-05 & P0-1: Symlink Preflight Refusal, External Write Prevention & Unified Rollback ─
 
-    @Test fun rollbackPreservesExistingSymlinkAndCoversWrapperWriteFailure_P1_05() {
-        // 1. Pre-existing symlinked settings.gradle MUST NOT be deleted on rollback (NOFOLLOW_LINKS)!
+    @Test fun symlinkedSettingsWrapperAndPropertiesRefusePreWriteWithoutExternalMutation_P0_1() {
+        // 1. settings.gradle symlink targeting an external file containing net.minecraftforge.gradle ->
+        //    MUST refuse pre-write, never follow symlink with writeText, and leave external target byte-identical!
         val symProj = createMultiFileProject(
             script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
             includeSettings = false
         )
         val externalSettings = root.resolve("external_settings_${System.nanoTime()}.gradle")
-        externalSettings.writeText("rootProject.name = 'external'\n")
+        val externalSettingsContent = """
+            pluginManagement {
+                repositories { maven { url = 'https://maven.minecraftforge.net/' } }
+            }
+            // net.minecraftforge.gradle marker
+        """.trimIndent() + "\n"
+        externalSettings.writeText(externalSettingsContent)
         val symSettings = symProj.resolve("settings.gradle")
         Files.createSymbolicLink(symSettings, externalSettings)
         val beforeSym = snapshotProject(symProj)
 
-        val pass = BuildSystemPass()
-        pass.buildFileAfterWriteHook = { throw IOException("Simulated failure with symlinked settings.gradle") }
-        val symRes = pass.apply(symProj)
-        assertTrue(symRes.errors.any { "Simulated failure with symlinked settings.gradle" in it }, symRes.errors.joinToString())
-        assertTrue(Files.isSymbolicLink(symSettings), "Rollback MUST NOT delete pre-existing symbolic link settings.gradle!")
-        assertEquals(externalSettings, Files.readSymbolicLink(symSettings))
-        assertEquals(beforeSym, snapshotProject(symProj), "Full tree (including symlink) must match before snapshot!")
+        val drySym = runFullForgePipeline(symProj, dryRun = true)
+        val applySym = runFullForgePipeline(symProj, dryRun = false)
+        assertTrue(
+            applySym.passResults.flatMap { it.errors }.any { "symbolic link" in it },
+            "Expected pre-write symlink refusal for settings.gradle: ${applySym.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(drySym.passResults.map { it.passName to it.errors }, applySym.passResults.map { it.passName to it.errors })
+        assertTrue(Files.isSymbolicLink(symSettings), "Preflight refusal must preserve symbolic link settings.gradle")
+        assertEquals(externalSettingsContent, externalSettings.readText(), "External settings target MUST NOT be modified!")
+        assertEquals(beforeSym, snapshotProject(symProj), "Project tree must have 0 writes on symlink refusal!")
 
-        // 2. Wrapper write failure rolls back already-mutated build.gradle and settings.gradle cleanly
+        // 2. Linked gradle/wrapper ancestor directory targeting an external wrapper dir -> REFUSE pre-write!
+        val wrapSymProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
+            includeSettings = true
+        )
+        val externalWrapperDir = root.resolve("external_wrapper_${System.nanoTime()}").createDirectories()
+        val externalWrapperProps = externalWrapperDir.resolve("gradle-wrapper.properties")
+        val externalWrapperContent = "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.1.1-bin.zip\n"
+        externalWrapperProps.writeText(externalWrapperContent)
+        Files.delete(wrapSymProj.resolve("gradle/wrapper/gradle-wrapper.properties"))
+        Files.delete(wrapSymProj.resolve("gradle/wrapper"))
+        Files.createSymbolicLink(wrapSymProj.resolve("gradle/wrapper"), externalWrapperDir)
+        val beforeWrapSym = snapshotProject(wrapSymProj)
+
+        val applyWrapSym = runFullForgePipeline(wrapSymProj, dryRun = false)
+        assertTrue(
+            applyWrapSym.passResults.flatMap { it.errors }.any { "symbolic link ancestor" in it },
+            "Expected pre-write symlink ancestor refusal for gradle/wrapper: ${applyWrapSym.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(externalWrapperContent, externalWrapperProps.readText(), "External wrapper file MUST NOT be modified!")
+        assertEquals(beforeWrapSym, snapshotProject(wrapSymProj), "Project tree must have 0 writes on wrapper ancestor symlink refusal!")
+
+        // 3. Mid-run symlink appearing at an absent managed path right before failure -> rollback MUST NOT delete symlink!
+        val midSymProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
+            includeSettings = false
+        )
+        val externalMid = root.resolve("external_mid_${System.nanoTime()}.gradle")
+        externalMid.writeText("rootProject.name = 'external_mid'\n")
+        val midLink = midSymProj.resolve("settings.gradle")
+        val beforeBuildBytes = midSymProj.resolve("build.gradle").readText()
+        val pass = BuildSystemPass()
+        pass.buildFileAfterWriteHook = {
+            Files.createSymbolicLink(midLink, externalMid)
+            throw IOException("Simulated failure after mid-run symlink appeared")
+        }
+        val midRes = pass.apply(midSymProj)
+        assertTrue(midRes.errors.any { "Simulated failure after mid-run symlink appeared" in it }, midRes.errors.joinToString())
+        assertTrue(Files.isSymbolicLink(midLink), "Rollback must NEVER delete a symlink via Absent branch!")
+        assertEquals(beforeBuildBytes, midSymProj.resolve("build.gradle").readText(), "build.gradle must roll back cleanly")
+    }
+
+    @Test fun wrapperAndGradlePropertiesWriteFailuresRollBackAllBuildFiles_P1_6() {
+        // 1. Wrapper write failure rolls back build.gradle and settings.gradle cleanly
         val wrapProj = createMultiFileProject(
             script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
             includeSettings = true
         )
         val wrapperProps = wrapProj.resolve("gradle/wrapper/gradle-wrapper.properties")
         val beforeWrap = snapshotProject(wrapProj)
-        // Make wrapper file read-only on POSIX (non-root Linux) or directory-blocked to trigger real write failure
         val isPosix = wrapperProps.fileSystem.supportedFileAttributeViews().contains("posix")
         if (isPosix) {
             Files.setPosixFilePermissions(
@@ -931,5 +983,244 @@ class DataRunInputsTest {
                 )
             }
         }
+
+        // 2. P1-6: gradle.properties write failure MUST roll back previously mutated build.gradle, settings.gradle, AND wrapper!
+        val propsProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
+            includeSettings = true
+        )
+        val gradleProps = propsProj.resolve("gradle.properties")
+        val beforeProps = snapshotProject(propsProj)
+        if (isPosix) {
+            Files.setPosixFilePermissions(
+                gradleProps,
+                java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--")
+            )
+            try {
+                val propsRes = BuildSystemPass().apply(propsProj)
+                assertTrue(
+                    propsRes.errors.any { "Failed to transform gradle.properties" in it },
+                    "Expected gradle.properties write failure, got: ${propsRes.errors}"
+                )
+                assertTrue(propsRes.changes.isEmpty(), "gradle.properties failure rollback must report 0 applied changes")
+                assertEquals(
+                    beforeProps,
+                    snapshotProject(propsProj),
+                    "gradle.properties write failure must roll back build.gradle, settings.gradle, and wrapper!"
+                )
+            } finally {
+                Files.setPosixFilePermissions(
+                    gradleProps,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--")
+                )
+            }
+        }
+    }
+
+    // ─── Phase 6 P1-1: Conditional Nested Data Block, getRuns(), Multiline Alias Split ─
+
+    @Test fun refusesNestedConditionalDataGetRunsAndMultilineAlias_Phase6_P1_1() {
+        val validPrefix = "args '--mod', mod_id, '--server', '--output', file('src/generated/resources/')"
+        val cases = listOf(
+            "nested if(true) { data({ ... }) }" to """
+                plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+                minecraft {
+                    runs {
+                        if (true) {
+                            data({ args '--mod', 'sample', '--all' })
+                        }
+                    }
+                }
+                dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent(),
+            "nested if(true) { data { ... } }" to """
+                plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+                minecraft {
+                    runs {
+                        if (true) {
+                            data { args '--mod', 'sample', '--all' }
+                        }
+                    }
+                }
+                dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent(),
+            "direct minecraft.getRuns().getByName('data').args" to script(
+                validPrefix,
+                extra = "minecraft.getRuns().getByName('data').args '--existing-mod', 'addon'"
+            ),
+            "multiline alias split after minecraft." to script(
+                validPrefix,
+                extra = "def r = minecraft.\n    runs\nr['da' + 'ta'].args '--existing-mod', 'addon'"
+            ),
+        )
+        for ((label, buildGradle) in cases) {
+            val proj = createMultiFileProject(buildGradle, includeSettings = true)
+            val before = snapshotProject(proj)
+            val res = runFullForgePipeline(proj, dryRun = false)
+            assertTrue(
+                res.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it },
+                "$label: expected refusal, got ${res.passResults.flatMap { it.errors }}"
+            )
+            assertEquals(before, snapshotProject(proj), "$label: expected 0 writes across project!")
+        }
+    }
+
+    // ─── Phase 6 P1-2: Kotlin configure<UserDevExtension>() {}, Nested Conditional, Client runConfig ─
+
+    @Test fun kotlinUserDevEmptyParensNestedConditionalAndClientRunConfig_Phase6_P1_2() {
+        fun makeMultiModuleKotlin(header: String, runsBody: String): Path {
+            val proj = root.resolve("kts_p6_${System.nanoTime()}").createDirectories()
+            proj.resolve("settings.gradle.kts").writeText("rootProject.name = \"multi-sample\"\ninclude(\"forge\")\n")
+            val forgeMod = proj.resolve("forge").createDirectories()
+            forgeMod.resolve("src/main/resources/META-INF").createDirectories()
+            forgeMod.resolve("src/main/resources/META-INF/mods.toml").writeText("modLoader=\"javafml\"\n[[mods]]\nmodId=\"sample\"\n")
+            forgeMod.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"description":"Sample","pack_format":15}}""")
+            forgeMod.resolve("src/main/java/com/example/sample").createDirectories()
+            forgeMod.resolve("src/main/java/com/example/sample/SampleMod.java").writeText(
+                "package com.example.sample;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(\"sample\")\npublic class SampleMod {}\n"
+            )
+            forgeMod.resolve("build.gradle.kts").writeText("""
+                import net.minecraftforge.gradle.userdev.UserDevExtension
+                plugins { id("net.minecraftforge.gradle") }
+                $header {
+                    runs {
+                        $runsBody
+                    }
+                }
+                dependencies { "minecraft"("net.minecraftforge:forge:1.20.1-47.2.0") }
+            """.trimIndent())
+            return proj
+        }
+
+        // 1. configure<UserDevExtension>() { ... } with missing --output -> refuse pre-write!
+        val emptyParensRefuse = makeMultiModuleKotlin(
+            "configure<UserDevExtension>()",
+            """create("data") { args("--mod", "sample", "--all") }"""
+        )
+        val beforeEmptyParens = snapshotProject(emptyParensRefuse)
+        val resEmptyParens = runFullForgePipeline(emptyParensRefuse, dryRun = false)
+        assertTrue(
+            resEmptyParens.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs: missing --output option" in it },
+            "configure<UserDevExtension>() missing --output must refuse pre-write: ${resEmptyParens.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeEmptyParens, snapshotProject(emptyParensRefuse))
+
+        // 2. Nested conditional if (true) { create("data") { ... } } -> refuse pre-write!
+        val nestedCondProj = makeMultiModuleKotlin(
+            "configure<UserDevExtension>",
+            """if (true) { create("data") { args("--mod", "sample", "--all") } }"""
+        )
+        val beforeNested = snapshotProject(nestedCondProj)
+        val resNested = runFullForgePipeline(nestedCondProj, dryRun = false)
+        assertTrue(
+            resNested.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it },
+            "Nested conditional create(\"data\") must refuse pre-write: ${resNested.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeNested, snapshotProject(nestedCondProj))
+
+        // 3. Static client create("client", runConfig) preserves runConfig args/properties in register("client")
+        val clientConfigProj = makeMultiModuleKotlin(
+            "configure<UserDevExtension>()",
+            """
+            val runConfig = Action<RunConfig> {
+                args("--username", "dev_tester")
+                property("forge.logging.markers", "REGISTRIES")
+            }
+            create("client", runConfig)
+            create("data") {
+                args("--mod", "sample", "--server", "--output", file("src/datagen/generated"))
+            }
+            """.trimIndent()
+        )
+        val clientConfigRes = BuildSystemPass().apply(clientConfigProj)
+        assertTrue(clientConfigRes.errors.isEmpty(), clientConfigRes.errors.joinToString())
+        val migratedKts = clientConfigProj.resolve("forge/build.gradle.kts").readText()
+        assertContains(migratedKts, """programArguments.addAll("--username", "dev_tester")""")
+        assertContains(migratedKts, """systemProperty("forge.logging.markers", "REGISTRIES")""")
+        assertContains(migratedKts, """register("data") {""")
+    }
+
+    // ─── Phase 6 P1-3, P1-4, P1-5: Commented External Mods, No-Forge-Block Preflight, Inside-Arg Closure, Quoted Property ─
+
+    @Test fun externalModsCommentNoPrimaryBlockInsideArgClosureAndQuotedProperty_Phase6_P1_3_4_5() {
+        // P1-3a: inline comment after source sourceSets.main passes BOTH preflight AND migration cleanly
+        val commentModProj = root.resolve("p6_p1_3_comment_mods").createDirectories()
+        commentModProj.resolve("gradle.properties").writeText("mod_id=sample\nminecraft_version=1.20.1\n")
+        commentModProj.resolve("build.gradle").writeText("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft { mappings channel: 'official', version: '1.20.1' }
+            minecraft.runs.data {
+                mods {
+                    sample {
+                        source sourceSets.main // keep main source set
+                    }
+                }
+            }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent())
+        val commentRes = BuildSystemPass().apply(commentModProj)
+        assertTrue(commentRes.errors.isEmpty(), "Inline comment in mods-only external block must succeed: ${commentRes.errors}")
+        val commentOut = commentModProj.resolve("build.gradle").readText()
+        assertContains(commentOut, "sourceSet(sourceSets.main)")
+        assertValidGroovyAst(commentOut, "p6_p1_3_comment_mods")
+
+        // P1-3b: external data run config WITHOUT primary minecraft { ... } block still refuses pre-write!
+        val noPrimaryProj = createMultiFileProject("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft.runs['da' + 'ta'].args '--existing-mod', 'addon'
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent(), includeSettings = true)
+        val beforeNoPrimary = snapshotProject(noPrimaryProj)
+        val noPrimaryRes = runFullForgePipeline(noPrimaryProj, dryRun = false)
+        assertTrue(
+            noPrimaryRes.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it },
+            "External data config without primary minecraft block must refuse pre-write: ${noPrimaryRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeNoPrimary, snapshotProject(noPrimaryProj))
+
+        // P1-4: sourceSets { named('main', { resources.setSrcDirs(['wrong']) }) } refuses pre-write!
+        val insideArgProj = createMultiFileProject(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')",
+                extra = "sourceSets { named('main', { resources.setSrcDirs(['wrong']) }) }"
+            ),
+            includeSettings = true
+        )
+        val beforeInsideArg = snapshotProject(insideArgProj)
+        val insideArgRes = runFullForgePipeline(insideArgProj, dryRun = false)
+        assertTrue(
+            insideArgRes.passResults.flatMap { it.errors }.any { "unprovable custom main.resources source directory configuration" in it },
+            "Inside-argument closure setSrcDirs must refuse pre-write: ${insideArgRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeInsideArg, snapshotProject(insideArgProj))
+
+        // P1-5: project.property('mc_version') migrates alongside gradle.properties mc_version -> minecraft_version,
+        //       while file('src/mc_version/out') and quoted example strings stay UNTOUCHED!
+        val propProj = root.resolve("p6_p1_5_quoted_property").createDirectories()
+        propProj.resolve("gradle.properties").writeText("mod_id=sample\nmc_version=1.20.1\nforge_version=47.2.0\n")
+        propProj.resolve("build.gradle").writeText(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/mc_version/out')",
+                extra = """
+                    def v1 = project.property('mc_version')
+                    def v2 = findProperty("mc_version")
+                    def v3 = providers.gradleProperty('mc_version')
+                    def exampleProp = "project.property('mc_version')"
+                """.trimIndent()
+            )
+        )
+        val propRes = BuildSystemPass().apply(propProj)
+        assertTrue(propRes.errors.isEmpty(), propRes.errors.joinToString())
+        val propOut = propProj.resolve("build.gradle").readText()
+        val propsFileOut = propProj.resolve("gradle.properties").readText()
+        assertContains(propsFileOut, "minecraft_version=1.21.1")
+        assertContains(propOut, "def v1 = project.property('minecraft_version')")
+        assertContains(propOut, """def v2 = findProperty("minecraft_version")""")
+        assertContains(propOut, "def v3 = providers.gradleProperty('minecraft_version')")
+        assertContains(propOut, "file('src/mc_version/out').getAbsolutePath()")
+        assertContains(propOut, "srcDir 'src/mc_version/out'")
+        assertContains(propOut, """def exampleProp = "project.property('mc_version')"""")
+        assertFalse("src/minecraft_version/out" in propOut, propOut)
+        assertValidGroovyAst(propOut, "p6_p1_5_quoted_property")
     }
 }
