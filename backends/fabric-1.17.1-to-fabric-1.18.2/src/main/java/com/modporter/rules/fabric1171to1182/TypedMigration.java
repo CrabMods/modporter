@@ -1584,8 +1584,12 @@ final class TypedMigration {
                         if (targets.isEmpty() || (!exact && openDispatch(method))) markOpaque.run();
                         for (TreePath body : targets) addFormal(result, body, step.index() - (unbound ? 1 : 0));
                     } else if (variable(path) instanceof VariableElement symbol) {
-                        for (Binding binding : bindings.getOrDefault(symbol, List.of())) follow.accept(binding.value());
-                        if (symbol.getKind() == ElementKind.PARAMETER) enqueueArguments(symbol, follow);
+                        var values = bindings.getOrDefault(symbol, List.of());
+                        for (Binding binding : values) follow.accept(binding.value());
+                        if (symbol.getKind() == ElementKind.PARAMETER) {
+                            boolean found = enqueueArguments(symbol, follow);
+                            if (!found || !opaqueArguments.getOrDefault(symbol, Set.of()).isEmpty()) markOpaque.run();
+                        } else if (values.isEmpty()) markOpaque.run();
                     } else markOpaque.run();
                 }
                 return result;
@@ -1608,16 +1612,20 @@ final class TypedMigration {
                     if (samReceivers.containsKey(arg.site())) indirect.add(arg);
                     else bindArguments(arg);
                 }
-                // A SAM may itself supply the receiver of another SAM. Each pass
-                // adds a new (formal, argument) edge or terminates, even on cycles.
+                // Both proved and opaque arguments can supply another SAM's receiver.
+                // Each pass adds a new edge to one of the two sets or terminates.
                 boolean changed;
                 do {
                     changed = false;
                     for (CallArg arg : indirect) changed |= bindArguments(arg);
+                    changed |= expandOpaqueArguments(indirect);
                 } while (changed);
-                // An unresolved factory can supply an implementation that itself
-                // invokes the argument on a height. Guard that argument only if
-                // the matching formal is reached, never as a proved binding.
+            }
+
+            // Guard possible arguments only when their formal is reached. They
+            // must never become proved bindings in paramBindings.
+            private boolean expandOpaqueArguments(List<CallArg> indirect) {
+                boolean changed = false;
                 for (CallArg arg : indirect) {
                     Tree receiver = samReceivers.get(arg.site()).getLeaf();
                     var possible = new LinkedHashSet<VariableElement>();
@@ -1637,8 +1645,9 @@ final class TypedMigration {
                             boolean unbound = method.getKind() == ElementKind.METHOD &&
                                 !method.getModifiers().contains(Modifier.STATIC) &&
                                 trees.getElement(new TreePath(path, ref.getQualifierExpression())) instanceof TypeElement;
-                            if (!exact && abstractSam(method) && !unbound) {
-                                work.add(new OpaqueSam(method, target.index()));
+                            if (!exact && abstractSam(method)) {
+                                if (!unbound) work.add(new OpaqueSam(method, target.index()));
+                                else if (target.index() > 0) work.add(new OpaqueSam(method, target.index() - 1));
                             } else {
                                 int index = target.index() - (unbound ? 1 : 0);
                                 for (TreePath body : dispatchTargets(method, exact)) addFormal(possible, body, index);
@@ -1646,9 +1655,10 @@ final class TypedMigration {
                         }
                     }
                     for (var param : possible) {
-                        opaqueArguments.computeIfAbsent(param, ignored -> new LinkedHashSet<>()).add(arg);
+                        changed |= opaqueArguments.computeIfAbsent(param, ignored -> new LinkedHashSet<>()).add(arg);
                     }
                 }
+                return changed;
             }
 
             private void taintArgument(CallArg arg) {

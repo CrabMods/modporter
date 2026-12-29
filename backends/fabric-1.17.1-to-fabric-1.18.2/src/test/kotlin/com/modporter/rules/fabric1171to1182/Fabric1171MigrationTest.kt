@@ -1962,6 +1962,56 @@ class Fabric1171MigrationTest {
         """)
     }
 
+    private fun opaqueSinkWrite(call: String, interfaces: String = "") = """
+        interface Sink { void send(int[] dest); }
+        $interfaces
+        class Relay {
+            static Sink make(World world) {
+                return dest -> dest[0] = world.floorOld();
+            }
+            static void start(Sink s) {
+                int[] box = {7};
+                $call
+                long n = 32L;
+                n += box[0];
+            }
+        }
+        Relay.start(Relay.make(world));
+        return true;
+    """
+
+    @Test fun opaqueUnboundSamReferenceWritesThroughTheSecondArgument() {
+        checkVerticalFlows(opaqueSinkWrite("""
+            java.util.List.of((java.util.function.BiConsumer<Sink, int[]>) Sink::send).get(0).accept(s, box);
+        """))
+    }
+
+    @Test fun opaqueHopSuppliesTheReceiverOfAnArrayWrite() {
+        checkVerticalFlows(opaqueSinkWrite(
+            "java.util.List.of((Hop) f -> f.send(box)).get(0).run(s);",
+            "interface Hop { void run(Sink f); }"
+        ))
+    }
+
+    @Test fun nestedOpaqueHopsPropagateTheArrayWrite() {
+        val hops = """
+            interface Hop { void run(Sink f); }
+            interface Hop2 { void run(Hop h); }
+        """
+        val nested = opaqueSinkWrite("""
+            java.util.List.of((Hop2) h -> h.run(s)).get(0).run(
+                java.util.List.of((Hop) f -> f.send(box)).get(0));
+        """, hops)
+        // The direct call proves one receiver for f before the opaque hop adds another.
+        val mixed = opaqueSinkWrite("""
+            class Forward { void invoke(Sink f) { f.send(box); } }
+            Forward forward = new Forward();
+            forward.invoke(dest -> {});
+            java.util.List.of((Hop2) h -> h.run(s)).get(0).run(forward::invoke);
+        """, hops)
+        checkVerticalFlows(nested, mixed)
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
