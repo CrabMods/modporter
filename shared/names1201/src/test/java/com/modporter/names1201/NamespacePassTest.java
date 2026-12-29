@@ -112,7 +112,7 @@ class NamespacePassTest {
         var source = List.of(forward ? yarn : mojang, table);
         var target = List.of(forward ? mojang : yarn, table);
         var plan = NamespacePass.plan(Map.of(PATH, input), source, target, forward).get(PATH);
-        NamespacePass.verify(Map.of(PATH, plan.text()), target);
+        NamespacePass.verify(Map.of(PATH, plan.text()), target, Map.of(PATH, plan));
         return plan.text();
     }
 
@@ -169,6 +169,68 @@ class NamespacePassTest {
             names(broken, false);
             assertThrows(IllegalArgumentException.class, () -> convert(CHILD, true));
         }
+    }
+
+    @Test void reattributionRejectsHidingAccidentalOverridesAndOverloadCapture() {
+        for (var body : List.of("int hearts; int use() { return this.health; }",
+                "public int count(int x) { return 7; }",
+                "int count(byte x) { return 7; } int use() { return this.read((byte)1); }",
+                "int count(byte x) { return 7; } interface F { int apply(byte x); } F f = this::read;")) {
+            var code = "package demo; class Child extends net.minecraft.test.Base { " + body + " }";
+            var error = assertThrows(NamespacePass.Problem.class, () -> convert(code, true));
+            assertEquals(PATH, error.path);
+            assertTrue(error.getMessage().contains("binding") || error.getMessage().contains("override"));
+        }
+    }
+
+    @Test void renamedOverrideCannotAcquireAnUnrelatedProjectInterface() {
+        String code = "package demo; interface Other { default int count(int x) { return 2; } } " +
+                "class Child extends net.minecraft.test.Base implements Other { " +
+                "public int read(int x) { return 1; } }";
+        var error = assertThrows(NamespacePass.Problem.class, () -> convert(code, true));
+        assertTrue(error.getMessage().contains("override"));
+    }
+
+    @Test void duplicateSpansAreIdempotentAndRealOverlapIsRejected() throws Exception {
+        String input = "package demo; import net.minecraft.test.Base; class Child { Base first, second; Base third; }";
+        String mapped = convert(input, true);
+        assertTrue(mapped.contains("Parent first, second; Parent third;"));
+        assertTrue(convert(mapped, false).contains("net.minecraft.test.Base first, second; net.minecraft.test.Base third;"));
+        var first = new NamespacePass.Edit(1, 4, "longer");
+        var last = new NamespacePass.Edit(5, 8, "x");
+        assertEquals(List.of(first, last), NamespacePass.ordered(List.of(last, first, first)));
+        for (var other : List.of(new NamespacePass.Edit(1, 4, "conflict"),
+                new NamespacePass.Edit(3, 6, "partial"), new NamespacePass.Edit(1, 3, "nested")))
+            assertThrows(IllegalArgumentException.class, () -> NamespacePass.ordered(List.of(other, first)));
+    }
+
+    @Test void implicitManifestDependenciesCannotEnterEitherCompiler() throws Exception {
+        var jar = temp.resolve("implicit.jar");
+        var manifest = new Manifest();
+        manifest.getMainAttributes().putValue("Manifest-Version", "1.0");
+        manifest.getMainAttributes().putValue("Class-Path", "unlocked.jar");
+        try (var out = new JarOutputStream(Files.newOutputStream(jar), manifest)) { out.finish(); }
+        var input = Map.of(PATH, CHILD);
+        for (boolean source : List.of(false, true)) {
+            var error = assertThrows(IllegalArgumentException.class, () -> NamespacePass.plan(input,
+                    source ? List.of(yarn, table, jar) : List.of(yarn, table),
+                    source ? List.of(mojang, table) : List.of(mojang, table, jar), true));
+            assertTrue(error.getMessage().contains("Class-Path"));
+        }
+        assertThrows(IllegalArgumentException.class, () -> NamespacePass.verify(input, List.of(yarn, jar), Map.of()));
+    }
+
+    @Test void diagnosticAndMixinUseTheAttributedSourceIdentity() throws Exception {
+        var inputs = new LinkedHashMap<String, String>();
+        inputs.put(PATH, "package demo;\nclass Child { Missing x; }");
+        inputs.put("src/main/java/demo/Z.java", "package demo; class Z {}");
+        var error = assertThrows(NamespacePass.Problem.class, () ->
+                NamespacePass.plan(inputs, List.of(yarn, table), List.of(mojang, table), true));
+        assertEquals(PATH, error.path);
+        assertEquals(2, error.line);
+        var plan = NamespacePass.plan(Map.of(PATH, MIXIN.replace("class Child", "class Different")),
+                List.of(yarn, table), List.of(mojang, table), true);
+        assertEquals("demo.Different", plan.get(PATH).mixinClass());
     }
 
     @Test void rejectDuplicateConfigurationAndUnownedPlugins() throws Exception {

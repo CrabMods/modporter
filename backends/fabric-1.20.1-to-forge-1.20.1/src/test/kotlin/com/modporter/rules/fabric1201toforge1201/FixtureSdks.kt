@@ -13,11 +13,12 @@ import javax.tools.ToolProvider
 /** Small disjoint type universes for JUnit. These are not platform compatibility evidence. */
 internal object FixtureSdks {
     private val fabric = mapOf(
+        "org.spongepowered.asm.mixin.Mixin" to "public @interface Mixin { Class<?>[] value(); }",
         "net.fabricmc.api.ModInitializer" to "public interface ModInitializer { void onInitialize(); }",
         "net.fabricmc.api.ClientModInitializer" to "public interface ClientModInitializer { void onInitializeClient(); }",
         "net.minecraft.item.Item" to "public class Item { public Item(Settings s) {} public static class Settings {} }",
         "net.minecraft.item.ItemGroups" to "public class ItemGroups { public static Object INGREDIENTS; }",
-        "net.minecraft.item.Items" to "public class Items { public static Object DIAMOND; }",
+        "net.minecraft.item.Items" to "public class Items { public static Object DIAMOND, STICK; }",
         "net.minecraft.util.Identifier" to "public class Identifier { public Identifier(String a, String b) {} }",
         "net.minecraft.registry.Registries" to "public class Registries { public static Object ITEM; }",
         "net.minecraft.registry.Registry" to "public class Registry { public static void register(Object a, Object b, Object c) {} }",
@@ -38,9 +39,44 @@ internal object FixtureSdks {
     )
 
     private val forge = mapOf(
+        "org.spongepowered.asm.mixin.Mixin" to "public @interface Mixin { Class<?>[] value(); }",
+        "net.minecraft.server.MinecraftServer" to "public class MinecraftServer { public int getPort() { return 0; } }",
+        "net.minecraftforge.event.server.ServerStartedEvent" to
+            "public interface ServerStartedEvent { net.minecraft.server.MinecraftServer getServer(); }",
+        "net.minecraftforge.event.TickEvent" to """
+            public class TickEvent {
+                public enum Phase { START, END }
+                public Phase phase;
+                public static class ClientTickEvent extends TickEvent {}
+                public static class ServerTickEvent extends TickEvent {
+                    public net.minecraft.server.MinecraftServer getServer() { return null; }
+                }
+            }
+        """,
+        "net.minecraft.client.KeyMapping" to "public class KeyMapping { public KeyMapping(String a, int b, String c) {} }",
+        "net.minecraftforge.client.event.RegisterKeyMappingsEvent" to
+            "public interface RegisterKeyMappingsEvent { void register(net.minecraft.client.KeyMapping key); }",
+        "net.minecraft.client.Minecraft" to """
+            public class Minecraft {
+                public static Minecraft getInstance() { return null; }
+                public net.minecraft.server.level.ServerPlayer.Connection getConnection() { return null; }
+            }
+        """,
+        "net.minecraft.server.level.ServerPlayer" to """
+            public class ServerPlayer {
+                public Connection connection;
+                public interface Connection { void send(Object packet); }
+            }
+        """,
+        "io.netty.buffer.Unpooled" to "public class Unpooled { public static Object buffer() { return null; } }",
+        "net.minecraft.network.FriendlyByteBuf" to "public class FriendlyByteBuf { public FriendlyByteBuf(Object buf) {} }",
+        "net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket" to
+            "public class ClientboundCustomPayloadPacket { public ClientboundCustomPayloadPacket(Object id, Object buf) {} }",
+        "net.minecraft.network.protocol.game.ServerboundCustomPayloadPacket" to
+            "public class ServerboundCustomPayloadPacket { public ServerboundCustomPayloadPacket(Object id, Object buf) {} }",
         "net.minecraft.world.item.Item" to "public class Item { public Item(Properties p) {} public static class Properties {} }",
         "net.minecraft.world.item.CreativeModeTabs" to "public class CreativeModeTabs { public static Object INGREDIENTS; }",
-        "net.minecraft.world.item.Items" to "public class Items { public static Object DIAMOND; }",
+        "net.minecraft.world.item.Items" to "public class Items { public static Object DIAMOND, STICK; }",
         "net.minecraft.resources.ResourceLocation" to """
             public class ResourceLocation { public static ResourceLocation fromNamespaceAndPath(String a, String b) { return null; } }
         """,
@@ -82,7 +118,7 @@ internal object FixtureSdks {
         """
     )
 
-    fun create(root: Path, context: MigrationContext, mappingEdit: (String) -> String = { it }): SdkPair {
+    fun create(root: Path, context: MigrationContext, mappingEdit: (String) -> String = { it }, omit: String? = null): SdkPair {
         fun jar(name: String, entries: Map<String, String>): String {
             val classes = Files.createDirectories(root.resolve("$name-classes"))
             val sources = entries.map { (fqcn, text) ->
@@ -109,7 +145,7 @@ internal object FixtureSdks {
             return """{"path":"$name.jar","sha256":"$hash"}"""
         }
         val source = jar("fabric", fabric)
-        val target = jar("forge", forge)
+        val target = jar("forge", forge.filterKeys { it != omit })
         val table = root.resolve("names.jar")
         val tiny = """
             tiny 2 0 yarn mojang

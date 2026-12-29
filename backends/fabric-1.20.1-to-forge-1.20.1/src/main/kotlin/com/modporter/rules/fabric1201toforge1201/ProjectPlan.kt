@@ -373,6 +373,7 @@ internal class ProjectPlan(private val root: Path) {
         fun claim(path: Path) {
             step(CommitStep.CLAIM, path)
             verifyParent(path)
+            require(stamp(path) == original.getValue(path)) { "Original changed before claim" }
             val backup = transaction.resolve("${backups.size}-${path.fileName}.bak")
             // Check the object actually removed from the namespace, not just a prior stat.
             Files.move(path, backup, ATOMIC_MOVE)
@@ -427,18 +428,27 @@ internal class ProjectPlan(private val root: Path) {
                     failure.addSuppressed(error)
                 }
             }
+            fun verifyBackup(path: Path, backup: Path) {
+                verifyParent(path)
+                require(backup.parent == transaction && stamp(backup) == original.getValue(path)) {
+                    "Recovery copy identity or contents changed"
+                }
+            }
             // Quarantine before inspecting. A concurrent replacement (even byte-identical)
             // belongs to the editor. Put it back without overwriting a newer save.
             for ((path, output) in published.entries.reversed()) recover {
                 verifyParent(path)
+                backups[path]?.let { verifyBackup(path, it) }
                 val held = transaction.resolve(staged.getValue(path).fileName.toString() + ".held")
                 Files.move(path, held, ATOMIC_MOVE)
                 if (stamp(held) != output) Files.createLink(path, held)
                 Files.delete(held)
             }
             for ((path, backup) in backups.entries.reversed()) recover {
-                verifyParent(path)
+                verifyBackup(path, backup)
                 Files.createLink(path, backup)
+                verifyBackup(path, backup)
+                require(stamp(path) == original.getValue(path) && Files.isSameFile(path, backup))
                 Files.delete(backup)
             }
             for ((path, tmp) in staged) recover {

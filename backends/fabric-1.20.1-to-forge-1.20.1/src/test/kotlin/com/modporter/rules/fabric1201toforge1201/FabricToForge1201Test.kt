@@ -38,7 +38,8 @@ class FabricToForge1201Test {
     private val pack = "src/main/resources/pack.mcmeta"
     private val wrapper = "gradle/wrapper/gradle-wrapper.properties"
 
-    private fun pass(): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions()).single()
+    private val sdk by lazy { FixtureSdks.create(Files.createTempDirectory(temp, "sdk-"), context) }
+    private fun pass(): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = sdk)).single()
 
     private fun project(): Path {
         val fixture = Path.of(requireNotNull(javaClass.getResource("/loom/build.gradle")).toURI()).parent
@@ -219,12 +220,25 @@ class FabricToForge1201Test {
                 }
             }
         """.trimIndent())
-        refuse(root, "scope")
+        refuse(root, "scope", FabricToForgeProject(context))
         fun migration(change: (String) -> String): Pass = FabricToForgeProject(context,
             FixtureSdks.create(Files.createTempDirectory(temp, "sdk-"), context, change))
         refuse(root, "scope", migration { it.replace("DIAMOND", "UNKNOWN") })
         refuse(root, "scope", migration { it + "\nc\tnet/minecraft/text/Text\tnet/minecraft/network/chat/Component" })
         val verified = migration { it }
+        root.change(json, "\"entrypoints\":", "\"mixins\":[\"fixture.mixins.json\"], \"entrypoints\":")
+        root.put("src/main/resources/fixture.mixins.json",
+            """{"required":true,"compatibilityLevel":"JAVA_17","package":"demo","mixins":["Child"]}""")
+        val mixin = "src/main/java/demo/Child.java"
+        root.put(mixin, """
+            package demo;
+            import org.spongepowered.asm.mixin.Mixin;
+            import net.minecraft.item.Item;
+            @Mixin(Item.class) class DifferentName {}
+        """.trimIndent())
+        refuse(root, "scope", verified)
+        assertTrue("binary name" in verified.analyze(root).refusals.single().reason)
+        root.change(mixin, "DifferentName", "Child")
         val preview = verified.analyze(root)
         assertEquals(0, preview.errorCount, preview.refusals.toString())
         assertEquals(preview, verified.apply(root))
@@ -666,7 +680,7 @@ class FabricToForge1201Test {
             val root = project()
             if (mode == "invalid") root.put(main, "package example; class Bad {")
             if (mode == "missing") Files.delete(root.resolve("settings.gradle"))
-            val migration = FabricToForgeProject(context) { stage, path ->
+            val migration = FabricToForgeProject(context, sdk) { stage, path ->
                 if (mode == "commit" && stage == CommitStep.STAGED) throw IOException("locked $path")
             }
             val result = migration.apply(root)
@@ -692,7 +706,7 @@ class FabricToForge1201Test {
         val root = project()
         val old = root.read("build.gradle")
         lateinit var retained: Path
-        val migration = FabricToForgeProject(context) { stage, path ->
+        val migration = FabricToForgeProject(context, sdk) { stage, path ->
             if (stage == CommitStep.CLEANUP) {
                 retained = path
                 throw java.nio.file.AccessDeniedException(path.toString())
@@ -709,13 +723,46 @@ class FabricToForge1201Test {
         assertTrue(Files.exists(root.resolve(toml)) && Files.notExists(root.resolve(json)))
     }
 
+    @Test fun officialMappingsStillRequireTheCompleteTargetGraph() {
+        val root = project()
+        refuse(root, "scope", FabricToForgeProject(context))
+        val incomplete = FixtureSdks.create(Files.createTempDirectory(temp, "missing-"), context,
+            omit = "net.minecraftforge.event.server.ServerStartedEvent")
+        refuse(root, "scope", FabricToForgeProject(context, incomplete))
+        root.put("src/main/java/zz/Last.java", "package zz; class Last {}")
+        val error = FabricToForgeProject(context, incomplete).analyze(root).refusals.single()
+        assertEquals(main, error.file.toString())
+        assertTrue(error.line > 1)
+    }
+
+    @Test fun rollbackDoesNotTrustModifiedOrReplacedRecoveryCopies() {
+        for (swap in listOf(false, true)) {
+            val root = project()
+            lateinit var backup: Path
+            val original = root.read("build.gradle")
+            val result = FabricToForgeProject(context, sdk) { stage, _ ->
+                if (stage == CommitStep.RETIRE) {
+                    backup = Files.list(root.resolve(".modporter-fabric-to-forge-1201")).use { files ->
+                        files.toList().single { it.fileName.toString().endsWith("-build.gradle.bak") }
+                    }
+                    if (swap) Files.move(backup, temp.resolve("saved"))
+                    Files.writeString(backup, if (swap) original else "untrusted")
+                    throw IOException("abort")
+                }
+            }.apply(root)
+            assertTrue("Recovery incomplete" in result.errors.single())
+            assertTrue(Files.exists(backup))
+            assertTrue("net.minecraftforge.gradle" in root.read("build.gradle"))
+        }
+    }
+
     @Test fun byteDriftAndEqualByteSwapsAreCaughtOnClaimIncludingRetirement() {
         for (relative in listOf(json, "build.gradle", main)) for (swap in listOf(false, true)) {
             val root = project()
             val original = root.read(relative)
             val editor = if (swap) original else "edited during claim"
             var changed = false
-            val result = FabricToForgeProject(context) { stage, path ->
+            val result = FabricToForgeProject(context, sdk) { stage, path ->
                 if (stage == CommitStep.CLAIM && path == root.resolve(relative)) {
                     changed = true
                     if (swap) Files.move(Files.writeString(temp.resolve("save"), original), path, REPLACE_EXISTING)
@@ -741,7 +788,7 @@ class FabricToForge1201Test {
                 val root = project()
                 root.put("src/main/resources/data/example/existing.json", "{}")
                 val before = root.read(main)
-                val result = FabricToForgeProject(context) { event, _ ->
+                val result = FabricToForgeProject(context, sdk) { event, _ ->
                     if (stage == event) root.put(relative, text)
                 }.apply(root)
                 assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty())
@@ -757,7 +804,7 @@ class FabricToForge1201Test {
     @Test fun rollbackDoesNotDeleteOrOverwriteConcurrentSaves() {
         for (relative in listOf("build.gradle", toml, json)) {
             val root = project()
-            val result = FabricToForgeProject(context) { event, path ->
+            val result = FabricToForgeProject(context, sdk) { event, path ->
                 if (event == CommitStep.CLAIMED && path == root.resolve(json)) {
                     val save = Files.writeString(temp.resolve("save"), "concurrent save")
                     Files.move(save, root.resolve(relative), REPLACE_EXISTING)
@@ -776,7 +823,7 @@ class FabricToForge1201Test {
     @Test fun concurrentPublisherCannotEnterDuringStaging() {
         val root = project()
         var excluded = false
-        val result = FabricToForgeProject(context) { event, _ ->
+        val result = FabricToForgeProject(context, sdk) { event, _ ->
             if (event == CommitStep.STAGED) {
                 val second = pass().apply(root)
                 excluded = second.errors.isNotEmpty() && second.changes.isEmpty()
@@ -807,7 +854,7 @@ class FabricToForge1201Test {
     @Test fun retirementFaultRollsBackEveryPublishedFile() {
         val root = project()
         val before = tree(root).mapValues { it.value.first }
-        val result = FabricToForgeProject(context) { stage, _ ->
+        val result = FabricToForgeProject(context, sdk) { stage, _ ->
             if (stage == CommitStep.RETIRE) throw IOException("injected")
         }.apply(root)
         assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty())

@@ -65,12 +65,16 @@ internal class FabricToForgeProject(
             val adapter = "src/main/java/" + generated.replace('.', '/')
             var forgeEntry: String? = null
             val sources = plan.sources.associateWith { plan.read(it, "scope") }
+            plan.locate("src/main/java", "scope")
+            val pair = requireNotNull(sdk) { "Missing locked Fabric and Forge SDK pair" }
+            val targetJars = listOf(pair.target) + pair.targetClasspath
             val mapped = if (build.yarn) {
-                val pair = requireNotNull(sdk) { "Missing paired Yarn and Mojang SDKs" }
-                NamespacePass.plan(sources, listOf(pair.source) + pair.sourceClasspath,
-                    listOf(pair.target) + pair.targetClasspath, true)
-            } else emptyMap()
-            require(mapped.filterValues { it.mixin() }.keys == plan.mixinSources) { "Unowned Mixin declarations" }
+                NamespacePass.plan(sources, listOf(pair.source) + pair.sourceClasspath, targetJars, true).toMutableMap()
+            } else mutableMapOf()
+            val declared = mapped.filterValues { it.mixin() }.mapValues { it.value.mixinClass() }
+            require(declared == plan.mixinSources.associateWith {
+                it.removePrefix("src/main/java/").removeSuffix(".java").replace('/', '.')
+            }) { "Registered Mixin source and attributed binary name disagree" }
             val target = linkedMapOf<String, String>()
             for ((path, source) in sources) {
                 plan.locate(path, "scope")
@@ -80,6 +84,12 @@ internal class FabricToForgeProject(
                 }
                 val result = Entrypoints.convert(input, path, entries[path], meta.client, meta.id, generated,
                     build.yarn, build.api, path in plan.mixinSources)
+                val registrations = result.edits().count { it.rule() == "registry" }
+                if (build.yarn && registrations > 0) {
+                    mapped[path] = mapped.getValue(path)
+                        .consumeStatic("net/minecraft/core/Registry", "register", registrations)
+                        .consumeStatic("net/minecraft/core/registries/BuiltInRegistries", "ITEM", registrations)
+                }
                 target[path] = result.text()
                 if (source != input) plan.record("scope", 1, source, input)
                 if (result.text() != source) {
@@ -90,13 +100,14 @@ internal class FabricToForgeProject(
                 }
                 result.forgeEntry()?.let { forgeEntry = it }
             }
-            if (build.yarn) {
-                val pair = requireNotNull(sdk)
-                target["$adapter.java"] = requireNotNull(forgeEntry)
-                NamespacePass.verify(target, listOf(pair.target) + pair.targetClasspath)
-            }
+            target["$adapter.java"] = requireNotNull(forgeEntry)
+            plan.locate("src/main/java", "scope")
+            NamespacePass.verify(target, targetJars, mapped)
             plan.replace("$adapter.java", requireNotNull(forgeEntry), "entrypoint", meta.main, generated)
             plan.verify()
+        } catch (e: NamespacePass.Problem) {
+            plan.locate(e.path, "scope")
+            return refused(requireNotNull(e.message), "scope", e.line)
         } catch (e: Entrypoints.Refusal) {
             return refused(requireNotNull(e.message), e.rule, e.line)
         } catch (e: IllegalArgumentException) {

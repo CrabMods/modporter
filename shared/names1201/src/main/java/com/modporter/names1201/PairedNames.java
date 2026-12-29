@@ -127,7 +127,7 @@ final class PairedNames {
         return mapped;
     }
 
-    private String descriptor(String value) {
+    String descriptor(String value) {
         var out = new StringBuilder();
         int i = 0;
         boolean method = value.startsWith("(");

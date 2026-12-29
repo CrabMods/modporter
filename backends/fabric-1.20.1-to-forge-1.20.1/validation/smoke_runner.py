@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 ROUTE = "fabric-1.20.1-to-forge-1.20.1"
@@ -111,23 +112,45 @@ def check_refusal(command, source, work):
         verify_report(report, refusal=True, dry=dry)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--route", choices=[ROUTE], required=True)
-    parser.add_argument("--work", type=Path, required=True)
-    parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC1201_FORGE1201_SDK_LOCK"))
+def distribution_args():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("distribution", "work", "result"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--route", required=True, choices=[ROUTE])
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Supply the prepared Fabric to Forge SDK lock")
-    lock = args.sdk_lock.resolve(strict=True)
-    lock_hash = digest(lock)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    archive = args.distribution.resolve(strict=True)
     work = args.work.resolve(strict=True)
+    if args.result.resolve().parent != work or args.result.exists():
+        raise ValueError("Expected a fresh receipt inside the gate workspace")
+    producer = zip_consumer.digest(archive)
+    dist = work / "dist"
+    cli = zip_consumer.extract(archive, dist, producer)
+    zip_consumer.backend(dist, ROUTE)
+    cache = Path(os.environ["MODPORTER_SDK_CACHE"]).resolve()
+    key = zip_consumer.digest(dist / "components.lock.json")[:16]
+    lock = cache / (ROUTE + "-" + key) / "sdk.json"
+    if lock.parent.exists() or lock.parent.is_symlink():
+        raise ValueError("Expected a cold route SDK cache")
+    start, end = (part.replace("-", "@", 1) for part in ROUTE.split("-to-"))
+    command = [cli, "port", "--experimental", "--from", start, "--to", end]
+    return args, archive, producer, work, command, lock
+
+
+def offline(command, lock, work):
+    import zip_consumer
+    checksum = zip_consumer.digest(lock)
+    subprocess.run([command[0], "sdk", *command[3:], "--offline"], cwd=work, check=True)
+    if zip_consumer.digest(lock) != checksum:
+        raise ValueError("Offline reuse changed the prepared SDK")
+    return checksum
+
+
+def main():
+    args, archive_path, producer, work, command, lock = distribution_args()
     result = args.result.resolve()
-    jar = args.jar.resolve(strict=True)
-    producer = digest(jar)
-    cli, target = jdk("21"), jdk("17")
+    target = jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
     rules = work / "rules.json"
@@ -136,10 +159,10 @@ def main():
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
-    command = [cli, "-jar", jar, "port", "--from", "fabric@1.20.1", "--to", "forge@1.20.1", "--experimental", "--sdk-lock", lock]
-    check_refusal(command, source, work)
     subprocess.run([*command, "--src", source, "--out", project, "--report", report, "--rule-report", rules],
                    check=True, cwd=work, timeout=900)
+    lock_hash = offline(command, lock, work)
+    check_refusal([*command, "--offline"], source, work)
     verify_report(rules)
     markdown = report.read_text(encoding="utf-8")
     check_paths(markdown, work)
@@ -154,7 +177,7 @@ def main():
                     "jar", "--no-daemon", "--max-workers=2", "--console=plain"],
                    check=True, cwd=project, env=env, timeout=1800)
     artifacts = list((project / "build/libs").glob("*.jar"))
-    if len(artifacts) != 1 or digest(jar) != producer or digest(lock) != lock_hash:
+    if len(artifacts) != 1 or digest(archive_path) != producer or digest(lock) != lock_hash:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
         expected = {"org/example/Bootstrap.class", "org/example/BootstrapForgeEntry.class",
