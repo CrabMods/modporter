@@ -720,11 +720,11 @@ class Fabric1171MigrationTest {
         }
     }
 
-    private fun checkVerticalFlows(vararg bodies: String) {
+    private fun checkVerticalFlows(vararg bodies: String, returnType: String = "boolean") {
         val original = javaFile.readText()
         val signature = "int height(World world) { return world.floorOld(); }"
         for (body in bodies) {
-            val code = "boolean height(World world) { $body }"
+            val code = "$returnType height(World world) { $body }"
             javaFile.writeText(original.replace(signature, code))
             refused("yarn", "Unresolved vertical bound")
             javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
@@ -901,6 +901,115 @@ class Fabric1171MigrationTest {
                 return out[0] + 32L > 31L;
             """
         )
+    }
+
+    @Test fun storesExposeTheOriginalReferenceToLaterWrites() {
+        val source = "var a = java.util.List.of(world.floorOld()); Integer[] out = {7};"
+        val bound = "return out[0] + 32L > 31L;"
+        checkVerticalFlows(
+            """
+                var a = java.util.List.of(world.floorOld());
+                Integer[] out = {7};
+                Integer[][] slots = new Integer[1][];
+                slots[0] = out;
+                a.toArray(slots[0]);
+                return out[0] + 32L > 31L;
+            """,
+            """
+                $source
+                Integer[][][] slots = new Integer[1][1][];
+                int i = 0, j = 0;
+                slots[i][j] = out;
+                a.toArray(slots[i][j]);
+                $bound
+            """,
+            "$source var slots = new Integer[][]{out}; a.toArray(slots[0]); $bound",
+            """
+                class Box { Integer[] data; void copy(java.util.List<Integer> src) { src.toArray(data); } }
+                $source
+                var box = new Box();
+                box.data = out;
+                box.copy(a);
+                $bound
+            """,
+            """
+                $source
+                var slots = new java.util.ArrayList<Integer[]>();
+                slots.add(out);
+                a.toArray(slots.get(0));
+                $bound
+            """,
+            """
+                $source
+                var slots = new java.util.HashMap<String, Integer[]>();
+                slots.put("key", out);
+                a.toArray(slots.get("key"));
+                $bound
+            """,
+            """
+                Integer[] out = {7};
+                Integer[][] slots = new Integer[1][];
+                slots[0] = out;
+                out[0] = world.floorOld();
+                return slots[0][0] + 32L > 31L;
+            """
+        )
+    }
+
+    @Test fun erasedAndInlineCallbacksReceiveVerticalArguments() {
+        val forward = """
+            class Forward {
+                static void call(Object f, int x) {
+                    ((java.util.function.IntConsumer) f).accept(x);
+                }
+            }
+            long[] h = {32L};
+        """
+        val lambda = "(java.util.function.IntConsumer) (v -> h[0] += v)"
+        val anonymous = "new java.util.function.IntConsumer() { public void accept(int v) { h[0] += v; } }"
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        checkVerticalFlows(
+            "$forward Object alias = $lambda; $call",
+            "$forward Object alias; alias = $lambda; $call",
+            "$forward var f = (Object) $lambda; Object alias = f; $call",
+            "$forward Object alias = $anonymous; $call",
+            "$forward Forward.call((Object) $lambda, world.floorOld()); return true;",
+            "$forward Forward.call($anonymous, world.floorOld()); return true;",
+            """
+                $forward
+                class Sink { void take(int v) { h[0] += v; } }
+                Object alias = (java.util.function.IntConsumer) new Sink()::take;
+                $call
+            """,
+            """
+                $forward
+                Object[] callbacks = new Object[1];
+                callbacks[0] = $lambda;
+                Object alias = callbacks[0];
+                $call
+            """
+        )
+    }
+
+    @Test fun erasedCallbackKeepsTheOpaqueGuardForUnresolvedAlternatives() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world, Object other) {
+                class Forward {
+                    static void call(Object f, int x) { ((java.util.function.IntConsumer) f).accept(x); }
+                }
+                java.util.function.IntPredicate unused = v -> v + 32L > 31L;
+                Object alias = (java.util.function.IntConsumer) (v -> {});
+                if (world == null) alias = other;
+                Forward.call(alias, world.floorOld());
+                return true;
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(code.replace("if (world == null) alias = other;", ""))
+        assertEquals(0, run(preview = true).totalErrors)
     }
 
     @Test fun taintedFunctionalVariablesReachAllParametersAcrossForwarders() {
@@ -1087,6 +1196,34 @@ class Fabric1171MigrationTest {
         assertEquals(0, run(preview = true).totalErrors)
     }
 
+    @Test fun executableComparisonsReceiveVerticalInputs() {
+        val comparator = "java.util.Comparator<Integer> c = (u, v) -> v + 32L > 31L ? 1 : -1;"
+        checkVerticalFlows(
+            """
+                Comparable<Integer> c = v -> v + 32L > 31L ? 1 : -1;
+                return c.compareTo(world.floorOld());
+            """,
+            """
+                Object f = (Comparable<Integer>) (v -> v + 32L > 31L ? 1 : -1);
+                Comparable<Integer> c = (Comparable<Integer>) f;
+                return c.compareTo(world.floorOld());
+            """,
+            """
+                Comparable<Integer> c = new Comparable<Integer>() {
+                    public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; }
+                };
+                return c.compareTo(world.floorOld());
+            """,
+            "Integer[] a = {7}; $comparator return java.util.Arrays.binarySearch(a, world.floorOld(), c);",
+            """
+                Integer[] a = {7}, b = {world.floorOld()};
+                return java.util.Arrays.mismatch(a, b, (u, v) -> v + 32L > 31L ? 1 : -1);
+            """,
+            "Integer[] a = {7}, b = {world.floorOld()}; $comparator return java.util.Arrays.compare(a, b, c);",
+            returnType = "int"
+        )
+    }
+
     @Test fun readOnlyComparisonsSkipBothMutationAndOpaqueCallbackChecks() {
         val original = javaFile.readText()
         for (body in listOf(
@@ -1098,6 +1235,13 @@ class Fabric1171MigrationTest {
             """,
             """
                 int[] a = {7};
+                java.util.Arrays.binarySearch(a, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
+            """
+                Comparable<Integer> c = 7;
+                Integer[] a = {7};
+                c.compareTo(world.floorOld());
                 java.util.Arrays.binarySearch(a, world.floorOld());
                 return a[0] + 32L > 31L;
             """,

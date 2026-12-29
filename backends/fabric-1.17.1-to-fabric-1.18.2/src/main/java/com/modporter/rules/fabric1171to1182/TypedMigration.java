@@ -378,9 +378,13 @@ final class TypedMigration {
             private final Map<Tree, Set<Element>> mutations = new IdentityHashMap<>();
             private record CallInput(TreePath path, boolean callback) {}
             private final Map<Tree, List<CallInput>> calls = new IdentityHashMap<>();
+            private final List<List<CallInput>> queries = new ArrayList<>();
+            private final List<List<TreePath>> stores = new ArrayList<>();
             private final Set<Tree> opaqueScopes = Collections.newSetFromMap(new IdentityHashMap<>());
             private final Map<Element, List<Binding>> bindings = new HashMap<>();
             private final Map<Binding, Set<Binding>> aliases = new HashMap<>();
+            private final Map<Binding, Set<TreePath>> callbacks = new HashMap<>();
+            private final Map<Element, Set<TreePath>> targets = new HashMap<>();
             private record Binding(Element symbol, TreePath value) {}
             private final Map<Element, List<TreePath>> uses = new HashMap<>();
             private final Map<Element, TreePath> iterables = new HashMap<>();
@@ -489,6 +493,10 @@ final class TypedMigration {
                     return scan(node.getExpression(), p);
                 }
 
+                @Override public Void visitNewArray(NewArrayTree node, Void p) {
+                    return scan(node.getInitializers(), p);
+                }
+
                 @Override public Void visitConditionalExpression(ConditionalExpressionTree node, Void p) {
                     scan(node.getTrueExpression(), p);
                     return scan(node.getFalseExpression(), p);
@@ -515,20 +523,75 @@ final class TypedMigration {
                     return null;
                 }
 
+                @Override public Void visitNewClass(NewClassTree node, Void p) {
+                    if (node.getClassBody() != null) callback(getCurrentPath());
+                    return super.visitNewClass(node, p);
+                }
+
                 @Override public Void visitClass(ClassTree node, Void p) { return null; }
+            }
+
+            private final class References extends Inputs {
+                final Set<Element> symbols = new HashSet<>();
+                boolean inline;
+
+                References(TreePath path) {
+                    if (!trees.getTypeMirror(path).getKind().isPrimitive()) scan(path, null);
+                }
+
+                @Override void reference(Element symbol) { symbols.add(symbol); }
+                @Override void callback(TreePath path) { inline = true; }
+            }
+
+            private void connect(Binding left, Binding right) {
+                if (left.equals(right)) return;
+                aliases.computeIfAbsent(left, ignored -> new HashSet<>()).add(right);
+                aliases.computeIfAbsent(right, ignored -> new HashSet<>()).add(left);
+            }
+
+            // A store changes the contents of existing storage, not its binding. Link the
+            // operands only after all possible bindings (including later fields) are known.
+            private void linkStore(List<TreePath> operands) {
+                Set<Binding> members = new LinkedHashSet<>();
+                Set<TreePath> inline = new HashSet<>();
+                for (TreePath operand : operands) {
+                    References refs = new References(operand);
+                    for (Element symbol : refs.symbols) members.addAll(locations(symbol));
+                    if (refs.inline) inline.add(operand);
+                }
+                if (members.isEmpty()) return;
+                Binding first = members.iterator().next();
+                for (Binding binding : members) connect(first, binding);
+                if (!inline.isEmpty()) callbacks.computeIfAbsent(first, ignored -> new HashSet<>()).addAll(inline);
             }
 
             private void linkAliases() {
                 for (var group : bindings.values()) for (Binding binding : group) {
-                    if (trees.getTypeMirror(binding.value()).getKind().isPrimitive()) continue;
-                    new Inputs() {
-                        @Override void reference(Element symbol) {
-                            for (Binding source : locations(symbol)) {
-                                aliases.computeIfAbsent(binding, ignored -> new HashSet<>()).add(source);
-                                aliases.computeIfAbsent(source, ignored -> new HashSet<>()).add(binding);
-                            }
+                    References refs = new References(binding.value());
+                    for (Element symbol : refs.symbols) {
+                        for (Binding source : locations(symbol)) connect(binding, source);
+                    }
+                    if (refs.inline) callbacks.computeIfAbsent(binding, ignored -> new HashSet<>()).add(binding.value());
+                }
+                stores.forEach(this::linkStore);
+                // Preserve the original expression for casts, wrappers and unresolved
+                // alternatives. Erasing the variable type cannot erase a callback target.
+                Set<Binding> seen = new HashSet<>();
+                for (Binding root : callbacks.keySet()) {
+                    if (!seen.add(root)) continue;
+                    var component = new ArrayList<Binding>();
+                    var origins = new HashSet<TreePath>();
+                    component.add(root);
+                    for (int i = 0; i < component.size(); i++) {
+                        Binding current = component.get(i);
+                        origins.addAll(callbacks.getOrDefault(current, Set.of()));
+                        for (Binding next : aliases.getOrDefault(current, Set.of())) {
+                            if (seen.add(next)) component.add(next);
                         }
-                    }.scan(binding.value(), null);
+                    }
+                    for (Binding member : component) {
+                        targets.computeIfAbsent(member.symbol(), ignored -> new HashSet<>()).addAll(origins);
+                    }
                 }
             }
 
@@ -544,12 +607,16 @@ final class TypedMigration {
             @Override public Void visitAssignment(AssignmentTree node, Void p) {
                 TreePath lhs = new TreePath(getCurrentPath(), node.getVariable());
                 while (lhs.getLeaf() instanceof ParenthesizedTree group) lhs = new TreePath(lhs, group.getExpression());
+                TreePath rhs = new TreePath(getCurrentPath(), node.getExpression());
+                if ((lhs.getLeaf() instanceof ArrayAccessTree || lhs.getLeaf() instanceof MemberSelectTree) &&
+                        !trees.getTypeMirror(lhs).getKind().isPrimitive() &&
+                        !trees.getTypeMirror(rhs).getKind().isPrimitive()) stores.add(List.of(lhs, rhs));
                 if (lhs.getLeaf() instanceof ArrayAccessTree) {
                     mutate(lhs, node.getExpression());
                 } else {
                     Element target = variable(lhs);
                     define(target, node.getExpression(), true);
-                    alias(target, new TreePath(getCurrentPath(), node.getExpression()));
+                    alias(target, rhs);
                     if (lhs.getLeaf() instanceof MemberSelectTree field && target != null &&
                             !target.getModifiers().contains(Modifier.STATIC)) {
                         mutate(new TreePath(lhs, field.getExpression()), node.getExpression());
@@ -638,6 +705,19 @@ final class TypedMigration {
                             taint(trees.getElement(new TreePath(path, parameter)));
                         }
                         resolved = true;
+                    } else if (path.getLeaf() instanceof NewClassTree instance) {
+                        TreePath body = new TreePath(path, instance.getClassBody());
+                        boolean found = false;
+                        for (Tree member : instance.getClassBody().getMembers()) {
+                            if (member instanceof MethodTree method && method.getReturnType() != null &&
+                                    trees.getElement(new TreePath(body, method)) instanceof ExecutableElement impl &&
+                                    !impl.getModifiers().contains(Modifier.STATIC)) {
+                                impl.getParameters().forEach(VerticalFlow.this::taint);
+                                found = true;
+                            }
+                        }
+                        resolved |= found;
+                        opaque |= !found;
                     } else if (trees.getElement(path) instanceof ExecutableElement method) {
                         MethodTree declaration = trees.getTree(method);
                         if (declaration != null && declaration.getBody() != null) {
@@ -683,7 +763,8 @@ final class TypedMigration {
                             work.add(new TreePath(path, call.getArguments().get(0)));
                         } else if (node instanceof IdentifierTree && variable(path) != null) {
                             reference(variable(path));
-                        } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree) {
+                        } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree ||
+                                node instanceof NewClassTree instance && instance.getClassBody() != null) {
                             callback(path);
                         } else {
                             opaque = true;
@@ -704,13 +785,10 @@ final class TypedMigration {
                 if (trees.getElement(path) instanceof ExecutableElement method) {
                     if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) pending.add(path);
                     else if (returnsLiteral(node, method, trees)) literalResults.add(node);
-                    // Queries still visit their children, but create neither mutation nor callback edges.
-                    if (!query(method)) {
-                        TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
-                            node.getMethodSelect() instanceof MemberSelectTree select
-                            ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
-                        indexCall(method, receiver, node.getArguments());
-                    }
+                    TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
+                        node.getMethodSelect() instanceof MemberSelectTree select
+                        ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
+                    indexCall(method, receiver, node.getArguments());
                 }
                 return super.visitMethodInvocation(node, p);
             }
@@ -727,9 +805,13 @@ final class TypedMigration {
 
             private void indexCall(ExecutableElement method, TreePath receiver, List<? extends ExpressionTree> args) {
                 var inputs = new ArrayList<CallInput>();
+                boolean query = query(method);
                 if (receiver != null) {
-                    inputs.add(new CallInput(receiver, functional(trees.getTypeMirror(receiver)) ||
-                        functional(method.getEnclosingElement().asType())));
+                    // Comparable itself is a SAM even for a boxed literal. Require
+                    // executable evidence before treating such a receiver as a callback.
+                    boolean comparable = query && method.getSimpleName().contentEquals("compareTo");
+                    inputs.add(new CallInput(receiver, !comparable && (functional(trees.getTypeMirror(receiver)) ||
+                        functional(method.getEnclosingElement().asType()))));
                 }
                 var parameters = method.getParameters();
                 for (int i = 0; i < args.size(); i++) {
@@ -741,13 +823,44 @@ final class TypedMigration {
                     }
                     inputs.add(new CallInput(arg, functional(formal) || functional(trees.getTypeMirror(arg))));
                 }
+                if (query) {
+                    queries.add(inputs);
+                } else {
+                    // Stream operations consume callbacks without storing them in the
+                    // source collection. Still propagate vertical inputs at invocation.
+                    if (!streamOperation(method)) {
+                        // An unknown call can retain references through a view or static helper.
+                        var references = inputs.stream().map(CallInput::path)
+                            .filter(path -> !trees.getTypeMirror(path).getKind().isPrimitive()).toList();
+                        if (references.size() > 1) stores.add(references);
+                    }
+                    registerCall(inputs);
+                }
+            }
+
+            private boolean streamOperation(ExecutableElement method) {
+                return !method.getModifiers().contains(Modifier.STATIC) &&
+                    method.getEnclosingElement() instanceof TypeElement owner &&
+                    Set.of("java.util.stream.Stream", "java.util.stream.IntStream", "java.util.stream.LongStream",
+                        "java.util.stream.DoubleStream").contains(owner.getQualifiedName().toString()) &&
+                    elements.getModuleOf(owner).getQualifiedName().contentEquals("java.base");
+            }
+
+            private void registerCall(List<CallInput> inputs) {
                 for (CallInput input : inputs) calls.put(input.path().getLeaf(), inputs);
+            }
+
+            private boolean hasCallback(CallInput input) {
+                if (input.callback()) return true;
+                References refs = new References(input.path());
+                return refs.inline || refs.symbols.stream().anyMatch(symbol -> targets.containsKey(symbol) ||
+                    functional(symbol.asType()) && !bindings.containsKey(symbol));
             }
 
             private void taint(Element target) {
                 if (!tainted.add(target)) return;
                 pending.addAll(uses.getOrDefault(target, List.of()));
-                if (functional(target.asType())) pendingCallbacks.add(target);
+                if (functional(target.asType()) || targets.containsKey(target)) pendingCallbacks.add(target);
             }
 
             private void propagateMutation(Element root, Set<Binding> seen) {
@@ -763,17 +876,16 @@ final class TypedMigration {
 
             // A vertical receiver or argument can write through every reference in the call.
             private void propagateCall(List<CallInput> inputs, Set<Binding> mutated) {
-                Inputs destinations = new Inputs() {
-                    @Override void reference(Element symbol) { propagateMutation(symbol, mutated); }
-                };
                 for (CallInput input : inputs) {
                     TreePath path = input.path();
                     calls.remove(path.getLeaf());
                     if (trees.getTypeMirror(path).getKind().isPrimitive()) continue;
-                    destinations.scan(path, null);
+                    References destinations = new References(path);
+                    for (Element symbol : destinations.symbols) propagateMutation(symbol, mutated);
                     // Functional variables (including aliases) are queued once by taint.
                     // Inline lambdas, method references and wrappers also need a target.
-                    if (input.callback() && !(variable(path) instanceof VariableElement v && functional(v.asType()))) {
+                    if (destinations.inline || input.callback() &&
+                            !(variable(path) instanceof VariableElement v && functional(v.asType()))) {
                         new Callback().bind(path);
                     }
                 }
@@ -783,10 +895,18 @@ final class TypedMigration {
             // Cycles through assignments, aliases and callbacks require no cutoff.
             private void resolve() {
                 linkAliases();
+                for (var inputs : queries) {
+                    if (inputs.stream().anyMatch(this::hasCallback)) registerCall(inputs);
+                }
                 Set<Binding> mutated = new HashSet<>();
+                Set<Tree> bound = Collections.newSetFromMap(new IdentityHashMap<>());
                 while (!pending.isEmpty() || !pendingCallbacks.isEmpty()) {
                     if (!pendingCallbacks.isEmpty()) {
-                        new Callback().bind(pendingCallbacks.removeFirst());
+                        Element symbol = pendingCallbacks.removeFirst();
+                        new Callback().bind(symbol);
+                        for (TreePath target : targets.getOrDefault(symbol, Set.of())) {
+                            if (bound.add(target.getLeaf())) new Callback().bind(target);
+                        }
                         continue;
                     }
                     for (TreePath path = pending.removeFirst(); path != null; path = path.getParentPath()) {
