@@ -64,7 +64,7 @@ class RuntimeReadinessTest {
                     }
                     data {
                         workingDirectory project.file('run')
-                        args '--mod', 'testmod', '--all'
+                        args '--mod', 'testmod', '--all', '--output', file('src/generated/resources/')
                         mods { testmod { source sourceSets.main } }
                     }
                 }

@@ -198,6 +198,232 @@ class BuildSystemPass(
         }
     }
 
+    internal var buildFileAfterWriteHook: ((Path) -> Unit)? = null
+
+    private fun inlineReplacementComment(text: String, matchEnd: Int, commentBody: String): String {
+        var i = matchEnd
+        while (i < text.length && text[i] != '\n' && text[i] != '\r') {
+            if (!text[i].isWhitespace()) return "/* $commentBody */"
+            i++
+        }
+        return "// $commentBody"
+    }
+
+    /**
+     * Blank Gradle comments (`//`, `/* */`), multiline strings (`'''`, `"""`), AND single-line
+     * quoted literals (`'...'`, `"..."`) while preserving exact character length and newlines so
+     * keyword scans never rewrite quoted examples such as `def example = "minecraft '...'"`.
+     */
+    private fun maskGradleCommentsAndAllStrings(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n && text[i] != '\n') {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n) {
+                        if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                            out.append("  ")
+                            i += 2
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                (c == '"' || c == '\'') && i + 2 < n && text[i + 1] == c && text[i + 2] == c -> {
+                    val delim = c
+                    out.append("   ")
+                    i += 3
+                    while (i < n) {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            out.append(' ')
+                            out.append(if (text[i + 1] == '\n') '\n' else ' ')
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == delim && i + 2 < n && text[i + 1] == delim && text[i + 2] == delim) {
+                            out.append("   ")
+                            i += 3
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                c == '"' || c == '\'' -> {
+                    val delim = c
+                    out.append(' ')
+                    i++
+                    while (i < n) {
+                        val ch = text[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            out.append(' ')
+                            out.append(if (text[i + 1] == '\n') '\n' else ' ')
+                            i += 2
+                            continue
+                        }
+                        if (ch == '\n') {
+                            out.append('\n')
+                            i++
+                            break
+                        }
+                        out.append(' ')
+                        i++
+                        if (ch == delim) break
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Find the exclusive end offset of a Gradle dependency statement starting at [startIndex],
+     * respecting quoted literals (including GString braces), multiline strings, and balanced `(...)`,
+     * and stopping cleanly before top-level `;`, `}`, `{`, line comments, block comments, or newline.
+     */
+    private fun findStatementEndOnLine(content: String, startIndex: Int): Int {
+        var i = startIndex
+        var parenDepth = 0
+        val tripleDouble = "\"".repeat(3)
+        val tripleSingle = "'".repeat(3)
+        while (i < content.length) {
+            val ch = content[i]
+            val next = content.getOrNull(i + 1)
+            when {
+                ch == '/' && next == '/' -> break
+                ch == '/' && next == '*' -> break
+                ch == '"' && next == '"' && content.getOrNull(i + 2) == '"' -> {
+                    val end = content.indexOf(tripleDouble, i + 3)
+                    if (end < 0) return -1
+                    i = end + 3
+                    continue
+                }
+                ch == '\'' && next == '\'' && content.getOrNull(i + 2) == '\'' -> {
+                    val end = content.indexOf(tripleSingle, i + 3)
+                    if (end < 0) return -1
+                    i = end + 3
+                    continue
+                }
+                ch == '"' || ch == '\'' -> {
+                    val end = skipQuotedLiteral(content, i, ch)
+                    if (end < 0) return -1
+                    i = end
+                    continue
+                }
+                ch == '(' -> {
+                    parenDepth++
+                    i++
+                    continue
+                }
+                ch == ')' -> {
+                    if (parenDepth == 0) break
+                    parenDepth--
+                    i++
+                    continue
+                }
+                parenDepth == 0 && (ch == '\n' || ch == '\r' || ch == ';' || ch == '}' || ch == '{') -> break
+                else -> i++
+            }
+        }
+        if (parenDepth != 0) return -1
+        var end = i
+        while (end > startIndex && (content[end - 1] == ' ' || content[end - 1] == '\t')) end--
+        return end
+    }
+
+    private fun preflightDataRunInputs(projectDir: Path, moduleDir: Path): Pair<List<String>, Map<Path, List<String>>> {
+        val errors = mutableListOf<String>()
+        val resourceRootsByModule = mutableMapOf<Path, List<String>>()
+        val candidates = linkedSetOf(
+            moduleDir.resolve("build.gradle"),
+            moduleDir.resolve("build.gradle.kts"),
+            projectDir.resolve("build.gradle"),
+            projectDir.resolve("build.gradle.kts")
+        )
+        for (file in candidates) {
+            if (!file.exists()) continue
+            val content = file.readText()
+            val active = stripGradleCommentsAndMultilineStrings(content)
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            var matchedForgeBlock = false
+            for (blockName in listOf("legacyForge", "minecraft")) {
+                val blockStart = Regex("""(?:^|\n)[ \t]*$blockName\s*\{""").find(codeOnly) ?: continue
+                val braceStart = blockStart.range.last
+                val blockEnd = findMatchingBrace(content, braceStart)
+                if (blockEnd > braceStart) {
+                    matchedForgeBlock = true
+                    try {
+                        val plan = DataRunInputs.analyze(active, blockStart.range.first, blockEnd)
+                        resourceRootsByModule[file.parent.toAbsolutePath().normalize()] = plan.resourceRoots
+                    } catch (e: Exception) {
+                        errors.add("Failed to transform ${file.fileName}: ${e.message}")
+                    }
+                    break
+                }
+            }
+            if (!matchedForgeBlock) {
+                val parentKey = file.parent.toAbsolutePath().normalize()
+                if (parentKey !in resourceRootsByModule) {
+                    resourceRootsByModule[parentKey] = DataRunInputs.extractKnownStaticResourceRoots(active)
+                }
+            }
+        }
+        return errors to resourceRootsByModule
+    }
+
+    private fun managedBuildFilePaths(projectDir: Path, moduleDir: Path): List<Path> = linkedSetOf(
+        moduleDir.resolve("build.gradle"),
+        moduleDir.resolve("build.gradle.kts"),
+        moduleDir.resolve("settings.gradle"),
+        moduleDir.resolve("settings.gradle.kts"),
+        moduleDir.resolve("gradle.properties"),
+        moduleDir.resolve("gradle/wrapper/gradle-wrapper.properties"),
+        projectDir.resolve("build.gradle"),
+        projectDir.resolve("build.gradle.kts"),
+        projectDir.resolve("settings.gradle"),
+        projectDir.resolve("settings.gradle.kts"),
+        projectDir.resolve("gradle.properties"),
+        projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")
+    ).map { it.toAbsolutePath().normalize() }
+
+    private fun captureManagedBuildFiles(paths: List<Path>): Map<Path, ByteArray?> =
+        paths.associateWith { path ->
+            if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.readAllBytes(path) else null
+        }
+
+    private fun rollbackManagedBuildFiles(snapshot: Map<Path, ByteArray?>) {
+        for ((path, originalBytes) in snapshot) {
+            if (originalBytes == null) {
+                Files.deleteIfExists(path)
+            } else {
+                path.parent?.createDirectories()
+                val current = if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    Files.readAllBytes(path)
+                } else null
+                if (current == null || !current.contentEquals(originalBytes)) {
+                    Files.write(path, originalBytes)
+                }
+            }
+        }
+    }
+
     private fun processBuildFilesBeforeRuntime(
         projectDir: Path,
         dryRun: Boolean,
@@ -205,13 +431,22 @@ class BuildSystemPass(
         plannedChanges: List<Change>
     ): PassResult {
         val moduleDir = GradleModLayout.modModule(projectDir)
+        val (preflightErrors, provenResourceRootsByModule) = preflightDataRunInputs(projectDir, moduleDir)
+        if (preflightErrors.isNotEmpty()) {
+            return PassResult(name, emptyList(), preflightErrors)
+        }
+        val moduleResourceRoots = provenResourceRootsByModule[moduleDir.toAbsolutePath().normalize()]
+            ?: listOf("src/main/resources", "src/generated/resources")
+        val rollbackSnapshot = if (!dryRun) captureManagedBuildFiles(managedBuildFilePaths(projectDir, moduleDir)) else emptyMap()
         if (moduleDir == projectDir) {
             return processModuleBuildFiles(
                 projectDir,
                 dryRun,
                 standalone = true,
                 dependencyOnly = dependencyOnly,
-                plannedChanges = plannedChanges
+                plannedChanges = plannedChanges,
+                provenResourceRoots = moduleResourceRoots,
+                rollbackSnapshot = rollbackSnapshot
             )
         }
         // A multi-project build: the mod module is migrated like a project of its own, the root keeps
@@ -221,8 +456,14 @@ class BuildSystemPass(
             dryRun,
             standalone = false,
             dependencyOnly = dependencyOnly,
-            plannedChanges = plannedChanges
+            plannedChanges = plannedChanges,
+            provenResourceRoots = moduleResourceRoots,
+            rollbackSnapshot = rollbackSnapshot
         )
+        if (module.errors.any { it.startsWith("Failed to transform build.gradle") }) {
+            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+            return PassResult(name, emptyList(), module.errors, module.skipped, notes = module.notes)
+        }
         val changes = module.changes.toMutableList()
         val errors = module.errors.toMutableList()
         for (settingsFile in listOf("settings.gradle", "settings.gradle.kts")) {
@@ -234,6 +475,8 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform $settingsFile: ${e.message}")
+                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
         updateGradleWrapper(projectDir, dryRun, changes)
@@ -262,7 +505,9 @@ class BuildSystemPass(
         dryRun: Boolean,
         standalone: Boolean,
         dependencyOnly: DependencyOnlyContext?,
-        plannedChanges: List<Change>
+        plannedChanges: List<Change>,
+        provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources"),
+        rollbackSnapshot: Map<Path, ByteArray?> = emptyMap()
     ): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -284,6 +529,8 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle: ${e.message}")
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
 
@@ -306,6 +553,8 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle.kts: ${e.message}")
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
 
@@ -445,7 +694,7 @@ class BuildSystemPass(
         }
 
         try {
-            changes.addAll(addMissingEmptyGameTestStructures(projectDir, dryRun))
+            changes.addAll(addMissingEmptyGameTestStructures(projectDir, dryRun, provenResourceRoots))
         } catch (e: Exception) {
             errors.add("Failed to add empty GameTest structures: ${e.message}")
         }
@@ -1157,62 +1406,116 @@ class BuildSystemPass(
         content = removeForgeGradleAppleSiliconScript(content, file, changes)
         content = removeForgeGradleSignJarTask(content, file, changes)
 
-        // 2. Replace Forge dependency with neoForge block
-        val forgeDependencyPatterns = listOf(
-            Regex("""minecraft[^\S\r\n]*\(?[^\S\r\n]*['"]net\.(?:minecraftforge|neoforged):forge:[^'"\r\n]*['"][^\r\n]*\)?"""),
-            Regex("""implementation\s+['"]net\.minecraftforge:forge:[^'"]+['"]"""),
-            Regex("""implementation[^\S\r\n]*\([^\S\r\n]*['"]net\.minecraftforge:forge:[^'"]+['"][^\S\r\n]*\)"""),
-        )
-        for (pattern in forgeDependencyPatterns) {
-            if (pattern.containsMatchIn(content)) {
-                val matches = pattern.findAll(content).toList()
-                for (match in matches) {
+        // 2. Replace Forge dependency with neoForge block (quote-, paren-, comment-, and statement-boundary aware so
+        // quoted examples like `def example = "minecraft '...'"` are never rewritten and single-line blocks stay balanced)
+        val forgeDepLeadPattern = Regex("""\b(?:minecraft|implementation)\b""")
+        val forgeDepPrefixPattern = Regex("""^(?:minecraft|implementation)[^\S\r\n]*\(?[^\S\r\n]*['"]net\.(?:minecraftforge|neoforged):forge:""")
+        run {
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            val spans = mutableListOf<IntRange>()
+            var searchPos = 0
+            while (searchPos < codeOnly.length) {
+                val m = forgeDepLeadPattern.find(codeOnly, searchPos) ?: break
+                val start = m.range.first
+                val end = findStatementEndOnLine(content, start)
+                if (end > start) {
+                    val snippet = content.substring(start, end)
+                    if (forgeDepPrefixPattern.containsMatchIn(snippet)) {
+                        val isImplementation = snippet.startsWith("implementation")
+                        val validTarget = if (isImplementation) {
+                            Regex("""^implementation(?:\s+|\s*\(\s*)['"]net\.minecraftforge:forge:[^'"\r\n]+['"]\s*\)?$""").matches(snippet)
+                        } else {
+                            true
+                        }
+                        if (validTarget) {
+                            spans += start until end
+                        }
+                        searchPos = end
+                        continue
+                    }
+                }
+                searchPos = m.range.last + 1
+            }
+            if (spans.isNotEmpty()) {
+                val sb = StringBuilder(content)
+                for (span in spans.asReversed()) {
+                    val beforeText = content.substring(span.first, span.last + 1)
+                    val replacement = inlineReplacementComment(content, span.last + 1, "NeoForge dependency is now configured via neoForge { } block")
                     changes.add(Change(
-                        file = file, line = content.lineNumberAt(match.range.first),
+                        file = file, line = content.lineNumberAt(span.first),
                         description = "Replace Forge dependency with NeoForge configuration",
-                        before = match.value,
-                        after = "// NeoForge dependency is now configured via neoForge { } block",
+                        before = beforeText,
+                        after = replacement,
                         confidence = Confidence.HIGH,
                         ruleId = "build-dependency"
                     ))
+                    sb.replace(span.first, span.last + 1, replacement)
                 }
-                content = pattern.replace(content, "// NeoForge dependency is now configured via neoForge { } block")
+                content = sb.toString()
             }
         }
 
-        // 3. Replace mappings channel configuration
-        val mappingsPatterns = listOf(
-            Regex("""mappings\s*\{[^}]*\}""", RegexOption.DOT_MATCHES_ALL),
-            Regex("""mappings\s+channel:\s*['"][^'"]+['"],\s*version:\s*['"][^'"]+['"]"""),
-        )
-        for (pattern in mappingsPatterns) {
-            if (pattern.containsMatchIn(content)) {
-                val match = pattern.find(content)!!
-                changes.add(Change(
-                    file = file, line = content.lineNumberAt(match.range.first),
-                    description = "Remove old mappings config (now handled by neoForge block)",
-                    before = match.value,
-                    after = "// Mappings now configured in neoForge { parchment { } }",
-                    confidence = Confidence.HIGH,
-                    ruleId = "build-mappings"
-                ))
-                content = content.replace(match.value,
-                    "// Mappings now configured in neoForge { parchment { } }")
+        // 3. Replace mappings channel/block configuration (code-only, quote-safe braces, inline-comment safe)
+        run {
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            val spans = mutableListOf<IntRange>()
+            val mappingsBlockLead = Regex("""\bmappings\s*\{""")
+            for (m in mappingsBlockLead.findAll(codeOnly)) {
+                val end = findMatchingBrace(content, m.range.last)
+                if (end > m.range.last) spans += m.range.first..end
+            }
+            val mappingsChannelLead = Regex("""\bmappings\s+channel\s*:""")
+            val mappingsChannelExact = Regex("""^mappings\s+channel:\s*['"][^'"]+['"],\s*version:\s*['"][^'"]+['"]""")
+            for (m in mappingsChannelLead.findAll(codeOnly)) {
+                if (spans.any { m.range.first >= it.first && m.range.last <= it.last }) continue
+                val exact = mappingsChannelExact.find(content.substring(m.range.first))
+                if (exact != null) {
+                    spans += m.range.first until (m.range.first + exact.range.last + 1)
+                }
+            }
+            if (spans.isNotEmpty()) {
+                val sb = StringBuilder(content)
+                for (span in spans.sortedByDescending { it.first }) {
+                    val beforeText = content.substring(span.first, span.last + 1)
+                    val replacement = inlineReplacementComment(content, span.last + 1, "Mappings now configured in neoForge { parchment { } }")
+                    changes.add(Change(
+                        file = file, line = content.lineNumberAt(span.first),
+                        description = "Remove old mappings config (now handled by neoForge block)",
+                        before = beforeText,
+                        after = replacement,
+                        confidence = Confidence.HIGH,
+                        ruleId = "build-mappings"
+                    ))
+                    sb.replace(span.first, span.last + 1, replacement)
+                }
+                content = sb.toString()
             }
         }
 
         // 4. Replace minecraft { } or legacyForge { } block with neoForge { }
-        // Use a brace-counting approach to find the full block
+        // Use a brace-counting approach on code-only mask so quoted strings cannot trigger false matches.
+        var provenResourceRoots = listOf("src/main/resources", "src/generated/resources")
+        var replacedForgeBlock = false
         for (blockName in listOf("legacyForge", "minecraft")) {
             val active = stripGradleCommentsAndMultilineStrings(content)
-            val blockStart = Regex("""(?:^|\n)[ \t]*$blockName\s*\{""").find(active)
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            val blockStart = Regex("""(?:^|\n)[ \t]*$blockName\s*\{""").find(codeOnly)
             if (blockStart != null) {
                 val braceStart = blockStart.range.last
                 val blockEnd = findMatchingBrace(content, braceStart)
                 if (blockEnd > braceStart) {
                     val fullBlock = content.substring(blockStart.range.first, blockEnd + 1).trimStart('\n')
-                    val inputs = DataRunInputs.render(active.substring(braceStart, blockEnd + 1))
-                    val replacement = NEOFORGE_BLOCK.replace("DATA_INPUTS_TOKEN", inputs ?: DEFAULT_DATA_INPUTS)
+                    val dataPlan = DataRunInputs.analyze(active, blockStart.range.first, blockEnd)
+                    provenResourceRoots = dataPlan.resourceRoots
+                    replacedForgeBlock = true
+                    val resourceBlock = dataPlan.generatedResourceDir?.let { dir ->
+                        "\n\nsourceSets.main.resources {\n    srcDir '$dir'\n}"
+                    } ?: ""
+                    val structureRootsExpr = dataPlan.resourceRoots.joinToString(", ") { "file('$it/gameteststructures')" }
+                    val replacement = NEOFORGE_BLOCK
+                        .replace("DATA_ARGS_TOKEN", dataPlan.programArgumentsLine)
+                        .replace("DATA_RESOURCE_SOURCESET_TOKEN", resourceBlock)
+                        .replace("GAMETEST_STRUCTURES_ROOTS_TOKEN", structureRootsExpr)
                     changes.add(Change(
                         file = file, line = content.lineNumberAt(blockStart.range.first),
                         description = "Replace $blockName { } block with neoForge { } configuration",
@@ -1226,31 +1529,48 @@ class BuildSystemPass(
                 }
             }
         }
+        if (!replacedForgeBlock) {
+            provenResourceRoots = DataRunInputs.extractKnownStaticResourceRoots(
+                stripGradleCommentsAndMultilineStrings(content)
+            )
+        }
 
         // 4b. Remove legacyForge-specific blocks that don't exist in moddev
         for (removableBlock in listOf("obfuscation", "mixin")) {
-            val blockStart = Regex("""(?:^|\n)\s*$removableBlock\s*\{""").find(content)
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            val blockStart = Regex("""(?:^|\n)[ \t]*$removableBlock\s*\{""").find(codeOnly)
             if (blockStart != null) {
-                val braceStart = content.indexOf('{', blockStart.range.first)
+                val braceStart = blockStart.range.last
                 val blockEnd = findMatchingBrace(content, braceStart)
                 if (blockEnd > braceStart) {
                     val fullBlock = content.substring(blockStart.range.first, blockEnd + 1).trimStart('\n')
+                    val replacement = inlineReplacementComment(content, blockEnd + 1, "Removed: $removableBlock block not needed with moddev")
                     changes.add(Change(
                         file = file, line = content.lineNumberAt(blockStart.range.first),
                         description = "Remove $removableBlock { } block (legacyForge-specific)",
                         before = fullBlock.take(60) + "...",
-                        after = "// Removed: $removableBlock block not needed with moddev",
+                        after = replacement,
                         confidence = Confidence.HIGH,
                         ruleId = "build-remove-legacy-block"
                     ))
-                    content = content.substring(0, blockStart.range.first) + "\n// Removed: $removableBlock block not needed with moddev" + content.substring(blockEnd + 1)
+                    content = content.substring(0, blockStart.range.first) + "\n" + replacement + content.substring(blockEnd + 1)
                 }
             }
         }
 
-        // 4c. Replace legacyForge references in other parts of build.gradle
-        content = content.replace("legacyForge.", "neoForge.")
-        content = content.replace("legacyForge {", "neoForge {")
+        // 4c. Replace legacyForge references in executable code only (never inside comments or string literals)
+        run {
+            val codeOnly = maskGradleCommentsAndAllStrings(content)
+            val legacyRefPattern = Regex("""\blegacyForge(?=\.|\s*\{)""")
+            val matches = legacyRefPattern.findAll(codeOnly).toList()
+            if (matches.isNotEmpty()) {
+                val sb = StringBuilder(content)
+                for (m in matches.asReversed()) {
+                    sb.replace(m.range.first, m.range.last + 1, "neoForge")
+                }
+                content = sb.toString()
+            }
+        }
 
         // 4d. Run-scoped mod sources declared outside the minecraft { } block
         content = migrateTopLevelRunModSources(content, changes, errors, file)
@@ -1329,7 +1649,8 @@ class BuildSystemPass(
         }
 
         // 9. Handle map-style Forge dependency: minecraft([ group: "net.minecraftforge", ... ])
-        val mcDepMap = Regex("""\bminecraft\s*\(\s*\[""").find(content)
+        val mcDepMapCodeOnly = maskGradleCommentsAndAllStrings(content)
+        val mcDepMap = Regex("""\bminecraft\s*\(\s*\[""").find(mcDepMapCodeOnly)
         if (mcDepMap != null) {
             val bracketStart = content.indexOf('[', mcDepMap.range.first)
             val bracketEnd = findClosing(content, bracketStart, '[', ']')
@@ -1338,15 +1659,20 @@ class BuildSystemPass(
                 if (closeParen > bracketEnd) {
                     val fullMatch = content.substring(mcDepMap.range.first, closeParen + 1)
                     if (fullMatch.contains("net.minecraftforge")) {
+                        val mapReplacement = inlineReplacementComment(
+                            content,
+                            closeParen + 1,
+                            "NeoForge dependency is now configured via neoForge { } block"
+                        )
                         changes.add(Change(
                             file = file, line = content.lineNumberAt(mcDepMap.range.first),
                             description = "Replace map-style Forge dependency",
                             before = fullMatch.take(60) + "...",
-                            after = "// NeoForge dependency is now configured via neoForge { } block",
+                            after = mapReplacement,
                             confidence = Confidence.HIGH,
                             ruleId = "build-dependency-map"
                         ))
-                        content = content.replace(fullMatch, "// NeoForge dependency is now configured via neoForge { } block")
+                        content = content.substring(0, mcDepMap.range.first) + mapReplacement + content.substring(closeParen + 1)
                     }
                 }
             }
@@ -1510,7 +1836,7 @@ class BuildSystemPass(
             content = prepareGameTestTaskPattern.replace(content, replacement)
         }
         if (!dependencyOnly) {
-            content = ensureGameTestDimensionDataPackTask(content, file.parent, changes, file)
+            content = ensureGameTestDimensionDataPackTask(content, file.parent, changes, file, provenResourceRoots)
         }
 
         // 13. ModDev remaps archive tasks itself. A project.publishing block that already publishes
@@ -1559,6 +1885,7 @@ class BuildSystemPass(
 
         if (content != original && !dryRun) {
             file.writeText(content)
+            buildFileAfterWriteHook?.invoke(file)
         }
 
         return changes to errors
@@ -1878,14 +2205,17 @@ tasks.register('sourceJar', Jar) {
         content: String,
         projectDir: Path,
         changes: MutableList<Change>,
-        file: Path
+        file: Path,
+        provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources")
     ): String {
         if (file.fileName.toString().endsWith(".kts")) return content
         if (content.contains("modporter_gametest_dimensions")) return content
         if (!projectHasGameTests(projectDir)) return content
-        if (!projectHasCustomDimensionResources(projectDir)) return content
+        if (!projectHasCustomDimensionResources(projectDir, provenResourceRoots)) return content
 
-        val insert = "\n\n$GAMETEST_DIMENSION_DATAPACK_TASK\n"
+        val dataRootsExpr = provenResourceRoots.distinct().joinToString(", ") { "file('$it/data')" }
+        val taskSnippet = GAMETEST_DIMENSION_DATAPACK_TASK.replace("DATA_ROOTS_TOKEN", dataRootsExpr)
+        val insert = "\n\n$taskSnippet\n"
         changes.add(Change(
             file = file,
             line = content.lineNumberAt(content.length),
@@ -1910,11 +2240,13 @@ tasks.register('sourceJar', Jar) {
         }
     }
 
-    private fun projectHasCustomDimensionResources(projectDir: Path): Boolean {
-        return listOf(
-            projectDir.resolve("src/main/resources/data"),
-            projectDir.resolve("src/generated/resources/data")
-        ).any { dataRoot ->
+    private fun projectHasCustomDimensionResources(
+        projectDir: Path,
+        provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources")
+    ): Boolean {
+        return provenResourceRoots.distinct().map {
+            projectDir.resolve("$it/data")
+        }.any { dataRoot ->
             if (!dataRoot.exists()) {
                 false
             } else {
@@ -1989,7 +2321,11 @@ tasks.register('sourceJar', Jar) {
         return changes to emptyList()
     }
 
-    private fun addMissingEmptyGameTestStructures(projectDir: Path, dryRun: Boolean): List<Change> {
+    private fun addMissingEmptyGameTestStructures(
+        projectDir: Path,
+        dryRun: Boolean,
+        provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources")
+    ): List<Change> {
         val srcDir = projectDir.resolve("src/main/java")
         if (!srcDir.exists()) return emptyList()
 
@@ -2027,7 +2363,7 @@ tasks.register('sourceJar', Jar) {
         val structuresDir = projectDir.resolve("src/main/resources/gameteststructures")
         val changes = mutableListOf<Change>()
         for (template in emptyTemplates) {
-            if (gameTestStructureExists(projectDir, template)) continue
+            if (gameTestStructureExists(projectDir, template, provenResourceRoots)) continue
             val target = structuresDir.resolve("$template.snbt")
             changes.add(Change(
                 file = target,
@@ -2046,17 +2382,19 @@ tasks.register('sourceJar', Jar) {
         return changes
     }
 
-    private fun gameTestStructureExists(projectDir: Path, template: String): Boolean {
+    private fun gameTestStructureExists(
+        projectDir: Path,
+        template: String,
+        provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources")
+    ): Boolean {
         val relative = template.replace('.', '/')
-        val resourceRoots = listOf(
-            projectDir.resolve("src/main/resources/gameteststructures/$relative.snbt"),
-            projectDir.resolve("src/main/resources/gameteststructures/$template.snbt"),
-            projectDir.resolve("src/main/resources/data"),
-            projectDir.resolve("src/generated/resources/data")
-        )
-        if (resourceRoots.take(2).any { it.exists() }) return true
-
-        for (dataRoot in resourceRoots.drop(2)) {
+        val roots = provenResourceRoots.distinct()
+        for (root in roots) {
+            if (projectDir.resolve("$root/gameteststructures/$relative.snbt").exists()) return true
+            if (projectDir.resolve("$root/gameteststructures/$template.snbt").exists()) return true
+        }
+        for (root in roots) {
+            val dataRoot = projectDir.resolve("$root/data")
             if (!dataRoot.exists()) continue
             dataRoot.listDirectoryEntries().forEach { namespaceDir ->
                 if (namespaceDir.resolve("structures/$relative.nbt").exists()) return true
@@ -12420,7 +12758,6 @@ public class AbstractRecipeSerializer<T extends AbstractRecipe> implements Recip
 }
 """.trimIndent()
 
-        private const val DEFAULT_DATA_INPUTS = ", '--existing', file('src/main/resources/').getAbsolutePath()"
         private val NEOFORGE_BLOCK = """
 neoForge {
     version = project.neo_forge_version
@@ -12454,7 +12791,7 @@ neoForge {
         }
         data {
             data()
-            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath()DATA_INPUTS_TOKEN
+            programArguments.addAll DATA_ARGS_TOKEN
         }
     }
 
@@ -12463,16 +12800,11 @@ neoForge {
             sourceSet(sourceSets.main)
         }
     }
-}
-
-sourceSets.main.resources {
-    srcDir 'src/generated/resources'
-}
+}DATA_RESOURCE_SOURCESET_TOKEN
 
 tasks.matching { it.name == 'prepareGameTestServerRun' }.configureEach {
     doLast {
-        def gameTestStructures = file('src/main/resources/gameteststructures')
-        if (gameTestStructures.exists()) {
+        [GAMETEST_STRUCTURES_ROOTS_TOKEN].findAll { it.exists() }.each { gameTestStructures ->
             copy {
                 from gameTestStructures
                 into file('run/gameteststructures')
@@ -13092,7 +13424,7 @@ tasks.matching { it.name == 'prepareGameTestServerRun' }.configureEach {
         }
 
         def dimensionEntries = [:]
-        [file('src/main/resources/data'), file('src/generated/resources/data')].findAll { it.exists() }.each { dataRoot ->
+        [DATA_ROOTS_TOKEN].findAll { it.exists() }.each { dataRoot ->
             dataRoot.eachDir { namespaceDir ->
                 def dimensionDir = new File(namespaceDir, 'dimension')
                 if (!dimensionDir.exists()) {
