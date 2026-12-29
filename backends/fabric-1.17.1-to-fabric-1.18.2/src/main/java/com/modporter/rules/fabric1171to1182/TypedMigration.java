@@ -1002,9 +1002,12 @@ final class TypedMigration {
                 private boolean resolved, opaque;
 
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
-                    // Resolve inline factories just like bound ones. The work loop
-                    // will scan their receivers and arguments, including further calls.
-                    if (possibleCallable(trees.getTypeMirror(getCurrentPath()))) {
+                    // A source factory can wrap a callback in a non-functional receiver.
+                    TypeMirror result = trees.getTypeMirror(getCurrentPath());
+                    if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
+                            (possibleCallable(result) ||
+                             trees.getElement(getCurrentPath()) instanceof ExecutableElement method &&
+                                 !dispatchTargets(method).isEmpty())) {
                         work.add(getCurrentPath());
                         return null;
                     }

@@ -1235,6 +1235,42 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun sourceFactoriesRetainCallbacksThroughInlineAndBoundWrappers() {
+        val consumer = "java.util.function.IntConsumer"
+        val sink = "v -> { long n = 32L; n += v; }"
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        val holderFactory = """
+            class Factory {
+                static class Holder<T> {
+                    final T value;
+                    Holder(T value) { this.value = value; }
+                    T get() { return value; }
+                }
+                static Holder<$consumer> build() { return new Holder<>($sink); }
+            }
+        """
+        checkVerticalFlows(
+            """
+                $forward
+                class Factory {
+                    static java.util.Optional<$consumer> build() { return java.util.Optional.of($sink); }
+                }
+                Object alias = Factory.build().get();
+                $call
+            """,
+            """
+                $forward
+                class Factory {
+                    static java.util.List<$consumer> build() { return java.util.List.of($sink); }
+                }
+                Object alias = Factory.build().get(0);
+                $call
+            """,
+            "$forward $holderFactory Object alias = Factory.build().get(); $call",
+            "$forward $holderFactory var box = Factory.build(); Object alias = box.get(); $call"
+        )
+    }
+
     @Test fun opaqueAlternativeGuardsPreviouslyVisitedFactoryScopes() {
         val original = javaFile.readText()
         val body = """
