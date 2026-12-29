@@ -1,14 +1,17 @@
 package com.modporter.rules.fabric1211toneoforge1211
 
+import com.modporter.core.io.FileKey
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.io.PhysicalFileIdentity.EntryIdentity
+import com.modporter.core.io.PhysicalFileIdentity.ExpectedKind
+import com.modporter.core.io.PhysicalFileIdentityException
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
-import java.nio.file.NoSuchFileException
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermission
 
 /** Only fixed diagnostics from this exception may enter the public reports. */
@@ -19,12 +22,15 @@ internal fun owned(condition: Boolean, message: String) {
 }
 
 /** A project transaction owns a single physical tree, including previously absent destinations. */
-internal class Fabric1211ProjectFiles(val root: Path) {
-    private data class Snapshot(val key: Any, val bytes: ByteArray, val permissions: Set<PosixFilePermission>?)
-    private val directories = linkedMapOf<Path, Any?>()
+internal class Fabric1211ProjectFiles(
+    val root: Path,
+    private val fileIdentity: PhysicalFileIdentity = PhysicalFileIdentity.Default,
+) {
+    private data class Snapshot(val key: FileKey, val bytes: ByteArray, val permissions: Set<PosixFilePermission>?)
+    private val directories = linkedMapOf<Path, FileKey?>()
     private val originals = linkedMapOf<Path, Snapshot?>()
     private val names = mutableMapOf<String, Path>()
-    private val identities = mutableMapOf<Any, Path>()
+    private val identities = mutableMapOf<FileKey, Path>()
 
     init {
         owned(root.isAbsolute && root == root.normalize() && root.toRealPath().toString() == root.toString(),
@@ -46,33 +52,20 @@ internal class Fabric1211ProjectFiles(val root: Path) {
         owned(names.getOrPut(spelling.lowercase()) { path }.toString() == spelling, "Aliased project path")
     }
 
-    private data class Entry(val directory: Boolean, val key: Any)
-
-    private fun attributes(path: Path): Entry? {
+    private fun attributes(path: Path): EntryIdentity? {
         checkPath(path)
-        val a = try {
-            Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-        } catch (_: NoSuchFileException) {
-            return null
+        return try {
+            fileIdentity.inspectOrNull(path, ExpectedKind.REGULAR_FILE_OR_DIRECTORY)
+        } catch (failure: PhysicalFileIdentityException) {
+            throw FabricProjectProblem(failure.message ?: "Linked or unverifiable project path")
         }
-        owned(!a.isSymbolicLink && !a.isOther && (a.isRegularFile || a.isDirectory) &&
-            path.toRealPath().toString() == path.toString(), "Linked or unverifiable project path")
-        if (a.isRegularFile && "unix" in path.fileSystem.supportedFileAttributeViews()) {
-            owned(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) == 1, "Hard-linked project file")
-        }
-        val key = if (path.fileSystem.separator == "\\") {
-            WindowsProjectIdentity.key(path, a.isDirectory)
-        } else {
-            a.fileKey() ?: throw FabricProjectProblem("Missing project file identity")
-        }
-        return Entry(a.isDirectory, key)
     }
 
     fun directory(path: Path): Boolean {
         checkPath(path)
         if (path != root) directory(path.parent)
         val a = attributes(path)
-        owned(a == null || a.directory, "Expected a project directory")
+        owned(a == null || a.isDirectory, "Expected a project directory")
         val key = a?.key
         if (path in directories) owned(directories[path] == key, "Project directory changed")
         else directories[path] = key
@@ -84,11 +77,12 @@ internal class Fabric1211ProjectFiles(val root: Path) {
         checkPath(path)
         directory(path.parent)
         val a = attributes(path) ?: return null
-        owned(!a.directory, "Expected a regular project file")
+        owned(!a.isDirectory, "Expected a regular project file")
         val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
         val permissions = if ("posix" in path.fileSystem.supportedFileAttributeViews())
             Files.getPosixFilePermissions(path, NOFOLLOW_LINKS) else null
-        owned(attributes(path)?.key == a.key, "File changed during read")
+        val after = attributes(path)
+        owned(after != null && after.sameEntityAs(a) && after.size == bytes.size.toLong(), "File changed during read")
         return Snapshot(a.key, bytes, permissions)
     }
 
