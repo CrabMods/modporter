@@ -1,6 +1,7 @@
 package com.modporter.rules.fabric1182toforge1182
 
 import com.modporter.core.pipeline.Change
+import com.modporter.registry.SdkPair
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
@@ -25,6 +26,7 @@ internal class ProjectPlan(private val root: Path) {
     val changes = mutableListOf<Change>()
     private val sourcePaths = sortedSetOf<String>()
     val sources: Set<String> get() = sourcePaths
+    private val inventory = sortedSetOf<String>()
     private val dataPaths = sortedSetOf<String>()
     private val inputs = linkedMapOf<Path, ReviewedFile>()
     private val outputs = linkedMapOf<Path, String?>()
@@ -32,8 +34,9 @@ internal class ProjectPlan(private val root: Path) {
 
     fun inspect(generated: Set<Path> = emptySet()) {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Expected physical project directory" }
+        verifyBuildRoot(root)
         for (name in listOf("build.gradle.kts", "settings.gradle.kts", "buildSrc", "build-logic",
-            "gradle.lockfile", "libs.versions.toml")) {
+            "gradle.lockfile", "libs.versions.toml", "build.gradle.dcl", "settings.gradle.dcl")) {
             file = root.resolve(name)
             require(Files.notExists(file, NOFOLLOW_LINKS)) { "Unsupported build input $name" }
         }
@@ -48,17 +51,35 @@ internal class ProjectPlan(private val root: Path) {
                     require(!Files.isSymbolicLink(path) && path.toRealPath() == path && seen.add(rel.lowercase())) {
                         "Link or path alias"
                     }
-                    if (Files.isDirectory(path, NOFOLLOW_LINKS)) continue
+                    if (Files.isDirectory(path, NOFOLLOW_LINKS)) {
+                        require(!rel.equals(resources + "META-INF", ignoreCase = true) || rel == resources + "META-INF") {
+                            "Ambiguous output directory"
+                        }
+                        continue
+                    }
                     require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Non-regular input" }
                     if (path in generated) continue
+                    inventory.add(rel)
                     when {
                         rel.startsWith("gradle/") -> require(rel in setOf(
                             "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"
                         )) { "Unsupported Gradle input or version catalog" }
-                        rel.startsWith("src/main/java/") && rel.endsWith(".java") -> sourcePaths.add(rel)
+                        rel.startsWith("src/main/java/") && rel.endsWith(".java") -> {
+                            require(rel.matches(Regex("""src/main/java/(?:[A-Za-z_$][A-Za-z0-9_$]*/)*(?:[A-Za-z_$][A-Za-z0-9_$]*|package-info)\.java"""))) {
+                                "Unsafe Java source path"
+                            }
+                            sourcePaths.add(rel)
+                        }
                         rel.startsWith(resources) -> {
                             val asset = rel.removePrefix(resources).lowercase()
                             if (asset.startsWith("data/") && asset.endsWith(".json")) dataPaths.add(rel)
+                            val resourceName = asset.substringAfterLast('/')
+                            require(!resourceName.contains("refmap") && !resourceName.contains("accesstransformer") &&
+                                !resourceName.contains("coremod") && !resourceName.endsWith(".at") &&
+                                !resourceName.matches(Regex("""(?:.*[._-])?mixins?(?:[._-].*)?\.json""")) &&
+                                resourceName !in setOf("mods.toml", "neoforge.mods.toml", "quilt.mod.json")) {
+                                "Unsupported loader resource"
+                            }
                             require(!asset.endsWith(".jar") && !asset.endsWith(".class") &&
                                 !asset.endsWith(".accesswidener") && !asset.endsWith(".aw") &&
                                 (asset.substringAfterLast('/') != "fabric.mod.json" || rel == resources + "fabric.mod.json") &&
@@ -75,7 +96,7 @@ internal class ProjectPlan(private val root: Path) {
 
     fun read(path: String, rule: String): String {
         this.rule = rule
-        file = root.resolve(path)
+        file = projectPath(root, path)
         require(Files.isRegularFile(file, NOFOLLOW_LINKS)) { "Expected a regular input file" }
         return inputs.getOrPut(file) { ReviewedFile.read(file) }.text
     }
@@ -85,14 +106,14 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     fun generateEntry(path: String, main: String, generate: () -> String) {
-        file = root.resolve(path)
+        file = projectPath(root, path)
         rule = "entrypoint"
         require(sources.none { it.equals(path, ignoreCase = true) }) { "Generated Forge entry path is occupied" }
         replace(path, generate(), rule, "Fabric main entrypoint", "Dedicated Forge entry for $main")
     }
 
     fun edit(path: String, text: String?) {
-        file = root.resolve(path)
+        file = projectPath(root, path)
         require(file !in outputs && (file in inputs || Files.notExists(file, NOFOLLOW_LINKS))) {
             "Duplicate or occupied output"
         }
@@ -115,7 +136,7 @@ internal class ProjectPlan(private val root: Path) {
     private fun verifyInventory(generated: Set<Path>) {
         val live = ProjectPlan(root)
         live.inspect(generated)
-        require(live.sources == sources && live.dataPaths == dataPaths) { "Java or data JSON inventory changed" }
+        require(live.inventory == inventory && live.sources == sources && live.dataPaths == dataPaths) { "Java or data JSON inventory changed" }
     }
 
     fun verify() {
@@ -131,6 +152,21 @@ internal class ProjectPlan(private val root: Path) {
             file = path
             require(Files.notExists(path, NOFOLLOW_LINKS)) { "New output collision" }
         }
+    }
+
+    // Include helpers and the generated bridge. Never depend on a workstation classpath.
+    fun attribute(pair: SdkPair) {
+        rule = "scope"
+        file = root
+        val before = sources.associateWith { inputs.getValue(projectPath(root, it)).text }
+        val after = before.toMutableMap()
+        for ((path, text) in outputs) {
+            if (path.fileName.toString().endsWith(".java")) {
+                after[root.relativize(path).joinToString("/")] = requireNotNull(text)
+            }
+        }
+        SdkAttribution.check(before, listOf(pair.source) + pair.sourceClasspath, true)
+        SdkAttribution.check(after, listOf(pair.target) + pair.targetClasspath, false)
     }
 
     fun commit(publication: Publication): List<ReportNote> =

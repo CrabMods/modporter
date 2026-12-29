@@ -30,7 +30,8 @@ private class GradleScope(private val script: String, private val statements: Li
 
     fun assignment(target: String): String {
         val statement = next()
-        require(statement.assignmentTarget == target && statement.trailingBlock == null) {
+        require(statement.tokens.count { it.kind == GradleDslTokenKind.ASSIGN } == 1 &&
+            statement.assignmentTarget == target && statement.trailingBlock == null) {
             "Expected assignment to $target"
         }
         return requireNotNull(statement.assignmentValueSpan) { "Missing assignment value" }.slice(script)
@@ -68,10 +69,18 @@ private class GradleScope(private val script: String, private val statements: Li
 }
 
 private fun <T> groovy(text: String, read: GradleScope.() -> T): T {
+    require(text.all { it == '\n' || it == '\r' || it == '\t' || it in ' '..'~' } && '\\' !in text) {
+        "Unsupported Gradle escape or control character"
+    }
     val document = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
     // These tokens can disappear during statement splitting or parameter extraction.
     require(document.tokens.none { it.isTrivia || it.kind == GradleDslTokenKind.SEMICOLON ||
-        it.kind == GradleDslTokenKind.ARROW }) { "Unsupported comment, separator or closure parameters" }
+        it.kind == GradleDslTokenKind.ARROW || it.kind == GradleDslTokenKind.UNKNOWN }) { "Unsupported comment, separator or closure parameters" }
+    for (scope in listOf(document.topLevelStatements) + document.allBlocks.map { it.statements }) {
+        for ((left, right) in scope.zipWithNext()) {
+            require('\n' in text.substring(left.endOffset, right.startOffset)) { "Missing Gradle statement boundary" }
+        }
+    }
     return GradleScope(text, document.topLevelStatements).consume(read)
 }
 
@@ -92,7 +101,7 @@ internal data class LoomBuild(
             for (line in text.lines()) {
                 if (line.isBlank() || line.trimStart().startsWith("#") || line.trimStart().startsWith("!")) continue
                 val key = line.substringBefore('=').trim()
-                val value = line.substringAfter('=', "").trim()
+                val value = line.substringAfter('=', "").trimStart()
                 require(key.matches(Regex("[a-zA-Z0-9_.-]+")) && value.isNotEmpty() &&
                     !value.endsWith('\\') && result.put(key, value) == null) {
                     "Malformed, continued or duplicate Gradle property"

@@ -73,7 +73,8 @@ final class Entrypoints {
         if (source.contains("\\u")) throw new Refusal("scope", 1, "Unicode escapes can change token boundaries");
         CompilationUnit cu = parse(source);
         String pkg = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
-        require(!platformName(pkg + ".") && cu.getModule().isEmpty(), cu, "scope", "Platform package or module");
+        require(!platformName(pkg + ".") && !pkg.startsWith("java.") && !pkg.startsWith("io.netty.") &&
+                !pkg.startsWith("com.mojang.") && !pkg.startsWith("cpw.mods.") && cu.getModule().isEmpty(), cu, "scope", "Platform package or module");
         // A package (even a package-info unit without types) occupies each of its prefixes.
         require(!pkg.equals(bridgeName) && !pkg.startsWith(bridgeName + "."), cu, "entrypoint",
                 "Generated Forge entry conflicts with a project package");
@@ -90,7 +91,7 @@ final class Entrypoints {
             require(!imp.isAsterisk() && !imp.isStatic() && imports.put(simple, name) == null,
                     imp, "scope", "Wildcard, static or competing import " + name);
             require(!name.startsWith("org.spongepowered.") && !name.startsWith("com.llamalad7.") &&
-                    !name.startsWith("net.minecraftforge.") && !name.startsWith("net.neoforged."),
+                    !name.startsWith("cpw.mods.") && !name.startsWith("net.minecraftforge.") && !name.startsWith("net.neoforged."),
                     imp, "scope", "Mixin or mixed-loader import " + name);
         }
         // Inspect the root of a qualified expression, even if comments split its dots.

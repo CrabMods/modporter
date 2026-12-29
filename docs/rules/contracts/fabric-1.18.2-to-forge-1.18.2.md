@@ -38,3 +38,26 @@ Publication exclusively creates `.modporter-1182.transaction` in the project roo
 After the final checks, a cleanup failure preserves the committed changes and reports the retained journal path in the Markdown cleanup warnings. Inspect retained files before resolving a stale journal. A new run never reuses it.
 
 The [JUnit suite](../../../backends/fabric-1.18.2-to-forge-1.18.2/src/test/kotlin/com/modporter/rules/fabric1182toforge1182/FabricToForge1182Test.kt) compares bytes, timestamps and directories on preview and refusal. It also injects file swaps, late edits and cleanup failures. The [smoke runner](../../../backends/fabric-1.18.2-to-forge-1.18.2/validation/smoke_runner.py) requires an applied Markdown report and matching structured rule report. All 16 registered rules must have their expected fixture counts, including 14 active rules. Hidden edits, refusals, fallbacks, errors and skips block smoke. The runner checks the producer and a target JAR containing the dedicated Forge entry, original initializer, client hooks and checked descriptors. On Linux, compile the component, run JUnit, verify source compilation, then run the packaged conversion and target build. The [Strict matrix](../../BENCHMARKING.md) still needs independent server and client checks, item and tab registration, lifecycle order, key and tooltip behavior, payload interoperability, world save/reopen, content assertions and diagnostic comparisons.
+
+## Static hardening and Linux handoff
+
+**PENDING Linux JVM.** Run the component JUnit suite on a full JDK with
+symlink, hard-link and atomic-move support. The synthetic SDKs exercise
+source and target attribution. They provide no real-game compatibility evidence.
+Supply a route-bound `modporter.sdk-pair.v1` lock for smoke via `FABRIC1182_FORGE1182_SDK_LOCK`
+or `--sdk-lock`. Both ordered classpaths must be complete. Manifest
+`Class-Path` entries, undeclared libraries, missing symbols and ambiguous
+calls veto the project before publication. Use the mapping namespace selected
+by the source build and the destination namespace emitted by the route.
+
+Admission checks reject traversal, indirect inputs, competing Gradle scopes,
+datagen source ownership, and unbound loader resources including access rules,
+Mixin configuration and refmaps. The shared Groovy parser checks original and
+rendered scripts. A late Java inventory change aborts publication. Recovery
+preserves a racing editor's save and reports any original retained in the
+exclusive journal. Atomic moves protect individual entries. A machine crash
+can still require journal recovery.
+
+The pinned baseline lacks a ZIP auto-SDK recipe for this edge. Validate the
+component separately and keep distribution acceptance pending a reviewed
+recipe and real SDK verification.

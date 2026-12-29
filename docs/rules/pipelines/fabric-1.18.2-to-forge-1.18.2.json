@@ -6,7 +6,9 @@
   "tables": {},
   "directionSpecific": [
     "FabricToForge1182RulePackProvider.kt",
+    "ProjectPaths.kt",
     "ProjectPlan.kt",
+    "SdkAttribution.java",
     "Publication.kt",
     "LoomBuild.kt",
     "FabricMetadata.kt",

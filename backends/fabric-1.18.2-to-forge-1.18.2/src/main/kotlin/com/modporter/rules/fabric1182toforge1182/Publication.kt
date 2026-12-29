@@ -53,6 +53,8 @@ internal class Publication(
         verifyInventory: (Set<Path>) -> Unit,
         visiting: (Path) -> Unit,
     ): List<ReportNote> {
+        for (path in inputs.keys + outputs.keys) checkProjectPath(root, path)
+        require(outputs.all { (path, text) -> text != null || path in inputs }) { "Unreviewed retirement" }
         // Exclusive creation is the project lock. Never reuse or clear a pre-existing journal.
         visiting(root)
         val journal = Files.createDirectory(root.resolve(".modporter-1182.transaction"))
@@ -84,6 +86,7 @@ internal class Publication(
             for ((index, path) in order.withIndex()) {
                 visiting(path)
                 beforePublish(path)
+                checkProjectPath(root, path)
                 if (outputs[path] == null) verifyInventory(published.keys - inputs.keys)
                 if (Files.notExists(path.parent, NOFOLLOW_LINKS)) {
                     check(path.parent.parent.toRealPath() == path.parent.parent)
@@ -150,6 +153,7 @@ internal class Publication(
                     Files.delete(removed)
                 }
                 backups[path]?.let { backup ->
+                    checkProjectPath(root, path)
                     Files.createLink(path, backup)
                     Files.delete(backup)
                 }

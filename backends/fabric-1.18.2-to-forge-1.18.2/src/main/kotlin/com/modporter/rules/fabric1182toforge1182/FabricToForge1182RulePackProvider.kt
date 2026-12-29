@@ -4,7 +4,9 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
 import java.io.IOException
@@ -15,9 +17,11 @@ class FabricToForge1182RulePackProvider : RulePackProvider {
     override val id = "fabric1182-forge1182"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        require(context.route.id == "fabric-1.18.2-to-forge-1.18.2" &&
-            context.source.platform == "fabric@1.18.2" && context.target.platform == "forge@1.18.2")
-        return listOf(FabricToForgeProject(context))
+        require(context.allowExperimental && context.route.id == "fabric-1.18.2-to-forge-1.18.2" &&
+            context.source.platform == "fabric@1.18.2" && context.target.platform == "forge@1.18.2" &&
+            context.source == PlatformProfiles.get(context.route.source) &&
+            context.target == PlatformProfiles.get(context.route.target))
+        return listOf(FabricToForgeProject(context, options.sdkPair))
     }
 }
 
@@ -25,6 +29,7 @@ class FabricToForge1182RulePackProvider : RulePackProvider {
 // plan so even the last Java file can veto the build and metadata conversions.
 internal class FabricToForgeProject(
     private val context: MigrationContext,
+    private val sdk: SdkPair?,
     private val publication: Publication = Publication(),
 ) : ProjectScopedPass {
     override val name = "Fabric 1.18.2 to Forge 1.18.2"
@@ -50,6 +55,7 @@ internal class FabricToForgeProject(
                 refusals = listOf(RuleRefusal("f2f.1182.$rule", plan.location, line, safe)))
         }
         try {
+            require(dir.none { it.toString() == ".." }) { "Project root contains traversal" }
             plan.inspect()
             plan.inspectData()
             val build = LoomBuild.plan(plan, context)
@@ -71,9 +77,13 @@ internal class FabricToForgeProject(
             plan.generateEntry(sourcePath(converter.bridgeName), meta.main) {
                 converter.forgeEntry(meta.id)
             }
+            if (sdk == null) return refused("Missing paired Fabric and Forge SDKs", "scope")
+            plan.attribute(sdk)
             plan.verify()
         } catch (e: Entrypoints.Refusal) {
             return refused(e.message, e.rule, e.line)
+        } catch (e: IllegalStateException) {
+            return refused("Invalid project structure")
         } catch (e: IllegalArgumentException) {
             return refused(e.message)
         } catch (e: IOException) {

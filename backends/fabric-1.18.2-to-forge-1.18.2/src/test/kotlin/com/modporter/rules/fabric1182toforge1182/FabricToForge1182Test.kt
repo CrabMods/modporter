@@ -5,6 +5,9 @@ import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.TestInstance
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationContext
 import com.modporter.routes.MigrationEngine
@@ -27,6 +30,7 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class FabricToForge1182Test {
     @TempDir lateinit var temp: Path
 
@@ -42,7 +46,14 @@ class FabricToForge1182Test {
     private val wrapper = "gradle/wrapper/gradle-wrapper.properties"
     private val journal = ".modporter-1182.transaction"
 
-    private fun pass(): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions()).single()
+    private lateinit var sdk: SdkPair
+
+    @BeforeAll
+    fun compileFixtures(@TempDir root: Path) {
+        sdk = FixtureSdks.create(root, context)
+    }
+
+    private fun pass(pair: SdkPair? = sdk): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = pair)).single()
 
     private fun project(): Path {
         val fixture = Path.of(requireNotNull(javaClass.getResource("/loom/build.gradle")).toURI()).parent
@@ -137,8 +148,8 @@ class FabricToForge1182Test {
 
     @Test fun reportsAreIndependentOfSourceAndPreviewRoots() {
         fun run(root: Path): List<Pair<String, String>> {
-            val preview = MigrationEngine.run(root, context, PipelineOptions(), dryRun = true)
-            val applied = MigrationEngine.run(root, context, PipelineOptions())
+            val preview = MigrationEngine.run(root, context, PipelineOptions(sdkPair = sdk), dryRun = true)
+            val applied = MigrationEngine.run(root, context, PipelineOptions(sdkPair = sdk))
             assertEquals(0, applied.totalErrors)
             assertEquals(applied.passResults, preview.passResults)
             val pass = applied.passResults.single()
@@ -158,7 +169,7 @@ class FabricToForge1182Test {
         fun run(root: Path, io: Boolean): Pair<String, String> {
             if (io) Files.move(root.resolve("gradle"), root.resolve("missing"))
             else root.change(json, "\"schemaVersion\": 1", JsonPrimitive(root.toString()).toString() + ":1, \"schemaVersion\": 1")
-            val result = MigrationEngine.run(root, context, PipelineOptions(), dryRun = true)
+            val result = MigrationEngine.run(root, context, PipelineOptions(sdkPair = sdk), dryRun = true)
             val expected = if (io) "gradle" else json
             val (md, rules) = reports(result)
             val step = Json.parseToJsonElement(rules).jsonObject.getValue("passes").jsonArray.single().jsonObject
@@ -176,7 +187,7 @@ class FabricToForge1182Test {
         val root = project()
         val descriptor = root.read(json)
         val expected = pass().analyze(root)
-        val migration = FabricToForgeProject(context, Publication(deleteBackup = { backup ->
+        val migration = FabricToForgeProject(context, sdk, Publication(deleteBackup = { backup ->
             if (Files.readString(backup) == descriptor) throw IOException("locked $backup")
             Files.delete(backup)
         }))
@@ -202,7 +213,7 @@ class FabricToForge1182Test {
             val path = root.resolve(target)
             val before = tree(root).mapValues { it.value.first }.toMutableMap()
             val edited = root.read(target) + if (replace) "" else "\n"
-            val migration = FabricToForgeProject(context, Publication(beforePublish = { current ->
+            val migration = FabricToForgeProject(context, sdk, Publication(beforePublish = { current ->
                 if (current == path) {
                     if (replace) Files.move(path, Files.createTempDirectory(temp, "editor-").resolve("old"))
                     Files.writeString(path, edited)
@@ -227,7 +238,7 @@ class FabricToForge1182Test {
 
         val root = project()
         val original = root.read(json)
-        val migration = FabricToForgeProject(context, Publication(beforePublish = { path ->
+        val migration = FabricToForgeProject(context, sdk, Publication(beforePublish = { path ->
             if (path == root.resolve(entry)) Files.writeString(path, "external edit")
         }))
         val result = migration.apply(root)
@@ -242,7 +253,7 @@ class FabricToForge1182Test {
         val recipe = "src/main/resources/data/example/recipes/late.json"
         val descriptor = root.read(json)
         val source = root.read(main)
-        val migration = FabricToForgeProject(context, Publication(beforePublish = { path ->
+        val migration = FabricToForgeProject(context, sdk, Publication(beforePublish = { path ->
             if (path == root.resolve(json)) root.put(recipe, """{"fabric:load_conditions":[]}""")
         }))
         val result = migration.apply(root)
@@ -256,7 +267,7 @@ class FabricToForge1182Test {
     @Test fun failedRetirementDoesNotLeakTheExceptionPathOrLeaveEdits() {
         fun run(root: Path): Pair<String, String> {
             val before = tree(root).mapValues { it.value.first }
-            val migration = FabricToForgeProject(context, Publication(beforePublish = { path ->
+            val migration = FabricToForgeProject(context, sdk, Publication(beforePublish = { path ->
                 if (path == root.resolve(json)) throw IOException("editor has locked $path")
             }))
             val result = migration.apply(root)
@@ -825,5 +836,99 @@ class FabricToForge1182Test {
         assertEquals(0, result.errorCount, result.refusals.toString())
         assertFalse("fabric" in root.read("build.gradle"))
         assertFalse("fabric" in root.read(toml))
+    }
+
+    // PENDING Linux JVM. Exercise the same admission checks through preview and apply.
+    @Test fun rejectTraversalAndSymlinkWithoutOpeningAnExternalOutput(@TempDir sandbox: Path) {
+        val root = project()
+        val outside = Files.writeString(sandbox.resolve("external.txt"), "unchanged")
+        val before = tree(root)
+        for (key in listOf("../external.txt", "src/../build.gradle", "src//main", "src\\main", "C:/external.txt",
+            outside.toString())) {
+            assertFailsWith<IllegalArgumentException> { projectPath(root, key) }
+        }
+        assertFailsWith<IllegalArgumentException> { checkProjectPath(root, outside) }
+        val alias = root.resolve("src/..")
+        for (result in listOf(pass().analyze(alias), pass().apply(alias))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        }
+        assertEquals(before, tree(root))
+        val link = root.resolve("src/main/resources/assets/probe/link.txt")
+        Files.createDirectories(link.parent)
+        Files.createSymbolicLink(link, outside)
+        refuse(root, "layout")
+        assertEquals("unchanged", Files.readString(outside))
+    }
+
+    @Test fun vetoUnownedLoaderResourcesAndDatagen() {
+        for (key in listOf("src/main/resources/assets/probe/hidden.refmap.json",
+            "src/main/resources/data/probe/access.aw", "src/main/resources/assets/probe/extra.mixins.json",
+            "src/main/resources/META-INF/accesstransformer.cfg", "src/generated/resources/data/probe/item.json",
+            "common/build.gradle", "settings.gradle.dcl")) {
+            val root = project()
+            val file = root.resolve(key)
+            Files.createDirectories(file.parent)
+            Files.writeString(file, "{}")
+            refuse(root, "layout")
+        }
+    }
+
+    @Test fun rejectJoinedGradleScopesEscapesAndExtraOwners() {
+        for ((file, transform) in listOf<Pair<String, (String) -> String>>(
+            "settings.gradle" to { text: String -> text.replace(Regex("""}\s+rootProject"""), "} rootProject") },
+            "settings.gradle" to { text: String -> text.replace("rootProject.name", "rootProject.name +") },
+            "build.gradle" to { text: String -> text.replace("plugins", "plu\\u0067ins") },
+            "build.gradle" to { text: String -> text + "\nsourceSets { datagen { java.srcDir 'src/generated' } }\n" },
+            "build.gradle" to { text: String -> text + "\ndependencies { implementation 'unbound:library:1.0' }\n" },
+            "build.gradle" to { text: String -> text + "\n/* unterminated { " },
+        )) {
+            val root = project()
+            val path = root.resolve(file)
+            val original = Files.readString(path)
+            val invalid = transform(original)
+            assertTrue(invalid != original)
+            Files.writeString(path, invalid)
+            refuse(root, "gradle")
+        }
+    }
+
+    @Test fun missingPairUnboundOverloadsAndTargetLinkageAreAtomic() {
+        assertTrue(RulePacks.descriptor(route.rulePacks.single()).requiresSdkPair)
+        refuse(project(), "scope", pass(null))
+        val broken = FixtureSdks.create(temp.resolve("incomplete"), context, "net.minecraftforge.common.MinecraftForge")
+        val target = project()
+        refuse(target, "scope", pass(broken))
+        assertTrue(pass(broken).analyze(target).refusals.single().reason.contains("Forge target"))
+        for (body in listOf("foreign.library.Unknown missing;", "unbound.external.Transitive hidden;",
+            "void f(String s) {} void f(Integer i) {} void ambiguous() { f(null); }")) {
+            val root = project()
+            root.put("src/main/java/org/example/Helper.java", "package org.example; class Helper { $body }")
+            refuse(root, "scope")
+        }
+    }
+
+    @Test fun descriptorCannotBindADatagenAdapterOrUndeclaredDependency() {
+        for ((key, value) in listOf(
+            "\"entrypoints\": {" to "\"entrypoints\": {\"fabric-datagen\":[\"org.example.Data\"],",
+            "\"depends\": {" to "\"depends\": {\"unbound\":\"*\",",
+            "\"schemaVersion\": 1" to "\"schemaVersion\": 1,\"mixins\":[\"hidden.json\"]",
+        )) {
+            val root = project()
+            root.change(json, key, value)
+            refuse(root, "metadata")
+        }
+    }
+
+    @Test fun newlyIntroducedJavaFileRollsBackPublishedEntries() {
+        val root = project()
+        val late = "src/main/java/org/example/Late.java"
+        val originals = tree(root).mapValues { it.value.first }
+        val transaction = Publication(beforePublish = { path ->
+            if (path == root.resolve(json)) root.put(late, "package org.example; class Late {}")
+        })
+        val result = FabricToForgeProject(context, sdk, transaction).apply(root)
+        assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+        assertTrue(Files.exists(root.resolve(late)))
+        assertEquals(originals, (tree(root) - late).mapValues { it.value.first })
     }
 }

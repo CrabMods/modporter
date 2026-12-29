@@ -76,11 +76,16 @@ def main():
     parser.add_argument("--route", choices=[ROUTE], required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC1182_FORGE1182_SDK_LOCK"))
     args = parser.parse_args()
+    if not args.sdk_lock:
+        parser.error("Provide --sdk-lock or FABRIC1182_FORGE1182_SDK_LOCK for the paired SDKs")
+    lock = args.sdk_lock.resolve(strict=True)
     work = args.work.resolve(strict=True)
     result = args.result.resolve()
     jar = args.jar.resolve(strict=True)
     producer = digest(jar)
+    lock_hash = digest(lock)
     cli, target = jdk("21"), jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
@@ -92,7 +97,7 @@ def main():
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
     subprocess.run([cli, "-jar", jar, "port", "--src", source, "--out", project,
                     "--from", "fabric@1.18.2", "--to", "forge@1.18.2", "--experimental",
-                    "--report", report, "--rule-report", rules], check=True, cwd=work, timeout=900)
+                    "--sdk-lock", lock, "--report", report, "--rule-report", rules], check=True, cwd=work, timeout=900)
     check_rules(rules)
     summary = report.read_text(encoding="utf-8").splitlines()
     required = {"**Mode**: APPLIED", "**Total errors**: 0", "**Total skipped**: 0", f"- Route: `{ROUTE}`",
@@ -104,6 +109,8 @@ def main():
                     "jar", "--no-daemon", "--max-workers=3", "--console=plain"],
                    check=True, cwd=project, env=env, timeout=1800)
     artifacts = list((project / "build/libs").glob("*.jar"))
+    if digest(lock) != lock_hash:
+        raise ValueError("SDK lock changed during smoke")
     if len(artifacts) != 1 or digest(jar) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
@@ -123,7 +130,7 @@ def main():
             if name.endswith(".class") and b"net/fabricmc/" in built.read(name):
                 raise ValueError(f"Residual Fabric reference in {name}")
     with result.open("x", encoding="utf-8") as stream:
-        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, report=report.name, rules=rules.name,
+        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, sdkLock=lock_hash, report=report.name, rules=rules.name,
                        project=project.name,
                        built=[artifacts[0].relative_to(work).as_posix()]), stream, indent=2)
 
