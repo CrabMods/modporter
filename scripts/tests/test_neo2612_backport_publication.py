@@ -320,8 +320,10 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
     def test_cli_main_enforces_neo2612_backport_publication_when_affected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            jar_path = root / "modporter-0.5.15-all.jar"
-            with zipfile.ZipFile(jar_path, "w") as zf:
+            import io
+            archive = root / "modporter-0.5.15-components.zip"
+            engine = io.BytesIO()
+            with zipfile.ZipFile(engine, "w") as zf:
                 zf.writestr(
                     "routes/migrations.json",
                     json.dumps([
@@ -331,7 +333,19 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
                          "status": "EXPERIMENTAL"},
                     ]),
                 )
-            digest = hashlib.sha256(jar_path.read_bytes()).hexdigest()
+            cli = io.BytesIO()
+            with zipfile.ZipFile(cli, "w") as zf:
+                zf.writestr("modporter-version.properties", "version=0.5.15")
+            files = {"modporter": b"launcher", "modporter.cmd": b"win", "sdk/scripts/zip_sdk.py": b"helper",
+                     "core/modporter.jar": cli.getvalue(), "core/engine.jar": engine.getvalue()}
+            with zipfile.ZipFile(archive, "w") as zf:
+                for name, data in files.items():
+                    zf.writestr(name, data)
+                zf.writestr("components.lock.json", json.dumps({
+                    "version":"0.5.15", "format":1, "api":1, "components":{},
+                    "files":{name:hashlib.sha256(data).hexdigest() for name,data in files.items()}
+                }))
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
             head = _hex(60, 40)
             scope = {
                 "base": _hex(61, 40),
@@ -350,7 +364,7 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
             standalone = {
                 "schema": "modporter-standalone-release-v1",
                 "verified": True,
-                "candidateSha256": digest,
+                "candidateSha256": digest, "distribution": "components.zip", "sdkRoutes": [],
                 "scope": scope,
                 "routes": [
                     {
@@ -369,7 +383,7 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
                 "release_scope.py",
                 "--scope", json.dumps(scope),
                 "--tag", "v0.5.15",
-                "--jar", str(jar_path),
+                "--components-zip", str(archive),
                 "--receipts", str(receipts_dir),
             ]
             orig_cwd = Path.cwd()
