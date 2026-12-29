@@ -175,24 +175,28 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=None)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     args = parser.parse_args(argv)
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    cli_java = _resolve_java_home("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+    _resolve_java_home("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
     jdk25 = _resolve_java_home("MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
@@ -204,13 +208,11 @@ def main(argv: list[str] | None = None) -> int:
         _write_smoke_fixture(input_dir, repo_root)
 
     port_cmd = [
-        _java_exe(cli_java), "-jar", str(jar_path), "port",
+        cli, "port",
         "--src", str(input_dir), "--out", str(ported_dir),
         "--from", "neoforge@26.2", "--to", "neoforge@26.1.2",
         "--experimental", "--report", str(report_path),
     ]
-    if args.sdk_lock is not None:
-        port_cmd.extend(["--sdk-lock", str(args.sdk_lock.resolve(strict=True))])
 
     cli_env = os.environ.copy()
     cli_env["JAVA_TOOL_OPTIONS"] = _merge_java_tool_options(cli_env.get("JAVA_TOOL_OPTIONS"))

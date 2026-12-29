@@ -26,10 +26,12 @@ def check(value, message):
         raise ValueError(message)
 
 
-def fetch(cache, *, sdk_only=False):
+def fetch(cache, *, sdk_only=False, include_fixture=True):
     """Cache raw public input bytes by digest. Keep all generated Forge state per run."""
     metadata = json.loads(PIN_FILE.read_bytes())
     check(metadata["schema"] == "modporter.legacy-inputs.v1", "Unknown input manifest")
+    if not include_fixture:
+        metadata["inputs"].pop("fixture.zip", None)
     if sdk_only:
         # The next route needs only the named 1.8.9 SDK. Skip the 1.7.10 game,
         # ForgeGradle 1.2, the old fixture and its Gradle distribution.
@@ -79,8 +81,8 @@ def invoke(command, cwd, env, output):
         subprocess.run(command, cwd=cwd, env=env, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=600)
 
 
-def prepare(work, cache, *, sdk_only=False):
-    metadata = fetch(cache, sdk_only=sdk_only)
+def prepare(work, cache, *, sdk_only=False, include_fixture=True):
+    metadata = fetch(cache, sdk_only=sdk_only, include_fixture=include_fixture)
     for name, record in metadata["inputs"].items():
         target = work / name
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -169,11 +171,15 @@ def _export_189_sdk(export_dir: Path, target_sdk: Path, source_classpath: list[P
         shutil.copyfile(lib, libs_dir / lib.name)
 
 
-def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *, sdk_only=False):
+def prepare_pair(work, cache, java8, env):
+    return run_legacy(work, cache, None, java8, None, env, pair_only=True)
+
+
+def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *, sdk_only=False, pair_only=False):
     work = work.resolve()
     check(not work.exists(), "A clean legacy workspace is required")
     work.mkdir(parents=True)
-    metadata = prepare(work, cache.resolve(), sdk_only=sdk_only)
+    metadata = prepare(work, cache.resolve(), sdk_only=sdk_only, include_fixture=not pair_only)
     env = {k: v for k, v in env.items() if k not in {"_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
                                                    "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
            and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
@@ -192,6 +198,10 @@ def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *,
             if sdk_only:
                 check(export_189_sdk_dir is not None, "SDK-only bootstrap needs an export destination")
                 return None
+            if pair_only:
+                lock = work / "sdk.json"
+                pin_sdk(lock, source, target, [work / p for p in metadata["sourceClasspath"]], [])
+                return lock
             return build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, local.server_port)
         finally:
             local.shutdown()
@@ -199,18 +209,21 @@ def run_legacy(work, cache, jar, java8, java17, env, export_189_sdk_dir=None, *,
 
 
 def build_fixture(work, jar, source, target, target_home, metadata, env, java8, java17, port):
-    sdk = work / "sdk.json"
-    pin_sdk(sdk, source, target, [work / p for p in metadata["sourceClasspath"]], [])
+    import zip_consumer
+    sdk = zip_consumer.prepared_lock(jar, "forge-1.7.10-to-forge-1.8.9")
     extract(work / "fixture.zip", work / "upstream")
     original, = (work / "upstream").iterdir()
     check((original / "build.gradle").is_file(), "Empty source fixture")
     candidate = work / "converted"
     report = work / "rules.json"
     digest = sha256(jar)
-    invoke([java17, "-Duser.home=" + str(work), "-Djava.io.tmpdir=" + str(work), "-Dfile.encoding=UTF-8",
-            "-jar", jar, "port", "--offline", "--experimental", "--from", ROUTE[0], "--to", ROUTE[1],
-            "--sdk-lock", sdk, "--src", original, "--out", candidate, "--rule-report", report],
-           work, {**env, "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    invoke([zip_consumer.launcher(jar.parent / "cli"), "port", "--experimental",
+            "--from", ROUTE[0], "--to", ROUTE[1], "--src", original, "--out", candidate,
+            "--rule-report", report], work, {**os.environ, **env,
+            "MODPORTER_SDK_CACHE": os.environ["MODPORTER_SDK_CACHE"],
+            "MODPORTER_JAVA_8_HOME": str(java8.parent.parent),
+            "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    prepared = json.loads(sdk.read_bytes())
     results = json.loads(report.read_bytes())
     check(results["route"] == "forge-1.7.10-to-forge-1.8.9" and not results["dryRun"] and results["passes"]
           and all(p["status"] == "ran" and not p["errors"] and not p["skipped"] and not p["refusals"]
@@ -233,7 +246,7 @@ def build_fixture(work, jar, source, target, target_home, metadata, env, java8, 
     with zipfile.ZipFile(products[0]) as product:
         check(product.testzip() is None and any(n.endswith(".class") for n in product.namelist()), "Empty product")
     return {"from": ROUTE[0], "to": ROUTE[1], "producer": digest, "inputs": sha256(PIN_FILE),
-            "sdkLock": sha256(sdk), "sourceSDK": sha256(source), "targetSDK": sha256(target),
+            "sdkLock": sha256(sdk), "sourceSDK": prepared["source"]["sha256"], "targetSDK": prepared["target"]["sha256"],
             "fixtureSha256": sha256(work / "fixture.zip"), "reportSha256": sha256(report),
             "built": [{"name": p.name, "sha256": sha256(p)} for p in products]}
 
