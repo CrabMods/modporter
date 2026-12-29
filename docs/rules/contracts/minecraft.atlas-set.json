@@ -1,0 +1,27 @@
+{
+  "id": "minecraft.atlas-set",
+  "route": "forge-1.19.2-to-forge-1.20.1",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.renderer.texture.AtlasSet",
+  "to": "net.minecraft.client.resources.model.AtlasSet",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ],
+  "reverse": {
+    "route": "forge-1.20.1-to-forge-1.19.2",
+    "source": "Forge1201TypeAndMemberRewriters.kt",
+    "evidence": [
+      "\"net.minecraft.client.resources.model.AtlasSet\" to \"net.minecraft.client.renderer.texture.AtlasSet\"",
+      "analyzeSourceReferences"
+    ]
+  }
+}

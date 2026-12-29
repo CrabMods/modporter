@@ -11,6 +11,7 @@ import sys
 import zipfile
 
 import check_components
+import zip_consumer
 from components import require
 from release_scope import git
 
@@ -29,11 +30,18 @@ def successful_ancestor(runs, repo, branch, head):
 
 
 def unchanged_package(paths):
+    paths = tuple(paths)
+    # SDK providers are runtime inputs of the ZIP, even under validation/.
+    if any(p.startswith("scripts/prepare_") or p.endswith(("/prepare_sdk.py", "/smoke_runner.py")) for p in paths):
+        return False
     # Only files outside the Gradle build and packaged resources can qualify.
     return all(p.startswith(("docs/", "examples/", "skills/", "scripts/tests/", "src/test/"))
                or check_components.validation_owners(p)
                or p in {"README.md", "AGENTS.md", "scripts/update_release_readme.py",
+                        ".github/workflows/ci.yml", ".github/workflows/release.yml",
+                        "scripts/ci_zip.py", "scripts/release_zip.py", "scripts/release_coverage.py",
                         "scripts/rules.py", "scripts/rule_inventory.py", "scripts/rule_contracts.py",
+                        "scripts/export_unified_v2_shadow.py",
                         "scripts/standalone_release_gate.py", "scripts/release_scope.py",
                         "scripts/check_components.py", "scripts/ci_scope.py", "scripts/case_graph.py"}
                or re.fullmatch(r"(?:backends|shared)/[^/]+/src/test/.+", p)
@@ -42,6 +50,17 @@ def unchanged_package(paths):
 
 def gh(*args):
     return subprocess.check_output(["gh", *args], timeout=120)
+
+
+def dispatches(repo, branch):
+    return json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
+                         "-f", "event=workflow_dispatch", "-f", f"branch={branch}",
+                         "-f", "status=success", "-f", "per_page=20"))["workflow_runs"]
+
+
+def published_tag():
+    return gh("release", "list", "--exclude-drafts", "--limit", "1", "--json", "tagName",
+              "--jq", ".[0].tagName").decode().strip()
 
 
 def restore(repo, run_id, host, root=Path(".")):
@@ -57,20 +76,18 @@ def restore(repo, run_id, host, root=Path(".")):
         require(art["digest"] == "sha256:" + hashlib.sha256(data).hexdigest(), "CI artifact digest mismatch")
         return zipfile.ZipFile(io.BytesIO(data))
     version, = re.findall(r'^version = "(\d+\.\d+\.\d+)"$', (root / "build.gradle.kts").read_text("utf8"), re.M)
-    jar, bundle = f"modporter-{version}-all.jar", f"modporter-{version}-components.zip"
-    with download("package") as package, download("components") as components:
-        require(sorted(package.namelist()) == ["SHA256SUMS", jar] and components.namelist() == [bundle],
-                "Unexpected CI package files")
-        binary, archive = package.read(jar), components.read(bundle)
-        digest = hashlib.sha256(binary).hexdigest()
-        require(package.read("SHA256SUMS").decode("ascii").split() == [digest, jar], "Wrong JAR checksum")
-        with zipfile.ZipFile(io.BytesIO(archive)) as z:
-            lock = json.loads(z.read("components.lock.json"))
-            require(lock["version"] == version and lock["producerSha256"] == digest, "Wrong component producer")
-    for target, content in [(root / "build/libs" / jar, binary), (root / "build/distributions" / bundle, archive)]:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(content)
-    print(f"Reused CI {run_id} for {host}, producer {digest}")
+    bundle = f"modporter-{version}-components.zip"
+    with download("components") as components:
+        require(sorted(components.namelist()) == [bundle, bundle + ".sha256"], "Unexpected CI ZIP files")
+        archive = components.read(bundle)
+        digest = hashlib.sha256(archive).hexdigest()
+        require(components.read(bundle + ".sha256").decode("ascii").split() == [digest, bundle],
+                "Wrong ZIP checksum")
+        zip_consumer.inspect(io.BytesIO(archive), version)
+    target = root / "build/distributions" / bundle
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(archive)
+    print(f"Reused CI {run_id} for {host}, ZIP {digest}")
 
 
 def select(host, base_sha, repo, branch, dispatch, checks_only=False):
@@ -79,9 +96,7 @@ def select(host, base_sha, repo, branch, dispatch, checks_only=False):
         return git("merge-base", base_sha, head), False
     if dispatch:
         try:
-            runs = json.loads(gh("api", "--method", "GET", f"repos/{repo}/actions/workflows/ci.yml/runs",
-                                 "-f", "event=workflow_dispatch", "-f", f"branch={branch}",
-                                 "-f", "status=success", "-f", "per_page=20"))["workflow_runs"]
+            runs = iter(dispatches(repo, branch))
             prior = successful_ancestor(runs, repo, branch, head)
         except (subprocess.SubprocessError, OSError):
             prior = None
@@ -89,18 +104,26 @@ def select(host, base_sha, repo, branch, dispatch, checks_only=False):
             base = prior["head_sha"]
             if checks_only:
                 return base, False
-            paths = subprocess.check_output(
-                ["git", "diff", "--no-renames", "--name-only", "-z", base, head]).decode().split("\0")
-            if unchanged_package(filter(None, paths)):
+            # Checks-only runs advance the unit test base but have no package.
+            # Compare each older producer directly with this checkout.
+            candidate = prior
+            while candidate:
+                paths = subprocess.check_output(
+                    ["git", "diff", "--no-renames", "--name-only", "-z",
+                     candidate["head_sha"], head]).decode().split("\0")
+                if not unchanged_package(filter(None, paths)):
+                    break
                 try:
-                    restore(repo, prior["id"], host)
+                    restore(repo, candidate["id"], host)
                     return base, False
-                except (FileNotFoundError, subprocess.SubprocessError):
+                except FileNotFoundError:
+                    candidate = successful_ancestor(runs, repo, branch, head)
+                except subprocess.SubprocessError:
                     print("Previous packages unavailable, assembling again", file=sys.stderr)
+                    break
             return base, True
     try:
-        tag = gh("release", "list", "--exclude-drafts", "--limit", "1", "--json", "tagName",
-                 "--jq", ".[0].tagName").decode().strip()
+        tag = published_tag()
         if re.fullmatch(r"v\d+\.\d+\.\d+", tag):
             base = git("rev-parse", f"refs/tags/{tag}^{{commit}}")
             if subprocess.run(["git", "merge-base", "--is-ancestor", base, head]).returncode == 0:

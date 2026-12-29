@@ -1,21 +1,24 @@
 """Produce a reproducible offline CLI distribution from the resolved Gradle runtime."""
 import argparse
 import hashlib
-import io
+import sys
 import json
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 import zipfile
 from components import load, require, SERVICE
+import zip_consumer
+import zip_sdk
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def build(out, version, main, runtime, producer):
+def build(out, version, main, runtime):
     catalog = load()
     entries = {}
     modules = {}
@@ -42,11 +45,44 @@ def build(out, version, main, runtime, producer):
                 path = ("core/" if file.name == "engine.jar" or file.name.startswith("engine-") else "lib/") + file.name
         put(path, file.read_bytes())
     require(set(modules) == set(catalog.modules), "Incomplete component assembly")
-    put("modporter.cmd", b'@echo off\r\njava -cp "%~dp0core\\*;%~dp0lib\\*;%~dp0components\\*" com.modporter.cli.MainKt %*\r\n')
-    put("modporter", b'#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec java -cp "$base/core/*:$base/lib/*:$base/components/*" com.modporter.cli.MainKt "$@"\n')
+    # Public command lines work from the extracted ZIP without a source checkout.
+    put("modporter.cmd", b"""@echo off
+setlocal
+set "MP_BASE=%~dp0"
+if /i "%~1"=="sdk" goto sdk
+if /i "%~1"=="--version" goto sdk
+if /i "%~1"=="analyze" goto sdk
+if /i "%~1"=="port" goto sdk
+if /i "%~1"=="compose" goto sdk
+java -cp "%MP_BASE%core\\*;%MP_BASE%lib\\*;%MP_BASE%components\\*" com.modporter.cli.MainKt %*
+exit /b %errorlevel%
+:sdk
+where py.exe >nul 2>&1
+if errorlevel 1 goto python
+py -3 -IB "%MP_BASE%sdk\\scripts\\zip_sdk.py" %*
+exit /b %errorlevel%
+:python
+python -IB "%MP_BASE%sdk\\scripts\\zip_sdk.py" %*
+exit /b %errorlevel%
+""".replace(b"\n", b"\r\n"))
+    put("modporter", b"""#!/bin/sh
+set -eu
+base=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+case "${1-}" in
+  sdk|--version|port|analyze|compose)
+    if command -v python3 >/dev/null 2>&1; then
+      exec python3 -IB "$base/sdk/scripts/zip_sdk.py" "$@"
+    fi
+    exec python -IB "$base/sdk/scripts/zip_sdk.py" "$@"
+    ;;
+esac
+exec java -cp "$base/core/*:$base/lib/*:$base/components/*" com.modporter.cli.MainKt "$@"
+""")
+    for filename in sdk_files(catalog):
+        put("sdk/" + filename, Path(filename).read_bytes())
     for notice in ("LICENSE", "NOTICE"):
         put(notice, Path(notice).read_bytes())
-    lock = dict(format=1, api=1, version=version, producerSha256=sha(producer.read_bytes()), components=modules,
+    lock = dict(format=1, api=1, version=version, components=modules,
                 files={name: sha(data) for name, data in entries.items()})
     put("components.lock.json", (json.dumps(lock, sort_keys=True, indent=2)+"\n").encode())
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -58,44 +94,68 @@ def build(out, version, main, runtime, producer):
             archive.writestr(info, entries[name], compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
 
 
-def compare_implementation(archive, files, producer):
-    def owned(name):
-        return name.startswith(("com/modporter/", "rules/", "routes/", "mappings/", "platforms/", "compat/",
-                                "modporter/legacy-resolver/", "META-INF/modporter/")) or name == "modporter-version.properties"
-
-    with zipfile.ZipFile(producer) as all_in_one:
-        expected = {f.filename for f in all_in_one.infolist() if not f.is_dir() and owned(f.filename)}
-        seen = set()
-        for name in files:
-            if not name.endswith(".jar"):
-                continue
-            with zipfile.ZipFile(io.BytesIO(archive.read(name))) as part:
-                for info in part.infolist():
-                    key = info.filename
-                    if info.is_dir() or not owned(key):
-                        continue
-                    require(key not in seen and key in expected and part.read(info) == all_in_one.read(key),
-                            f"Duplicate or different packaged implementation: {key}")
-                    seen.add(key)
-        require(seen == expected, "Incomplete component payload")
+MANDATORY_SDK_LOCK_NOTE = re.compile(
+    r"(?:"
+    r"\b(?:use|pass|supply|provide|specify|requires?|needs?|must(?:\s+\w+){0,3})\b"
+    r"[^.;\n]*(?<![\w-])--sdk-lock(?:-[a-z]+)?\b"
+    r"|(?<![\w-])--sdk-lock(?:-[a-z]+)?\b[^.;\n]*\b(?:is\s+required|required|must\s+be\s+(?:supplied|provided|passed|set)|mandatory)\b"
+    r")",
+    re.IGNORECASE,
+)
 
 
-def verify(archive, java, producer, version):
+def validate_sdk_route_notes(catalog):
+    """Reject public route notes that instruct users to pass --sdk-lock manually for ZIP auto-SDK routes."""
+    for route in sorted(zip_sdk.JDKS):
+        edge = catalog.routes.get(route)
+        if not edge:
+            continue
+        note = (edge.get("note") or "").strip()
+        if not note:
+            continue
+        require(
+            not MANDATORY_SDK_LOCK_NOTE.search(note),
+            f"ZIP auto-SDK route {route} note must not require --sdk-lock: {note!r}",
+        )
+        if "--sdk-lock" in note.lower():
+            require(
+                re.search(r"\boptional\b", note, re.IGNORECASE),
+                f"ZIP auto-SDK route {route} note mentions --sdk-lock without stating it is optional: {note!r}",
+            )
+
+
+def sdk_files(catalog):
+    sdk_routes = {r for r, edge in catalog.routes.items()
+                  if any(catalog.packs[p].get("requiresSdkPair") for p in edge["rulePacks"])}
+    require(sdk_routes == set(zip_sdk.JDKS), f"Missing or obsolete ZIP SDK recipe: {sdk_routes ^ set(zip_sdk.JDKS)}")
+    validate_sdk_route_notes(catalog)
+    paths = {"scripts/" + name for name in (
+        "zip_sdk.py", "prepare_legacy_sdk.py", "legacy_forge_standalone.py", "legacy_forge_inputs.json",
+        "forge1122_standalone.py", "standalone_release_inputs.py", "prepare_forge1165_sdk.py",
+        "prepare_forge1182_sdk.py", "prepare_forge1192_sdk.py", "prepare_forge1201_sdk.py",
+        "prepare_forge1192_backport_sdk.py")}
+    paths.add("gradle/wrapper/gradle-wrapper.jar")
+    for route in sdk_routes:
+        prefix = f"backends/{route}/"
+        paths.add(prefix + "component.json")
+        if route.startswith("fabric-"):
+            paths.add(prefix + "validation/prepare_sdk.py")
+        if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2"}:
+            paths.add(prefix + "validation/smoke_runner.py")
+    return sorted(paths)
+
+
+def verify(archive, java, version):
+    lock = zip_consumer.inspect(archive, version)
     with zipfile.ZipFile(archive) as z:
-        lock = json.loads(z.read("components.lock.json"))
-        require(lock["format"] == lock["api"] == 1, "Unsupported component API")
-        require(version == lock["version"] and lock["producerSha256"] == sha(producer.read_bytes()),
-                "Wrong version or producer for this distribution")
-        files = lock["files"]
-        require(sorted(z.namelist()) == sorted([*files, "components.lock.json"]), "Unexpected distribution contents")
-        for name, digest in files.items():
-            require(sha(z.read(name)) == digest and "\\" not in name and ":" not in name and
-                    name and not name.startswith("/") and ".." not in name.split("/"), f"Invalid entry {name}")
-        compare_implementation(z, files, producer)
         catalog = load()
+        for path in sdk_files(catalog):
+            require(z.read("sdk/" + path) == Path(path).read_bytes(), f"SDK recipe mismatch: {path}")
+        require(zip_consumer.routes(archive) == list(catalog.routes.values()), "ZIP route registry mismatch")
         require(set(lock["components"]) == set(catalog.modules), "Wrong module set")
         with tempfile.TemporaryDirectory(prefix="modporter zip ") as folder:
-            z.extractall(folder)
+            folder = str(Path(folder) / "cli")
+            zip_consumer.extract(archive, folder, zip_consumer.digest(archive))
             for module, (_, spec) in catalog.modules.items():
                 item = lock["components"][module]
                 require(item["version"] == spec["version"] and item["api"] == spec["api"] and
@@ -104,6 +164,21 @@ def verify(archive, java, producer, version):
                 with zipfile.ZipFile(Path(folder) / item["jar"]) as jar:
                     require(set(jar.read(SERVICE).decode().split()) == set(spec["providers"].values()),
                             f"Missing service for {module}")
+            # Check real launchers in a path with spaces. Do not use a repository SDK or a warm cache.
+            launch = zip_consumer.launcher(folder)
+            isolated = dict(os.environ, MODPORTER_SDK_CACHE=str(Path(folder).parent / "empty cache"))
+            for route in zip_sdk.JDKS:
+                item = catalog.routes[route]
+                outcome = subprocess.run([launch, "sdk", "--from", item["from"], "--to", item["to"], "--offline"],
+                                         cwd=folder, env=isolated, capture_output=True, text=True)
+                require(outcome.returncode != 0 and "No prepared SDK" in outcome.stderr
+                        and not Path(isolated["MODPORTER_SDK_CACHE"]).exists(),
+                        f"Cold offline SDK check failed for {route}: {outcome.stderr}")
+            from check_components import SCANS
+            for route, scan in SCANS.items():
+                path = zip_consumer.backend(folder, route)
+                subprocess.run([sys.executable, "-B", f"scripts/verify_{scan}_rule_scope.py", "--jar", str(path)],
+                               check=True)
             cp = os.pathsep.join(str(Path(folder) / d / "*") for d in ["core", "lib", "components"])
             cmd = [java, "-cp", cp, "com.modporter.cli.MainKt", "routes"]
             listing = subprocess.check_output(cmd, cwd=folder, encoding="utf-8")
@@ -126,13 +201,8 @@ if __name__ == "__main__":
     p.add_argument("--main", type=Path)
     p.add_argument("--java", default="java")
     p.add_argument("runtime", type=Path, nargs="*")
-    p.add_argument("--producer", type=Path)
     args = p.parse_args()
-    if args.main and not args.producer:
-        args.producer = args.main.with_name(args.main.stem + "-all.jar")
-    if not args.producer:
-        p.error("--producer is required when verifying an existing archive")
     if args.main:
-        build(args.out, args.version, args.main, args.runtime, args.producer)
-    verify(args.out, args.java, args.producer, args.version)
+        build(args.out, args.version, args.main, args.runtime)
+    verify(args.out, args.java, args.version)
     print(f"Verified {args.out.name} {sha(args.out.read_bytes())}")
