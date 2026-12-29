@@ -220,7 +220,22 @@ class Fabric262To2612ManagedLoomTest {
                 "def sets = container.$method(key)",
                 "def sets = extensions.$method('source' + suffix)",
             )
+        } + listOf("properties", "extensions", "convention").flatMap { container ->
+            listOf(
+                "get('sourceSets')", "get(key)", "get('source' + suffix)", "getOrDefault('sourceSets', null)",
+                "getOrDefault(key, null)", "with { it }", "each { k, v -> capture(v) }", "find { true }",
+                "asMap", "values()", "entries", "entrySet()", "collectEntries { it }", "unknownLookup(key)",
+            ).map { operation -> "def sets = project.$container.$operation" }
         } + listOf(
+            "def sets = project.properties.get('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
+            "def sets = project.getProperties()?.'get'(/sourceSets/)",
+            "def sets = project.'properties'.get \"\$key\"",
+            "def sets = properties.getOrDefault('source' + suffix, null)",
+            "def sets = project.properties.invokeMethod('get', ['sourceSets'])",
+            "def sets = project['properties'].values()",
+            "def p = project.properties; def sets = p.get(key)",
+            "def sets = project.getConvention().plugins.values()",
+            "def sets = \"\${project.properties.get('sourceSets')}\"",
             "def sets = project.extensions.findByName('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
             "def sets = extensions.findByName 'sourceSets'",
             "def sets = project.getExtensions()['sourceSets']",
@@ -255,13 +270,22 @@ class Fabric262To2612ManagedLoomTest {
             // extensions.findByName('sourceSets')
             def label = 'sourceSets'
             def other = extensions.findByName('other')
+            def labelFromMap = project.properties.get('label')
+            def fallback = project.getProperties().getOrDefault('label', 'default')
+            def providerValue = providers.gradleProperty('label').get()
+            def names = labels.values().find { it }
+            labels.each { println it }
+            archiveName.convention('example')
             def version = project.property('minecraft_version')
             def value = container['other']
             def first = values[0]
         """.trimIndent())
         Fabric262To2612ProjectLayout.inspect(project)
         val kts = Files.move(build, project.resolve("build.gradle.kts"))
-        for (expr in listOf("extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")")) {
+        for (expr in listOf(
+            "extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")",
+            "project.properties.get(\"sourceSets\")", "properties.getOrDefault(key, null)", "project.properties.entries",
+        )) {
             kts.writeText("val sets = $expr")
             assertFailsWith<Fabric262To2612ProjectLayout.UnsupportedRoots>(expr) { Fabric262To2612ProjectLayout.inspect(project) }
         }
@@ -368,6 +392,9 @@ class Fabric262To2612ManagedLoomTest {
             "def deps = project?.'dependencies'",
             "def deps = project['dependencies']",
             "def deps = project.getProperty(/dependencies/)",
+            "def deps = project.properties.get('dependencies'); deps.add('minecraft', \"com.mojang:minecraft:\${project.missing}\")",
+            "def deps = project.getProperties().getOrDefault('dependencies', null)",
+            "def deps = properties?.'get'('dependencies')",
             "def deps = project.invokeMethod('getProperty', ['dependencies'])",
             "def getter = project.&getDependencies",
             "def ref = { project.dependencies }",
@@ -422,6 +449,9 @@ class Fabric262To2612ManagedLoomTest {
         props.writeText(original)
         val mc = "dependencies { minecraft \"com.mojang:minecraft:\$minecraft_version\" }"
         for (script in listOf(
+            "def (minecraft_version) = ['26.2']\n$mc",
+            "def ( /* one */\n minecraft_version\n) = ['26.2']\n$mc",
+            "def (custom) = ['26.2']\n" + mc.replace("minecraft_version", "custom"),
             "def (minecraft_version, unused) = ['26.2', 0]\n$mc",
             "(unused, minecraft_version) = [0, '26.2']\n$mc",
             "def (String unused,\n String minecraft_version, int n) = ['x', '26.2', 0]\n$mc",

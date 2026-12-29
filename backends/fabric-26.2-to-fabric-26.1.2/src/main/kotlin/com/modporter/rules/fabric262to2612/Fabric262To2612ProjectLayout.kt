@@ -148,6 +148,10 @@ internal object Fabric262To2612ProjectLayout {
         inspectReferences(doc.tokens, script, 0)
     }
 
+    private val gradleContainers = setOf(
+        "properties", "extensions", "convention", "getProperties", "getExtensions", "getConvention",
+    )
+    private val mapLookups = setOf("get", "getOrDefault")
     private val lookupMethods = setOf(
         "findByName", "getByName", "getAt", "findByType", "getByType",
         "property", "findProperty", "getProperty", "invokeMethod",
@@ -160,6 +164,7 @@ internal object Fabric262To2612ProjectLayout {
     ): Boolean {
         fun text(at: Int) = code.getOrNull(at)?.text
         fun sensitive(value: String) = value.removeSuffix(".class").substringAfterLast('.') in names
+        fun sensitiveKey(value: String) = sensitive(value) || value in gradleContainers
         val token = code[i]
         val member = text(i - 1) in setOf(".", "?.", "::") ||
             (text(i - 1) in setOf("&", "@") && text(i - 2) == ".")
@@ -176,17 +181,36 @@ internal object Fabric262To2612ProjectLayout {
                 dialect == GradleDslDialect.GROOVY && name.substringAfterLast('$') in names)) return true
         // Slashy strings are operator/identifier sequences in the shared lexer.
         if (member && name == "/") return text(i + 2) != "/" || text(i + 1) in names ||
+            text(i + 1) in gradleContainers ||
             text(i + 1)?.contains('$') == true
         if (member && name == "$" && text(i + 1) == "/") return true
         val previous = code.getOrNull(i - 1)
         val subscript = name == "[" && previous?.text !in setOf("return", "in") &&
             (previous?.kind in setOf(GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING) ||
                 previous?.text in setOf(")", "]", "?", "}", "/"))
-        if (!subscript && name !in lookupMethods) return false
-        if (!member && !subscript && (previous?.text in setOf("def", "val", "var") ||
-                text(i + 1) in setOf(",", "->", "=", ":"))) return false
-        val parenthesized = text(i + 1) == "("
-        val keyIndex = if (parenthesized && !subscript) i + 2 else i + 1
+        // Check the container before it escapes. Only keyed reads can prove an unrelated
+        // result. This excludes aliases, with/each/find, asMap/values/entries and unknown APIs.
+        val lookupIndex = if (name in gradleContainers) {
+            // Property.convention(value) sets a provider default.
+            if (name == "convention" && member && text(i + 1) == "(" && text(i + 2) != ")") return false
+            val access = if (name.startsWith("get") && text(i + 1) == "(" && text(i + 2) == ")") i + 3 else i + 1
+            if (text(access) == "[") return false // Checked at the subscript token.
+            if (text(access) !in setOf(".", "?.")) return true
+            val method = code.getOrNull(access + 1) ?: return true
+            val operation = method.unquotedLiteralOrNull(dialect) ?: method.text.trim('`')
+            // Existing keyed methods are checked at their own token. Reflective dispatch
+            // on a container can also select an unkeyed operation.
+            if (operation in lookupMethods) return operation == "invokeMethod"
+            if (operation !in mapLookups) return true
+            access + 1
+        } else {
+            if (!subscript && name !in lookupMethods) return false
+            if (!member && !subscript && (previous?.text in setOf("def", "val", "var") ||
+                    text(i + 1) in setOf(",", "->", "=", ":"))) return false
+            i
+        }
+        val parenthesized = text(lookupIndex + 1) == "("
+        val keyIndex = if (parenthesized && !subscript) lookupIndex + 2 else lookupIndex + 1
         val key = code.getOrNull(keyIndex) ?: return true
         if (subscript && key.kind == GradleDslTokenKind.NUMBER && text(keyIndex + 1) == "]") return false
         if ('\\' in key.text) return true
@@ -200,15 +224,16 @@ internal object Fabric262To2612ProjectLayout {
         val literal = if (slashy) {
             text(keyIndex + 1)?.takeUnless { '$' in it } ?: return true
         } else key.unquotedLiteralOrNull(dialect) ?: return true
-        if (sensitive(literal)) return true
+        if (sensitiveKey(literal)) return true
         val end = keyIndex + if (slashy) 3 else 1
-        if (name == "invokeMethod" && literal in lookupMethods) {
+        if (name == "invokeMethod" && (literal in lookupMethods || literal in mapLookups)) {
             // Reflective dispatch passes a second key, often wrapped in an argument array.
             val arg = end + if (text(end + 1) == "[") 2 else 1
             val nestedKey = code.getOrNull(arg) ?: return true
             if ('\\' in nestedKey.text) return true
             val nested = nestedKey.unquotedLiteralOrNull(dialect) ?: return true
-            return sensitive(nested) || nested in lookupMethods || text(arg + 1) !in setOf("]", ")")
+            return sensitiveKey(nested) || nested in lookupMethods || nested in mapLookups ||
+                text(arg + 1) !in setOf("]", ")")
         }
         return when {
             subscript -> text(end) != "]"

@@ -1016,7 +1016,9 @@ internal class Fabric262To2612GradleAndResourcePass(
                         val open = parens.removeLastOrNull()
                         if (open != null) {
                             val before = code.getOrNull(open - 1)?.text
-                            if (next?.text == "=" && code.subList(open + 1, i).any { it.text == "," }) {
+                            // Groovy permits a single binding in a destructuring declaration.
+                            if (next?.text == "=" && (dialect == GradleDslDialect.GROOVY ||
+                                    code.subList(open + 1, i).any { it.text == "," })) {
                                 bindParameters(open + 1, i)
                                 if (dialect == GradleDslDialect.GROOVY) unsupported.add(base + code[open].startOffset)
                             } else if (next?.text == "->" || before == "catch" ||
