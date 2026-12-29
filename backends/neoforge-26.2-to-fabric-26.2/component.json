@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-26.2",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental with paired unobfuscated 26.2 SDKs. Java 25 native verification pending."
+      "note": "Use --experimental with paired unobfuscated 26.2 SDKs. The component ZIP prepares the SDKs automatically. A custom --sdk-lock is optional. Java 25 native verification pending."
     }
   ],
   "packs": [
