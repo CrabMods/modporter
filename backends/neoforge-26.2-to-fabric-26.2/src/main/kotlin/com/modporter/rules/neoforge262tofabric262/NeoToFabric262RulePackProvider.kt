@@ -20,8 +20,7 @@ class NeoToFabric262RulePackProvider : RulePackProvider {
         require(context.route.id == "neoforge-26.2-to-fabric-26.2" &&
             context.source.platform == "neoforge@26.2" && context.target.platform == "fabric@26.2" &&
             listOf(context.source, context.target).all { it.javaRelease == 25 && it.mappingMode == "unobfuscated" })
-        val pair = requireNotNull(options.sdkPair) { "$id requires a verified --sdk-lock" }
-        return listOf(AtomicMigration(SdkSymbols(pair)))
+        return listOf(AtomicMigration(options.sdkPair?.let(::SdkSymbols)))
     }
 }
 
@@ -65,7 +64,7 @@ private data class ReportPath(val relative: Path) : Path by relative {
 // One engine pass owns the entire transaction. No earlier PassResult can report
 // a successful change when a later planner rejects the same source tree.
 internal class AtomicMigration(
-    private val sdk: Symbols,
+    private val sdk: Symbols?,
     private val beforeCleanup: (Path) -> Unit = {}
 ) : Pass {
     override val name = "NeoForge 26.2 to Fabric 26.2"
@@ -76,7 +75,12 @@ internal class AtomicMigration(
     override fun apply(projectDir: Path) = run(projectDir, true)
 
     private fun run(dir: Path, apply: Boolean): PassResult {
-        val plan = Plan(dir.toAbsolutePath().normalize(), sdk)
+        val verifiedSdk = sdk ?: return PassResult(
+            name, emptyList(), registeredRuleIds = registeredRuleIds,
+            refusals = listOf(RuleRefusal(Rule.SDK.id, Path.of("."), 1,
+                Rule.SDK.reason(IllegalArgumentException("neoforge262-fabric262 requires a verified --sdk-lock"))))
+        )
+        val plan = Plan(dir.toAbsolutePath().normalize(), verifiedSdk)
         try {
             plan.inspect()
             val build = GradlePass(plan)

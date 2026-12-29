@@ -220,7 +220,17 @@ class NeoToFabric262MigrationTest {
         val context = MigrationContext(edge, PlatformProfiles.get(edge.source), PlatformProfiles.get(edge.target))
         val provider = ServiceLoader.load(RulePackProvider::class.java).single { it.id == edge.rulePacks.single() }
         assertTrue(provider is NeoToFabric262RulePackProvider)
-        assertThrows(IllegalArgumentException::class.java) { provider.create(context, PipelineOptions()) }
+        val pass = provider.create(context, PipelineOptions(offline = true)).single()
+        val root = project()
+        val before = snapshot(root)
+        for (preview in listOf(true, false)) {
+            val result = if (preview) pass.analyze(root) else pass.apply(root)
+            assertEquals(before, snapshot(root), "Missing SDK refusal touched the input tree")
+            assertEquals(1, result.refusals.size, result.toString())
+            assertEquals(Rule.SDK.id, result.refusals.single().ruleId, result.toString())
+            assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty() &&
+                result.fallbacks.isEmpty() && result.skipped.isEmpty())
+        }
     }
 
     @Test fun groovyBuildMetadataAndListener() {
