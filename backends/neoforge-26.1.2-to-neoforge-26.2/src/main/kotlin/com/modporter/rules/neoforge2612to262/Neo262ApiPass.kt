@@ -6,19 +6,8 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
-import com.github.javaparser.ast.body.EnumConstantDeclaration
-import com.github.javaparser.ast.expr.TypePatternExpr
-import com.github.javaparser.ast.expr.VariableDeclarationExpr
-import com.github.javaparser.ast.stmt.BlockStmt
-import com.github.javaparser.ast.stmt.CatchClause
-import com.github.javaparser.ast.stmt.ExpressionStmt
-import com.github.javaparser.ast.stmt.ForEachStmt
-import com.github.javaparser.ast.stmt.ForStmt
-import com.github.javaparser.ast.stmt.SwitchEntry
-import com.github.javaparser.ast.stmt.SwitchStmt
-import com.github.javaparser.ast.stmt.TryStmt
-import java.util.IdentityHashMap
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -27,9 +16,13 @@ import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
+import com.github.javaparser.ast.expr.BinaryExpr
 import com.github.javaparser.ast.expr.ClassExpr
+import com.github.javaparser.ast.expr.ConditionalExpr
+import com.github.javaparser.ast.expr.EnclosedExpr
 import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
+import com.github.javaparser.ast.expr.InstanceOfExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.LiteralExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
@@ -39,16 +32,39 @@ import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.SingleMemberAnnotationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.SuperExpr
+import com.github.javaparser.ast.expr.SwitchExpr
 import com.github.javaparser.ast.expr.ThisExpr
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.UnaryExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.BreakStmt
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ContinueStmt
+import com.github.javaparser.ast.stmt.DoStmt
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.ReturnStmt
+import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.stmt.SwitchEntry
+import com.github.javaparser.ast.stmt.SwitchStmt
+import com.github.javaparser.ast.stmt.SynchronizedStmt
+import com.github.javaparser.ast.stmt.ThrowStmt
+import com.github.javaparser.ast.stmt.TryStmt
+import com.github.javaparser.ast.stmt.WhileStmt
+import com.github.javaparser.ast.stmt.YieldStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.modporter.core.pipeline.*
 import com.modporter.routes.MigrationContext
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.IdentityHashMap
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.*
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 private typealias FieldTypes = IdentityHashMap<Node, Map<String, String>>
 
@@ -1288,68 +1304,167 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
 
     // Walk from the use outwards. The nearest declaration wins, even when
     // its type or definite assignment cannot be proved.
-    private data class Binding(val type: String, val proven: Boolean = true, val readable: Boolean = true)
+    private data class Binding(
+        val type: String,
+        val proven: Boolean = true,
+        val readable: Boolean = true,
+        val declaration: Node? = null,
+        val captured: Boolean = false,
+    )
+
+    // JLS 6.3.1. Only a successful instanceof introduces its pattern.
+    // Short-circuit operands and negation determine which edge carries it.
+    private fun flowPatterns(expr: Expression, truth: Boolean): List<TypePatternExpr> = when (expr) {
+        is EnclosedExpr -> flowPatterns(expr.inner, truth)
+        is UnaryExpr -> if (expr.operator == UnaryExpr.Operator.LOGICAL_COMPLEMENT)
+            flowPatterns(expr.expression, !truth) else emptyList()
+        is InstanceOfExpr -> if (truth) expr.pattern.orElse(null)?.findAll(TypePatternExpr::class.java).orEmpty()
+            else emptyList()
+        is BinaryExpr -> if ((truth && expr.operator == BinaryExpr.Operator.AND) ||
+            (!truth && expr.operator == BinaryExpr.Operator.OR)) {
+            flowPatterns(expr.left, truth) + flowPatterns(expr.right, truth)
+        } else emptyList()
+        else -> emptyList()
+    }
+
+    private fun exits(stmt: Statement): Boolean = when (stmt) {
+        is ReturnStmt, is ThrowStmt, is ContinueStmt, is BreakStmt, is YieldStmt -> true
+        is BlockStmt -> stmt.statements.lastOrNull()?.let(::exits) == true
+        is IfStmt -> exits(stmt.thenStmt) && stmt.elseStmt.orElse(null)?.let(::exits) == true
+        is SynchronizedStmt -> exits(stmt.body)
+        is TryStmt -> stmt.finallyBlock.orElse(null)?.let(::exits) == true ||
+            (exits(stmt.tryBlock) && stmt.catchClauses.all { exits(it.body) })
+        else -> false
+    }
+
+    private fun followingPatterns(stmt: Statement): List<TypePatternExpr> = when (stmt) {
+        is IfStmt -> when {
+            exits(stmt.thenStmt) -> flowPatterns(stmt.condition, false)
+            stmt.elseStmt.orElse(null)?.let(::exits) == true -> flowPatterns(stmt.condition, true)
+            else -> emptyList()
+        }
+        is WhileStmt, is DoStmt, is ForStmt -> {
+            val condition = when (stmt) {
+                is WhileStmt -> stmt.condition
+                is DoStmt -> stmt.condition
+                else -> (stmt as ForStmt).compare.orElse(null)
+            }
+            if (condition == null || stmt.findAll(BreakStmt::class.java).any { jump ->
+                    !jump.label.isPresent && generateSequence(jump.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+                        .firstOrNull { it is WhileStmt || it is DoStmt || it is ForStmt ||
+                            it is ForEachStmt || it is SwitchStmt } === stmt
+                }) emptyList() else flowPatterns(condition, false)
+        }
+        else -> emptyList()
+    }
+
+    // A newly generated use can turn an ordinary local into a capture. Check
+    // writes on both sides of the lambda against the declaration, not its name.
+    private fun captureAllowed(name: String, binding: Binding): Boolean {
+        if (!binding.captured) return true
+        val declaration = binding.declaration ?: return false
+        val scope = generateSequence(declaration.parentNode.orElse(null)) { it.parentNode.orElse(null) }
+            .firstOrNull { it is CallableDeclaration<*> || it is LambdaExpr || it is TypeDeclaration<*> }
+            ?: return false
+        fun writes(expr: Expression): Boolean {
+            var target = expr
+            while (target is EnclosedExpr) target = target.inner
+            return target is NameExpr && target.nameAsString == name &&
+                lexicalBinding(name, target)?.declaration === declaration
+        }
+        if (scope.findAll(AssignExpr::class.java).any { writes(it.target) }) return false
+        return scope.findAll(UnaryExpr::class.java).none {
+            it.operator in setOf(UnaryExpr.Operator.POSTFIX_DECREMENT, UnaryExpr.Operator.POSTFIX_INCREMENT,
+                UnaryExpr.Operator.PREFIX_DECREMENT, UnaryExpr.Operator.PREFIX_INCREMENT) && writes(it.expression)
+        }
+    }
 
     private fun lexicalBinding(name: String, site: Node): Binding? = lexicalBindings(site, name)[name]
 
     private fun lexicalBindings(site: Node, wanted: String? = null): Map<String, Binding> {
         val visible = linkedMapOf<String, Binding>()
+        var crossesLambda = false
         fun bind(name: String, binding: Binding) {
-            if (wanted == null || name == wanted) visible.putIfAbsent(name, binding)
+            if (wanted == null || name == wanted) visible.putIfAbsent(name, binding.copy(captured = crossesLambda))
         }
         fun parameter(p: Parameter) {
-            bind(p.nameAsString, Binding(if (p.isVarArgs) p.type.asString() + "[]" else p.type.asString()))
+            bind(p.nameAsString, Binding(if (p.isVarArgs) p.type.asString() + "[]" else p.type.asString(), declaration = p))
         }
         fun declare(expr: Expression, assigned: Boolean = false) {
             if (expr is VariableDeclarationExpr) for (v in expr.variables) {
-                bind(v.nameAsString, Binding(v.type.asString(), readable = assigned || v.initializer.isPresent))
+                bind(v.nameAsString, Binding(v.type.asString(), readable = assigned || v.initializer.isPresent, declaration = v))
             }
         }
-        fun patterns(scope: Node) {
-            for (p in scope.findAll(TypePatternExpr::class.java)) bind(p.nameAsString, Binding("", false))
+        fun patterns(found: List<TypePatternExpr>) {
+            for (p in found) bind(p.nameAsString, Binding(p.type.asString(), proven = false, declaration = p))
         }
         var child = site
         while (true) {
             val parent = child.parentNode.orElse(null) ?: break
             when (parent) {
-                is TypeDeclaration<*>, is EnumConstantDeclaration -> {
-                    // Field and instance/static initializers have no enclosing callable.
-                    patterns(child)
-                    break
+                is TypeDeclaration<*>, is EnumConstantDeclaration -> break
+                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent &&
+                    parent.anonymousClassBody.get().any { it === child }) break
+                is LambdaExpr -> {
+                    parent.parameters.forEach(::parameter)
+                    crossesLambda = true
                 }
-                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) {
-                    patterns(child)
-                    break
-                }
-                is LambdaExpr -> parent.parameters.forEach(::parameter)
                 is CatchClause -> parameter(parent.parameter)
                 is CallableDeclaration<*> -> {
                     parent.parameters.forEach(::parameter)
-                    patterns(parent)
                     break
                 }
+                is BinaryExpr -> if (parent.right === child) {
+                    when (parent.operator) {
+                        BinaryExpr.Operator.AND -> patterns(flowPatterns(parent.left, true))
+                        BinaryExpr.Operator.OR -> patterns(flowPatterns(parent.left, false))
+                        else -> Unit
+                    }
+                }
+                is ConditionalExpr -> if (child === parent.thenExpr || child === parent.elseExpr)
+                    patterns(flowPatterns(parent.condition, child === parent.thenExpr))
+                is IfStmt -> if (child === parent.thenStmt || child === parent.elseStmt.orElse(null))
+                    patterns(flowPatterns(parent.condition, child === parent.thenStmt))
+                is WhileStmt -> if (child === parent.body) patterns(flowPatterns(parent.condition, true))
                 is VariableDeclarationExpr -> for (v in parent.variables) {
                     if (v === child) {
-                        bind(v.nameAsString, Binding("", false))
+                        bind(v.nameAsString, Binding("", false, declaration = v))
                         break
                     }
-                    bind(v.nameAsString, Binding(v.type.asString(), readable = v.initializer.isPresent))
+                    bind(v.nameAsString, Binding(v.type.asString(), readable = v.initializer.isPresent, declaration = v))
                 }
                 is BlockStmt, is SwitchEntry -> {
                     val statements = if (parent is BlockStmt) parent.statements else (parent as SwitchEntry).statements
+                    if (parent is SwitchEntry) {
+                        for (label in parent.labels) patterns(label.findAll(TypePatternExpr::class.java))
+                        if (parent.statements.any { it === child }) {
+                            parent.guard.ifPresent { patterns(flowPatterns(it, true)) }
+                        }
+                    }
                     for (stmt in statements.takeWhile { it !== child }.asReversed()) {
                         if (stmt is ExpressionStmt) declare(stmt.expression)
+                        patterns(followingPatterns(stmt))
                     }
                 }
-                is SwitchStmt -> for (entry in parent.entries) for (stmt in entry.statements) {
-                    if (stmt !is ExpressionStmt) continue
-                    val decl = stmt.expression as? VariableDeclarationExpr ?: continue
-                    for (v in decl.variables) bind(v.nameAsString, Binding("", false))
+                is SwitchStmt, is SwitchExpr -> {
+                    val entries = if (parent is SwitchStmt) parent.entries else (parent as SwitchExpr).entries
+                    if ((child as? SwitchEntry)?.type == SwitchEntry.Type.STATEMENT_GROUP) {
+                        for (entry in entries.takeWhile { it !== child }) for (stmt in entry.statements) {
+                            if (stmt !is ExpressionStmt) continue
+                            val decl = stmt.expression as? VariableDeclarationExpr ?: continue
+                            for (v in decl.variables) bind(v.nameAsString, Binding("", false, declaration = v))
+                        }
+                    }
                 }
                 is ForEachStmt -> if (child === parent.body) declare(parent.variable, assigned = true)
-                is ForStmt -> for (init in parent.initialization) {
-                    if (init === child) break
-                    declare(init)
+                is ForStmt -> {
+                    if (child === parent.body || parent.update.any { it === child }) {
+                        parent.compare.ifPresent { patterns(flowPatterns(it, true)) }
+                    }
+                    for (init in parent.initialization) {
+                        if (init === child) break
+                        declare(init)
+                    }
                 }
                 is TryStmt -> for (resource in parent.resources) {
                     if (resource === child || child === parent.finallyBlock.orElse(null) || child is CatchClause) break
@@ -1709,6 +1824,11 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             if (name == fqn) return true
             if (name != fqn.substringAfterLast('.') || name in locallyDeclared) return false
             imports[name]?.let { return it.nameAsString == fqn }
+            // A single static import can name a member annotation type. It
+            // takes precedence over an on-demand package import (JLS 7.5.3).
+            if (cu.imports.any { it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name }) {
+                return false
+            }
             val pkg = fqn.substringBeforeLast('.')
             return packageName == pkg || cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == pkg }
         }
@@ -1965,16 +2085,17 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             if (!binding.proven || !binding.readable) return@mapNotNull null
             val raw = binding.type
             val base = raw.substringBefore('<').trim()
-            when {
+            val getter = when {
                 registriesAvailable && !raw.endsWith("[]") &&
                     matchesType(base, "BootstrapContext", BOOTSTRAP_CONTEXT_FQN, hasBootstrapContextImport, locallyDeclared) ->
                     "$name.lookup(Registries.BLOCK)" to true
                 matchesType(base, "HolderGetter", HOLDER_GETTER_FQN, hasHolderGetterImport, locallyDeclared) &&
                     raw.endsWith('>') && matchesType(raw.substringAfter('<').dropLast(1).trim(), "Block", block, hasBlock, locallyDeclared) ->
                     name to false
-                else -> null
+                else -> return@mapNotNull null
             }
-        }.singleOrNull()
+            getter to captureAllowed(name, binding)
+        }.singleOrNull()?.takeIf { it.second }?.first
     }
 
     private fun migrateEntitySubPredicates(

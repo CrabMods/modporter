@@ -94,7 +94,7 @@ class Neo262ProjectTest {
     fun rollbackAtEveryBoundaryIncludesDeletionAndRestoresInReverse(@TempDir root: Path) {
         fixture(root)
         val before = tree(root)
-        val steps = Neo262Project.Step.entries.filterNot { it == Neo262Project.Step.RESTORE }
+        val steps = listOf(Neo262Project.Step.PREPARE, Neo262Project.Step.INSTALL, Neo262Project.Step.INSTALLED)
         for (step in steps) for (index in 1..5) {
             val installed = mutableListOf<Path>()
             val restored = mutableListOf<Path>()
@@ -150,6 +150,28 @@ class Neo262ProjectTest {
             if (!sameBytes) assertEquals("concurrent edit", first.readText())
             assertContentEquals(original, root.listDirectoryEntries(".neo262-*.bak").single().readBytes())
         }
+    }
+
+    @Test
+    fun occupiedWithdrawalCannotBeReplacedEvenAfterOutputVerification(@TempDir root: Path) {
+        fixture(root)
+        val first = root.resolve("gradle.properties")
+        val original = first.readBytes()
+        var slot: Path? = null
+        val witness = root.resolve("witness")
+        val result = Pipeline(Neo262Rules.coordinated(context) { step, path ->
+            if (step == Neo262Project.Step.INSTALLED) throw IOException("force rollback")
+            if (step == Neo262Project.Step.WITHDRAW) {
+                slot = Files.writeString(path, "other writer", java.nio.file.StandardOpenOption.CREATE_NEW)
+                Files.createLink(witness, path)
+            }
+        }).run(root)
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.flatMap { it.errors }.single().contains("rollback incomplete"))
+        assertTrue(Files.isSameFile(witness, requireNotNull(slot)))
+        assertEquals("other writer", witness.readText())
+        assertFalse(first.readBytes().contentEquals(original))
+        assertContentEquals(original, root.listDirectoryEntries(".neo262-*.bak").single().readBytes())
     }
 
     @Test

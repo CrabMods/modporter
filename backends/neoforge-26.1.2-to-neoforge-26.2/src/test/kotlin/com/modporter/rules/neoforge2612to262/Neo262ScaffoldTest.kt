@@ -107,6 +107,63 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun explicitStaticAnnotationImportsOverrideMixinWildcards(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Audit.java")
+        val source = """
+            package example;
+            import static audit.Annotations.At;
+            import static audit.Annotations.Inject;
+            import org.spongepowered.asm.mixin.injection.*;
+            import org.spongepowered.asm.mixin.Mixin;
+            @Mixin(targets = "example.Unchanged")
+            class Hooks {
+                @Audit(where = @At(target = "ordinary-label")) void inspect() {}
+                @Inject(method = Specs.NAME) void other() {}
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(source, file.readText())
+        file.writeText(source.replace("@At(", "@org.spongepowered.asm.mixin.injection.At("))
+        assertTrue(Neo262ApiPass(context()).apply(dir).refusals.any { "ordinary-label" in it.reason })
+    }
+
+    @Test
+    fun patternScopeFollowsBooleanEdgesAndGuardExits(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Flow.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Flow {
+                Minecraft game;
+                void inspect(Object candidate) {
+                    Object before = game.screen;
+                    if (candidate instanceof Other game) { Object inner = game.screen; }
+                    else { Object alternative = game.screen; }
+                    Object after = game.screen;
+                    Object choice = candidate instanceof Other game ? game.screen : game.screen;
+                    boolean shorted = !(candidate instanceof Other game) || game.screen != null;
+                    if (!(candidate instanceof Other game)) return;
+                    Object guarded = game.screen;
+                }
+                void branch(Object candidate) {
+                    if (candidate instanceof Other game) { Object local = game.screen; } else return;
+                    Object continued = game.screen;
+                }
+            }
+        """.trimIndent())
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val output = file.readText()
+        for (name in listOf("before", "alternative", "after")) assertTrue("$name = game.gui.screen()" in output, output)
+        for (name in listOf("inner", "guarded", "continued")) assertTrue("$name = game.screen;" in output, output)
+        assertTrue("? game.screen : game.gui.screen()" in output, output)
+        assertTrue("|| game.screen != null" in output, output)
+    }
+
+    @Test
     fun patternBindingsInFieldAndInitializerHideTheMinecraftField(@TempDir dir: Path) {
         val file = dir.resolve("src/main/java/example").createDirectories().resolve("Patterns.java")
         file.writeText("""
@@ -150,6 +207,9 @@ class Neo262ScaffoldTest {
             "$make $getter", "{ $getter } $make", "HolderGetter<Block> blocks; $make",
             "HolderGetter<OtherBlock> blocks = null; $make", "$getter HolderGetter<Block> other = source(); $make",
             "class Local { HolderGetter<Block> blocks = source(); } $make",
+            "$getter blocks = source(); Runnable task = () -> { $make };",
+            "$getter Runnable task = () -> { $make }; blocks = source();",
+            "$getter (blocks) = source(); Runnable task = () -> { Runnable inner = () -> { $make }; };",
         )) {
             val input = source(body)
             file.writeText(input)
@@ -157,10 +217,17 @@ class Neo262ScaffoldTest {
             assertTrue(result.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG }, body)
             assertEquals(input, file.readText())
         }
-        file.writeText(source("$getter { $make }"))
-        val result = Neo262ApiPass(context()).apply(dir)
-        assertEquals(0, result.errorCount, result.refusals.toString())
-        assertTrue("blocks.getOrThrow(BlockTags.FEATURES_CANNOT_REPLACE)" in file.readText())
+        for (body in listOf(
+            "$getter { $make }",
+            "$getter Runnable task = () -> { $make };",
+            "Runnable task = () -> { $getter blocks = source(); $make };",
+            "{ $getter blocks = source(); } $getter Runnable task = () -> { $make };",
+        )) {
+            file.writeText(source(body))
+            val result = Neo262ApiPass(context()).apply(dir)
+            assertEquals(0, result.errorCount, result.refusals.toString())
+            assertTrue("blocks.getOrThrow(BlockTags.FEATURES_CANNOT_REPLACE)" in file.readText(), body)
+        }
     }
 
     @Test

@@ -11,6 +11,7 @@ repositories { mavenCentral() }
 
 val javaParserVersion = "3.28.2"
 dependencies {
+    add("implementation", "net.java.dev.jna:jna:5.13.0")
     implementation("com.github.javaparser:javaparser-core:$javaParserVersion")
     implementation("com.github.javaparser:javaparser-symbol-solver-core:$javaParserVersion")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.2")

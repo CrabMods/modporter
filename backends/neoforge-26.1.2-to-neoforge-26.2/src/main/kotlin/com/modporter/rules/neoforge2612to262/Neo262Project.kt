@@ -3,11 +3,14 @@ package com.modporter.rules.neoforge2612to262
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.file.Files
+import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.Path
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.attribute.BasicFileAttributes
-import java.nio.file.StandardCopyOption.*
+import java.nio.file.StandardCopyOption.COPY_ATTRIBUTES
+import java.util.UUID
 import kotlin.io.path.*
 
 /** This route replaces or removes existing files only. Never create missing project paths. */
@@ -15,7 +18,7 @@ internal class Neo262Project(
     private val root: Path,
     private val checkpoint: (Step, Path) -> Unit = { _, _ -> },
 ) {
-    enum class Step { PREPARE, INSTALL, INSTALLED, RESTORE }
+    enum class Step { PREPARE, INSTALL, INSTALLED, RESTORE, WITHDRAW }
 
     private val original = linkedMapOf<Path, Snapshot>()
     private val pending = linkedMapOf<Path, String?>()
@@ -70,9 +73,8 @@ internal class Neo262Project(
         val installed = mutableListOf<Entry>()
         var cleanupFailed = false
         fun sibling(file: Path, suffix: String): Path {
-            val tmp = Files.createTempFile(file.parent, ".neo262-", suffix)
-            temporary[tmp] = capture(tmp)
-            Files.copy(file, tmp, REPLACE_EXISTING, COPY_ATTRIBUTES)
+            val tmp = file.resolveSibling(".neo262-${UUID.randomUUID()}$suffix")
+            Files.copy(file, tmp, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
             val copy = capture(tmp)
             if (!copy.bytes.contentEquals(original.getValue(file).bytes)) throw IOException("Backup mismatch")
             temporary[tmp] = copy
@@ -86,7 +88,12 @@ internal class Neo262Project(
                 val replacement = content?.let {
                     val tmp = sibling(file, ".new")
                     val key = temporary.getValue(tmp).key
-                    tmp.writeText(it)
+                    Files.newByteChannel(tmp, WRITE, NOFOLLOW_LINKS).use { channel ->
+                        verify(tmp, temporary.getValue(tmp))
+                        channel.truncate(0)
+                        val buffer = ByteBuffer.wrap(it.toByteArray())
+                        while (buffer.hasRemaining()) channel.write(buffer)
+                    }
                     val output = capture(tmp)
                     if (output.key != key || !output.bytes.contentEquals(it.toByteArray())) throw IOException("Replacement mismatch")
                     temporary[tmp] = output
@@ -101,12 +108,22 @@ internal class Neo262Project(
                 verify(entry.backup, temporary.getValue(entry.backup))
                 entry.replacement?.let { verify(it, temporary.getValue(it)) }
                 verify(file, original.getValue(file))
-                if (entry.replacement == null) Files.delete(file)
-                else {
-                    Files.move(entry.replacement, file, ATOMIC_MOVE, REPLACE_EXISTING)
-                    temporary.remove(entry.replacement)
+                val displaced = file.resolveSibling(".neo262-${UUID.randomUUID()}.original")
+                ExclusiveMove.move(file, displaced)
+                try {
+                    verify(displaced, original.getValue(file))
+                } catch (changed: Exception) {
+                    temporary.remove(entry.backup)
+                    throw RecoveryFailure(changed)
                 }
-                installed.add(entry)
+                // Until installation succeeds rollback must expect a vacant path.
+                installed.add(Entry(file, entry.backup, null, null))
+                temporary[displaced] = original.getValue(file)
+                if (entry.replacement != null) {
+                    ExclusiveMove.move(entry.replacement, file)
+                    temporary.remove(entry.replacement)
+                    installed[installed.lastIndex] = entry
+                }
                 checkpoint(Step.INSTALLED, file)
             }
             installed.forEach(::verifyOutput)
@@ -116,7 +133,10 @@ internal class Neo262Project(
             for ((tmp, snapshot) in temporary) {
                 try {
                     verify(tmp, snapshot)
-                    Files.delete(tmp)
+                    val retired = tmp.resolveSibling(".neo262-${UUID.randomUUID()}.retired")
+                    ExclusiveMove.move(tmp, retired)
+                    verify(retired, snapshot)
+                    Files.delete(retired)
                 } catch (_: IOException) {
                     cleanupFailed = true
                 }
@@ -136,13 +156,9 @@ internal class Neo262Project(
                 if (entry.output != null) {
                     // Capture the actual occupant before restoring. A changed occupant
                     // stays recoverable and a concurrent creation cannot be overwritten.
-                    val slot = Files.createTempFile(entry.file.parent, ".neo262-", ".withdrawn")
-                    val empty = capture(slot)
-                    temporary[slot] = empty
-                    verifyOutput(entry)
-                    verify(slot, empty)
-                    Files.move(entry.file, slot, ATOMIC_MOVE)
-                    temporary.remove(slot)
+                    val slot = entry.file.resolveSibling(".neo262-${UUID.randomUUID()}.withdrawn")
+                    checkpoint(Step.WITHDRAW, slot)
+                    ExclusiveMove.move(entry.file, slot)
                     verify(slot, entry.output)
                     temporary[slot] = entry.output
                 }
@@ -170,7 +186,7 @@ internal class Neo262Project(
             results.dropLast(1) + results.last().let { it.copy(notes = it.notes + notes) }
         } catch (failure: IOException) {
             val error = if (failure is RecoveryFailure) {
-                "NeoForge 26.2 rollback incomplete. Inspect retained .neo262-*.bak and .withdrawn siblings before retrying."
+                "NeoForge 26.2 rollback incomplete. Inspect retained .neo262-*.bak, .original and .withdrawn siblings before retrying."
             } else {
                 "NeoForge 26.2 publication failed. No edits committed."
             }
