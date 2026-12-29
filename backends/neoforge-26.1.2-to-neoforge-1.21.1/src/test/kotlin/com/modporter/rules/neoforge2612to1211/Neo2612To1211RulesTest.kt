@@ -65,6 +65,7 @@ class Neo2612To1211RulesTest {
                 id 'net.neoforged.moddev' version '2.0.140'
                 $plugin
             }
+            neoForge { version = project.neo_version }
             java.toolchain.languageVersion = JavaLanguageVersion.of(25)
             task publishMod(type: net.darkhax.curseforgegradle.TaskPublishCurseForge) {
                 def artifact = upload(project.id, jar)
@@ -99,6 +100,7 @@ class Neo2612To1211RulesTest {
             plugins {
                 id 'net.neoforged.moddev' version '2.0.140'
             }
+            neoForge { version = project.neo_version }
             dependencies {
                 implementation("org.tmatesoft.sqljet:sqljet:$pin") {
                 }
@@ -278,6 +280,35 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun validPropertiesCannotMaskAnUnboundOrConflictingModDevLoader() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n" +
+            "java.toolchain.languageVersion = JavaLanguageVersion.of(25)\n"
+        val binding = "neoForge { version = project.neo_version }"
+        for (body in listOf(
+            "", "neoForge { version = '26.1.2.76' }", "neoForge { version = other.neo_version }",
+            "neoForge { version = neoForgeVersion }", "neoForge { version = neo_version + '-dev' }",
+            "neoForge { version = neo_version; version = '26.1.2.76' }",
+            "neoForge { version = neo_version; setVersion('26.1.2.76') }",
+            "def neo_version = '26.1.2.76'\nneoForge { version = neo_version }",
+            "ext.set('neo_version', '26.1.2.76')\n$binding",
+            "$binding\nneoForge.version = '26.1.2.76'", "$binding\n$binding",
+            "// $binding\nneoForge { runs { version = neo_version } }"
+        )) {
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to header + body))
+            assertTrue(result.totalErrors > 0, body)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(header + body, root.resolve("build.gradle").readText())
+        }
+        for (rhs in listOf("neo_version", "project.neo_version", "\"\${neo_version}\"")) {
+            val script = header + "// neoForge.version = 'ignored'\nneoForge { version = $rhs }"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+            assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
     fun mandatoryPinsRejectDecodedDuplicatesAndHiddenAssignments() {
         val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
         for (extra in listOf("neo_version:26.1.2.76", "neo\\u005fversion 26.1.2.76",
@@ -346,6 +377,7 @@ class Neo2612To1211RulesTest {
                 id 'java'
                 id 'net.neoforged.moddev' version "${'$'}{moddev_version}"
             }
+            neoForge { version = project.neo_version }
         """.trimIndent()
         fun run(properties: String, script: String) = runPipeline(mapOf(
             "gradle.properties" to properties, "build.gradle" to script
@@ -701,6 +733,7 @@ class Neo2612To1211RulesTest {
             plugins {
                 id 'net.neoforged.moddev' version '2.0.148'
             }
+            neoForge { version = project.neo_version }
             java.toolchain.languageVersion = JavaLanguageVersion.of(mod_java_version as int)
         """.trimIndent()
         val (project, result) = runPipeline(mapOf(path to source, build to script))
@@ -1175,6 +1208,7 @@ class Neo2612To1211RulesTest {
                     }
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                     neoForge {
+                        version = project.neo_version
                         runs {
                             data {
                                 clientData()
@@ -1336,6 +1370,7 @@ class Neo2612To1211RulesTest {
                     plugins {
                         id 'net.neoforged.moddev' version '2.0.148'
                     }
+                    neoForge { version = project.neo_version }
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                     dependencies {
                     }
@@ -1361,6 +1396,7 @@ class Neo2612To1211RulesTest {
                     plugins {
                         id 'net.neoforged.moddev' version '2.0.148'
                     }
+                    neoForge { version = project.neo_version }
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                 """.trimIndent(),
                 "src/main/java/com/example/JetBrainsNull.java" to """
@@ -1526,6 +1562,7 @@ class Neo2612To1211RulesTest {
                     plugins {
                         id 'net.neoforged.moddev' version '2.0.146'
                     }
+                    neoForge { version = project.neo_version }
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                     dependencies {
                         // Example comment
@@ -2591,6 +2628,7 @@ class Neo2612To1211RulesTest {
                 plugins {
                     id 'net.neoforged.moddev' version '2.0.146'
                 }
+                neoForge { version = project.neo_version }
                 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                 dependencies {
                 }
@@ -2662,6 +2700,7 @@ class Neo2612To1211RulesTest {
                 plugins {
                     id 'net.neoforged.moddev' version '2.0.146'
                 }
+                neoForge { version = project.neo_version }
                 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
             """.trimIndent(),
             "src/main/resources/pack.mcmeta" to """{"pack":{"description":"x","min_format":[84,0],"max_format":[84,0]}}""",
@@ -2794,6 +2833,7 @@ class Neo2612To1211RulesTest {
                     plugins {
                         id 'net.neoforged.moddev'
                     }
+                    neoForge { version = project.neoforge_version }
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                 """.trimIndent()
             )
@@ -2812,7 +2852,7 @@ class Neo2612To1211RulesTest {
             mapOf(
                 "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\n",
                 "settings.gradle" to "plugins {\n    id 'net.neoforged.moddev.repositories' version '2.0.146'\n}\n",
-                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev'\n}\n"
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev'\n}\nneoForge { version = project.neo_version }\n"
             )
         )
         assertEquals(0, downRes.totalErrors, downRes.passResults.flatMap { it.errors }.joinToString("\n"))
@@ -3280,6 +3320,7 @@ class Neo2612To1211RulesTest {
                     plugins {
                         id 'net.neoforged.moddev' version '2.0.140'
                     }
+                    neoForge { version = project.neo_version }
                     java {
                         toolchain {
                             languageVersion = JavaLanguageVersion.of(25)
@@ -3356,7 +3397,7 @@ class Neo2612To1211RulesTest {
                     neo_version_range=[26,)
                     mod_id=rangetest
                 """.trimIndent() + "\n",
-                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\nneoForge { version = project.neo_version }\n",
                 "src/main/resources/META-INF/neoforge.mods.toml" to """
                     license = "MIT"
                     [[mods]]
@@ -3414,7 +3455,7 @@ class Neo2612To1211RulesTest {
         val (proj, res) = runPipeline(
             mapOf(
                 "gradle.properties" to "minecraft_version=26.1.2\nneo_version=26.1.2.126\nmod_id=cfgmod\n",
-                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n",
+                "build.gradle" to "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\nneoForge { version = project.neo_version }\n",
                 "src/main/resources/cfgmod.mixins.json" to """
                     {
                       "required": true,

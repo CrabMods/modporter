@@ -338,6 +338,29 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "refusal record"):
                         rs.verify_neo2612_candidate(suite, self.producer, suite["tag"])
 
+    def test_reports_cannot_be_shared_by_cases_or_ordinary_refusals(self):
+        for i in range(len(self.suite["cases"]) + len(self.suite["refusals"])):
+            for j in range(i):
+                with self.subTest(original=j, replay=i):
+                    suite = copy.deepcopy(self.suite)
+                    rows = suite["cases"] + suite["refusals"]
+                    rows[i]["reportSha256"] = rows[j]["reportSha256"]
+                    with self.assertRaisesRegex(ValueError, "Duplicate.*reportSha256"):
+                        self.verify(suite)
+                    with self.assertRaisesRegex(ValueError, "Duplicate.*reportSha256"):
+                        rs.verify_neo2612_candidate(suite, self.producer, suite["tag"])
+
+    def test_offline_controls_cannot_replay_any_other_report(self):
+        for name in self.suite["offlineManifestRefusals"]:
+            for row in self.suite["cases"] + self.suite["refusals"] + list(self.suite["offlineManifestRefusals"].values()):
+                if row is self.suite["offlineManifestRefusals"][name]:
+                    continue
+                with self.subTest(control=name, digest=row["reportSha256"]):
+                    suite = copy.deepcopy(self.suite)
+                    suite["offlineManifestRefusals"][name]["reportSha256"] = row["reportSha256"]
+                    with self.assertRaisesRegex(ValueError, "offline launcher manifest control"):
+                        rs.verify_neo2612_candidate(suite, self.producer, suite["tag"])
+
     def test_historical_observation_is_not_candidate_evidence(self):
         archived = json.loads((ROOT / "docs/verification-0.5.15-neo2612-backport.json").read_bytes())
         rs.verify_neo2612_backport_publication(archived, archived["producerSha256"], archived["tag"])

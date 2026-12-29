@@ -2,6 +2,8 @@ package com.modporter.rules.neoforge2612to1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.dependencies.PortCandidateCatalog
@@ -48,13 +50,14 @@ internal class Neo2612To1211BuildPass(
     private fun run(project: Path, apply: Boolean): PassResult {
         val propsFile = project.resolve("gradle.properties")
         val hasBuild = Files.isRegularFile(project.resolve("build.gradle")) || Files.isRegularFile(project.resolve("build.gradle.kts"))
-        if (!hasBuild && Files.notExists(propsFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        if (!hasBuild) {
             // Only source-only fixtures may omit version bindings, including in multi-project builds.
             val hasScripts = Files.walk(project).use { paths ->
                 paths.anyMatch { it.fileName.toString() in buildNames &&
                     project.relativize(it.parent).none { part -> part.toString() in excludes } }
             }
-            if (!hasScripts) return PassResult(name, emptyList())
+            if (hasScripts) return PassResult(name, emptyList(), errors = listOf("Cannot prove a root ModDevGradle loader binding"))
+            if (Files.notExists(propsFile, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         }
         val edits = mutableMapOf<Path, Pair<String, String>>()
         val errors = mutableListOf<String>()
@@ -77,6 +80,7 @@ internal class Neo2612To1211BuildPass(
             }
         }
 
+        lateinit var loaderKey: String
         var propertyPlugin = false
         var sqlJetVersion: String? = null
         try {
@@ -109,6 +113,7 @@ internal class Neo2612To1211BuildPass(
                 }
                 val withMc = replaceExactPin(before, mcKeys, sourceGame, context.target.coordinate.minecraft)
                 val withNeo = replaceExactPin(withMc, neoKeys, sourceLoader, loaderVersion)
+                loaderKey = neoKeys.single { uniqueProperty(before, listOf(it)) != null }
                 // Update optional range pins only when exact canonical literals match.
                 var next = withNeo
                 // A bounded source loader interval cannot become an open-ended
@@ -229,6 +234,9 @@ internal class Neo2612To1211BuildPass(
             val jspecifyPlan = NeoBackportJSpecify.detect(project)
             if (hasBuild) {
                 val rootBuild = project.resolve("build.gradle")
+                require(!(rootBuild.isRegularFile() && project.resolve("build.gradle.kts").isRegularFile())) {
+                    "Ambiguous root build scripts"
+                }
                 val curseCandidate = rootBuild.isRegularFile() && SourceMask.mask(rootBuild.readText(), literals = false)
                     .let { Regex("""(?m)^\s*id\s*\(?\s*['"]${Regex.escape(curseId)}['"][^\r\n]*['"](?:1\.2\.30|1\.3\.33)['"]""").containsMatchIn(it) }
                 Files.walk(project).use { paths ->
@@ -246,6 +254,13 @@ internal class Neo2612To1211BuildPass(
                             }.toList()
 
                             val isSettings = script.fileName.toString().startsWith("settings.gradle")
+                            if (!isSettings && script.parent == project) {
+                                verifyLoaderBinding(original, script.fileName.toString(), loaderKey)
+                            } else {
+                                require(!Regex("""\bneoForge\b""").containsMatchIn(syntax)) {
+                                    "Additional NeoForge configuration in ${project.relativize(script)}"
+                                }
+                            }
                             if (propertyPlugin) {
                                 val expected = if (script == project.resolve("build.gradle")) 1 else 0
                                 require(Regex("""\bmoddev_version\b""").findAll(code).count() == expected &&
@@ -340,6 +355,38 @@ internal class Neo2612To1211BuildPass(
             },
             errors = errors
         )
+    }
+
+    private fun verifyLoaderBinding(source: String, fileName: String, key: String) {
+        val dialect = GradleDslDialect.fromFileName(fileName)
+        val doc = GradleDslParser.parse(source, dialect).requireBalanced()
+        val applied = SourceMask.appliedBuildCode(source)
+        val moddev = Regex("""(?m)^[ \t]*id[ \t]*\(?[ \t]*(['"])net\.neoforged\.moddev\1""")
+        require(moddev.findAll(applied).count() == 1) { "Unproved root ModDevGradle application" }
+        val block = doc.topLevelBlocks.singleOrNull { it.qualifiedHeader == "neoForge" }
+        require(block != null && block.closureParameters.isEmpty() &&
+            doc.tokens.count { it.text == "neoForge" } == 1) {
+            "Expected one unambiguous top-level neoForge block"
+        }
+        val assignment = block.statements.singleOrNull { it.assignmentTarget == "version" }
+        val setters = doc.tokens.filter { it.startOffset in block.bodyStartOffset until block.bodyEndOffset &&
+            it.text in setOf("version", "setVersion", "neoFormVersion", "setNeoFormVersion") }
+        require(assignment != null && assignment.trailingBlock == null &&
+            assignment.tokens.getOrNull(1)?.text == "=" && setters.singleOrNull()?.startOffset == assignment.startOffset) {
+            "Expected one direct neoForge version assignment"
+        }
+        val syntax = SourceMask.mask(source)
+        val shadow = Regex("""\b(?:$key|project)\s*(?:[+*/?-]?=(?!=)|\bby\b)|\b(?:def|val|var)\s+(?:$key|project|version)\b""")
+        val propertyWrite = Regex("""\b(?:set|setProperty)\s*\(?\s*['"]$key['"]|\[\s*['"]$key['"]\s*]\s*=""")
+        require(!shadow.containsMatchIn(syntax) && !propertyWrite.containsMatchIn(applied)) {
+            "Shadowed NeoForge version binding"
+        }
+        val rhs = assignment.assignmentValueSpan?.slice(source)
+        val bound = when (dialect) {
+            GradleDslDialect.GROOVY -> rhs in setOf(key, "project.$key", "\"\$$key\"", "\"\${$key}\"", "\"\${project.$key}\"")
+            GradleDslDialect.KOTLIN -> rhs == "project.property(\"$key\") as String"
+        }
+        require(bound) { "Unproved neoForge version binding to $key" }
     }
 
     // Both reviewed source plugins require a Java 25 Gradle daemon. The 1.1.28

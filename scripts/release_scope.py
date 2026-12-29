@@ -1048,6 +1048,9 @@ def verify_neo2612_backport_publication(suite, producer, tag):
                        "net.neoforged.neoforge.data.event.GatherDataEvent.Client"} <= apis,
                   "Incomplete refusal API proof for constructionwand")
 
+    reports = [row["reportSha256"] for row in raw_cases + refusals]
+    check(len(set(reports)) == len(reports), "Duplicate NeoForge backport reportSha256 across cases or refusals")
+
     reg = suite.get("routeBRegression")
     check(isinstance(reg, dict)
           and isinstance(reg.get("baselineTag"), str) and bool(re.fullmatch(r"v\d+\.\d+\.\d+", reg["baselineTag"]))
