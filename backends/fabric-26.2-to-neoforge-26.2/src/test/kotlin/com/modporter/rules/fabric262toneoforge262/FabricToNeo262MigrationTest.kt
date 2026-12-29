@@ -2610,6 +2610,71 @@ class FabricToNeo262MigrationTest {
         assertTrue("it.options.release = 25" in root.resolve("build.gradle").readText())
     }
 
+    private fun storedJar(vararg entries: Pair<String, ByteArray>): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(out).use { zip ->
+            for ((name, data) in entries) {
+                zip.putNextEntry(java.util.zip.ZipEntry(name).apply {
+                    method = java.util.zip.ZipEntry.STORED
+                    size = data.size.toLong()
+                    crc = java.util.zip.CRC32().apply { update(data) }.value
+                })
+                zip.write(data)
+                zip.closeEntry()
+            }
+        }
+        return out.toByteArray()
+    }
+
+    private fun assertRejectedDirectAndNested(data: ByteArray, reason: String) {
+        val direct = Files.write(tempDir.resolve("direct.jar"), data)
+        val nested = Files.write(tempDir.resolve("umbrella.jar"), storedJar("META-INF/jars/lib.jar" to data))
+        for (path in listOf(direct, nested)) {
+            val failure = kotlin.test.assertFailsWith<IllegalArgumentException> {
+                FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("demo/Foo.class"))
+            }
+            assertTrue(reason in failure.message.orEmpty(), "$path: $failure")
+        }
+    }
+
+    @Test
+    fun sdkRejectsDuplicateJarEntriesBeforeDeduplication() {
+        for (name in listOf("demo/Foo.class", "data/config", "META-INF/MANIFEST.MF", "demo/")) {
+            // ZipOutputStream disallows duplicates. Rename the second entry in both ZIP headers.
+            val alias = "X" + name.drop(1)
+            val one = if (name.endsWith("/")) byteArrayOf() else "one".toByteArray()
+            val two = if (name.endsWith("/")) byteArrayOf() else "two".toByteArray()
+            for ((first, second) in listOf(one to two, two to one)) {
+                val data = storedJar(name to first, alias to second).toString(Charsets.ISO_8859_1)
+                    .replace(alias, name).toByteArray(Charsets.ISO_8859_1)
+                assertRejectedDirectAndNested(data, "Duplicate JAR entry: $name")
+            }
+        }
+    }
+
+    @Test
+    fun sdkChecksDirectoryCrcBeforeRejectingNonemptyPayloads() {
+        val data = storedJar("demo/" to "abcdef".toByteArray())
+        assertRejectedDirectAndNested(data, "Non-empty JAR directory: demo/")
+        val corrupt = data.toString(Charsets.ISO_8859_1).replace("abcdef", "abcdeX").toByteArray(Charsets.ISO_8859_1)
+        assertRejectedDirectAndNested(corrupt, "Bad SDK entry CRC:")
+    }
+
+    @Test
+    fun sdkAcceptsEmptyDirectoriesAndIncludesTheirNamesInJijMembership() {
+        val entry = "demo/Foo.class"
+        val payload = "same".toByteArray()
+        val direct = Files.write(tempDir.resolve("direct.jar"), storedJar(entry to payload, "demo/" to byteArrayOf()))
+        fun lookup(directory: String): ByteArray? {
+            val library = storedJar(directory to byteArrayOf(), entry to payload)
+            val nested = Files.write(tempDir.resolve("umbrella.jar"), storedJar("META-INF/jars/lib.jar" to library))
+            return FabricToNeo262SdkContext.findClassBytesInJars(listOf(direct, nested), listOf(entry))
+        }
+        assertTrue(payload.contentEquals(lookup("demo/")))
+        val failure = kotlin.test.assertFailsWith<IllegalArgumentException> { lookup("other/") }
+        assertTrue("Duplicate SDK class $entry" in failure.message.orEmpty())
+    }
+
     @Test
     fun `sdk classpath deduplicates nested jij reordered loom manifest but rejects changed entries`() {
         val marker = FabricToNeo262ContractsMarker::class.java

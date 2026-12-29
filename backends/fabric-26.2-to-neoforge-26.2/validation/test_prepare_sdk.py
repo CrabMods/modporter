@@ -68,6 +68,48 @@ class SdkClasspathTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Foo.class"):
                 sdk._inspect_classpath([container, second])
 
+    def assert_rejected_direct_and_nested(self, data, reason, *, bad_crc=False):
+        direct = self.root / "direct.jar"
+        direct.write_bytes(data)
+        nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": data})
+        for path in (direct, nested):
+            with self.subTest(path=path.name):
+                with self.assertRaises(ValueError) as failure:
+                    sdk._inspect_classpath([path])
+                if bad_crc:
+                    self.assertIsInstance(failure.exception.__cause__, zipfile.BadZipFile)
+                    self.assertIn(reason, str(failure.exception.__cause__))
+                else:
+                    self.assertIn(reason, str(failure.exception))
+
+    def test_duplicate_jar_entries_are_rejected_before_deduplication(self):
+        for name in ("demo/Foo.class", "data/config", "META-INF/MANIFEST.MF", "demo/"):
+            for first, second in ((b"one", b"two"), (b"two", b"one")):
+                with self.subTest(name=name, first=first):
+                    out = io.BytesIO()
+                    with zipfile.ZipFile(out, "w") as jar:
+                        jar.writestr(name, b"" if name.endswith("/") else first)
+                        with self.assertWarnsRegex(UserWarning, "Duplicate name"):
+                            jar.writestr(name, b"" if name.endswith("/") else second)
+                    self.assert_rejected_direct_and_nested(out.getvalue(), f"Duplicate JAR entry: {name}")
+
+    def test_directory_crc_is_checked_before_rejecting_nonempty_payloads(self):
+        data = archive(**{"demo/": b"abcdef"})
+        self.assert_rejected_direct_and_nested(data, "Non-empty JAR directory: demo/")
+        self.assert_rejected_direct_and_nested(data.replace(b"abcdef", b"abcdeX"),
+                                               "Bad CRC-32 for file 'demo/'", bad_crc=True)
+
+    def test_empty_directory_is_valid_and_part_of_jij_membership(self):
+        entries = {"demo/Foo.class": b"same", "demo/": b""}
+        direct = self.jar("direct.jar", entries)
+        same = archive(**{"demo/": b"", "demo/Foo.class": b"same"})
+        nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": same})
+        self.assertEqual(2, len(sdk._inspect_classpath([direct, nested])))
+        changed = archive(**{"other/": b"", "demo/Foo.class": b"same"})
+        nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": changed})
+        with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Foo.class"):
+            sdk._inspect_classpath([direct, nested])
+
     def test_nested_jij_deduplicates_reordered_loom_manifest_but_rejects_changes(self):
         mf_a = (
             "Manifest-Version: 1.0\r\n"

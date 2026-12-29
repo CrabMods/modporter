@@ -180,8 +180,12 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
             val hex = HexFormat.of()
             JarFile(path.toFile()).use { file ->
                 require(file.size() > 0) { "Empty SDK archive: $label" }
+                // Reject ambiguous names before opening any stream by name.
+                val seenEntries = mutableSetOf<String>()
                 for (entry in file.entries()) {
-                    if (entry.isDirectory) continue
+                    require(seenEntries.add(entry.name)) { "Duplicate JAR entry: ${entry.name} in $label" }
+                }
+                for (entry in file.entries()) {
                     val name = entry.name
                     val isNested = name.endsWith(".jar") &&
                         (name.startsWith("META-INF/jars/") || name.startsWith("META-INF/jarjar/"))
@@ -200,10 +204,11 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                         }
                     } else {
                         val digest = MessageDigest.getInstance("SHA-256")
-                        CheckedInputStream(DigestInputStream(file.getInputStream(entry), digest), crc).use { input ->
+                        val size = CheckedInputStream(DigestInputStream(file.getInputStream(entry), digest), crc).use { input ->
                             input.transferTo(OutputStream.nullOutputStream())
                         }
                         require(crc.value == entry.crc) { "Bad SDK entry CRC: $label!/$name" }
+                        require(!entry.isDirectory || size == 0L) { "Non-empty JAR directory: $name in $label" }
                         entrySha = hex.formatHex(digest.digest())
                     }
                     entryHashes.add(name to entrySha)

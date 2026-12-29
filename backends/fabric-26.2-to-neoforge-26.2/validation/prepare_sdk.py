@@ -121,11 +121,14 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
             with zipfile.ZipFile(source) as archive:
                 if not archive.infolist():
                     raise ValueError(f"Empty SDK archive: {label}")
+                seen_entries: set[str] = set()
                 for entry in archive.infolist():
-                    if entry.is_dir():
-                        continue
+                    if entry.filename in seen_entries:
+                        raise ValueError(f"Duplicate JAR entry: {entry.filename} in {label}")
+                    seen_entries.add(entry.filename)
+                for entry in archive.infolist():
                     name = entry.filename
-                    # Reading each entry verifies compressed data and CRC, including resources.
+                    # Read to EOF for CRC verification, even for directories.
                     with archive.open(entry) as stream:
                         if name.endswith(".jar") and name.startswith(("META-INF/jars/", "META-INF/jarjar/")):
                             data = stream.read()
@@ -138,6 +141,8 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
                             h = hashlib.sha256()
                             while chunk := stream.read(65536):
                                 h.update(chunk)
+                            if entry.is_dir() and entry.file_size != 0:
+                                raise ValueError(f"Non-empty JAR directory: {name} in {label}")
                             entry_sha = h.hexdigest()
                     entry_hashes.append((name, entry_sha))
                     if (name.endswith(".class") and not name.startswith("META-INF/")
