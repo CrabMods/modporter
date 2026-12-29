@@ -2598,6 +2598,83 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    private fun inheritedProbeSdk(
+        descriptor: String, externalDeclaration: String, interfaceDeclaration: (String) -> String,
+    ): NeoForgeToFabricSdkContext {
+        val table = conflictingProbeMappings("net.minecraft.test.Left", "net.minecraft.test.Right", descriptor)
+        val sources = mappingFixtureSources(table)
+        Files.createDirectories(sources.resolve("external")).resolve("External.java").writeText(
+            "package external; public $externalDeclaration")
+        for (name in listOf("Left", "Right")) {
+            sources.resolve("net/minecraft/test/$name.java").writeText(
+                "package net.minecraft.test; public ${interfaceDeclaration(name)}")
+        }
+        return NeoForgeToFabricSdkContext(sdkPair = null, overrideMappingTable = table,
+            overrideTargetClasspath = testTargetSdkClasspath(), fixtureSourceRoot = sources)
+    }
+
+    @Test
+    fun concreteSuperclassCannotMaskSpecializedInterfaceOwnersInEitherOrder() {
+        for (order in listOf("Left<String>, Right<String>", "Right<String>, Left<String>")) {
+            for (receiver in listOf("", "this.")) {
+                val root = tempDir.resolve("specialized-interfaces-${order.substringBefore('<')}-${receiver.length}")
+                writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+                    package demo;
+                    import external.External;
+                    import net.minecraft.test.Left;
+                    import net.minecraft.test.Right;
+                    final class Both extends External implements $order {
+                        Integer run() { return ${receiver}probe("x"); }
+                    }
+                """.trimIndent()))
+                val sdk = inheritedProbeSdk(
+                    "(Ljava/lang/Object;)Ljava/lang/Number;",
+                    "class External { public Integer probe(String s) { return 1; } }",
+                ) { "interface $it<T> { Number probe(T s); }" }
+                assertAmbiguousWithoutWrites(root, sdk, "method candidates for probe")
+            }
+        }
+    }
+
+    @Test
+    fun specializedSuperclassCannotMaskAnInterfaceOwner() {
+        val root = tempDir.resolve("specialized-superclass")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            final class Both extends External<String> implements Left {
+                Integer run() { return probe("x"); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk(
+            "(Ljava/lang/String;)Ljava/lang/Number;",
+            "class External<T> { public Integer probe(T s) { return 1; } }",
+        ) { "interface $it { Number probe(String s); }" }
+        assertAmbiguousWithoutWrites(root, sdk, "method candidates for probe")
+    }
+
+    @Test
+    fun distinctInheritedOverloadsRenameOnlyTheMappedStringCall() {
+        val root = tempDir.resolve("distinct-inherited-overloads")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            abstract class Both extends External implements Left {
+                void run(Object obj) { probe("x"); probe(obj); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk(
+            "(Ljava/lang/String;)V",
+            "class External { public void probe(Object obj) {} }",
+        ) { "interface $it { void probe(String s); }" }
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Both.java").readText()
+        assertTrue("alpha(\"x\");" in text && "probe(obj);" in text, text)
+    }
+
     // Keep these declarations on the solver's fixture path, outside projectOwners.
     private fun externalProbeSdk(covariant: Boolean = false): NeoForgeToFabricSdkContext {
         val left = "net.minecraft.test.Left"

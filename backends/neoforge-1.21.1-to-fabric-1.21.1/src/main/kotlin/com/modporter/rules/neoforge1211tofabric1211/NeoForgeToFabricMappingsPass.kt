@@ -542,6 +542,17 @@ internal class NeoForgeToFabricMappingsPass(
         return calculated()
     }
 
+    private fun specializedParamDescriptor(
+        receiver: ResolvedReferenceType,
+        declaration: ResolvedMethodDeclaration,
+    ): String = buildString {
+        append('(')
+        for (i in 0 until declaration.numberOfParams) {
+            append(jvmTypeDescriptor(receiver.useThisTypeParametersOnTheGivenType(declaration.getParam(i).type)))
+        }
+        append(')')
+    }
+
     private fun resolveMethodOnProvenTypes(
         call: MethodCallExpr, receiver: ResolvedReferenceType, activeSolver: CombinedTypeSolver,
         selected: ResolvedMethodDeclaration?,
@@ -578,8 +589,14 @@ internal class NeoForgeToFabricMappingsPass(
             // does not distinguish an unrelated owner's signature (JLS 8.4.2).
             val lineage = hierarchy(selected.declaringType()).map { it.qualifiedName }.toSet()
             val parameters = key.descriptor.substringBefore(')')
-            require(matches.none { jvmMethodDescriptor(it).substringBefore(')') == parameters &&
-                it.declaringType().qualifiedName !in lineage }) { "Conflicting method owners" }
+            // Distinct erasures can still describe the same parameters on this receiver.
+            val specialized = specializedParamDescriptor(receiver, selected)
+            require(matches.none {
+                it.declaringType().qualifiedName !in lineage && (
+                    jvmMethodDescriptor(it).substringBefore(')') == parameters ||
+                    specializedParamDescriptor(receiver, it) == specialized
+                )
+            }) { "Conflicting method owners" }
             return selected
         }
         return matches.single()
