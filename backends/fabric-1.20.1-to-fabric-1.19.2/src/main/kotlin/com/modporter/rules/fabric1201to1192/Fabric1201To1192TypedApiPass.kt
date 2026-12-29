@@ -259,7 +259,7 @@ internal class Fabric1201To1192TypedApiPass(
 
     private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root)
+        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val refusedFiles = mutableSetOf<Path>()
@@ -274,7 +274,7 @@ internal class Fabric1201To1192TypedApiPass(
 
         val parsed = linkedMapOf<Path, CompilationUnit>()
         for (file in info.allJavaFiles) {
-            val result = parser.parse(file)
+            val result = parser.parse(sdk.originalText(file))
             if (!result.isSuccessful || result.result.isEmpty) {
                 refusedFiles.add(file)
                 execution.match("fabric.b1201.refuse-unsupported-1201-feature", file, 1).refuse(

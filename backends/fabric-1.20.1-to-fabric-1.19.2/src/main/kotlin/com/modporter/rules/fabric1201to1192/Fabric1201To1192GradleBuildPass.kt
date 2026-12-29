@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric1201to1192
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
@@ -24,7 +25,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * Backports Yarn Fabric 1.20.1 Gradle/Loom/resources/datapacks to Yarn Fabric 1.19.2
@@ -172,7 +172,7 @@ internal class Fabric1201To1192GradleBuildPass(
 
     private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root)
+        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val pendingWrites = linkedMapOf<Path, String>()
@@ -191,9 +191,9 @@ internal class Fabric1201To1192GradleBuildPass(
         }
 
         // 1. gradle-wrapper.properties -> Gradle 8.10.2 (pinned SHA-256)
-        val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val wrapperProps = ProjectFileJournal.child(root, "gradle/wrapper/gradle-wrapper.properties")
         if (wrapperProps.isRegularFile()) {
-            val orig = wrapperProps.readText()
+            val orig = sdk.originalText(wrapperProps)
             var updated = Regex("""(?m)^(distributionUrl\s*=\s*).*$""").replace(orig) { m ->
                 "${m.groupValues[1]}https\\://services.gradle.org/distributions/gradle-$TARGET_GRADLE_VERSION-bin.zip"
             }
@@ -220,7 +220,7 @@ internal class Fabric1201To1192GradleBuildPass(
         val buildCodeTokens = buildDoc?.tokens?.filterNot { it.isTrivia }.orEmpty()
         val settingsFile = info.settingsGradlePath
         val origSettingsText = if (settingsFile != null && settingsFile.isRegularFile()) {
-            info.settingsGradleText ?: settingsFile.readText()
+            info.settingsGradleText ?: sdk.originalText(settingsFile)
         } else null
         val isSettingsKts = settingsFile?.fileName?.toString()?.endsWith(".kts") == true
         val settingsDialect = settingsFile?.let { GradleDslDialect.fromFileName(it.fileName.toString()) } ?: GradleDslDialect.GROOVY
@@ -272,7 +272,7 @@ internal class Fabric1201To1192GradleBuildPass(
         }
         val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
-            val orig = propsFile.readText()
+            val orig = sdk.originalText(propsFile)
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
             val outLines = mutableListOf<String>()
             var changed = false
@@ -382,6 +382,7 @@ internal class Fabric1201To1192GradleBuildPass(
             if (updatedSettings != origSettingsText) pendingWrites[settingsFile.toAbsolutePath().normalize()] = updatedSettings
         } else if (info.buildGradlePath != null && usesFabricLoomInBuild) {
             val generatedSettings = root.resolve(if (info.isKotlinDsl) "settings.gradle.kts" else "settings.gradle")
+            sdk.inputs(root).expectAbsent(generatedSettings)
             val content = if (info.isKotlinDsl) {
                 "pluginManagement {\n    repositories {\n        maven(url = \"https://maven.fabricmc.net/\") { name = \"Fabric\" }\n        mavenCentral()\n        gradlePluginPortal()\n    }\n}\n"
             } else {
@@ -551,17 +552,23 @@ internal class Fabric1201To1192GradleBuildPass(
         // 4. fabric.mod.json depends: fabricloader, minecraft, java
         val fmj = info.fabricModJson
         if (fmj != null && fmj.isRegularFile()) {
-            val orig = fmj.readText()
+            val orig = sdk.originalText(fmj)
             val obj = Json.parseToJsonElement(orig).jsonObject.toMutableMap()
             val deps = (obj["depends"] as? JsonObject)?.toMutableMap()
             if (deps != null) {
                 var fmjChanged = false
                 if (deps.containsKey("fabricloader")) {
-                    val targetLoader = sdk.targetModsById["fabricloader"]?.version ?: "0.16.10"
-                    val newRange = ">=$targetLoader"
-                    if (deps["fabricloader"]?.jsonPrimitive?.content != newRange) {
-                        deps["fabricloader"] = JsonPrimitive(newRange)
-                        fmjChanged = true
+                    val targetLoader = sdk.targetModsById["fabricloader"]?.version
+                    if (targetLoader.isNullOrBlank()) {
+                        execution.match("fabric.b1201.fabric-mod-json", fmj, 1).refuse(
+                            "[MISSING_TARGET_SDK] fabricloader requires a version from the target SDK."
+                        )
+                    } else {
+                        val newRange = ">=$targetLoader"
+                        if (deps["fabricloader"]?.jsonPrimitive?.content != newRange) {
+                            deps["fabricloader"] = JsonPrimitive(newRange)
+                            fmjChanged = true
+                        }
                     }
                 }
                 val mcEl = deps["minecraft"]
@@ -650,7 +657,7 @@ internal class Fabric1201To1192GradleBuildPass(
         for (decl in info.mixinDeclarations) {
             val cfgPath = decl.configPath ?: continue
             if (!cfgPath.isRegularFile()) continue
-            val obj = Json.parseToJsonElement(cfgPath.readText()).jsonObject.toMutableMap()
+            val obj = Json.parseToJsonElement(sdk.originalText(cfgPath)).jsonObject.toMutableMap()
             val oldCompat = obj["compatibilityLevel"]?.jsonPrimitive?.content
             if (oldCompat == "JAVA_21" || oldCompat == "JAVA_25") {
                 obj["compatibilityLevel"] = JsonPrimitive("JAVA_17")
@@ -666,10 +673,10 @@ internal class Fabric1201To1192GradleBuildPass(
         val hasData = info.resourceRoots.any { Files.isDirectory(it.resolve("data")) }
         val targetPackFormat = if (hasAssets && !hasData) 9 else 10
         for (resRoot in info.resourceRoots) {
-            val metadata = resRoot.resolve("pack.mcmeta")
+            val metadata = ProjectFileJournal.child(resRoot, "pack.mcmeta")
             if (!metadata.isRegularFile()) continue
             val document = try {
-                Json.parseToJsonElement(metadata.readText()).jsonObject
+                Json.parseToJsonElement(sdk.originalText(metadata)).jsonObject
             } catch (_: Exception) {
                 execution.match("fabric.b1201.pack-mcmeta", metadata, 1).refuse("[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON.")
                 continue
@@ -696,10 +703,10 @@ internal class Fabric1201To1192GradleBuildPass(
 
         // 7. Datapack JSON backports & fail-closed checks (loot `any_of` -> `alternative`, refuse 1.19.4+/1.20-only formats)
         for (resRoot in info.resourceRoots) {
-            val dataDir = resRoot.resolve("data")
+            val dataDir = ProjectFileJournal.child(resRoot, "data")
             if (!Files.isDirectory(dataDir)) continue
             val jsonFiles = Files.walk(dataDir).use { s ->
-                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }.sorted().toList()
+                s.filter { Files.isRegularFile(ProjectFileJournal.checked(it)) && it.fileName.toString().endsWith(".json") }.sorted().toList()
             }
             for (jf in jsonFiles) {
                 val relParts = dataDir.relativize(jf).map { it.toString() }
@@ -712,7 +719,7 @@ internal class Fabric1201To1192GradleBuildPass(
                     continue
                 }
                 if (category == "recipes") {
-                    val obj = runCatching { Json.parseToJsonElement(jf.readText()).jsonObject }.getOrNull()
+                    val obj = runCatching { Json.parseToJsonElement(sdk.originalText(jf)).jsonObject }.getOrNull()
                     val recType = (obj?.get("type") as? JsonPrimitive)?.content
                     if (recType == "minecraft:smithing_transform" || recType == "smithing_transform" ||
                         recType == "minecraft:smithing_trim" || recType == "smithing_trim"
@@ -728,12 +735,12 @@ internal class Fabric1201To1192GradleBuildPass(
                 }
             }
             val mcFunctions = Files.walk(dataDir).use { s ->
-                s.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".mcfunction") }.sorted().toList()
+                s.filter { Files.isRegularFile(ProjectFileJournal.checked(it)) && it.fileName.toString().endsWith(".mcfunction") }.sorted().toList()
             }
             for (fnFile in mcFunctions) {
                 val relParts = dataDir.relativize(fnFile).map { it.toString() }
                 if (relParts.size < 3 || relParts[1] != "functions") continue
-                val before = fnFile.readText()
+                val before = sdk.originalText(fnFile)
                 val after = WEATHER_DURATION_RX.replace(before) { m ->
                     val secs = m.groupValues[2].toIntOrNull()
                     if (secs != null && secs in 1..1_000_000) "${m.groupValues[1]} $secs" else m.value
@@ -1067,7 +1074,7 @@ internal class Fabric1201To1192GradleBuildPass(
     ) {
         val declared = info.mixinDeclarations.mapNotNull { decl ->
             val cfg = decl.configPath ?: return@mapNotNull null
-            Json.parseToJsonElement(cfg.readText()).jsonObject["refmap"]
+            Json.parseToJsonElement(sdk.originalText(cfg)).jsonObject["refmap"]
         }
         if (declared.isEmpty()) return
         val rule = "fabric.b1201.loom-refmap"
@@ -1216,7 +1223,7 @@ internal class Fabric1201To1192GradleBuildPass(
         execution: RuleExecution,
         pendingWrites: MutableMap<Path, String>,
     ) {
-        val parsed = runCatching { Json.parseToJsonElement(jsonFile.readText()) }.getOrNull() ?: return
+        val parsed = runCatching { Json.parseToJsonElement(sdk.originalText(jsonFile)) }.getOrNull() ?: return
         var hit = false
         fun transform(el: JsonElement): JsonElement = when (el) {
             is JsonArray -> JsonArray(el.map { transform(it) })

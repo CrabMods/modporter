@@ -268,13 +268,10 @@ def _verify_guard_preserved(guard_path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    producer_group = parser.add_mutually_exclusive_group(required=True)
-    producer_group.add_argument("--jar", type=Path, default=None)
-    producer_group.add_argument("--components-zip", type=Path, default=None)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--java-21", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
@@ -284,27 +281,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
+    repo_root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_sha = _sha256(distribution)
+
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    if args.components_zip is not None:
-        comp_zip = args.components_zip.resolve(strict=True)
-        producer_sha = _sha256(comp_zip)
-        cli_root = work / "components-cli"
-        if cli_root.exists():
-            raise FileExistsError(cli_root)
-        with zipfile.ZipFile(comp_zip) as zf:
-            zf.extractall(cli_root)
-        cli_bin = cli_root / ("modporter.cmd" if os.name == "nt" else "modporter")
-        if not cli_bin.is_file():
-            raise FileNotFoundError(f"Missing CLI launcher inside {comp_zip}: {cli_bin}")
-        if os.name != "nt":
-            cli_bin.chmod(0o755)
-        jar_path = None
-    else:
-        jar_path = args.jar.resolve(strict=True)
-        producer_sha = _sha256(jar_path)
-        cli_bin = None
-    repo_root = Path(__file__).resolve().parents[3]
 
     jdk17_home = _resolve_java_home(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME")
     jdk21_home = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
@@ -317,18 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     gradle_home = gradle_home_raw.resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FABRIC1201_TO_1192_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FABRIC1201_TO_1192_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from prepare_sdk import prepare_sdks
-
-        spec = prepare_sdks(work / "sdk", repo_root, jdk17_home, gradle_home)
-        sdk_lock_raw = Path(spec["sdkLock"])
-    sdk_lock = sdk_lock_raw.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
@@ -357,23 +333,17 @@ def main(argv: list[str] | None = None) -> int:
 
     cli_env = _cli_env(os.environ)
     cli_env["JAVA_HOME"] = str(jdk21_home)
+    cli_env["MODPORTER_JAVA_17_HOME"] = str(jdk17_home)
     cli_env["PATH"] = f"{jdk21_home / 'bin'}{os.pathsep}{cli_env.get('PATH', '')}"
-    if cli_bin is not None:
-        port_cmd = [
-            str(cli_bin), "port",
-            "--src", str(input_dir), "--out", str(ported_dir),
-            "--from", "fabric@1.20.1", "--to", "fabric@1.19.2",
-            "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
-            "--report", str(report_path),
-        ]
-    else:
-        port_cmd = [
-            _java_exe(jdk21_home), "-jar", str(jar_path), "port",
-            "--src", str(input_dir), "--out", str(ported_dir),
-            "--from", "fabric@1.20.1", "--to", "fabric@1.19.2",
-            "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
-            "--report", str(report_path),
-        ]
+    port_cmd = [
+        cli, "port",
+        "--src", str(input_dir),
+        "--out", str(ported_dir),
+        "--from", "fabric@1.20.1",
+        "--to", "fabric@1.19.2",
+        "--experimental",
+        "--report", str(report_path),
+    ]
     subprocess.run(port_cmd, env=cli_env, check=True)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):

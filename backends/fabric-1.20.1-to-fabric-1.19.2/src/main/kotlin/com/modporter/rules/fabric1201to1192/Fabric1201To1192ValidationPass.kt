@@ -72,7 +72,7 @@ internal class Fabric1201To1192ValidationPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root)
+        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
         val execution = RuleExecution()
 
         val srcDir = root.resolve("src")

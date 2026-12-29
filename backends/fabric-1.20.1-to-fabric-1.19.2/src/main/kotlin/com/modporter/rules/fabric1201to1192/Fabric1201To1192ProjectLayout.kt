@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric1201to1192
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslToken
@@ -17,7 +18,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 internal object Fabric1201To1192ProjectLayout {
     enum class MappingMode { YARN, OFFICIAL, AMBIGUOUS }
@@ -53,16 +53,45 @@ internal object Fabric1201To1192ProjectLayout {
         val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
         val allJavaFiles: List<Path>
             get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
-                Files.walk(dir).use { s ->
-                    s.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
+                Files.walk(ProjectFileJournal.checked(dir)).use { s ->
+                    s.filter { ProjectFileJournal.checked(it).isRegularFile() && it.extension == "java" }.sorted().toList()
                 }
             }.distinct()
     }
 
-    private val SRC_DIR_PLUS_EQ = Regex(
-        """(?m)^\s*sourceSets\.main\.(java|resources)\.srcDirs\s*\+=\s*(?:\[\s*)?([^\]\r\n]+?)(?:\s*\])?\s*$"""
-    )
-    private val QUOTED = Regex("""['"]([^'"]+)['"]""")
+    private fun sourceDirs(script: String, dialect: GradleDslDialect, java: MutableSet<String>, resources: MutableSet<String>) {
+        val doc = GradleDslParser.parse(script, dialect)
+        for (statement in doc.topLevelStatements) {
+            val t = statement.tokens
+            val target = when (t.take(8).joinToString("") { it.text }) {
+                "sourceSets.main.java.srcDirs+=" -> java
+                "sourceSets.main.resources.srcDirs+=" -> resources
+                else -> continue
+            }
+            require(doc.diagnostics.isEmpty() && statement.trailingBlock == null) { "Malformed source set" }
+            val args = t.drop(8)
+            val values = if (args.firstOrNull()?.text == "[" && args.lastOrNull()?.text == "]") {
+                args.drop(1).dropLast(1)
+            } else {
+                require(args.size == 1) { "Expected literal source directory" }
+                args
+            }
+            require(values.size % 2 == 1) { "Malformed source directories" }
+            for ((index, token) in values.withIndex()) {
+                if (index % 2 == 1) require(token.text == ",")
+                else {
+                    require('\\' !in token.text) { "Escaped source directory" }
+                    target.add(requireNotNull(token.unquotedLiteralOrNull(dialect)) { "Computed source directory" })
+                }
+            }
+        }
+    }
+
+    private fun uniqueResource(roots: List<Path>, name: String): Path? {
+        val files = roots.map { ProjectFileJournal.child(it, name) }.distinct().filter { it.isRegularFile() }
+        require(files.size <= 1) { "Ambiguous resource ownership" }
+        return files.singleOrNull()
+    }
 
     internal fun rawGradleStringInner(tok: GradleDslToken): String? {
         if (tok.kind != GradleDslTokenKind.STRING) return null
@@ -75,11 +104,11 @@ internal object Fabric1201To1192ProjectLayout {
         return tok.text.substring(delimLen, tok.text.length - delimLen)
     }
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
-        val f = projectDir.resolve("gradle.properties")
+    fun parseProperties(projectDir: Path, inputs: ProjectFileJournal = ProjectFileJournal(projectDir)): Map<String, String> {
+        val f = ProjectFileJournal.child(projectDir, "gradle.properties")
         if (!f.isRegularFile()) return emptyMap()
         val out = linkedMapOf<String, String>()
-        for (raw in f.readText().lineSequence()) {
+        for (raw in inputs.readText(f).lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
@@ -89,46 +118,40 @@ internal object Fabric1201To1192ProjectLayout {
         return out
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
+    fun inspect(projectDir: Path, inputs: ProjectFileJournal = ProjectFileJournal(projectDir)): ProjectInfo {
+        require(inputs.root == projectDir.toAbsolutePath().normalize())
         val root = projectDir.toAbsolutePath().normalize()
-        val groovyBuild = root.resolve("build.gradle")
-        val kotlinBuild = root.resolve("build.gradle.kts")
+        val groovyBuild = ProjectFileJournal.child(root, "build.gradle")
+        val kotlinBuild = ProjectFileJournal.child(root, "build.gradle.kts")
         val buildFile = when {
             groovyBuild.isRegularFile() -> groovyBuild
             kotlinBuild.isRegularFile() -> kotlinBuild
             else -> null
         }
         val isKotlinDsl = buildFile != null && buildFile.fileName.toString().endsWith(".kts")
-        val buildText = buildFile?.readText()
-        val groovySettings = root.resolve("settings.gradle")
-        val kotlinSettings = root.resolve("settings.gradle.kts")
+        val buildText = buildFile?.let(inputs::readText)
+        val groovySettings = ProjectFileJournal.child(root, "settings.gradle")
+        val kotlinSettings = ProjectFileJournal.child(root, "settings.gradle.kts")
         val settingsFile = when {
             groovySettings.isRegularFile() -> groovySettings
             kotlinSettings.isRegularFile() -> kotlinSettings
             else -> null
         }
-        val settingsText = settingsFile?.readText()
+        val settingsText = settingsFile?.let(inputs::readText)
 
         val buildDialect = buildFile?.let { GradleDslDialect.fromFileName(it.fileName.toString()) } ?: GradleDslDialect.GROOVY
         val buildDoc = buildText?.let { GradleDslParser.parse(it, buildDialect) }
         val buildCodeTokens = buildDoc?.tokens?.filterNot { it.isTrivia }.orEmpty()
         val javaRels = linkedSetOf("src/main/java")
         val resRels = linkedSetOf("src/main/resources")
-        if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
-        if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
-        if (buildText != null) {
-            val uncommentedBuild = GradleDslParser.maskCode(buildText, buildDialect, maskStrings = false)
-            for (m in SRC_DIR_PLUS_EQ.findAll(uncommentedBuild)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
-                }
-            }
+        if (ProjectFileJournal.child(root, "src/client/java").isDirectory()) javaRels.add("src/client/java")
+        if (ProjectFileJournal.child(root, "src/client/resources").isDirectory()) resRels.add("src/client/resources")
+        if (buildFile != null && buildText != null) {
+            sourceDirs(buildText, GradleDslDialect.fromFileName(buildFile.fileName.toString()), javaRels, resRels)
         }
-        val javaRoots = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val javaRoots = javaRels.map { ProjectFileJournal.child(root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
+        val resRoots = resRels.map { ProjectFileJournal.child(root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
 
         val hasYarn = buildCodeTokens.any { tok ->
@@ -146,24 +169,24 @@ internal object Fabric1201To1192ProjectLayout {
             else -> MappingMode.YARN
         }
 
-        val fmj = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
+        val fmj = uniqueResource(resRoots, "fabric.mod.json")
         var modId: String? = null
         val mixins = mutableListOf<MixinDeclaration>()
         if (fmj != null) {
-            val obj = runCatching { Json.parseToJsonElement(fmj.readText()).jsonObject }.getOrNull()
-            modId = obj?.get("id")?.jsonPrimitive?.content
-            val arr = obj?.get("mixins") as? JsonArray
+            val obj = Json.parseToJsonElement(inputs.readText(fmj)).jsonObject
+            modId = obj["id"]?.jsonPrimitive?.content
+            val arr = obj["mixins"] as? JsonArray
             if (arr != null) {
                 for (el in arr) {
                     val (cfgName, env) = when (el) {
-                        is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
+                        is JsonPrimitive -> el.also { require(it.isString) }.content to "*"
+                        is JsonObject -> requireNotNull(el["config"]?.jsonPrimitive?.takeIf { it.isString }?.content) to
                             (el["environment"]?.jsonPrimitive?.content ?: "*")
-                        else -> continue
+                        else -> throw IllegalArgumentException("Invalid mixin path")
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
+                    val cfgPath = uniqueResource(resRoots, cfgName)
                     val cfgObj = cfgPath?.let { p ->
-                        runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull()
+                        Json.parseToJsonElement(inputs.readText(p)).jsonObject
                     }
                     val injectors = cfgObj?.get("injectors")
                     val requiredCount = (injectors as? JsonObject)?.get("defaultRequire")
@@ -186,12 +209,12 @@ internal object Fabric1201To1192ProjectLayout {
                 }
             }
         }
-        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root), buildFile, buildText, settingsFile, settingsText, isKotlinDsl, mappingMode)
+        return ProjectInfo(root, javaRoots, resRoots, fmj, modId, mixins, parseProperties(root, inputs), buildFile, buildText, settingsFile, settingsText, isKotlinDsl, mappingMode)
     }
 
     fun isFabricProject(projectDir: Path): Boolean {
         val root = projectDir.toAbsolutePath().normalize()
-        if (!root.resolve("build.gradle").isRegularFile() && !root.resolve("build.gradle.kts").isRegularFile()) return false
+        if (!ProjectFileJournal.child(root, "build.gradle").isRegularFile() && !ProjectFileJournal.child(root, "build.gradle.kts").isRegularFile()) return false
         val info = inspect(root)
         if (info.fabricModJson != null) return true
         val buildText = info.buildGradleText ?: return false

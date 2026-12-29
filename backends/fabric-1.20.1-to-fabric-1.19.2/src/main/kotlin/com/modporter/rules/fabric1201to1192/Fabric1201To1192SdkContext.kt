@@ -24,7 +24,6 @@ import java.util.logging.Level
 import java.util.logging.Logger
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 // Do not render arbitrary source snippets, exceptions, or host paths in either report format.
 private val privateText = Regex(
@@ -85,10 +84,14 @@ internal class Fabric1201To1192SdkContext(
         return result.copy(changes = emptyList())
     }
 
+    internal fun inputs(root: Path) = publication.inputs(root)
+    internal fun originalText(file: Path) = publication.readText(file)
+
     internal fun readEffectiveText(path: Path): String =
-        stagedWrites[path.toAbsolutePath().normalize()] ?: path.readText()
+        stagedWrites[path.toAbsolutePath().normalize()] ?: originalText(path)
 
     internal fun clearStagedWrites() {
+        publication.clear()
         stagedWrites.clear()
         stagedChanges.clear()
     }
@@ -128,12 +131,17 @@ internal class Fabric1201To1192SdkContext(
     val targetModsById: Map<String, ModInfo> by lazy {
         if (targetModsOverride != null) return@lazy targetModsOverride
         val pair = sdkPair ?: return@lazy emptyMap()
+        indexTargetMods(pair.targetClasspath)
+    }
+
+    internal fun indexTargetMods(classpath: List<Path>): Map<String, ModInfo> {
         val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
+        for (jar in classpath) {
             val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+            require(info.id !in map) { "Duplicate target SDK mod ID: ${info.id}" }
+            map[info.id] = info
         }
-        map
+        return map
     }
 
     /**
@@ -220,17 +228,16 @@ internal class Fabric1201To1192SdkContext(
     }
 
     private fun readFabricModInfo(jar: Path): ModInfo? {
-        if (!jar.isRegularFile()) return null
-        return runCatching {
-            JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
-                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
-                val obj = Json.parseToJsonElement(text).jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return null
-                val version = obj["version"]?.jsonPrimitive?.content ?: return null
-                ModInfo(id, version, jar)
-            }
-        }.getOrNull()
+        require(jar.isRegularFile()) { "Missing target SDK artifact" }
+        return JarFile(jar.toFile()).use { jf ->
+            val entry = jf.getJarEntry("fabric.mod.json") ?: return null
+            val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+            val obj = Json.parseToJsonElement(text).jsonObject
+            fun field(name: String): String = requireNotNull(
+                (obj[name] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotBlank() }?.content
+            ) { "Missing target SDK mod $name" }
+            ModInfo(field("id"), field("version"), jar)
+        }
     }
 
     private fun collectFabricProvidedModIds(jar: Path, out: MutableSet<String>) {
