@@ -1847,6 +1847,87 @@ class Fabric1171MigrationTest {
         """)
     }
 
+    @Test fun distinctHelpersShareWritesThroughTheCallersArray() {
+        val direct = samOverride("""
+            class Both {
+                void first(java.util.function.IntConsumer f, int[] box) {
+                    f.accept(box[0]);
+                    box[0] = world.floorOld();
+                }
+                static void call(java.util.function.IntConsumer f, int x, int[] box) {
+                    f.accept(box[0]);
+                    box[0] = x;
+                }
+            }
+            int[] box = {7};
+            new Both().first(super::accept, box);
+            Both.call(new Outer(), 7, box);
+        """, "")
+        val nested = direct.replace("box[0] = world.floorOld();", "forward(box);")
+            .replace("class Both {", """
+                class Both {
+                    void forward(int[] next) { store(next); }
+                    void store(int[] dest) { dest[0] = world.floorOld(); }
+            """)
+        val factory = direct.replace("new Both().first(super::accept, box);", """
+            class Storage { int[] getBox() { return box; } }
+            new Both().first(super::accept, new Storage().getBox());
+        """)
+        checkVerticalFlows(direct, nested, factory)
+    }
+
+    @Test fun opaqueBoundSamReferenceGuardsTheAdaptedLambdaArgument() {
+        val action = "java.util.function.IntConsumer"
+        val bound = """
+            interface Sink { void send($action action); }
+            class Relay {
+                static Sink make(World world) {
+                    return action -> action.accept(world.floorOld());
+                }
+                static void start(java.util.function.Consumer<$action> r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(java.util.List.of(Relay.make(world)).get(0)::send);
+            return true;
+        """
+        val specialized = bound.replace("class Relay", """
+            interface Specialized extends Sink { @Override void send($action action); }
+            class Relay
+        """).replace("return action ->", "return (Specialized & java.io.Serializable) action ->")
+        checkVerticalFlows(bound, specialized)
+    }
+
+    @Test fun opaqueUnboundSamReferenceUsesTheAdaptedArgumentIndex() {
+        val action = "java.util.function.IntConsumer"
+        checkVerticalFlows("""
+            interface Sink { void send($action action); }
+            class Relay {
+                static Sink make(World world) {
+                    return action -> action.accept(world.floorOld());
+                }
+                static void start(java.util.function.BiConsumer<Sink, $action> r, World world) {
+                    r.accept(java.util.List.of(make(world)).get(0), v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(Sink::send, world);
+            return true;
+        """)
+    }
+
+    @Test fun opaqueConsumerGuardsTheNonAdaptedLambdaArgument() {
+        val relay = "java.util.function.Consumer<java.util.function.IntConsumer>"
+        checkVerticalFlows("""
+            class Relay {
+                static void start($relay r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(java.util.List.of(($relay) a -> a.accept(world.floorOld())).get(0));
+            return true;
+        """)
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
