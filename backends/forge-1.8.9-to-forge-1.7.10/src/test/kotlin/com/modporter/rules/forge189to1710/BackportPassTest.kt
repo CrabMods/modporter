@@ -15,6 +15,9 @@ import javassist.bytecode.MethodInfo
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.DataOutputStream
+import java.io.IOException
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -127,6 +130,88 @@ class BackportPassTest {
         }
     }
 
+    private fun faultPass(beforeInstall: (Path) -> Unit): BackportPass {
+        pass() // Create the same fixture SDK pair as the service-loader tests.
+        return BackportPass(SdkPair.resolve(temp.resolve("lock.json"), context), beforeInstall)
+    }
+
+    private fun identity(file: Path) =
+        requireNotNull(Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
+
+    @Test fun secondWriteFaultRestoresOriginalBytesAndIdentity() {
+        val root = project()
+        val first = root.resolve("build.gradle")
+        val original = identity(first)
+        val before = snapshot(root).filterKeys { Files.isRegularFile(root.resolve(it)) }
+        var calls = 0
+        val pass = faultPass {
+            if (++calls == 2) {
+                assertContains(Files.readString(first), "1.7.10-10.13.4.1614")
+                throw IOException("injected second write fault")
+            }
+        }
+        val failure = assertFailsWith<IOException> { pass.apply(root) }
+        assertEquals("injected second write fault", failure.cause?.message)
+        assertEquals(2, calls)
+        assertEquals(original, identity(first))
+        assertEquals(before, snapshot(root).filterKeys { Files.isRegularFile(root.resolve(it)) })
+        assertTrue(Files.list(root).use { paths -> paths.noneMatch { it.fileName.toString().startsWith(".modporter-") } })
+    }
+
+    @Test fun concurrentChangeBeforeInstallIsNeverOverwritten() {
+        for (sameBytes in listOf(true, false)) {
+            val root = project("race-$sameBytes")
+            val first = root.resolve("build.gradle")
+            val second = root.resolve("gradle/wrapper/gradle-wrapper.properties")
+            val expected = if (sameBytes) Files.readString(second) else "concurrent change"
+            var owner: Any? = null
+            val pass = faultPass { path ->
+                if (path == second) {
+                    if (sameBytes) {
+                        val replacement = Files.writeString(temp.resolve("concurrent"), expected)
+                        Files.move(replacement, path, REPLACE_EXISTING)
+                    } else Files.writeString(path, expected)
+                    owner = identity(path)
+                }
+            }
+            assertFailsWith<IOException> { pass.apply(root) }
+            assertEquals(owner, identity(second))
+            assertEquals(expected, Files.readString(second))
+            assertEquals(build189, Files.readString(first))
+        }
+    }
+
+    @Test fun rollbackLeavesChangedOrReplacedOutputAndRetainsTheOriginal() {
+        for (sameBytes in listOf(true, false)) {
+            val root = project("rollback-$sameBytes")
+            val first = root.resolve("build.gradle")
+            val original = identity(first)
+            var competingOwner: Any? = null
+            var expected = "other writer"
+            var calls = 0
+            val pass = faultPass {
+                if (++calls == 2) {
+                    if (sameBytes) {
+                        expected = Files.readString(first)
+                        val replacement = Files.writeString(temp.resolve("competing"), expected)
+                        Files.move(replacement, first, REPLACE_EXISTING)
+                    } else Files.writeString(first, expected)
+                    competingOwner = identity(first)
+                    throw IOException("injected rollback fault")
+                }
+            }
+            val error = assertFailsWith<IOException> { pass.apply(root) }
+            assertTrue(error.suppressed.any { it.message.orEmpty().contains("Rollback conflict") })
+            assertEquals(competingOwner, identity(first))
+            assertEquals(expected, Files.readString(first))
+            val journal = Files.list(root).use { paths ->
+                paths.filter { it.fileName.toString().startsWith(".modporter-") }.toList().single()
+            }
+            assertEquals(original, identity(journal.resolve("original-0")))
+            assertEquals(build189, Files.readString(journal.resolve("original-0")))
+        }
+    }
+
     @Test fun serviceLoaderPreviewThenOneAtomicDecision() {
         assertFails { RulePacks.create(PACK, context, PipelineOptions()) }
         val pass = pass()
@@ -200,6 +285,43 @@ class BackportPassTest {
                     MinecraftForge.EVENT_BUS.register(this);
                 }
                 @SubscribeEvent public void key(InputEvent.KeyInputEvent event) {}
+            }
+        """.trimIndent())
+        val before = snapshot(root)
+        val result = pass().apply(root)
+        assertEquals(Rule.SDK.id, result.refusals.single().ruleId)
+        assertContains(result.refusals.single().reason, "Missing SDK owners")
+        assertTrue(result.changes.isEmpty())
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test fun clientListenerNeedsClientSdkProofBeforeAnyWrite() {
+        val root = project()
+        put(root, "src/main/java/Sample.java", """
+            import net.minecraft.client.Minecraft;
+            import net.minecraft.client.settings.KeyBinding;
+            import net.minecraftforge.client.event.RenderGameOverlayEvent;
+            import net.minecraftforge.common.MinecraftForge;
+            import net.minecraftforge.fml.client.registry.ClientRegistry;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+            import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+            import net.minecraftforge.fml.common.gameevent.InputEvent;
+            import net.minecraftforge.fml.common.gameevent.TickEvent;
+            import org.lwjgl.input.Keyboard;
+            @Mod(modid="demo", clientSideOnly=true) public class Sample {
+                private static KeyBinding k;
+                @Mod.EventHandler public void start(FMLInitializationEvent event) {
+                    k = new KeyBinding("a", Keyboard.KEY_R, "b");
+                    ClientRegistry.registerKeyBinding(k);
+                    MinecraftForge.EVENT_BUS.register(this);
+                }
+                @SubscribeEvent public void key(InputEvent.KeyInputEvent event) {}
+                @SubscribeEvent public void tick(TickEvent.ClientTickEvent event) {}
+                @SubscribeEvent public void hud(RenderGameOverlayEvent.Post event) {
+                    Minecraft mc = Minecraft.getMinecraft();
+                    mc.fontRendererObj.drawStringWithShadow("x", 1, 1, 0);
+                }
             }
         """.trimIndent())
         val before = snapshot(root)

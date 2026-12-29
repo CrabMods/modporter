@@ -1,4 +1,4 @@
-"""Cold component smoke for a native 1.8.9 input. No release receipt until the target builds."""
+"""Cold component smoke and public ZIP SDK preparation for forge@1.8.9 -> forge@1.7.10."""
 import argparse
 import functools
 import http.server
@@ -14,8 +14,8 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
 import legacy_forge_standalone as legacy
+from prepare_legacy_sdk import pin_sdk
 from standalone_release_inputs import sha256
-from standalone_release_gate import java, require
 
 ROUTE = "forge-1.8.9-to-forge-1.7.10"
 SOURCE_FILE = "src/main/java/example/Example.java"
@@ -36,6 +36,29 @@ FORGE_1710 = {
     "org.scala-lang:scala-xml_2.11:1.0.2": "6c3338a4062c13dc2ce61630d9854d361a81656a4050e5080302f500dd4a8832",
     "tv.twitch:twitch:5.16": "f921abc9c792f594f7fc6fc06b4a7ea330b646ea5ed3785e3589f90b16b2aad1",
 }
+
+
+def require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def _java(home, major):
+    home = home.resolve(strict=True)
+    release = (home / "release").read_text(encoding="utf-8").splitlines()
+    version = next(line.split("=", 1)[1].strip('"') for line in release
+                   if line.startswith("JAVA_VERSION="))
+    require(version.removeprefix("1.").split(".", 1)[0] == major, f"Expected Java {major} at {home}, found {version}")
+    return (home / "bin" / ("java.exe" if os.name == "nt" else "java")).resolve(strict=True)
+
+
+def _clean_legacy_env(base, java8, env):
+    removed = {"JAVA_TOOL_OPTIONS", "CLASSPATH", "_JAVA_OPTIONS", "JAVA_OPTS",
+               "GRADLE_OPTS", "JDK_JAVA_OPTIONS", "GRADLE_RO_DEP_CACHE"}
+    clean = {k: v for k, v in env.items() if k not in removed and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
+    clean.update(HOME=str(base), USERPROFILE=str(base), TEMP=str(base), TMP=str(base), TMPDIR=str(base),
+                 JAVA_HOME=str(java8.parent.parent))
+    return clean
 
 
 def prepare_target_libraries(work):
@@ -69,6 +92,34 @@ def prepare_target_libraries(work):
         require(sha256(target) == digest and zipfile.is_zipfile(target), f"Bad target library for {coordinate}")
         additions[target.parent.parent] = target
     return additions
+
+
+def prepare_sdk(work, java8, env):
+    """Public SDK recipe invoked by <zip>/sdk/scripts/zip_sdk.py without a source checkout."""
+    base = (Path(work) / "legacy").resolve()
+    require(not base.exists(), "A clean legacy SDK workspace is required")
+    base.mkdir(parents=True)
+    java8 = Path(java8).resolve(strict=True)
+    require('JAVA_VERSION="1.8.' in (java8.parent.parent / "release").read_text(encoding="utf-8"),
+            "Expected Java 8 for ForgeGradle")
+    metadata = legacy.prepare(base, base / "raw", include_fixture=False)
+    additions = prepare_target_libraries(base)
+    clean_env = _clean_legacy_env(base, java8, env)
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=base / "downloads")
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            source, _ = legacy.bootstrap(base, clean_env, java8, "1.8.9", server.server_port, metadata)
+            target, _ = legacy.bootstrap(base, clean_env, java8, "1.7.10", server.server_port, metadata)
+        finally:
+            server.shutdown()
+            thread.join()
+    libs = [base / path for path in metadata["sourceClasspath"]]
+    target_libs = [lib for lib in libs if lib.parent.parent not in additions] + list(additions.values())
+    lock = base / "sdk.json"
+    pin_sdk(lock, source, target, libs, target_libs, route=ROUTE)
+    return lock
 
 
 def fixture(root):
@@ -142,33 +193,23 @@ def verify_refusal(work, command, env):
                 and sum(r["refused"] for r in step["rules"]) == 1, "Unexpected refusal or partial edits")
 
 
-def smoke(work, jar, java8, java17, env, metadata, port):
-    additions = prepare_target_libraries(work)
-    source, _ = legacy.bootstrap(work, env, java8, "1.8.9", port, metadata)
-    target, home = legacy.bootstrap(work, env, java8, "1.7.10", port, metadata)
-    libs = [work / path for path in metadata["sourceClasspath"]]
-    target_libs = [lib for lib in libs if lib.parent.parent not in additions] + list(additions.values())
-
-    def artifact(file):
-        return {"path": file.relative_to(work).as_posix(), "sha256": sha256(file)}
-
-    lock = work / "sdk.json"
-    lock.write_text(json.dumps({
-        "schema": "modporter.sdk-pair.v1", "route": ROUTE,
-        "source": artifact(source), "target": artifact(target),
-        "sourceClasspath": list(map(artifact, libs)), "targetClasspath": list(map(artifact, target_libs)),
-    }), encoding="utf-8")
+def smoke(work, cli, sdk_lock, java8, cli_env, build_env, metadata, port):
     original, converted, report = work / "source", work / "converted", work / "rules.json"
     fixture(original)
+    command = [cli, "port", "--experimental", "--from", "forge@1.8.9", "--to", "forge@1.7.10"]
+    # First invocation runs with a cold MODPORTER_SDK_CACHE to prove public auto-prepare.
+    with (work / "port.log").open("xb") as log:
+        subprocess.run([*command, "--src", original, "--out", converted, "--rule-report", report],
+                       cwd=work, env=cli_env, check=True, stdout=log, stderr=subprocess.STDOUT, timeout=1800)
+    require(sdk_lock.is_file(), "Public SDK preparation did not populate the expected route cache")
+    prepared = json.loads(sdk_lock.read_bytes())
+    source = sdk_lock.parent / prepared["source"]["path"]
+    libs = [sdk_lock.parent / entry["path"] for entry in prepared["sourceClasspath"]]
     javac = java8.with_name("javac" + java8.suffix)
     classes = work / "source-classes"
     classes.mkdir()
     legacy.invoke([javac, "-proc:none", "-classpath", os.pathsep.join(map(str, [source, *libs])),
-                   "-d", classes, original / SOURCE_FILE], work, env, work / "source.log")
-    command = [java17, "-jar", jar, "port", "--experimental", "--offline",
-               "--from", "forge@1.8.9", "--to", "forge@1.7.10", "--sdk-lock", lock]
-    legacy.invoke([*command, "--src", original, "--out", converted, "--rule-report", report],
-                  work, env, work / "port.log")
+                   "-d", classes, original / SOURCE_FILE], work, build_env, work / "source.log")
     result = json.loads(report.read_bytes())
     require(result["route"] == ROUTE and result["dryRun"] is False and result["passes"] and
             all(p["status"] == "ran" and not any(p[k] for k in ("errors", "refusals", "skipped", "fallbacks"))
@@ -177,7 +218,10 @@ def smoke(work, jar, java8, java17, env, metadata, port):
     require(all(token in output for token in ("cpw.mods.fml.common.Mod", "ForgeDirection.UP", "side.offsetY",
             "world.isAirBlock(pX, pY, pZ)", "world.setBlock(pX, pY, pZ, stateBlock, stateMeta, 3)")),
             "Required backport operations missing")
-    verify_refusal(work, command, env)
+    # Reuse the auto-prepared cache strictly offline without passing any lock path.
+    verify_refusal(work, [*command, "--offline"], cli_env)
+    prepare_target_libraries(work)
+    _, home = legacy.bootstrap(work, build_env, java8, "1.7.10", port, metadata)
     # ForgeGradle 1.2 uses DelayedString download URLs. Only serve the verified publisher bytes.
     repo = (work / "maven").as_uri()
     init = work / "local.init.gradle"
@@ -195,43 +239,47 @@ def smoke(work, jar, java8, java17, env, metadata, port):
     }}
 }}
 """, encoding="utf-8")
-    legacy.gradle(work, "2.14", java8, home, converted, env, work / "build.log", "--init-script", init, "build")
+    legacy.gradle(work, "2.14", java8, home, converted, build_env, work / "build.log", "--init-script", init, "build")
     jars = [p for p in (converted / "build/libs").glob("*.jar")
             if not p.name.endswith(("-sources.jar", "-dev.jar", "-api.jar", "-deobf.jar"))]
     require(len(jars) == 1, "Expected one target binary")
     with zipfile.ZipFile(jars[0]) as built:
         require(built.testzip() is None and "example/Example.class" in built.namelist() and
                 json.loads(built.read("mcmod.info"))[0]["mcversion"] == "1.7.10", "Wrong target payload")
-    return {"report": report.name, "project": converted.name, "sdkLock": sha256(lock),
+    return {"report": report.name, "project": converted.name, "sdkLock": sha256(sdk_lock),
             "built": [jars[0].relative_to(work).as_posix()]}
 
 
 def main():
+    import zip_consumer
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--route", required=True, choices=[ROUTE])
-    for key in ("work", "jar", "result"):
+    for key in ("work", "distribution", "result"):
         parser.add_argument("--" + key, required=True, type=Path)
     args = parser.parse_args()
-    work, jar = args.work.resolve(strict=True), args.jar.resolve(strict=True)
+    work = args.work.resolve(strict=True)
+    distribution = args.distribution.resolve(strict=True)
     require(not args.result.exists() and not (work / "source").exists() and not (work / "converted").exists(),
             "Fresh smoke workspace required")
-    digest = sha256(jar)
-    java8 = java(Path(os.environ["MODPORTER_GATE_JAVA_8_HOME"]), "8")
-    java17 = java(Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]), "17")
-    metadata = legacy.prepare(work, work / "raw")
-    env = {k: v for k, v in os.environ.items() if k not in {"JAVA_TOOL_OPTIONS", "CLASSPATH", "_JAVA_OPTIONS",
-                                                            "JAVA_OPTS", "GRADLE_OPTS", "JDK_JAVA_OPTIONS"}}
-    env.update(HOME=str(work), USERPROFILE=str(work), JAVA_HOME=str(java8.parent.parent))
+    digest = sha256(distribution)
+    cli = str(zip_consumer.launcher(distribution.parent / "cli"))
+    sdk_lock = zip_consumer.prepared_lock(distribution, ROUTE)
+    java8 = _java(Path(os.environ.get("MODPORTER_JAVA_8_HOME") or os.environ["MODPORTER_GATE_JAVA_8_HOME"]), "8")
+    cli_env = {k: v for k, v in os.environ.items() if k not in {"JAVA_TOOL_OPTIONS", "CLASSPATH", "_JAVA_OPTIONS",
+                                                                "JAVA_OPTS", "GRADLE_OPTS", "JDK_JAVA_OPTIONS"}}
+    cli_env["MODPORTER_JAVA_8_HOME"] = str(java8.parent.parent)
+    build_env = _clean_legacy_env(work, java8, os.environ)
+    metadata = legacy.prepare(work, work / "raw", include_fixture=False)
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=work / "downloads")
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            receipt = smoke(work, jar, java8, java17, env, metadata, server.server_port)
+            receipt = smoke(work, cli, sdk_lock, java8, cli_env, build_env, metadata, server.server_port)
         finally:
             server.shutdown()
             thread.join()
-    require(sha256(jar) == digest, "Producer changed")
+    require(sha256(distribution) == digest, "Producer changed")
     with args.result.open("x", encoding="utf-8") as handle:
         json.dump(dict(receipt, passed=True, producer=digest), handle, indent=2)
 

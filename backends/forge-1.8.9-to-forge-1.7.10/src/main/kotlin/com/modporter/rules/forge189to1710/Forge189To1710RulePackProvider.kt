@@ -14,7 +14,8 @@ import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
 
 internal const val ROUTE = "forge-1.8.9-to-forge-1.7.10"
 internal const val PACK = "forge189-forge1710"
@@ -57,7 +58,10 @@ internal inline fun requireInput(valid: Boolean, reason: () -> String) {
 }
 
 /** All transformations share the same decision. The host may continue after a failed Pass. */
-internal class BackportPass(private val sdk: SdkPair) : Pass {
+internal class BackportPass(
+    private val sdk: SdkPair,
+    private val beforeInstall: (Path) -> Unit = {},
+) : Pass {
     override val name = "Forge 1.8.9 to 1.7.10 backport"
     override val order = 100
     override val migratesBuildRoot = true
@@ -65,7 +69,30 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
     override fun analyze(projectDir: Path) = plan(projectDir, false)
     override fun apply(projectDir: Path) = plan(projectDir, true)
 
-    private data class Write(val file: Path, val rule: Rule, val original: String, val replacement: String)
+    private class Snapshot(val key: Any, val bytes: ByteArray) {
+        fun matches(path: Path): Boolean {
+            val current = capture(path)
+            return current.key == key && bytes.contentEquals(current.bytes)
+        }
+
+        companion object {
+            fun capture(path: Path): Snapshot {
+                fun identity(): Any {
+                    val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                    requireInput(attrs.isRegularFile && path.toRealPath() == path.toAbsolutePath().normalize()) {
+                        "Indirect or non-regular project input"
+                    }
+                    return attrs.fileKey() ?: throw IOException("Cannot verify file identity")
+                }
+                val key = identity()
+                val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
+                requireInput(identity() == key) { "Project input changed while reading" }
+                return Snapshot(key, bytes)
+            }
+        }
+    }
+
+    private class Write(val file: Path, val rule: Rule, val original: Snapshot, val replacement: String)
 
     private fun plan(root: Path, apply: Boolean): PassResult {
         val writes = mutableListOf<Write>()
@@ -91,11 +118,12 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                 requireInput(Files.isRegularFile(file)) { "Non-regular input" }
                 fun transform(owner: Rule, rewrite: (String) -> Rewrite) {
                     rule = owner
-                    val input = Files.readString(file)
+                    val original = Snapshot.capture(file)
+                    val input = original.bytes.decodeToString(throwOnInvalidSequence = true)
                     val output = rewrite(input)
                     if (input == output.text) return
                     requireInput(output.edits.isNotEmpty()) { "Unreported edit" }
-                    writes += Write(file, owner, input, output.text)
+                    writes += Write(file, owner, original, output.text)
                     changes += output.edits.map {
                         Change(relative, it.line, it.rule.description, it.before, it.after, Confidence.HIGH, it.rule.id)
                     }
@@ -127,6 +155,9 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
                             if (result.edits.any { it.rule == Rule.KEY_INPUT }) {
                                 rule = Rule.SDK
                                 SdkSurface.verifyKeyInput(sdk)
+                                if (result.edits.any { "SideOnly" in it.after || "fontRenderer" in it.after || "TickEvent" in it.after || "ClientRegistry" in it.after }) {
+                                    SdkSurface.verifyClientListener(sdk)
+                                }
                                 rule = Rule.JAVA
                             }
                             result
@@ -140,7 +171,7 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
             for (write in writes) {
                 relative = root.relativize(write.file)
                 rule = write.rule
-                requireInput(!Files.isSymbolicLink(write.file) && Files.readString(write.file) == write.original) {
+                requireInput(write.original.matches(write.file)) {
                     "Input changed during planning"
                 }
             }
@@ -155,37 +186,94 @@ internal class BackportPass(private val sdk: SdkPair) : Pass {
             val refusal = RuleRefusal((unsupported?.rule ?: rule).id, relative, unsupported?.line ?: 1, reason)
             return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
         }
-        if (apply) publish(writes)
+        if (apply && writes.isNotEmpty()) publish(root, writes)
         return PassResult(name, changes, registeredRuleIds = registeredRuleIds)
     }
 
-    // No file or temporary directory is created during planning. Publication faults are
-    // I/O errors, never rule refusals. Restore previously replaced files on failure.
-    private fun publish(writes: List<Write>) {
-        fun replace(file: Path, text: String) {
-            val temp = Files.createTempFile(file.parent, ".modporter-", ".tmp")
-            try {
-                Files.writeString(temp, text)
-                Files.move(temp, file, ATOMIC_MOVE, REPLACE_EXISTING)
-            } finally {
-                Files.deleteIfExists(temp)
-            }
+    // Capture the occupant by atomic move, then install only into a vacant slot.
+    // Keep the original inode until every installation has been checked.
+    private fun publish(root: Path, writes: List<Write>) {
+        val journal = Files.createTempDirectory(root, ".modporter-")
+        val artifacts = mutableListOf<Path>()
+        val originals = linkedMapOf<Write, Path>()
+        val installed = mutableMapOf<Write, Snapshot>()
+        var failure: IOException? = null
+        var retain = false
+        fun artifact(name: String) = journal.resolve(name).also { artifacts.add(it) }
+        fun checkParent(path: Path) {
+            val parent = path.toAbsolutePath().normalize().parent
+            check(parent.toRealPath() == parent) { "Project parent changed" }
         }
-        val published = mutableListOf<Write>()
         try {
-            for (write in writes) {
-                replace(write.file, write.replacement)
-                published += write
+            val staged = writes.mapIndexed { index, write ->
+                val path = artifact("new-$index")
+                Files.writeString(path, write.replacement, java.nio.file.StandardOpenOption.CREATE_NEW)
+                val snapshot = Snapshot.capture(path)
+                check(snapshot.bytes.contentEquals(write.replacement.toByteArray()))
+                path to snapshot
             }
-        } catch (failure: Exception) {
-            for (write in published.asReversed()) {
-                try {
-                    replace(write.file, write.original)
-                } catch (restore: Exception) {
-                    failure.addSuppressed(restore)
+            // Verify hard-link support before moving any project file.
+            Files.createLink(artifact("probe"), staged.first().first)
+            for ((index, write) in writes.withIndex()) {
+                val (prepared, expected) = staged[index]
+                val path = write.file
+                beforeInstall(path)
+                checkParent(path)
+                check(write.original.matches(path)) { "Project input changed before installation" }
+                val backup = artifact("original-$index")
+                Files.move(path, backup, ATOMIC_MOVE)
+                originals[write] = backup
+                check(write.original.matches(backup)) { "Project input changed during capture" }
+                checkParent(path)
+                Files.createLink(path, prepared)
+                installed[write] = expected
+                check(expected.matches(path)) { "Replacement changed during installation" }
+            }
+            for ((write, backup) in originals) {
+                check(write.original.matches(backup) && installed.getValue(write).matches(write.file)) {
+                    "Project changed during publication"
                 }
             }
-            throw failure
+        } catch (cause: Exception) {
+            val error = IOException("Could not publish Forge backport", cause)
+            failure = error
+            for ((index, entry) in originals.entries.reversed().withIndex()) {
+                val (write, backup) = entry
+                val path = write.file
+                try {
+                    checkParent(path)
+                    val ours = installed[write]
+                    if (ours != null) {
+                        check(ours.matches(path)) { "Replacement no longer belongs to this transaction" }
+                        val withdrawn = artifact("withdrawn-$index")
+                        Files.move(path, withdrawn, ATOMIC_MOVE)
+                        try {
+                            check(ours.matches(withdrawn)) { "Replacement changed during rollback" }
+                        } catch (changed: Exception) {
+                            // A racing occupant must go back intact, never be replaced by our backup.
+                            checkParent(path)
+                            Files.createLink(path, withdrawn)
+                            throw changed
+                        }
+                    }
+                    checkParent(path)
+                    Files.createLink(path, backup)
+                } catch (rollback: Exception) {
+                    retain = true
+                    error.addSuppressed(IOException("Rollback conflict, preserved recovery files in $journal", rollback))
+                }
+            }
+            throw error
+        } finally {
+            if (!retain) {
+                try {
+                    for (path in artifacts) Files.deleteIfExists(path)
+                    Files.delete(journal)
+                } catch (cleanup: IOException) {
+                    val primary = failure ?: throw IOException("Published but could not clean journal $journal", cleanup)
+                    primary.addSuppressed(cleanup)
+                }
+            }
         }
     }
 }

@@ -86,9 +86,9 @@ internal fun Expression.declaredType(): String? {
 }
 
 internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
-    private val keyInput = unit.imports.any { it.nameAsString == INPUT }
+    private val keyInput = unit.imports.any { it.nameAsString in setOf(INPUT, TICK) }
     private val owners = setOf(WORLD, BLOCK, BLOCKS, POSITION, STATE, FACING, DIRECTION, MOD) +
-        if (keyInput) keyImports + setOf(FORGE, CLIENT, PLAYER) else emptySet()
+        if (keyInput) clientFmlImports + setOf(FORGE, CLIENT, PLAYER, KEY_BINDING, GAME_SETTINGS, RENDER_OVERLAY) else emptySet()
     private val code = SourceMask.mask(source).filterNot { it.isWhitespace() }
     private val imports = unit.imports.filterNot { it.isStatic || it.isAsterisk }.map { it.nameAsString }
     private val definitions = unit.findAll(TypeDeclaration::class.java).map { it.nameAsString } +
@@ -123,7 +123,7 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
             }
         }
         requireInput(unit.imports.none { it.nameAsString.startsWith("net.minecraftforge.fml.") &&
-            it.nameAsString != MOD && !(keyInput && it.nameAsString in keyImports) }) {
+            it.nameAsString != MOD && !(keyInput && it.nameAsString in clientFmlImports) }) {
             "Unreviewed FML import"
         }
         requireInput(!keyInput || MOD in imports) { "Key listeners require an explicit @Mod owner" }
@@ -199,20 +199,47 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
         consume(stmt, reads)
     }
 
+    private fun constantStringOn(owner: ClassOrInterfaceDeclaration, expr: Expression): Boolean {
+        if (expr.isStringLiteralExpr) return true
+        val fieldName = when (expr) {
+            is NameExpr -> expr.nameAsString
+            is FieldAccessExpr -> if ((expr.scope as? NameExpr)?.nameAsString == owner.nameAsString) expr.nameAsString else return false
+            else -> return false
+        }
+        val fields = owner.fields.filter { f -> f.variables.any { it.nameAsString == fieldName } }
+        val field = fields.singleOrNull() ?: return false
+        val decl = field.variables.singleOrNull { it.nameAsString == fieldName } ?: return false
+        return field.isPublic && field.isStatic && field.isFinal && field.annotations.isEmpty() &&
+            decl.typeAsString == "String" && decl.initializer.map { it.isStringLiteralExpr }.orElse(false)
+    }
+
     fun mod() {
         val old = unit.imports.singleOrNull { it.nameAsString == MOD } ?: return
         val annotations = unit.findAll(AnnotationExpr::class.java).filter { it.nameAsString == "Mod" }
         requireInput(annotations.size == 1 && annotations.single().isNormalAnnotationExpr) { "Expected one literal @Mod" }
         val annotation = annotations.single().asNormalAnnotationExpr()
-        requireInput(annotation.parent?.parent === unit) { "Expected top-level @Mod" }
+        val owner = annotation.parent as? ClassOrInterfaceDeclaration
+        requireInput(owner != null && owner.parent === unit) { "Expected top-level @Mod" }
         val keys = mutableSetOf<String>()
+        var clientSideOnly = false
         for (pair in annotation.pairs) {
             val key = pair.nameAsString
-            if (!keys.add(key) || key !in setOf("modid", "name", "version", "acceptedMinecraftVersions") ||
-                !pair.value.isStringLiteralExpr) fail(pair, Rule.MOD, "Unsupported @Mod attribute: $key")
-            if (key == "acceptedMinecraftVersions") {
-                if (pair.value.asStringLiteralExpr().value != "[1.8.9]") fail(pair, Rule.MOD, "Unproven version range")
-                replace(pair.value, "\"[1.7.10]\"", Rule.MOD)
+            if (!keys.add(key)) fail(pair, Rule.MOD, "Duplicate @Mod attribute: $key")
+            when (key) {
+                "modid", "name", "version" ->
+                    if (!constantStringOn(owner!!, pair.value)) fail(pair, Rule.MOD, "Unsupported @Mod attribute: $key")
+                "acceptedMinecraftVersions" -> {
+                    if (!pair.value.isStringLiteralExpr || pair.value.asStringLiteralExpr().value != "[1.8.9]")
+                        fail(pair, Rule.MOD, "Unproven version range")
+                    replace(pair.value, "\"[1.7.10]\"", Rule.MOD)
+                }
+                "clientSideOnly" -> {
+                    if (!keyInput || !pair.value.isBooleanLiteralExpr || !pair.value.asBooleanLiteralExpr().value)
+                        fail(pair, Rule.MOD, "Unsupported @Mod attribute: $key")
+                    clientSideOnly = true
+                    replace(pair, "acceptableRemoteVersions = \"*\"", Rule.MOD)
+                }
+                else -> fail(pair, Rule.MOD, "Unsupported @Mod attribute: $key")
             }
         }
         requireInput("modid" in keys && unit.findAll(SimpleName::class.java).none { it.identifier == "Mod" } &&
@@ -220,7 +247,7 @@ internal class JavaPlan(val unit: CompilationUnit, private val source: String) {
                 !(keyInput && it.nameAsString == "Mod.EventHandler") }) {
             "Unproven @Mod declaration or extra Mod use"
         }
-        if (keyInput) keyListener()
+        if (keyInput) keyListener(clientSideOnly)
         replace(old, "import $OLD_MOD;", Rule.MOD)
     }
 

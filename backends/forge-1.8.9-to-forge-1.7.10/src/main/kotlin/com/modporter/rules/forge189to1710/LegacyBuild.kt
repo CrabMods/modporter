@@ -28,25 +28,46 @@ internal object LegacyBuild {
 
     // Keep the two CopySpecs intact. Neither the include nor the expansion may leak
     // into the sibling spec. Inspect the parser's direct children in execution order.
-    private fun checkResources(block: GradleDslBlock) {
+    private fun checkResources(
+        block: GradleDslBlock,
+        source: String,
+        replacements: MutableList<GradleDslTextEdit>,
+        edits: MutableList<Edit>
+    ) {
         val rows = block.statements
         val from = "from(sourceSets.main.resources.srcDirs)"
-        fun spec(index: Int): List<String> {
+        fun spec(index: Int): List<com.modporter.core.pipeline.GradleDslStatement> {
             val child = rows[index].trailingBlock
             requireInput(child != null && child.qualifiedHeader == from) { "Expected main resource directories" }
-            return requireNotNull(child).statements.map { it.rawText }
+            return requireNotNull(child).statements
         }
         requireInput(rows.size == 4 &&
-            Regex("""inputs\.property\s+(['"])version\1\s*,\s*project\.version""").matches(rows[0].rawText) &&
-            Regex("""inputs\.property\s+(['"])mcversion\1\s*,\s*project\.minecraft\.version""").matches(rows[1].rawText)
+            Regex("""inputs\.property\s+(['"])version\1\s*,\s*project\.version""").matches(rows[0].rawText)
         ) { "Expected version and mcversion inputs and two copy specs" }
+        val propDynamic = Regex("""inputs\.property\s+(['"])mcversion\1\s*,\s*project\.minecraft\.version""").matches(rows[1].rawText)
+        val propLiteral = Regex("""(inputs\.property\s+(['"])mcversion\2\s*,\s*(['"]))1\.8\.9(\3)""").matchEntire(rows[1].rawText)
+        requireInput(propDynamic || propLiteral != null) { "Expected version and mcversion inputs and two copy specs" }
         val include = spec(2)
         val exclude = spec(3)
         requireInput(include.size == 2 && exclude.size == 1 &&
-            Regex("""include\s+(['"])mcmod\.info\1""").matches(include[0]) &&
-            Regex("""expand\s+(['"])version\1\s*:\s*project\.version\s*,\s*(['"])mcversion\2\s*:\s*project\.minecraft\.version""").matches(include[1]) &&
-            Regex("""exclude\s+(['"])mcmod\.info\1""").matches(exclude[0])
+            Regex("""include\s+(['"])mcmod\.info\1""").matches(include[0].rawText) &&
+            Regex("""exclude\s+(['"])mcmod\.info\1""").matches(exclude[0].rawText)
         ) { "Only the isolated mcmod.info version expansion is supported" }
+        if (propDynamic) {
+            requireInput(
+                Regex("""expand\s+(['"])version\1\s*:\s*project\.version\s*,\s*(['"])mcversion\2\s*:\s*project\.minecraft\.version""").matches(include[1].rawText)
+            ) { "Only the isolated mcmod.info version expansion is supported" }
+        } else {
+            val expLiteral = Regex("""(expand\s+(['"])version\2\s*:\s*project\.version\s*,\s*(['"])mcversion\3\s*:\s*(['"]))1\.8\.9(\4)""").matchEntire(include[1].rawText)
+            requireInput(expLiteral != null) { "Only the isolated mcmod.info version expansion is supported" }
+            for ((stmt, after) in listOf(
+                rows[1] to "${propLiteral!!.groupValues[1]}1.7.10${propLiteral.groupValues[4]}",
+                include[1] to "${expLiteral!!.groupValues[1]}1.7.10${expLiteral.groupValues[5]}"
+            )) {
+                replacements += GradleDslTextEdit(stmt.startOffset, stmt.endOffset, after)
+                edits += Edit(Rule.BUILD, 1 + source.take(stmt.startOffset).count { it == '\n' }, stmt.rawText, after)
+            }
+        }
     }
 
     data class Build(val rewrite: Rewrite, val expandsMetadata: Boolean)
@@ -81,7 +102,7 @@ internal object LegacyBuild {
                 if (block == "minecraft") requireInput("plugin" in seen) { "Apply Forge before minecraft" }
                 if (block == "processResources") {
                     requireInput("version" in seen && "minecraft.version" in seen) { "Resource versions not yet set" }
-                    checkResources(closure)
+                    checkResources(closure, source, replacements, edits)
                 }
                 once(block)
                 continue
@@ -108,6 +129,10 @@ internal object LegacyBuild {
                 parent.isEmpty() && compatibility.matches(text) -> {
                     requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
                     once(text.substringBefore('=').trim())
+                }
+                parent == "minecraft" && Regex("""makeObfSourceJar\s*=\s*false""").matches(text) -> {
+                    once("minecraft.makeObfSourceJar")
+                    replace("")
                 }
                 parent == "buildscript.dependencies" -> {
                     val value = dependency.matchEntire(text)?.groupValues?.get(2)
@@ -137,7 +162,10 @@ internal object LegacyBuild {
                         }
                         "minecraft.runDir" -> requireInput(value == "run") { "Unsupported run directory" }
                         "version", "group", "archivesBaseName" -> Unit
-                        "sourceCompatibility", "targetCompatibility" -> requireInput(value == "1.8") { "Expected Java 8" }
+                        "sourceCompatibility", "targetCompatibility" -> {
+                            requireInput("plugin" in seen) { "Apply Forge before configuring Java" }
+                            requireInput(value == "1.8") { "Expected Java 8" }
+                        }
                         else -> throw InvalidInput("Unsupported Gradle assignment: $field")
                     }
                 }

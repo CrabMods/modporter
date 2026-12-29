@@ -186,3 +186,12 @@ class PublicSdkTests(unittest.TestCase):
                 "custom --sdk-lock is optional."
             )
             distribution.validate_sdk_route_notes(good_future)
+
+    def test_forge_189_to_1710_uses_jdk8_and_has_no_runtime_non_jar_mappings(self):
+        route = "forge-1.8.9-to-forge-1.7.10"
+        self.assertEqual(sdk.JDKS[route], (8,))
+        self.assertEqual(sdk.mapping_files(route), {})
+        args = ["port", "--experimental", "--src", str(ROOT),
+                "--from", "forge@1.8.9", "--to", "forge@1.7.10"]
+        self.assertEqual(sdk.requested(args, []), [route])
+        self.assertEqual(sdk.requested([*args, "--sdk-lock", "explicit.json"], []), [])

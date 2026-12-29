@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.7.10-backport",
       "status": "EXPERIMENTAL",
-      "note": "Requires --experimental and --sdk-lock with named Forge 1.8.9 stable_22 and 1.7.10 SDKs. Only reviewed literal builds, resources and Java uses are supported."
+      "note": "Requires --experimental. The component ZIP prepares the required SDKs automatically on first use. An explicit --sdk-lock is optional for development. Only reviewed literal builds, resources and Java uses are supported."
     }
   ],
   "packs": [

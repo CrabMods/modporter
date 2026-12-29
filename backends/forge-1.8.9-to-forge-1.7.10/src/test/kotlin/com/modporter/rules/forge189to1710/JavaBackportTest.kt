@@ -289,4 +289,117 @@ class JavaBackportTest {
             "@SubscribeEvent public" to "@SubscribeEvent public void another(Other event) {} @SubscribeEvent public"
         )) assertFails(after) { JavaBackport.rewrite(listener.replace(before, after)) }
     }
+
+    private val clientMod = """
+        import net.minecraft.client.Minecraft;
+        import net.minecraft.client.settings.GameSettings;
+        import net.minecraft.client.settings.KeyBinding;
+        import net.minecraftforge.client.event.RenderGameOverlayEvent;
+        import net.minecraftforge.common.MinecraftForge;
+        import net.minecraftforge.fml.client.registry.ClientRegistry;
+        import net.minecraftforge.fml.common.Mod;
+        import net.minecraftforge.fml.common.event.FMLInitializationEvent;
+        import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
+        import net.minecraftforge.fml.common.gameevent.InputEvent;
+        import net.minecraftforge.fml.common.gameevent.TickEvent;
+        import org.lwjgl.input.Keyboard;
+
+        @Mod(modid = DemoClientMod.MODID, name = DemoClientMod.NAME, version = DemoClientMod.VERSION,
+             clientSideOnly = true, acceptedMinecraftVersions = "[1.8.9]")
+        public class DemoClientMod {
+            public static final String MODID = "democlient";
+            public static final String NAME = "Demo Client";
+            public static final String VERSION = "1.0.0";
+            private static KeyBinding toggleKey;
+            private boolean active;
+
+            @Mod.EventHandler
+            public void init(FMLInitializationEvent event) {
+                toggleKey = new KeyBinding("Toggle", Keyboard.KEY_R, "Demo");
+                ClientRegistry.registerKeyBinding(toggleKey);
+                MinecraftForge.EVENT_BUS.register(this);
+            }
+
+            @SubscribeEvent
+            public void onKey(InputEvent.KeyInputEvent event) {
+                if (toggleKey.isPressed()) active = !active;
+            }
+
+            @SubscribeEvent
+            public void onTick(TickEvent.ClientTickEvent event) {
+                if (event.phase != TickEvent.Phase.START) return;
+                reset(Minecraft.getMinecraft());
+            }
+
+            private void reset(Minecraft mc) {
+                if (mc.thePlayer == null) active = false;
+            }
+
+            @SubscribeEvent
+            public void onHud(RenderGameOverlayEvent.Post event) {
+                if (event.type != RenderGameOverlayEvent.ElementType.ALL) return;
+                Minecraft mc = Minecraft.getMinecraft();
+                if (active && mc.thePlayer != null && !mc.gameSettings.showDebugInfo) {
+                    mc.fontRendererObj.drawStringWithShadow("ON", 4, 4, 0xFFFFFF);
+                }
+            }
+        }
+    """.trimIndent()
+
+    @Test fun clientOnlyDualBusModIsolatesSideSplitsBusesAndRetargetsTypedFontRenderer() {
+        val out = JavaBackport.rewrite(clientMod)
+        assertContains(out.text, "acceptableRemoteVersions = \"*\"")
+        assertContains(out.text, "acceptedMinecraftVersions = \"[1.7.10]\"")
+        assertContains(out.text, "if (event.getSide() != cpw.mods.fml.relauncher.Side.CLIENT) return;")
+        assertContains(out.text, "MinecraftForge.EVENT_BUS.register(this);")
+        assertContains(out.text, "cpw.mods.fml.common.FMLCommonHandler.instance().bus().register(this);")
+        assertContains(out.text, "@cpw.mods.fml.relauncher.SideOnly(cpw.mods.fml.relauncher.Side.CLIENT) private static KeyBinding toggleKey;")
+        assertContains(out.text, "@cpw.mods.fml.relauncher.SideOnly(cpw.mods.fml.relauncher.Side.CLIENT) private void reset(Minecraft mc)")
+        assertContains(out.text, "import cpw.mods.fml.client.registry.ClientRegistry;")
+        assertContains(out.text, "import cpw.mods.fml.common.gameevent.TickEvent;")
+        assertContains(out.text, "mc.fontRenderer.drawStringWithShadow(\"ON\", 4, 4, 0xFFFFFF);")
+        assertFalse("net.minecraftforge.fml" in out.text)
+        assertFalse("fontRendererObj" in out.text)
+        assertFalse("clientSideOnly" in out.text)
+    }
+
+    @Test fun primitiveStateCannotLinkClientCodeOnTheServer() {
+        val field = "private boolean active;"
+        val safe = "private boolean active = false;"
+        assertContains(JavaBackport.rewrite(clientMod.replace(field, safe)).text, safe)
+        for (unsafe in listOf(
+            "private boolean active = Minecraft.getMinecraft().isSingleplayer();",
+            "private static boolean active = Minecraft.getMinecraft().gameSettings.hideGUI;",
+            "private boolean active = Keyboard.isKeyDown(Keyboard.KEY_R);"
+        )) {
+            val error = assertFailsWith<InvalidInput> { JavaBackport.rewrite(clientMod.replace(field, unsafe)) }
+            assertContains(error.reason, "Unproven primitive initializer")
+        }
+    }
+
+    @Test fun rejectUnsafeClientSideOnlyFloatDrawAndUnprovenReceivers() {
+        for ((before, after) in listOf(
+            "clientSideOnly = true" to "clientSideOnly = false",
+            "private static KeyBinding toggleKey;" to "private static KeyBinding toggleKey = new KeyBinding(\"a\", 1, \"b\");",
+            "public static final String MODID = \"democlient\";" to "public static String MODID = \"democlient\";",
+            "drawStringWithShadow(\"ON\", 4, 4, 0xFFFFFF)" to "drawStringWithShadow(\"ON\", 4.5f, 4, 0xFFFFFF)",
+            "mc.fontRendererObj.drawStringWithShadow" to "Minecraft.getMinecraft().fontRendererObj.drawStringWithShadow",
+            "RenderGameOverlayEvent.Post event" to "OtherEvent event"
+        )) assertFails(after) { JavaBackport.rewrite(clientMod.replace(before, after)) }
+    }
+
+    @Test fun sameNameTextCounterexampleLeavesUnrelatedFontRendererObjUntouched() {
+        val unrelated = """
+            public class OtherHud {
+                public int fontRendererObj = 42;
+                public String note = "Minecraft.fontRendererObj clientSideOnly = true";
+                public int read(OtherHud mc) {
+                    return mc.fontRendererObj;
+                }
+            }
+        """.trimIndent()
+        val out = JavaBackport.rewrite(unrelated)
+        assertEquals(unrelated, out.text)
+        assertTrue(out.edits.isEmpty())
+    }
 }

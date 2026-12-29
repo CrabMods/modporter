@@ -113,6 +113,45 @@ class LegacyInputsTest {
         )) assertFails(bad) { LegacyBuild.script("$build189\n$bad") }
     }
 
+    @Test fun quotedJavaCompatibilityRequiresForgePluginFirstAndDropsFalseMakeObf() {
+        val ok = build189
+            .replace("mappings = 'stable_22'", "mappings = 'stable_22'\n    makeObfSourceJar = false") +
+            "\nsourceCompatibility = '1.8'\ntargetCompatibility = '1.8'"
+        val rewritten = LegacyBuild.script(ok)
+        assertFalse("makeObfSourceJar" in rewritten.text)
+        assertContains(rewritten.text, "sourceCompatibility = '1.8'")
+        // Asymmetry fix: quoted assignments before apply plugin must fail just like unquoted ones.
+        val beforePlugin = "sourceCompatibility = '1.8'\n" + build189
+        assertFails("quoted sourceCompatibility before plugin") { LegacyBuild.script(beforePlugin) }
+        val beforePluginTarget = "targetCompatibility = '1.8'\n" + build189
+        assertFails("quoted targetCompatibility before plugin") { LegacyBuild.script(beforePluginTarget) }
+        val obfTrue = build189.replace("mappings = 'stable_22'", "mappings = 'stable_22'\n    makeObfSourceJar = true")
+        assertFails("makeObfSourceJar = true must be refused") { LegacyBuild.script(obfTrue) }
+    }
+
+    @Test fun literalMcversionInProcessResourcesRetargetsBothSites() {
+        val litRes = """
+            processResources {
+                inputs.property 'version', project.version
+                inputs.property 'mcversion', '1.8.9'
+                from(sourceSets.main.resources.srcDirs) {
+                    include 'mcmod.info'
+                    expand 'version': project.version, 'mcversion': '1.8.9'
+                }
+                from(sourceSets.main.resources.srcDirs) { exclude 'mcmod.info' }
+            }
+        """.trimIndent()
+        val res = LegacyBuild.inspect("$build189\n$litRes")
+        assertTrue(res.expandsMetadata)
+        assertContains(res.rewrite.text, "version = '1.8.9'")
+        assertContains(res.rewrite.text, "inputs.property 'mcversion', '1.7.10'")
+        assertContains(res.rewrite.text, "expand 'version': project.version, 'mcversion': '1.7.10'")
+        assertEquals(2, Regex("'1\\.7\\.10'").findAll(res.rewrite.text).count())
+        // Mixed dynamic + literal or wrong version must fail.
+        assertFails { LegacyBuild.inspect("$build189\n" + litRes.replace("inputs.property 'mcversion', '1.8.9'", "inputs.property 'mcversion', project.minecraft.version")) }
+        assertFails { LegacyBuild.inspect("$build189\n" + litRes.replace("'1.8.9'", "'1.8.8'")) }
+    }
+
     @Test fun onlyDirectLiteralStatementsInReviewedBlocksAreEditable() {
         val trivia = "/* } minecraft { mappings = 'other' } */"
         val source = build189.replace("mappings =", "$trivia mappings =")

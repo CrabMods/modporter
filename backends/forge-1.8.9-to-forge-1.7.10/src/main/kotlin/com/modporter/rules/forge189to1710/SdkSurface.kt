@@ -93,6 +93,59 @@ internal object SdkSurface {
         }
     }
 
+    fun verifyClientListener(sdk: SdkPair) {
+        for (source in listOf(true, false)) {
+            val prefix = if (source) FML else LEGACY
+            val modOwner = if (source) MOD else OLD_MOD
+            val stateEvent = "$prefix.common.event.FMLStateEvent"
+            val side = "$prefix.relauncher.Side"
+            val sideOnly = "$prefix.relauncher.SideOnly"
+            val tick = "$prefix.common.gameevent.TickEvent"
+            val clientTick = "$tick\$ClientTickEvent"
+            val phase = "$tick\$Phase"
+            val clientReg = "$prefix.client.registry.ClientRegistry"
+            val overlay = RENDER_OVERLAY
+            val overlayPost = "$overlay\$Post"
+            val elemType = "$overlay\$ElementType"
+            val font = "net.minecraft.client.gui.FontRenderer"
+            val screen = "net.minecraft.client.gui.GuiScreen"
+            val entity = "net.minecraft.entity.Entity"
+            val owners = setOf(
+                modOwner, stateEvent, side, sideOnly, tick, clientTick, phase, clientReg,
+                overlay, overlayPost, elemType, CLIENT, font, screen, KEY_BINDING, GAME_SETTINGS, entity
+            )
+            val classes = if (source) read("source", sdk.source, sdk.sourceClasspath, owners)
+                else read("target", sdk.target, sdk.targetClasspath, owners)
+            requireInput(classes.getValue(sideOnly).accessFlags and AccessFlag.ANNOTATION != 0) {
+                "Expected SideOnly annotation $sideOnly"
+            }
+            classes.getValue(modOwner).method("acceptableRemoteVersions", "()Ljava/lang/String;")
+            classes.getValue(stateEvent).method("getSide", "()${descriptor(side)}")
+            classes.getValue(side).field("CLIENT", descriptor(side), AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL or AccessFlag.ENUM)
+            requireInput(classes.getValue(clientTick).superclass == tick &&
+                classes.getValue(tick).superclass == "$prefix.common.eventhandler.Event") {
+                "Unexpected TickEvent hierarchy"
+            }
+            classes.getValue(phase).field("START", descriptor(phase), AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL or AccessFlag.ENUM)
+            classes.getValue(clientReg).staticMethod("registerKeyBinding", "(${descriptor(KEY_BINDING)})V")
+            classes.getValue(overlayPost).let {
+                requireInput(it.superclass == overlay) { "Unexpected RenderGameOverlayEvent.Post hierarchy" }
+            }
+            classes.getValue(elemType).field("ALL", descriptor(elemType), AccessFlag.PUBLIC or AccessFlag.STATIC or AccessFlag.FINAL or AccessFlag.ENUM)
+            classes.getValue(CLIENT).field(if (source) "fontRendererObj" else "fontRenderer", descriptor(font), AccessFlag.PUBLIC)
+            classes.getValue(CLIENT).field("currentScreen", descriptor(screen), AccessFlag.PUBLIC)
+            classes.getValue(CLIENT).field("gameSettings", descriptor(GAME_SETTINGS), AccessFlag.PUBLIC)
+            classes.getValue(font).method("drawStringWithShadow", if (source) "(Ljava/lang/String;FFI)I" else "(Ljava/lang/String;III)I")
+            classes.getValue(GAME_SETTINGS).field("keyBindSprint", descriptor(KEY_BINDING), AccessFlag.PUBLIC)
+            classes.getValue(GAME_SETTINGS).field("showDebugInfo", "Z", AccessFlag.PUBLIC)
+            classes.getValue(GAME_SETTINGS).staticMethod("isKeyDown", "(${descriptor(KEY_BINDING)})Z")
+            classes.getValue(KEY_BINDING).staticMethod("setKeyBindState", "(IZ)V")
+            classes.getValue(KEY_BINDING).method("getKeyCode", "()I")
+            classes.getValue(KEY_BINDING).method("isPressed", "()Z")
+            classes.getValue(entity).method("isSprinting", "()Z")
+        }
+    }
+
     fun verify(sdk: SdkPair) {
         val common = setOf(WORLD, BLOCK, BLOCKS)
         val src = read("source", sdk.source, sdk.sourceClasspath, common + setOf(MOD, POSITION, STATE, FACING))
