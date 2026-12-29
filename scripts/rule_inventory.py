@@ -388,14 +388,42 @@ def json_records(name, value):
 FML_OWNERS = "fml-public-owners-1710-to-189.txt"
 KOTLIN_MAP = "kotlin-type-map:"
 KOTLIN_FQN = r"[A-Za-z_]\w*(?:(?:[.]|\\\$)[A-Za-z_]\w*)+"
-# A newline alone cannot end a Kotlin call. Require a known declaration
-# after it, or an explicit boundary, in the comment-stripped source.
-KOTLIN_MAP_END = re.compile(
-    r"\s*(?:\Z|[;}])|[ \t]*\n\s*"
-    r"(?:(?:private|public|internal|protected|const|override|lateinit|open|final|abstract|"
-    r"inline|suspend|operator|infix|tailrec|external|data|sealed|enum|annotation|inner|companion)\s+)*"
-    r"(?:val|var|fun|class|interface|object|typealias)\b"
+KOTLIN_MAP_END = re.compile(r"\s*(?:;\s*)?(?:\Z|})")
+KOTLIN_DECLARATION = re.compile(r"(?:val|var|fun|class|interface|object|typealias)\b")
+KOTLIN_MODIFIER = re.compile(
+    r"(?:private|public|internal|protected|const|override|lateinit|open|final|abstract|"
+    r"inline|suspend|operator|infix|tailrec|external|data|sealed|enum|annotation|inner|companion)\s+"
 )
+KOTLIN_ANNOTATION = re.compile(r"@(?:\w+:\s*)?\w+(?:\.\w+)*\s*")
+
+
+def _kotlin_map_ends(suffix):
+    # Even a semicolon may precede a custom getter. Require EOF, a closing
+    # brace or a new declaration, looking past modifiers and annotations.
+    if KOTLIN_MAP_END.match(suffix):
+        return True
+    separator = re.match(r"(?:\s*;|[ \t]*\n)\s*", suffix)
+    if not separator:
+        return False
+    rest = suffix[separator.end():]
+    while True:
+        if modifier := KOTLIN_MODIFIER.match(rest):
+            rest = rest[modifier.end():]
+            continue
+        annotation = KOTLIN_ANNOTATION.match(rest)
+        if not annotation:
+            return bool(KOTLIN_DECLARATION.match(rest))
+        rest = rest[annotation.end():]
+        if rest.startswith("("):
+            # Comments and non-FQN literals have already been masked.
+            depth = 0
+            for i, ch in enumerate(rest):
+                depth += (ch == "(") - (ch == ")")
+                if depth == 0:
+                    rest = rest[i + 1:].lstrip()
+                    break
+            else:
+                return False
 
 
 def _kotlin_map_code(path, text):
@@ -482,7 +510,7 @@ def kotlin_type_pairs(path, text, variable):
         if line.startswith(")"):
             require(seen, f"Empty type map {path}/{variable}")
             suffix = "\n".join(lines[i:]).lstrip()[1:]
-            require(KOTLIN_MAP_END.match(suffix), f"Computed type map {path}/{variable} at line {i + 1}")
+            require(_kotlin_map_ends(suffix), f"Computed type map {path}/{variable} at line {i + 1}")
             yield from rows
             return
         match = pair.fullmatch(lines[i])

@@ -321,21 +321,53 @@ class ContractConsistencyTest(unittest.TestCase):
                 self.assertEqual(list(inventory.kotlin_type_pairs("Pass.kt", active + suffix, "names")),
                                  [("2", "type-pairs", ["a.Old", "b.New"])])
 
+    def test_kotlin_map_rejects_getters_before_emitting_pairs(self):
+        for factory in ("mapOf", "linkedMapOf"):
+            active = f'val names = {factory}(\n    "a.Old" to "b.New",\n)'
+            for suffix in (
+                    "; get() = field.filterValues { false }", "; /* c */ get() = emptyMap()",
+                    "\n    get() = emptyMap()", "; // comment\r\n    get() = emptyMap()",
+                    "\n/* outer /* nested */ */ get /* comment */ () { return emptyMap() }",
+                    '\n@Suppress("unused")\nget() = emptyMap()', '; @Deprecated("old") get() = field',
+                    "\n@JvmField", '\n@Suppress("unused")\n.filterValues { false }',
+                    '\n@Suppress("unused"\nval next = 1'):
+                with self.subTest(factory=factory, suffix=suffix), self.assertRaisesRegex(
+                        ValueError, "Computed type map"):
+                    next(inventory.kotlin_type_pairs("Pass.kt", active + suffix, "names"))
+
+    def test_kotlin_map_accepts_annotated_declarations(self):
+        for factory in ("mapOf", "linkedMapOf"):
+            active = f'val names = {factory}(\n    "a.Old" to "b.New",\n)'
+            for suffix in (
+                    ";", "; /* done */\n}", '\n@Suppress("unused")\nprivate val next = 1',
+                    "\n@JvmField val next = 1", '; @Suppress("unused") fun get() = 1',
+                    '\r\n@kotlin.Suppress("unused") /* c */ @JvmField\r\nval next = 1',
+                    '\n@get:Deprecated("old", ReplaceWith("other()"))\nval next = 1'):
+                with self.subTest(factory=factory, suffix=suffix):
+                    self.assertEqual(list(inventory.kotlin_type_pairs("Pass.kt", active + suffix, "names")),
+                                     [("2", "type-pairs", ["a.Old", "b.New"])])
+
     def test_forge1201_backend_rejects_filtered_type_renames(self):
         route = "forge-1.20.1-to-forge-1.19.2"
         original = rules.backend_files
 
-        def filtered(root, folder):
+        def mutated(root, folder):
             for path, data in original(root, folder):
                 if Path(path).name == "Forge1201TypeAndMemberRewriters.kt":
                     start = data.index(b"private val TYPE_RENAMES = mapOf(")
                     end = data.index(b")", start) + 1
-                    data = data[:end] + b"\n        .filterValues { false }" + data[end:]
+                    data = data[:end] + suffix + data[end:]
                 yield path, data
 
-        with patch.object(rules, "backend_files", filtered):
-            with self.assertRaisesRegex(ValueError, r"Computed type map .*Forge1201TypeAndMemberRewriters\.kt/TYPE_RENAMES"):
-                rules.check_backend(ROOT, self.catalog, self.live[route])
+        with patch.object(rules, "backend_files", mutated):
+            for suffix in (b"\n        .filterValues { false }", b"; get() = field.filterValues { false }",
+                           b"; /* c */ get() = emptyMap()", b"\n        get() = emptyMap()"):
+                with self.subTest(suffix=suffix), self.assertRaisesRegex(
+                        ValueError, r"Computed type map .*Forge1201TypeAndMemberRewriters\.kt/TYPE_RENAMES"):
+                    rules.check_backend(ROOT, self.catalog, self.live[route])
+            suffix = b'\n    @Suppress("unused")'
+            rel, _ = rules.check_backend(ROOT, self.catalog, self.live[route])
+            self.assertEqual(len(rel.bind(self.specs["minecraft.forge1201backport.bamboo-block"])), 1)
 
     def test_reverse_tsv_cannot_replace_commented_kotlin_pair(self):
         rev = self.specs["minecraft.atlas-set"]["reverse"]
