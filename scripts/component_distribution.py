@@ -136,7 +136,11 @@ def sdk_files(catalog):
         "prepare_forge1192_backport_sdk.py")}
     paths.add("gradle/wrapper/gradle-wrapper.jar")
     for route in sdk_routes:
-        prefix = f"backends/{route}/"
+        prefix = catalog.owners[route] + "/"
+        if route in {"fabric-1.20.1-to-forge-1.20.1", "forge-1.20.1-to-fabric-1.20.1"}:
+            paths.add(prefix + "component.json")
+            paths.add("scripts/prepare_crossloader1201.py")
+            continue
         paths.add(prefix + "component.json")
         if route.startswith("fabric-"):
             paths.add(prefix + "validation/prepare_sdk.py")

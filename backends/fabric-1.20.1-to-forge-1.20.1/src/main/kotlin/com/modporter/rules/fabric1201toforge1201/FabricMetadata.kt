@@ -64,6 +64,8 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
                             require(entry != null && className.matches(entry)) { "Expected one class for $side" }
                             entries[side] = entry
                         }
+                        "mixins" -> fields[key] = reader.strings().singleOrNull()
+                            ?: throw IllegalArgumentException("Expected one common Mixin configuration")
                         "depends" -> reader.fields { depends[it] = reader.string() }
                         "authors" -> fields[key] = reader.strings().joinToString(", ")
                         "environment" -> require(reader.string() == "*") { "Expected a common mod" }
@@ -73,6 +75,9 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
                     }
                 }
                 require(reader.peek() == JsonToken.END_DOCUMENT) { "Trailing metadata" }
+            }
+            require(fields["mixins"] == plan.mixin && (plan.mixin == null || build.yarn)) {
+                "Missing or unowned Mixin configuration"
             }
             require(schema) { "Missing schemaVersion" }
             val main = requireNotNull(entries["main"]) { "Missing main class" }

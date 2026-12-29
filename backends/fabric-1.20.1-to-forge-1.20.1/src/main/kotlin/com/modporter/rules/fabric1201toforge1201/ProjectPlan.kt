@@ -47,6 +47,21 @@ internal class ProjectPlan(private val root: Path) {
         private set
     val changes = mutableListOf<Change>()
     val sources = sortedSetOf<String>()
+    var mixin: String? = null
+        private set
+    var mixinSources = emptySet<String>()
+        private set
+
+    private fun confined(path: String): Path {
+        require(path.split('/').none { it.isBlank() || it == ".." || it == "." } &&
+            path.none { it == '\\' || it == ':' || it.isISOControl() } && !Path.of(path).isAbsolute)
+        return root.resolve(path)
+    }
+
+    fun locate(path: String, owner: String) {
+        file = confined(path)
+        rule = owner
+    }
     private data class Stamp(val key: Any, val digest: String?)
     private val original = linkedMapOf<Path, Stamp>()
     private val inputs = mutableSetOf<Path>()
@@ -102,6 +117,7 @@ internal class ProjectPlan(private val root: Path) {
                 }
             }
         }
+        require(result.values.map { it.key }.distinct().size == result.size) { "Aliased project input" }
         return result
     }
 
@@ -118,6 +134,12 @@ internal class ProjectPlan(private val root: Path) {
                 rel.startsWith("src/main/java/") && rel.endsWith(".java") -> sources.add(rel)
                 rel.startsWith(resources) -> {
                     val asset = rel.removePrefix(resources).lowercase()
+                    if (rel.matches(Regex("""src/main/resources/[a-z0-9_-]+\.mixins\.json"""))) {
+                        require(mixin == null) { "Multiple Mixin configurations" }
+                        mixin = asset
+                        mixinSources = com.modporter.names1201.MixinConfig.sources(read(rel, "layout"))
+                        continue
+                    }
                     require(!asset.endsWith(".jar") && !asset.endsWith(".class") &&
                         !asset.endsWith(".accesswidener") && !asset.endsWith(".aw") &&
                         (!asset.endsWith("fabric.mod.json") || rel == resources + "fabric.mod.json") &&
@@ -290,7 +312,7 @@ internal class ProjectPlan(private val root: Path) {
 
     fun read(path: String, rule: String): String {
         this.rule = rule
-        file = root.resolve(path)
+        file = confined(path)
         val expected = requireNotNull(original[file]) { "Input missing from reviewed inventory" }
         require(expected.digest != null && stamp(file) == expected) { "Input changed before review" }
         val bytes = Files.newInputStream(file, NOFOLLOW_LINKS).use { it.readBytes() }
@@ -302,7 +324,7 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     fun edit(path: String, text: String?) {
-        file = root.resolve(path)
+        file = confined(path)
         require(file !in outputs && (file in inputs || Files.notExists(file, NOFOLLOW_LINKS))) {
             "Duplicate or occupied output $path"
         }
@@ -334,6 +356,8 @@ internal class ProjectPlan(private val root: Path) {
     // src/ and gradle/ so scans never need a wildcard exception for staging files.
     fun commit(step: (CommitStep, Path) -> Unit): List<ReportNote> {
         val transaction = Files.createDirectory(root.resolve(".modporter-fabric-to-forge-1201"))
+        val journalStamp = stamp(transaction)
+        fun checkJournal() = require(stamp(transaction) == journalStamp) { "Transaction directory replaced" }
         val staged = linkedMapOf<Path, Path>()
         val stagedStamps = linkedMapOf<Path, Stamp>()
         val backups = linkedMapOf<Path, Path>()
@@ -342,6 +366,7 @@ internal class ProjectPlan(private val root: Path) {
         val expected = original.toMutableMap()
 
         fun verifyParent(path: Path) {
+            checkJournal()
             require(stamp(path.parent) == expected[path.parent]) { "Output parent changed" }
         }
 
@@ -353,6 +378,7 @@ internal class ProjectPlan(private val root: Path) {
             Files.move(path, backup, ATOMIC_MOVE)
             backups[path] = backup
             step(CommitStep.CLAIMED, path)
+            checkJournal()
             require(stamp(backup) == original[path]) { "Reviewed input was replaced or edited" }
         }
 
@@ -365,6 +391,7 @@ internal class ProjectPlan(private val root: Path) {
                 stagedStamps[path] = stamp(tmp)
             }
             step(CommitStep.STAGED, transaction)
+            checkJournal()
             verify()
             for ((path, tmp) in staged) {
                 if (path.parent !in expected) {
@@ -415,13 +442,14 @@ internal class ProjectPlan(private val root: Path) {
                 Files.delete(backup)
             }
             for ((path, tmp) in staged) recover {
+                checkJournal()
                 require(stamp(tmp) == stagedStamps[path]) { "Staged file changed" }
                 Files.delete(tmp)
             }
             for ((path, directory) in created.entries.reversed()) recover {
                 if (stamp(path) == directory) Files.delete(path)
             }
-            recover { Files.delete(transaction) }
+            recover { checkJournal(); Files.delete(transaction) }
             throw failure
         }
 
@@ -429,6 +457,7 @@ internal class ProjectPlan(private val root: Path) {
         try {
             for ((path, backup) in backups) {
                 step(CommitStep.CLEANUP, backup)
+                checkJournal()
                 require(stamp(backup) == original[path]) { "Backup changed" }
                 Files.delete(backup)
             }

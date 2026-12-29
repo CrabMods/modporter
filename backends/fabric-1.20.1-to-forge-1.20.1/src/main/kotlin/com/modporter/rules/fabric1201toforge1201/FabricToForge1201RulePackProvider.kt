@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric1201toforge1201
 
+import com.modporter.names1201.NamespacePass
+import com.modporter.registry.SdkPair
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
@@ -17,7 +19,7 @@ class FabricToForge1201RulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == "fabric-1.20.1-to-forge-1.20.1" &&
             context.source.platform == "fabric@1.20.1" && context.target.platform == "forge@1.20.1")
-        return listOf(FabricToForgeProject(context))
+        return listOf(FabricToForgeProject(context, options.sdkPair))
     }
 }
 
@@ -25,6 +27,7 @@ class FabricToForge1201RulePackProvider : RulePackProvider {
 // plan so even the last Java file can veto the build and metadata conversions.
 internal class FabricToForgeProject(
     private val context: MigrationContext,
+    private val sdk: SdkPair? = null,
     private val step: (CommitStep, Path) -> Unit = { _, _ -> },
 ) : ProjectScopedPass {
     override val name = "Fabric 1.20.1 to Forge 1.20.1"
@@ -61,12 +64,24 @@ internal class FabricToForgeProject(
             val generated = meta.main + "ForgeEntry"
             val adapter = "src/main/java/" + generated.replace('.', '/')
             var forgeEntry: String? = null
-            for (path in plan.sources) {
-                val source = plan.read(path, "scope")
+            val sources = plan.sources.associateWith { plan.read(it, "scope") }
+            val mapped = if (build.yarn) {
+                val pair = requireNotNull(sdk) { "Missing paired Yarn and Mojang SDKs" }
+                NamespacePass.plan(sources, listOf(pair.source) + pair.sourceClasspath,
+                    listOf(pair.target) + pair.targetClasspath, true)
+            } else emptyMap()
+            require(mapped.filterValues { it.mixin() }.keys == plan.mixinSources) { "Unowned Mixin declarations" }
+            val target = linkedMapOf<String, String>()
+            for ((path, source) in sources) {
+                plan.locate(path, "scope")
+                val input = if (build.yarn) mapped.getValue(path).text() else source
                 require(!path.equals("$adapter.java", ignoreCase = true) && !path.startsWith("$adapter/", ignoreCase = true)) {
                     "Generated Forge entry path or package is occupied"
                 }
-                val result = Entrypoints.convert(source, path, entries[path], meta.client, meta.id, generated, build.yarn, build.api)
+                val result = Entrypoints.convert(input, path, entries[path], meta.client, meta.id, generated,
+                    build.yarn, build.api, path in plan.mixinSources)
+                target[path] = result.text()
+                if (source != input) plan.record("scope", 1, source, input)
                 if (result.text() != source) {
                     plan.edit(path, result.text())
                     for (edit in result.edits()) {
@@ -74,6 +89,11 @@ internal class FabricToForgeProject(
                     }
                 }
                 result.forgeEntry()?.let { forgeEntry = it }
+            }
+            if (build.yarn) {
+                val pair = requireNotNull(sdk)
+                target["$adapter.java"] = requireNotNull(forgeEntry)
+                NamespacePass.verify(target, listOf(pair.target) + pair.targetClasspath)
             }
             plan.replace("$adapter.java", requireNotNull(forgeEntry), "entrypoint", meta.main, generated)
             plan.verify()
@@ -85,6 +105,8 @@ internal class FabricToForgeProject(
             return refused("Cannot inspect project (${e.javaClass.simpleName})")
         } catch (e: UncheckedIOException) {
             return refused("Cannot enumerate project (${e.javaClass.simpleName})")
+        } catch (e: RuntimeException) {
+            return refused("Unproven project or SDK input (${e.javaClass.simpleName})")
         }
         check(plan.changes.all { it.ruleId in registeredRuleIds })
         val notes = try {

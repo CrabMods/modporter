@@ -117,7 +117,12 @@ def main():
     parser.add_argument("--route", choices=[ROUTE], required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
+    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC1201_FORGE1201_SDK_LOCK"))
     args = parser.parse_args()
+    if not args.sdk_lock:
+        parser.error("Supply the prepared Fabric to Forge SDK lock")
+    lock = args.sdk_lock.resolve(strict=True)
+    lock_hash = digest(lock)
     work = args.work.resolve(strict=True)
     result = args.result.resolve()
     jar = args.jar.resolve(strict=True)
@@ -131,7 +136,7 @@ def main():
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
-    command = [cli, "-jar", jar, "port", "--from", "fabric@1.20.1", "--to", "forge@1.20.1", "--experimental"]
+    command = [cli, "-jar", jar, "port", "--from", "fabric@1.20.1", "--to", "forge@1.20.1", "--experimental", "--sdk-lock", lock]
     check_refusal(command, source, work)
     subprocess.run([*command, "--src", source, "--out", project, "--report", report, "--rule-report", rules],
                    check=True, cwd=work, timeout=900)
@@ -149,7 +154,7 @@ def main():
                     "jar", "--no-daemon", "--max-workers=2", "--console=plain"],
                    check=True, cwd=project, env=env, timeout=1800)
     artifacts = list((project / "build/libs").glob("*.jar"))
-    if len(artifacts) != 1 or digest(jar) != producer:
+    if len(artifacts) != 1 or digest(jar) != producer or digest(lock) != lock_hash:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
         expected = {"org/example/Bootstrap.class", "org/example/BootstrapForgeEntry.class",
@@ -162,7 +167,7 @@ def main():
             if name.endswith(".class") and b"net/fabricmc/" in built.read(name):
                 raise ValueError(f"Residual Fabric reference in {name}")
     with result.open("x", encoding="utf-8") as stream:
-        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, report=report.name, project=project.name,
+        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, sdkLock=lock_hash, report=report.name, project=project.name,
                        ruleReport=rules.name, atomicRefusal=["preview", "apply"], built=[artifacts[0].relative_to(work).as_posix()]),
                   stream, indent=2)
 

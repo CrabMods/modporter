@@ -77,7 +77,8 @@ internal data class LoomBuild(
         private fun script(text: String, check: Scope.() -> Unit) {
             val doc = GradleDslParser.parse(text, GradleDslDialect.GROOVY)
             require(doc.diagnostics.isEmpty() && doc.tokens.none {
-                it.isTrivia || it.kind in setOf(GradleDslTokenKind.SEMICOLON, GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN)
+                it.isTrivia || it.text.any { ch -> ch == '\u0000' || ch == '\u2028' || ch == '\u2029' } ||
+                    it.kind in setOf(GradleDslTokenKind.SEMICOLON, GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN)
             }) { "Unverified Groovy syntax, comment or closure" }
             Scope(doc.topLevelStatements).apply(check).finish()
         }
@@ -151,7 +152,7 @@ internal data class LoomBuild(
             return rendered
         }
 
-        internal fun verifyForge(text: String, context: MigrationContext, archive: Boolean) {
+        internal fun verifyForge(text: String, context: MigrationContext, archive: Boolean, mixin: String? = null) {
             val target = context.target
             script(text) {
                 block("plugins") {
@@ -166,6 +167,9 @@ internal data class LoomBuild(
                 }
                 block("dependencies") {
                     expect("minecraft", "\"net.minecraftforge:forge:\${project.minecraft_version}-\${project.forge_version}\"")
+                }
+                if (mixin != null) block("jar") {
+                    block("manifest") { expect("attributes", "(", "'MixinConfigs'", ":", "'$mixin'", ")") }
                 }
                 block("tasks", ".", "named", "(", "'jar'", ")") { expect("finalizedBy", "'reobfJar'") }
             }
@@ -235,6 +239,7 @@ internal data class LoomBuild(
                 }
             }
             val archiveLine = if (archive) "base { archivesName = project.archives_base_name }" else ""
+            val manifest = plan.mixin?.let { "jar { manifest { attributes('MixinConfigs': '$it') } }" }.orEmpty()
             val forge = """
                 plugins {
                     id 'java'
@@ -251,9 +256,10 @@ internal data class LoomBuild(
                 dependencies {
                     minecraft "net.minecraftforge:forge:${'$'}{project.minecraft_version}-${'$'}{project.forge_version}"
                 }
+                $manifest
                 tasks.named('jar') { finalizedBy 'reobfJar' }
             """.trimIndent() + "\n"
-            verifyForge(forge, context, archive)
+            verifyForge(forge, context, archive, plan.mixin)
             plan.replace("build.gradle", forge, "gradle", "Fabric Loom", "ForgeGradle with official mappings")
             val targetProps = propsText.lines().filter { it.substringBefore('=').trim() !in loomKeys }
                 .joinToString("\n").trimEnd() + "\nforge_version=${requireNotNull(target.loaderVersion)}\n"

@@ -46,7 +46,7 @@ final class Entrypoints {
     }
 
     static Result convert(String source, String path, String entry, String clientEntry, String id, String generated,
-                          boolean yarn, boolean api) {
+                          boolean mapped, boolean api, boolean mixin) {
         var parser = new JavaParser(new ParserConfiguration()
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17));
         if (source.contains("\\u")) throw new Refusal("scope", 1, "Unicode escapes can change Java token boundaries");
@@ -69,9 +69,10 @@ final class Entrypoints {
         for (var imp : cu.getImports()) {
             String name = imp.getNameAsString();
             String simple = name.substring(name.lastIndexOf('.') + 1);
-            require(!imp.isAsterisk() && !imp.isStatic() && imports.put(simple, name) == null,
+            require(!imp.isAsterisk() && (!imp.isStatic() ||
+                    mapped && entry == null && name.startsWith("net.minecraft.")) && imports.put(simple, name) == null,
                     imp, "scope", "Wildcard, static or competing import " + name);
-            require(!name.startsWith("org.spongepowered.") && !name.startsWith("com.llamalad7.mixinextras.") &&
+            require((!name.startsWith("org.spongepowered.") || mixin && name.startsWith("org.spongepowered.asm.mixin.")) && !name.startsWith("com.llamalad7.mixinextras.") &&
                     !name.startsWith("net.minecraftforge.") && !name.startsWith("net.neoforged."),
                     imp, "scope", "Mixin or mixed-loader import " + name);
         }
@@ -83,19 +84,19 @@ final class Entrypoints {
                 require(!s.matches("(class|field|method)_\\d+"), n, "scope", "Intermediary name " + s);
             }
             for (var ref : type.findAll(FieldAccessExpr.class))
-                require(!platformName(ref.toString()), ref, "scope", "Qualified platform expression");
+                require(!platformName(ref.toString()) || mapped && ref.toString().startsWith("net.minecraft."), ref, "scope", "Qualified platform expression");
             for (var ref : type.findAll(ClassOrInterfaceType.class))
-                require(!platformName(ref.getNameWithScope()), ref, "scope", "Qualified platform type");
+                require(!platformName(ref.getNameWithScope()) || mapped && ref.getNameWithScope().startsWith("net.minecraft."), ref, "scope", "Qualified platform type");
             for (var annotation : type.findAll(AnnotationExpr.class)) {
                 String name = annotation.getNameAsString();
-                require(!platformName(name) && !name.equals("Mixin") && !name.endsWith(".Mixin"),
+                require(mixin || !platformName(name) && !name.equals("Mixin") && !name.endsWith(".Mixin"),
                         annotation, "scope", "Unsupported annotation " + name);
             }
         }
         if (entry == null) {
             for (var imp : cu.getImports()) {
                 String owner = imp.getNameAsString();
-                require(!owner.startsWith("net.fabricmc.") && !owner.startsWith("net.minecraft."),
+                require(!owner.startsWith("net.fabricmc.") && (mapped || !owner.startsWith("net.minecraft.")),
                         imp, "scope", "Platform code outside a declared entrypoint");
             }
             return new Result(source, List.of(), null);
@@ -125,7 +126,7 @@ final class Entrypoints {
         guardBindings(clazz, imports);
         var originalComments = comments(cu);
         var edits = new ArrayList<Edit>();
-        var apiPass = new FabricApi(parser, clazz, imports, edits, client, yarn, api, id);
+        var apiPass = new FabricApi(parser, clazz, imports, edits, client, mapped, api, id);
         apiPass.transform(init);
 
         clazz.getImplementedTypes().clear();
@@ -161,7 +162,7 @@ final class Entrypoints {
         Set<String> retired = new HashSet<>();
         for (var imp : new ArrayList<>(cu.getImports())) {
             String name = imp.getNameAsString();
-            if (name.startsWith("net.fabricmc.") || (yarn && name.startsWith("net.minecraft."))) {
+            if (name.startsWith("net.fabricmc.")) {
                 retired.add(name.substring(name.lastIndexOf('.') + 1));
                 imp.remove();
             }
@@ -169,12 +170,7 @@ final class Entrypoints {
         // Unhandled callbacks, side channels, method references or fields block the entire project.
         for (var use : clazz.findAll(SimpleName.class)) {
             if (!retired.contains(use.asString())) continue;
-            // These three Yarn simple names also occur in the generated, fully qualified
-            // Mojang expressions. The input guard above excludes such qualified input.
-            Node parent = use.getParentNode().orElseThrow();
-            require(yarn && Set.of("net.minecraft.core.registries.Registries", "net.minecraft.world.item.Item",
-                    "net.minecraft.world.item.Items").contains(parent.toString()),
-                    use, "scope", "Unconsumed loader or Yarn symbol " + use);
+            throw new Refusal("scope", line(use), "Unconsumed loader symbol " + use);
         }
         var output = cu.toString();
         var checked = parse(parser, output);

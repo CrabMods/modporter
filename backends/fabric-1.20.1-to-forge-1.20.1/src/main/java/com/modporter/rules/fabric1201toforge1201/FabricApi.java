@@ -35,9 +35,6 @@ final class FabricApi {
             ITEM, KEY, LOCATION, BUFFER, PLAYER, TABS, ITEMS, COMPONENT, "net.minecraft.core.Registry",
             "net.minecraft.core.registries.BuiltInRegistries", "net.minecraft.server.MinecraftServer",
             "net.minecraft.client.Minecraft", "net.minecraft.world.item.ItemStack", "net.minecraft.world.item.TooltipFlag");
-    private static final Set<String> YARN = Set.of("net.minecraft.registry.Registry", "net.minecraft.registry.Registries",
-            "net.minecraft.util.Identifier", "net.minecraft.item.Item", "net.minecraft.item.ItemGroups",
-            "net.minecraft.item.Items", "net.minecraft.client.option.KeyBinding", "net.minecraft.text.Text");
     private static final Set<String> FABRIC = Set.of(
             API + "event.lifecycle.v1.ServerLifecycleEvents", API + "event.lifecycle.v1.ServerTickEvents",
             API + "client.event.lifecycle.v1.ClientTickEvents", API + "client.item.v1.ItemTooltipCallback",
@@ -50,26 +47,26 @@ final class FabricApi {
     private final Map<String, String> imports;
     private final List<Entrypoints.Edit> edits;
     private final boolean client;
-    private final boolean yarn;
+    private final boolean mapped;
     private final String id;
     private final Set<String> registeredItems = new HashSet<>();
     private final List<String> keys = new ArrayList<>();
 
     FabricApi(JavaParser parser, ClassOrInterfaceDeclaration clazz, Map<String, String> imports,
-              List<Entrypoints.Edit> edits, boolean client, boolean yarn, boolean api, String id) {
+              List<Entrypoints.Edit> edits, boolean client, boolean mapped, boolean api, String id) {
         this.parser = parser;
         this.clazz = clazz;
         this.imports = imports;
         this.edits = edits;
         this.client = client;
-        this.yarn = yarn;
+        this.mapped = mapped;
         this.id = id;
         for (String owner : imports.values()) {
             if (owner.startsWith("net.fabricmc.")) {
                 require(owner.equals("net.fabricmc.api." + (client ? "ClientModInitializer" : "ModInitializer")) ||
                         (api && FABRIC.contains(owner)), clazz, "scope", "Unsupported Fabric owner " + owner);
             } else if (owner.startsWith("net.minecraft.")) {
-                require((yarn ? YARN : OFFICIAL).contains(owner) && (client || !owner.startsWith("net.minecraft.client.")),
+                require((mapped || OFFICIAL.contains(owner)) && (client || !owner.startsWith("net.minecraft.client.")),
                         clazz, "scope", "Unsupported mapping or side for " + owner);
             } else {
                 require(owner.startsWith("java."), clazz, "scope", "Unproven entrypoint dependency " + owner);
@@ -185,31 +182,12 @@ final class FabricApi {
         StringBuilder bindings = new StringBuilder();
         for (int i = 0; i < args.size(); i++) {
             String name = fn.getParameter(i).getNameAsString();
-            // Yarn callback values would require member mapping. Only the list of lines
-            // is a loader-independent object with Java List operations.
-            if (yarn && i != 2) {
-                require(fn.getBody().findAll(NameExpr.class).stream().noneMatch(n -> n.getNameAsString().equals(name)),
-                        fn, rule, "Yarn callback member use requires mapping proof");
-            }
             bindings.append("var ").append(name).append(" = ").append(args.get(i)).append("; ");
         }
         String body = fn.getBody().isExpressionStmt()
                 ? fn.getBody().asExpressionStmt().getExpression() + ";" : fn.getBody().toString();
-        if (yarn && rule.equals("tooltip")) body = yarnTooltip(fn);
         replace(statement, rule, GAME_BUS + ".addListener((" + FORGE + target + " mpEvent) -> { " +
                 guard + bindings + body + " });");
-    }
-
-    private String yarnTooltip(LambdaExpr fn) {
-        owner(fn, "net.minecraft.text.Text", "tooltip");
-        var add = singleCall(fn, "tooltip");
-        String lines = fn.getParameter(2).getNameAsString();
-        require(add.getNameAsString().equals("add") && add.getScope().map(Object::toString).orElse("").equals(lines) &&
-                add.getArguments().size() == 1 && add.getArgument(0).isMethodCallExpr(), add, "tooltip", "Expected line addition");
-        var text = add.getArgument(0).asMethodCallExpr();
-        require(text.getScope().map(Object::toString).orElse("").equals("Text") && text.getNameAsString().equals("literal") &&
-                text.getArguments().size() == 1 && text.getArgument(0).isStringLiteralExpr(), text, "tooltip", "Expected Text.literal");
-        return lines + ".add(" + COMPONENT + ".literal(" + text.getArgument(0) + "));";
     }
 
     private static MethodCallExpr singleCall(LambdaExpr fn, String rule) {
@@ -223,17 +201,18 @@ final class FabricApi {
 
     private void registry(Statement statement, MethodCallExpr call) {
         String rule = "registry";
-        owner(call, yarn ? "net.minecraft.registry.Registry" : "net.minecraft.core.Registry", rule);
-        owner(call, yarn ? "net.minecraft.registry.Registries" : "net.minecraft.core.registries.BuiltInRegistries", rule);
-        owner(call, yarn ? "net.minecraft.util.Identifier" : LOCATION, rule);
-        owner(call, yarn ? "net.minecraft.item.Item" : ITEM, rule);
+        owner(call, "net.minecraft.core.Registry", rule);
+        owner(call, "net.minecraft.core.registries.BuiltInRegistries", rule);
+        owner(call, LOCATION, rule);
+        owner(call, ITEM, rule);
         require(!client && call.getNameAsString().equals("register") && call.getArguments().size() == 3 &&
-                call.getArgument(0).toString().equals(yarn ? "Registries.ITEM" : "BuiltInRegistries.ITEM") &&
+                call.getArgument(0).toString().equals("BuiltInRegistries.ITEM") &&
                 call.getArgument(1).isObjectCreationExpr() &&
-                call.getArgument(2).toString().equals(yarn ? "new Item(new Item.Settings())" : "new Item(new Item.Properties())"),
+                Set.of("new Item(new Item.Properties())", "new Item(new net.minecraft.world.item.Item.Properties())")
+                        .contains(call.getArgument(2).toString()),
                 call, rule, "Only a bare, unconsumed common item registration is supported");
         var key = call.getArgument(1).asObjectCreationExpr();
-        require(key.getType().asString().equals(yarn ? "Identifier" : "ResourceLocation") && key.getScope().isEmpty() &&
+        require(key.getType().asString().equals("ResourceLocation") && key.getScope().isEmpty() &&
                 key.getArguments().size() == 2 && key.getArgument(0).toString().equals("\"" + id + "\"") &&
                 key.getArgument(1).isStringLiteralExpr(), key, rule, "Expected a literal key in the declared namespace");
         String path = key.getArgument(1).asStringLiteralExpr().getValue();
@@ -248,25 +227,23 @@ final class FabricApi {
     private void group(Statement statement, MethodCallExpr call, MethodCallExpr factory) {
         String rule = "item-group";
         owner(call, API + "itemgroup.v1.ItemGroupEvents", rule);
-        owner(call, yarn ? "net.minecraft.item.ItemGroups" : TABS, rule);
-        owner(call, yarn ? "net.minecraft.item.Items" : ITEMS, rule);
+        owner(call, TABS, rule);
+        owner(call, ITEMS, rule);
         require(!client && factory.getNameAsString().equals("modifyEntriesEvent") &&
                 factory.getScope().map(Object::toString).orElse("").equals("ItemGroupEvents") &&
                 factory.getArguments().size() == 1 && factory.getArgument(0).isFieldAccessExpr(),
                 factory, rule, "Expected a single common item-group event");
         var tab = factory.getArgument(0).asFieldAccessExpr();
-        require(tab.getScope().toString().equals(yarn ? "ItemGroups" : "CreativeModeTabs") &&
+        require(tab.getScope().toString().equals("CreativeModeTabs") &&
                 Set.of("INGREDIENTS", "BUILDING_BLOCKS", "NATURAL_BLOCKS", "COMBAT").contains(tab.getNameAsString()),
                 tab, rule, "Unverified tab key");
         var fn = lambda(call, 1, rule);
         var add = singleCall(fn, rule);
         require(add.getScope().map(Object::toString).orElse("").equals(fn.getParameter(0).getNameAsString()) &&
-                add.getNameAsString().equals(yarn ? "add" : "accept") && add.getArguments().size() == 1 &&
+                add.getNameAsString().equals(mapped ? "add" : "accept") && add.getArguments().size() == 1 &&
                 add.getArgument(0).isFieldAccessExpr() && add.getArgument(0).asFieldAccessExpr().getScope().toString().equals("Items"),
                 add, rule, "Expected a single vanilla item append");
         String item = add.getArgument(0).asFieldAccessExpr().getNameAsString();
-        require(!yarn || Set.of("DIAMOND", "STICK", "IRON_INGOT", "GOLD_INGOT", "EMERALD").contains(item),
-                add, rule, "Yarn item without a reviewed mapping");
         replace(statement, rule, MOD_BUS + ".addListener((" + FORGE + "event.BuildCreativeModeTabContentsEvent mpEvent) -> {" +
                 " if (mpEvent.getTabKey() == " + TABS + "." + tab.getNameAsString() + ") mpEvent.accept(" + ITEMS + "." + item + "); });");
     }
@@ -274,11 +251,11 @@ final class FabricApi {
     private void keybind(Statement statement, MethodCallExpr call) {
         String rule = "keybind";
         owner(call, API + "client.keybinding.v1.KeyBindingHelper", rule);
-        owner(call, yarn ? "net.minecraft.client.option.KeyBinding" : KEY, rule);
+        owner(call, KEY, rule);
         require(client && call.getNameAsString().equals("registerKeyBinding") && call.getArguments().size() == 1 &&
                 call.getArgument(0).isObjectCreationExpr(), call, rule, "Expected an unconsumed client key mapping");
         var key = call.getArgument(0).asObjectCreationExpr();
-        require(key.getScope().isEmpty() && key.getType().asString().equals(yarn ? "KeyBinding" : "KeyMapping") &&
+        require(key.getScope().isEmpty() && key.getType().asString().equals("KeyMapping") &&
                 key.getArguments().size() == 3 && key.getArgument(0).isStringLiteralExpr() &&
                 key.getArgument(1).isIntegerLiteralExpr() && key.getArgument(2).isStringLiteralExpr(),
                 key, rule, "Expected literal translation, key code and category");
@@ -296,7 +273,7 @@ final class FabricApi {
                 String scope = call.getScope().map(Object::toString).orElse("");
                 if (scope.equals("PacketByteBufs")) {
                     owner(call, API + "networking.v1.PacketByteBufs", rule);
-                    require(!yarn && call.getNameAsString().equals("create") && call.getArguments().isEmpty() &&
+                    require(call.getNameAsString().equals("create") && call.getArguments().isEmpty() &&
                             call.getTypeArguments().isEmpty(), call, rule, "Unsupported buffer operation");
                     String replacement = "new " + BUFFER + "(io.netty.buffer.Unpooled.buffer())";
                     edits.add(new Entrypoints.Edit(rule, line(call), call.toString(), replacement));
@@ -305,7 +282,7 @@ final class FabricApi {
                 } else if (scope.equals("ServerPlayNetworking") || scope.equals("ClientPlayNetworking")) {
                     owner(call, API + (client ? "client.networking.v1.ClientPlayNetworking" :
                             "networking.v1.ServerPlayNetworking"), rule);
-                    require(!yarn && scope.equals(client ? "ClientPlayNetworking" : "ServerPlayNetworking") &&
+                    require(scope.equals(client ? "ClientPlayNetworking" : "ServerPlayNetworking") &&
                             call.getNameAsString().equals("send") && call.getArguments().size() == (client ? 2 : 3) &&
                             call.getTypeArguments().isEmpty() && call.getParentNode().orElseThrow() instanceof ExpressionStmt &&
                             call.getParentNode().orElseThrow().getParentNode().orElseThrow() == method.getBody().orElseThrow(),

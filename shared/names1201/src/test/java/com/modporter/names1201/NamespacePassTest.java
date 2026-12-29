@@ -1,0 +1,180 @@
+package com.modporter.names1201;
+
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.io.TempDir;
+
+import javax.tools.ToolProvider;
+import java.io.IOException;
+import java.nio.file.*;
+import java.security.MessageDigest;
+import java.util.*;
+import java.util.jar.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+class NamespacePassTest {
+    private static final String PATH = "src/main/java/demo/Child.java";
+    private static final String TABLE = """
+            tiny 2 0 yarn mojang
+            c net/minecraft/test/Base net/minecraft/other/Parent
+             f I health hearts
+             f I FLAG MARK
+             m (I)I read count
+             m (Ljava/lang/String;)I read length
+             m ([Lnet/minecraft/test/Base;)Lnet/minecraft/test/Base; first head
+            """.replace(' ', '\t');
+
+    private static final String CHILD = """
+            package demo;
+            import net.minecraft.test.Base;
+            class Child extends Base {
+                String untouched = "Base.read health";
+                // read(int) stays in comments
+                @Override public int read(int x) { return super.read(x) + this.health; }
+                int use(Base b) {
+                    int health = 3;
+                    java.util.function.IntUnaryOperator f = b::read;
+                    return read(health) + b.read("text") + b.health + f.applyAsInt(1);
+                }
+                net.minecraft.test.Base[] array;
+            }
+            """;
+
+    private static final String MIXIN = """
+            package demo;
+            import net.minecraft.test.Base;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.At;
+            @Mixin(targets = "net.minecraft.test.Base")
+            class Child {
+                @Inject(method = {"first([Lnet/minecraft/test/Base;)Lnet/minecraft/test/Base;"},
+                    at = @At(value = "INVOKE", target = "Lnet/minecraft/test/Base;read(I)I"))
+                void injected() {}
+                @Inject(method = "read(I)I", at = @At(value = "FIELD", target = "Lnet/minecraft/test/Base;health:I"))
+                void field() {}
+            }
+            """;
+
+    @TempDir Path temp;
+    Path yarn, mojang, table;
+
+    private Path sdk(String pkg, String name, String field, String a, String b, String c) throws Exception {
+        Path dir = Files.createDirectory(temp.resolve(name));
+        Path classes = Files.createDirectory(dir.resolve("classes"));
+        var files = new LinkedHashMap<String, String>();
+        files.put(name, "package " + pkg + "; public class " + name + " { public int " + field +
+                "; public static int " + (name.equals("Base") ? "FLAG" : "MARK") + "; public int " + a + "(int x){return x;} public int " + b + "(String s){return 1;} public " +
+                name + " " + c + "(" + name + "[] xs){return xs[0];} }");
+        files.put("Mixin", "package org.spongepowered.asm.mixin; public @interface Mixin { " +
+                "Class<?>[] value() default {}; String[] targets() default {}; }");
+        files.put("At", "package org.spongepowered.asm.mixin.injection; public @interface At { " +
+                "String value(); String target() default \"\"; }");
+        files.put("Inject", "package org.spongepowered.asm.mixin.injection; public @interface Inject { " +
+                "String[] method(); At at(); }");
+        var options = new ArrayList<>(List.of("--release", "17", "-proc:none", "-d", classes.toString()));
+        for (var e : files.entrySet())
+            options.add(Files.writeString(dir.resolve(e.getKey() + ".java"), e.getValue()).toString());
+        assertEquals(0, ToolProvider.getSystemJavaCompiler().run(null, null, null, options.toArray(String[]::new)));
+        Path jar = dir.resolve("sdk.jar");
+        try (var out = new JarOutputStream(Files.newOutputStream(jar)); var walk = Files.walk(classes)) {
+            for (var file : walk.filter(Files::isRegularFile).toList()) {
+                out.putNextEntry(new JarEntry(classes.relativize(file).toString().replace('\\', '/')));
+                Files.copy(file, out);
+                out.closeEntry();
+            }
+        }
+        return jar;
+    }
+
+    private String hash(Path path) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)));
+    }
+
+    private void names(String rows, boolean swapped) throws Exception {
+        String pair = "1.20.1+build.10\n" + hash(swapped ? mojang : yarn) + "\n" + hash(swapped ? yarn : mojang) + "\n";
+        try (var out = new JarOutputStream(Files.newOutputStream(table))) {
+            for (var e : Map.of("pair", pair, "names.tiny", rows).entrySet()) {
+                out.putNextEntry(new JarEntry(PairedNames.ROOT + e.getKey()));
+                out.write(e.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+    }
+
+    @BeforeEach void setup() throws Exception {
+        yarn = sdk("net.minecraft.test", "Base", "health", "read", "read", "first");
+        mojang = sdk("net.minecraft.other", "Parent", "hearts", "count", "length", "head");
+        table = temp.resolve("table.jar");
+        names(TABLE, false);
+    }
+
+    private String convert(String input, boolean forward) throws IOException {
+        var source = List.of(forward ? yarn : mojang, table);
+        var target = List.of(forward ? mojang : yarn, table);
+        var plan = NamespacePass.plan(Map.of(PATH, input), source, target, forward).get(PATH);
+        NamespacePass.verify(Map.of(PATH, plan.text()), target);
+        return plan.text();
+    }
+
+    @Test void attributedOverloadsFieldsOverridesReferencesAndImportsRoundTrip() throws Exception {
+        String mapped = convert(CHILD, true);
+        for (String part : List.of("import net.minecraft.other.Parent;", "extends Parent", "int count(int x)",
+                "super.count(x) + this.hearts", "b::count", "b.length(\"text\")", "b.hearts",
+                "count(health)", "int health = 3", "net.minecraft.other.Parent[]", "\"Base.read health\"",
+                "// read(int) stays in comments")) assertTrue(mapped.contains(part), mapped);
+        String back = convert(mapped, false);
+        for (String part : List.of("extends net.minecraft.test.Base", "int read(int x)", "super.read(x)",
+                "b::read", "b.read(\"text\")", "b.health", "read(health)")) assertTrue(back.contains(part), back);
+    }
+
+    @Test void mixinTargetsMethodsArraysAndAtFieldsRoundTrip() throws Exception {
+        String mapped = convert(MIXIN, true);
+        assertTrue(mapped.contains("targets = \"net.minecraft.other.Parent\""));
+        assertTrue(mapped.contains("head([Lnet/minecraft/other/Parent;)Lnet/minecraft/other/Parent;"));
+        assertTrue(mapped.contains("Lnet/minecraft/other/Parent;count(I)I"));
+        assertTrue(mapped.contains("Lnet/minecraft/other/Parent;hearts:I"));
+        String back = convert(mapped, false);
+        assertTrue(back.contains("Lnet/minecraft/test/Base;read(I)I"));
+        assertTrue(back.contains("Lnet/minecraft/test/Base;health:I"));
+        assertTrue(convert(MIXIN.replace("targets = \"net.minecraft.test.Base\"", "Base.class"), true)
+                .contains("@Mixin(Parent.class)"));
+    }
+
+    @Test void importedStaticFieldRequiresUniqueOwnership() throws Exception {
+        var code = "package demo; import static net.minecraft.test.Base.FLAG; class Child { int x = FLAG; }";
+        var result = convert(code, true);
+        assertTrue(result.contains("import static net.minecraft.other.Parent.MARK;"));
+        assertTrue(result.contains("int x = MARK;"));
+        assertEquals(code, convert(result, false));
+        assertThrows(IllegalArgumentException.class, () -> convert(code.replace("Base.FLAG", "Base.*"), true));
+    }
+
+    @Test void noBareOverloadsOrInexactDescriptors() {
+        for (String selector : List.of("read", "read(J)I", "read(I)V", "*"))
+            assertThrows(IllegalArgumentException.class,
+                    () -> convert(MIXIN.replace("method = \"read(I)I\"", "method = \"" + selector + "\""), true));
+    }
+
+    @Test void missingMismatchedAndConflictingTablesAreFatal() throws Exception {
+        var input = Map.of(PATH, CHILD);
+        assertThrows(IllegalArgumentException.class, () -> NamespacePass.plan(input, List.of(yarn), List.of(mojang), true));
+        Path other = Files.copy(table, temp.resolve("other.jar"));
+        assertThrows(IllegalArgumentException.class, () ->
+                NamespacePass.plan(input, List.of(yarn, table), List.of(mojang, other), true));
+        names(TABLE, true);
+        assertThrows(IllegalArgumentException.class, () -> convert(CHILD, true));
+        for (var broken : List.of(TABLE.replace("health", "missing"), TABLE.replace("hearts", "absent"),
+                TABLE.replace("yarn\tmojang", "mojang\tyarn"), TABLE + "\tm\t(I)I\tread\tother\n",
+                TABLE + "\tm\t(I)I\tother\tcount\n", TABLE.replace("net/minecraft/other/Parent", "net/minecraft/other/Missing"))) {
+            names(broken, false);
+            assertThrows(IllegalArgumentException.class, () -> convert(CHILD, true));
+        }
+    }
+
+    @Test void rejectDuplicateConfigurationAndUnownedPlugins() throws Exception {
+        String config = "{\"required\":true,\"compatibilityLevel\":\"JAVA_17\",\"package\":\"demo\",\"mixins\":[\"Child\"]}";
+        assertEquals(Set.of(PATH), MixinConfig.sources(config));
+        for (var key : List.of("plugin", "package", "refmap", "client"))
+            assertThrows(IllegalArgumentException.class, () -> MixinConfig.sources("{\"" + key + "\":\"x\"," + config.substring(1)));
+    }
+}

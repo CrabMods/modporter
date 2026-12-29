@@ -187,7 +187,7 @@ class FabricToForge1201Test {
         assertTrue("\"another_namespace\"" in root.read(main) && "\"another_namespace\"" in root.read(client))
     }
 
-    @Test fun yarnSubsetConsumesOnlyProvenSymbols() {
+    @Test fun yarnRequiresExactSdkEvidenceForEveryMappedEntry() {
         val root = project()
         root.change("build.gradle", "loom.officialMojangMappings()", "\"net.fabricmc:yarn:\${project.yarn_mappings}:v2\"")
         root.put("gradle.properties", root.read("gradle.properties") + "\nyarn_mappings=1.20.1+build.10\n")
@@ -219,11 +219,19 @@ class FabricToForge1201Test {
                 }
             }
         """.trimIndent())
-        val result = pass().apply(root)
-        assertEquals(0, result.errorCount, result.refusals.toString())
+        refuse(root, "scope")
+        fun migration(change: (String) -> String): Pass = FabricToForgeProject(context,
+            FixtureSdks.create(Files.createTempDirectory(temp, "sdk-"), context, change))
+        refuse(root, "scope", migration { it.replace("DIAMOND", "UNKNOWN") })
+        refuse(root, "scope", migration { it + "\nc\tnet/minecraft/text/Text\tnet/minecraft/network/chat/Component" })
+        val verified = migration { it }
+        val preview = verified.analyze(root)
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertEquals(preview, verified.apply(root))
         assertTrue("net.minecraft.world.item.Items.DIAMOND" in root.read(main))
         assertTrue("net.minecraft.resources.ResourceLocation" in root.read(main))
-        assertTrue("net.minecraft.network.chat.Component.literal" in root.read(client))
+        assertTrue("import net.minecraft.network.chat.Component;" in root.read(client))
+        assertTrue("Component.literal" in root.read(client))
         assertFalse("yarn_mappings" in root.read("gradle.properties"))
     }
 
@@ -776,5 +784,33 @@ class FabricToForge1201Test {
         }.apply(root)
         assertTrue(excluded)
         assertEquals(0, result.errorCount)
+    }
+    @Test fun confinedPlanRejectsAbsolutePathsAliasesAndTraversal() {
+        val root = project()
+        val plan = ProjectPlan(root)
+        plan.inspect()
+        for (path in listOf("../escaped", root.resolve(main).toString(), "src/main/../other", "src\\escape")) {
+            assertFailsWith<IllegalArgumentException> { plan.edit(path, "write") }
+        }
+        Files.createLink(root.resolve("src/main/java/Alias.java"), root.resolve(main))
+        refuse(root, "layout")
+    }
+
+    @Test fun unownedClosureOrMixedGradlePluginVetoesThePlan() {
+        for (header in listOf("dependencies { x ->", "dependencies { /* } */", "loom {")) {
+            val root = project()
+            root.change("build.gradle", "dependencies {", header)
+            refuse(root, "gradle")
+        }
+    }
+
+    @Test fun retirementFaultRollsBackEveryPublishedFile() {
+        val root = project()
+        val before = tree(root).mapValues { it.value.first }
+        val result = FabricToForgeProject(context) { stage, _ ->
+            if (stage == CommitStep.RETIRE) throw IOException("injected")
+        }.apply(root)
+        assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty())
+        assertEquals(before, tree(root).mapValues { it.value.first })
     }
 }

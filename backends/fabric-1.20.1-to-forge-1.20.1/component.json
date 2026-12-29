@@ -1,8 +1,9 @@
 {
   "module": "backend-fabric-to-forge-1201",
   "api": 1,
+  "shared": ["names1201"],
   "version": "1.0.0",
-  "order": 28,
+  "order": 29,
   "routes": [
     {
       "id": "fabric-1.20.1-to-forge-1.20.1",
@@ -13,7 +14,7 @@
       ],
       "validationProfile": "forge-1.20.1-fabric-port",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental for single-project Loom builds. Native verification pending."
+      "note": "Use --experimental and a full JDK with the paired 1.20.1 SDKs. The component ZIP prepares the SDKs automatically. A custom --sdk-lock is optional. Native verification pending."
     }
   ],
   "packs": [
@@ -22,7 +23,8 @@
       "revision": 1,
       "from": "fabric@1.20.1",
       "to": "forge@1.20.1",
-      "previewOnProjectCopy": true,
+      "requiresSdkPair": true,
+      "previewOnProjectCopy": false,
       "validationPatterns": [
         "net.fabricmc.api.",
         "net.fabricmc.fabric.api.",
