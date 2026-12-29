@@ -3,6 +3,7 @@ package com.modporter.registry
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePacks
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.security.DigestInputStream
 import java.security.MessageDigest
@@ -35,24 +36,29 @@ class SdkPair private constructor(
                 "Route $route requires --sdk-lock. See README.md for the route's SDK preparation guide."
             }
             try {
-                val lock = Json.decodeFromString<Lock>(Files.readString(file))
+                val lockPath = file.toAbsolutePath().normalize()
+                require(file.none { it.toString() == ".." } && Files.isRegularFile(lockPath, NOFOLLOW_LINKS) &&
+                    lockPath.toRealPath() == lockPath) { "Unsafe SDK lock path" }
+                val lock = Files.newInputStream(lockPath, NOFOLLOW_LINKS).use {
+                    Json.decodeFromString<Lock>(it.readBytes().decodeToString(throwOnInvalidSequence = true))
+                }
                 require(lock.schema == "modporter.sdk-pair.v1" && lock.route == route) {
                     "SDK lock schema or route mismatch"
                 }
-                val base = file.toRealPath().parent
+                val base = lockPath.parent
                 val verified = mutableMapOf<Path, String>()
                 fun verify(entry: Artifact): Path {
                     val name = entry.path
                     val relative = Path.of(name)
                     require(!relative.isAbsolute && name.endsWith(".jar") &&
-                        relative.none { it.toString() == ".." } && entry.sha256.matches(Regex("[a-f0-9]{64}"))) {
+                        relative.none { it.toString() == ".." || it.toString() == "." } && entry.sha256.matches(Regex("[a-f0-9]{64}"))) {
                         "Expected a relative JAR path and lower-case SHA-256: $name"
                     }
-                    val jar = base.resolve(relative).toRealPath()
-                    require(jar.startsWith(base) && Files.isRegularFile(jar)) { "SDK artifact outside the lock directory" }
+                    val jar = base.resolve(relative)
+                    require(jar.startsWith(base) && jar.toRealPath() == jar && Files.isRegularFile(jar, NOFOLLOW_LINKS)) { "SDK artifact outside the lock directory" }
                     val actual = verified.getOrPut(jar) {
                         val digest = MessageDigest.getInstance("SHA-256")
-                        DigestInputStream(Files.newInputStream(jar), digest).use { it.transferTo(java.io.OutputStream.nullOutputStream()) }
+                        DigestInputStream(Files.newInputStream(jar, NOFOLLOW_LINKS), digest).use { it.transferTo(java.io.OutputStream.nullOutputStream()) }
                         JarFile(jar.toFile()).use { require(it.size() > 0) { "Empty SDK archive: $name" } }
                         HexFormat.of().formatHex(digest.digest())
                     }

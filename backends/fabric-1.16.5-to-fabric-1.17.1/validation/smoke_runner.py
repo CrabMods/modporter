@@ -1,4 +1,4 @@
-"""Cold component smoke. Supply a verified pair via FABRIC_1165_SDK_LOCK."""
+"""Cold public component ZIP smoke for fabric-1.16.5-to-fabric-1.17.1."""
 import argparse
 import hashlib
 import io
@@ -9,6 +9,10 @@ import re
 import shutil
 import subprocess
 import zipfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from fabric_ladder_smoke import candidate, validate_markdown
 
 ROUTE = "fabric-1.16.5-to-fabric-1.17.1"
 PHASES = ("build", "resources", "java")
@@ -43,19 +47,12 @@ def validate_reports(markdown, ledger):
     # Canonical JSON also distinguishes false from 0 and true from 1.
     if json.dumps(actual, sort_keys=True, allow_nan=False) != json.dumps(expected_ledger(), sort_keys=True):
         raise ValueError("Unexpected route, pass order, decisions or rule activity")
-    if re.search(r"(?i)[a-z]:[\\/]|\\\\|(?<![\w.-])[\\/](?![\s|])|(?:^|[\s`/(])\.\.[\\/]|"
-                 r"~[\w.-]*[\\/]|\bfile:|%(?:USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)%|"
-                 r"\$\{?(?:HOME|USERPROFILE)\b|"
-                 r"(?:password|secret|token)\s*[:=]", markdown, re.MULTILINE):
-        raise ValueError("Unsafe migration report")
+    validate_markdown(markdown, actual)
     lines = markdown.splitlines()
     for prefix, value in (("**Mode**", "APPLIED"), ("**Total changes**", "5"), ("**Total errors**", "0"),
                           ("**Total skipped**", "0"), ("- Route", f"`{ROUTE}`")):
         if [line for line in lines if line.startswith(prefix + ":")] != [f"{prefix}: {value}"]:
             raise ValueError("Unclean or inconsistent migration report")
-    if any(line in lines for line in ("## Applied Fallbacks", "## Selected Fallbacks", "## Errors",
-                                      "## Skipped Source Shapes", "## Recovery required", "## Cleanup warnings")):
-        raise ValueError("Unexpected migration diagnostics")
 
 
 def digest(path):
@@ -63,8 +60,8 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def verify_inputs(jar, sdk, producer, lock_digest):
-    if digest(jar) != producer or digest(sdk) != lock_digest:
+def verify_inputs(distribution, sdk, producer, lock_digest):
+    if digest(distribution) != producer or digest(sdk) != lock_digest:
         raise ValueError("Producer or SDK lock changed during smoke")
 
 
@@ -93,7 +90,7 @@ def inspect_artifact(data):
         bytecode = z.read("example/Probe.class")
         if (depends["minecraft"] != ">=1.17.1 <1.18" or depends["java"] != ">=16" or
                 pack["pack_format"] != 7 or bytecode[:4] != b"\xca\xfe\xba\xbe" or
-                bytecode[6:8] != b"\x00\x3c" or z.testzip()):
+                len(bytecode) <= 8 or bytecode[6:8] != b"\x00\x3c" or z.testzip()):
             raise ValueError("Invalid converted metadata, class version or JAR")
 
 
@@ -165,22 +162,17 @@ public class Probe implements ModInitializer {
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("jar", "work", "result"):
+    for name in ("distribution", "work", "result"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--route", choices=[ROUTE], required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC_1165_SDK_LOCK"))
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Supply --sdk-lock or FABRIC_1165_SDK_LOCK for the named SDK pair")
-    sdk = args.sdk_lock.resolve(strict=True)
-    jar = args.jar.resolve(strict=True)
-    producer = digest(jar)
+    work, distribution = args.work, args.distribution
+    cli, sdk, producer = candidate(distribution, work, args.result, ROUTE)
     lock_bytes = sdk.read_bytes()
     lock_digest = hashlib.sha256(lock_bytes).hexdigest()
     lock = json.loads(lock_bytes, object_pairs_hook=unique_object)
     if lock["route"] != ROUTE or lock["schema"] != "modporter.sdk-pair.v1":
         raise ValueError("Wrong SDK pair")
-    work = args.work.resolve(strict=True)
     src, out, report, rules = work / "source", work / "ported", work / "report.md", work / "rules.json"
     if any(p.exists() or p.is_symlink() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Component smoke requires fresh output paths")
@@ -194,12 +186,12 @@ def main():
                        cwd=directory, env=env, check=True)
 
     build(src, "compileJava")
-    verify_inputs(jar, sdk, producer, lock_digest)
-    subprocess.run([Path(os.environ["MODPORTER_GATE_JAVA_21_HOME"]) / "bin" / exe, "-jar", jar, "port",
-                    "--src", src, "--out", out, "--experimental", "--offline", "--sdk-lock", sdk,
+    verify_inputs(distribution, sdk, producer, lock_digest)
+    subprocess.run([cli, "port",
+                    "--src", src, "--out", out, "--experimental", "--offline",
                     "--from", "fabric@1.16.5", "--to", "fabric@1.17.1", "--report", report,
                     "--rule-report", rules], check=True)
-    verify_inputs(jar, sdk, producer, lock_digest)
+    verify_inputs(distribution, sdk, producer, lock_digest)
     for path in (out, report, rules):
         output_name(path, work)
     markdown, ledger = report.read_bytes(), rules.read_bytes()
@@ -209,23 +201,28 @@ def main():
             yarn(lock, "target", "1.17.1") not in (out / "gradle.properties").read_text(encoding="utf8")):
         raise ValueError("Missing target rewrites")
     build(out, "remapJar")
-    verify_inputs(jar, sdk, producer, lock_digest)
+    verify_inputs(distribution, sdk, producer, lock_digest)
     built = production_jar(out)
     output_name(built, work)
     artifact = built.read_bytes()
     inspect_artifact(artifact)
     artifact_digest = hashlib.sha256(artifact).hexdigest()
+    javap = Path(env["JAVA_HOME"]) / "bin" / ("javap.exe" if os.name == "nt" else "javap")
+    listing = subprocess.run([javap, "-classpath", built, "-c", "example.Probe"],
+                             check=True, capture_output=True, text=True).stdout
+    if "public void onInitialize();" not in listing or "Code:" not in listing:
+        raise ValueError("Missing compiled entry point")
     if production_jar(out) != built or digest(built) != artifact_digest:
         raise ValueError("Production JAR changed after inspection")
     if report.read_bytes() != markdown or rules.read_bytes() != ledger:
         raise ValueError("Conversion reports changed during smoke")
     receipt = {
-        "passed": True, "route": ROUTE, "producer": producer, "sdkLock": lock_digest,
+        "passed": True, "route": ROUTE, "inputStability": "sampled", "classCheck": "javap", "producer": producer, "sdkLock": lock_digest,
         "report": output_name(report, work), "reportSha256": hashlib.sha256(markdown).hexdigest(),
         "ruleReport": output_name(rules, work), "ruleReportSha256": hashlib.sha256(ledger).hexdigest(),
         "project": output_name(out, work), "built": [output_name(built, work)], "builtSha256": artifact_digest,
     }
-    verify_inputs(jar, sdk, producer, lock_digest)
+    verify_inputs(distribution, sdk, producer, lock_digest)
     with args.result.open("x", encoding="utf8") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")

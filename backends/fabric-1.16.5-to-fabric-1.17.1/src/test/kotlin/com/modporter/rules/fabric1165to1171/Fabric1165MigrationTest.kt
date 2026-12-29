@@ -163,6 +163,95 @@ class Fabric1165MigrationTest {
         assertTrue(result.passResults.all { it.fallbacks.isEmpty() && it.skipped.isEmpty() })
     }
 
+    @Test fun renameThenThrowRestoresEveryPreimage() {
+        fixture()
+        val before = tree()
+        var count = 0
+        assertFailsWith<IOException> {
+            buildPlan().publish { from, to ->
+                install(from, to)
+                if (++count == 2) throw IOException("after rename")
+            }
+        }
+        assertEquals(2, count)
+        assertEquals(before, tree())
+    }
+
+    @Test fun staleUneditedSettingsCancelAllInstalls() {
+        fixture()
+        val before = tree()
+        val changed = "include ':late'"
+        assertFailsWith<IllegalStateException> {
+            buildPlan().publish { from, to ->
+                install(from, to)
+                write("settings.gradle", changed)
+            }
+        }
+        assertEquals(before + (Path.of("settings.gradle") to changed), tree())
+    }
+
+    @Test fun pathsOutsideTheInventoryAndIndirectInputsCannotPublish() {
+        fixture()
+        val outside = temp.resolve("outside")
+        outside.writeText("sentinel")
+        val plan = buildPlan()
+        for (file in listOf("../outside", outside.toString(), "src/../build.gradle")) {
+            assertFailsWith<IllegalArgumentException> { plan.read(file) }
+        }
+        Files.createSymbolicLink(root.resolve("settings-alias.gradle"), outside)
+        refusal("build")
+        assertEquals("sentinel", outside.readText())
+    }
+
+    @Test fun settingsCannotHideANestedBuildBehindDecoyStrings() {
+        fixture()
+        write("settings.gradle", read("settings.gradle") +
+            "\n// include ':ignored'\npluginManagement { plugins { id 'other' } }")
+        refusal("build")
+    }
+
+    @Test fun escapedMixinMetadataCannotAuthorizeJavaChanges() {
+        fixture()
+        write(mod, read(mod).replaceFirst("{", """{"m\u0069xins":["custom.json"],"""))
+        refusal("resources")
+        refusal("resources", pipeline(dry = true))
+    }
+
+    @Test fun rejectIndirectSdkLockBeforeReadingItsPayload() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.16.5-to-fabric-1.17.1"))
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true)
+        val outside = temp.resolve("outside-lock.json")
+        outside.writeText("not a lock")
+        val dir = Files.createDirectory(temp.resolve("locks"))
+        val link = Files.createSymbolicLink(dir.resolve("sdk.json"), outside)
+        for (input in listOf(link, dir.resolve("../outside-lock.json"))) {
+            val refusal = assertFailsWith<IllegalArgumentException> {
+                com.modporter.registry.SdkPair.resolve(input, context)
+            }
+            assertEquals("Unsafe SDK lock path", refusal.message)
+        }
+        assertEquals("not a lock", outside.readText())
+    }
+
+    @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.16.5-to-fabric-1.17.1"))
+        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
+        val result = com.modporter.core.pipeline.PipelineResult(emptyList(), false, migrationContext = context)
+        val markdown = temp.resolve("evidence.md")
+        ReportGenerator().generate(result, markdown)
+        assertTrue("sdk-canary" !in markdown.readText())
+        assertTrue(facts.last() in markdown.readText())
+        for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
+            val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
+            assertTrue(segment !in safe.toString() && safe.fileName.toString() == "Bad.java")
+        }
+    }
+
     @Test fun serviceRegistrationAndMissingPair() {
         val route = requireNotNull(MigrationRoutes.get("fabric-1.16.5-to-fabric-1.17.1"))
         val context = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target))

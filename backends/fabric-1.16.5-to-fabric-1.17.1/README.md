@@ -1,14 +1,14 @@
 # Fabric 1.16.5 to Fabric 1.17.1
 
 This experimental component accepts a single Groovy Loom project with native
-Java 8 sources. Use `--experimental` and `--sdk-lock`. The component uses the
+Java 8 sources. Use `--experimental`. The ZIP prepares a named SDK pair. The component uses the
 repository's v1 component API. Root settings discover `backend-fabric-1165` from
 `component.json`. The shared backend convention generates the ServiceLoader
 file from the same declaration.
 
 ## Input contract
 
-Supply a `modporter.sdk-pair.v1` lock for this exact route. Each primary JAR
+An optional `--sdk-lock` must use `modporter.sdk-pair.v1` for this route. Each primary JAR
 must contain the named Minecraft classes and a matching `version.json`.
 Include the following in the corresponding ordered classpath.
 
@@ -62,13 +62,15 @@ are separate operations and cannot provide multi-file crash consistency.
 ## Verification boundary
 
 Run `:backend-fabric-1165:test` on the JVM build host. The JUnit suite uses
-small paired compiler fixtures. The standalone smoke runner additionally
-requires a real paired lock via `FABRIC_1165_SDK_LOCK` or `--sdk-lock`, with
-Loader 0.16.14 on both sides, the gate's JDK 17 and 21 homes and an isolated
-Gradle home. It compiles the source, invokes the candidate, remaps the output
-and checks the packaged metadata and Java 16 class version. The receipt binds
-the candidate, SDK lock, both reports and the one inspected production JAR by
-SHA-256. The ledger must show the three passes in order and five edits at
+small paired compiler fixtures. The standalone smoke runner
+extracts the candidate component ZIP and prepares the SDK through its public
+launcher. It uses Loader 0.16.14 on both sides. The runner compiles the input,
+ports it offline, remaps the output and checks metadata and the Java 16 class
+header. JDK 17 `javap` must also disassemble the probe entry point.
+The SHA-256 receipt records sampled stability of the ZIP and SDK lock.
+It does not prove continuous immutability or executable bytecode. Keep the
+workspace exclusive and the producer and cache protected throughout the run.
+The ledger must show the three passes in order and five edits at
 commit, covering two build files, two resources and one Java file.
 Run `python -B -m unittest discover -s backends/fabric-1.16.5-to-fabric-1.17.1/validation`
 from the repository root for the Python-only controls. Native gameplay, Strict

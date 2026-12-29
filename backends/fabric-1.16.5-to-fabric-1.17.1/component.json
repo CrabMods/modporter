@@ -2,7 +2,7 @@
   "module": "backend-fabric-1165",
   "api": 1,
   "version": "1.0.0",
-  "order": 13,
+  "order": 31,
   "routes": [
     {
       "id": "fabric-1.16.5-to-fabric-1.17.1",
@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-1.17.1",
       "status": "EXPERIMENTAL",
-      "note": "Requires --experimental and a paired --sdk-lock with named Minecraft, Yarn v2 and Fabric Loader for both endpoints."
+      "note": "Use --experimental with the paired named Yarn SDKs. The component ZIP prepares both endpoints automatically. An explicit --sdk-lock is optional."
     }
   ],
   "packs": [

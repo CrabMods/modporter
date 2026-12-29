@@ -20,7 +20,6 @@ MARKDOWN = """# Fabric migration report
 - Route: `fabric-1.16.5-to-fabric-1.17.1`
 - Validation profile: `fabric-1.17.1` (separate acceptance gate)
 - Source evidence: src/main/resources/fabric.mod.json: loader=fabric
-| Fabric 1.16.5 to 1.17.1 / java | 5 | 5 | 0 | 0 | 0 | 0 |
 """
 
 
@@ -40,7 +39,31 @@ def ledger():
                         row("java", [rule("build", False, 2), rule("java", True, 1), rule("resources", False, 2)])])
 
 
+def tables(data):
+    summary, rules = [], []
+    for row in data["passes"]:
+        total = sum(item["changes"] for item in row["rules"])
+        summary.append(f"| {row['pass']} | {total} | {total} | 0 | 0 | 0 | 0 |")
+        for rule in row["rules"]:
+            registered = "Yes" if rule["registered"] else "\u2014"
+            rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
+                         f"0 | {rule['accepted']} | 0 | 0 |")
+    return "\n".join(["## Migration path", "## Summary by Pass", *summary,
+                      "## Observed Rule Outcomes", *rules, "## Changes Requiring Automated Validation", ""])
+
+
+MARKDOWN += tables(ledger())
+
+
 class ReportTests(unittest.TestCase):
+    def test_public_report_is_safe_and_matches_every_rule_row(self):
+        report = MARKDOWN
+        for text in (report + "$HOMEPATH/private", report + "token=CANARY", report + "$HOME/private",
+                     report + "- Source evidence: ../private/file", report + "## Applied Fallbacks",
+                     report.replace("| Yes |", "| No |", 1), report + "## Selected Fallbacks"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                runner.validate_reports(text, json.dumps(ledger()))
+
     def test_only_exact_applied_ledger_is_accepted(self):
         runner.validate_reports(MARKDOWN, json.dumps(ledger()))
         for field, value in (("route", "other"), ("dryRun", True), ("dryRun", 0), ("schemaVersion", True),
@@ -79,17 +102,19 @@ class ReportTests(unittest.TestCase):
 
 class BindingTests(unittest.TestCase):
     def exercise(self, work, tamper=None):
-        jar, sdk, result = work / "producer.jar", work / "sdk.json", work / "result.json"
+        jar, sdk, result = work / "producer.zip", work / "sdk.json", work / "result.json"
         jar.write_bytes(b"candidate")
         sdk.write_text(json.dumps(dict(schema="modporter.sdk-pair.v1", route=runner.ROUTE,
                                        sourceClasspath=[{"path": "yarn-1.16.5+build.10-v2.jar"}],
                                        targetClasspath=[{"path": "yarn-1.17.1+build.65-v2.jar"}])), encoding="utf8")
-        args = ["smoke_runner.py", "--route", runner.ROUTE, "--jar", str(jar), "--sdk-lock", str(sdk),
+        args = ["smoke_runner.py", "--route", runner.ROUTE, "--distribution", str(jar),
                 "--result", str(result), "--work", str(work)]
         out = work / "ported"
         artifact = out / "build/libs/probe.jar"
 
         def simulate(command, **kwargs):
+            if command[-1] == "example.Probe":
+                return runner.subprocess.CompletedProcess(command, 0, "public void onInitialize(); Code:")
             if command[-1] == "compileJava":
                 pass
             elif command[-1] == "remapJar":
@@ -97,9 +122,11 @@ class BindingTests(unittest.TestCase):
                 with zipfile.ZipFile(artifact, "w") as z:
                     z.writestr("fabric.mod.json", '{"depends":{"minecraft":">=1.17.1 <1.18","java":">=16"}}')
                     z.writestr("pack.mcmeta", '{"pack":{"pack_format":7}}')
-                    z.writestr("example/Probe.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x3c")
+                    z.writestr("example/Probe.class", b"\xca\xfe\xba\xbe\x00\x00\x00\x3c" + b"mock class body")
                 (artifact.parent / "probe-sources.jar").write_bytes(b"excluded")
             else:
+                self.assertEqual(command[:2], [work / "cli", "port"])
+                self.assertNotIn("--sdk-lock", command)
                 self.assertIn("--rule-report", command)
                 command[command.index("--report") + 1].write_text(MARKDOWN, encoding="utf8")
                 command[command.index("--rule-report") + 1].write_text(json.dumps(ledger()), encoding="utf8")
@@ -119,6 +146,7 @@ class BindingTests(unittest.TestCase):
 
         homes = {"MODPORTER_GATE_JAVA_17_HOME": "unused", "MODPORTER_GATE_JAVA_21_HOME": "unused"}
         with patch.object(sys, "argv", args), patch.dict(os.environ, homes), \
+                patch.object(runner, "candidate", return_value=(work / "cli", sdk, runner.digest(jar))), \
                 patch.object(runner, "fixture"), patch.object(runner.subprocess, "run", side_effect=simulate), \
                 patch.object(runner, "inspect_artifact", side_effect=check_artifact):
             runner.main()
@@ -131,14 +159,14 @@ class BindingTests(unittest.TestCase):
             self.assertNotIn(work.name, json.dumps(proof))
             self.assertEqual(proof["built"], ["ported/build/libs/probe.jar"])
             self.assertEqual(proof["route"], runner.ROUTE)
-            for field, path in (("builtSha256", proof["built"][0]), ("producer", "producer.jar"),
+            for field, path in (("builtSha256", proof["built"][0]), ("producer", "producer.zip"),
                                 ("sdkLock", "sdk.json"), ("ruleReportSha256", proof["ruleReport"]),
                                 ("reportSha256", proof["report"])):
                 self.assertEqual(proof[field], hashlib.sha256((work / path).read_bytes()).hexdigest())
 
     def test_swaps_and_extra_production_artifacts_block_receipt(self):
         cases = [(phase, name) for phase in ("compileJava", "port", "remapJar")
-                 for name in ("producer.jar", "sdk.json")]
+                 for name in ("producer.zip", "sdk.json")]
         cases += [("remapJar", "rules.json"), ("remapJar", "report.md"),
                   ("remapJar", "ported/build/libs/extra.jar"), ("inspect", "production")]
         for tamper in cases:
