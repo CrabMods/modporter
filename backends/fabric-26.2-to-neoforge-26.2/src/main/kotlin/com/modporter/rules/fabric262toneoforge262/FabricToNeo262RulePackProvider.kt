@@ -20,16 +20,16 @@ class FabricToNeo262RulePackProvider : RulePackProvider {
             listOf(context.source, context.target).all { it.javaRelease == 25 && it.mappingMode == "unobfuscated" }) {
             "Rule pack $id only supports fabric@26.2 -> neoforge@26.2, got ${context.source.platform} -> ${context.target.platform}"
         }
-        val pair = requireNotNull(options.sdkPair) { "$id requires the route-bound unobfuscated SDK pair" }
-        return stagedPasses(FabricToNeo262SdkContext(pair))
+        return stagedPasses(FabricToNeo262SdkContext(options.sdkPair), requireSdkPair = true)
     }
 
     internal fun stagedPasses(
         sdkContext: FabricToNeo262SdkContext,
         checkpoint: (FabricToNeo262Publication.Step, java.nio.file.Path) -> Unit = { _, _ -> },
+        requireSdkPair: Boolean = false,
         accessOwner: (String) -> FabricToNeo262SdkContext.ClassMembers? = sdkContext::accessOwner,
     ): List<Pass> {
-        val staging = FabricToNeo262Staging(sdkContext, checkpoint)
+        val staging = FabricToNeo262Staging(sdkContext, checkpoint, requireSdkPair)
         return listOf(
             FabricToNeo262ApiPass(sdkContext),
             FabricToNeo262EntrypointAndBridgePass(sdkContext),

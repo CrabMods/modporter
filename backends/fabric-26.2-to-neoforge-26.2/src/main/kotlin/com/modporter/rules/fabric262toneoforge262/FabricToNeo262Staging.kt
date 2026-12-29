@@ -13,6 +13,7 @@ import java.nio.file.Path
 internal class FabricToNeo262Staging(
     private val sdk: FabricToNeo262SdkContext,
     private val checkpoint: (FabricToNeo262Publication.Step, Path) -> Unit = { _, _ -> },
+    private val requireSdkPair: Boolean = false,
 ) {
     private class Session(val root: Path, val preview: Boolean) {
         val scratch: Path = Files.createTempDirectory("modporter-fabric262-")
@@ -85,6 +86,13 @@ internal class FabricToNeo262Staging(
 
         private fun runStaged(projectDir: Path, preview: Boolean): PassResult {
             val root = projectDir.toAbsolutePath().normalize()
+            if (requireSdkPair && !sdk.hasTargetSdk()) {
+                return PassResult(
+                    name, emptyList(),
+                    errors = listOf("fabric262-neoforge262 requires the route-bound unobfuscated SDK pair."),
+                    notes = close(), registeredRuleIds = registeredRuleIds,
+                )
+            }
             try {
                 if (pass is FabricToNeo262ApiPass) {
                     close()

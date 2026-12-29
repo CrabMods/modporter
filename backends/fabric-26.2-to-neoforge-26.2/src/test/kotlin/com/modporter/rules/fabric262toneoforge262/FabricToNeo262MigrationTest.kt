@@ -218,8 +218,19 @@ class FabricToNeo262MigrationTest {
             route, com.modporter.platforms.PlatformProfiles.get(route.source),
             com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true,
         )
-        kotlin.test.assertFailsWith<IllegalArgumentException> {
-            provider.create(context, com.modporter.registry.PipelineOptions())
+        val unboundPasses = provider.create(context, com.modporter.registry.PipelineOptions(offline = true))
+        assertEquals(listOf(10, 20, 30, 40), unboundPasses.map { it.order })
+        val probeRoot = tempDir.resolve("unbound-sdk-probe")
+        writeFabric262Project(probeRoot, entrypointsJson = "{}", javaFiles = emptyMap())
+        val beforeProbe = tree(probeRoot)
+        for (dryRun in listOf(true, false)) {
+            val probeResult = com.modporter.core.pipeline.Pipeline(unboundPasses, dryRun = dryRun).run(probeRoot)
+            assertTrue(probeResult.totalErrors > 0)
+            assertEquals(0, probeResult.totalChanges)
+            assertTrue(probeResult.passResults.all { pass ->
+                pass.errors.any { "requires the route-bound unobfuscated SDK pair" in it }
+            })
+            assertEquals(beforeProbe, tree(probeRoot))
         }
         val marker = FabricToNeo262ContractsMarker::class.java
         val owner = marker.name.replace('.', '/')
