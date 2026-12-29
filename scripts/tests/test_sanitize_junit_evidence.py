@@ -65,6 +65,43 @@ class SanitizeJUnitEvidenceTest(unittest.TestCase):
         self.assertNotIn(b"<STAGE_ROOT>", target.read_bytes())
         self.assertEqual(ET.parse(target).getroot().get("message"), '"[STAGE_ROOT]/x" & [STAGE_ROOT]/y')
 
+    def test_configured_prefixes_in_angle_brackets_attributes_text_and_tails(self):
+        path = self.raw / "TEST-stage.xml"
+        stage = "/mnt/private-stage"
+        message = ("expected: </mnt/private-stage> expected: &lt;/mnt/private-stage&gt; "
+                   "'/mnt/private-stage' \"/mnt/private-stage\" [/mnt/private-stage]:"
+                   "/mnt/private-stage: /mnt/private-stage< /mnt/private-stage/tmp/case")
+        suite = ET.Element("testsuite")
+        failure = ET.SubElement(suite, "failure", message=message)
+        failure.text = failure.tail = message
+        ET.ElementTree(suite).write(path, encoding="utf-8")
+        original = path.read_bytes()
+        self.assertIn(b"expected: &lt;/mnt/private-stage&gt;", original)
+        sanitize_junit_evidence(self.raw, self.output, STAGE_ROOT=[stage], JUNIT_TMP=[stage + "/tmp"])
+        target = self.output / path.name
+        self.assertEqual(path.read_bytes(), original)
+        self.assertNotIn(stage.encode(), target.read_bytes())
+        expected = message.replace(stage + "/tmp", "[JUNIT_TMP]").replace(stage, "[STAGE_ROOT]")
+        failure = ET.parse(target).getroot().find("failure")
+        self.assertEqual(failure.get("message"), expected)
+        self.assertEqual(failure.text, expected)
+        self.assertEqual(failure.tail, expected)
+
+    def test_residual_configured_paths_block_success_even_when_entity_encoded(self):
+        (self.raw / "suite.xml").write_bytes(b"<testsuite/>")
+        for index, leaked in enumerate((
+            b'<testsuite xmlns:p="/mnt/private-stage"><p:test/></testsuite>',
+            b'<testsuite message="&#47;mnt/private-stage"/>',
+            b'<testsuite>&#47;mnt/private-stage</testsuite>',
+            b'<testsuite><test/>&#47;mnt/private-stage</testsuite>',
+        )):
+            output = self.output.with_name(f"out-{index}")
+            with self.subTest(leaked=leaked), patch.object(ET, "tostring", return_value=leaked):
+                with self.assertRaisesRegex(ValueError, "Configured path"):
+                    sanitize_junit_evidence(self.raw, output, STAGE_ROOT=["/mnt/private-stage"])
+                self.assertFalse((output / "manifest.json").exists())
+                self.assertFalse((output / "suite.xml").exists())
+
     def test_already_corrupt_attribute_is_rejected_without_a_success_manifest(self):
         path = self.raw / "TEST-broken.xml"
         original = b'<testsuite message="<STAGE_ROOT>/test"/>'

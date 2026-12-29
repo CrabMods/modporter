@@ -2,7 +2,6 @@ package com.modporter.mapping
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -14,6 +13,7 @@ import kotlin.io.path.extension
 import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.readText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
@@ -11324,34 +11324,123 @@ class MappingCompletenessTest {
             "No audio playback or manual mouse timing checks.")
     )
 
-    private fun findDefaultSurfaceManualRetreatOffenders(relativePath: String, text: String): List<String> {
-        val document = if (relativePath.startsWith("docs/verification-") && relativePath.endsWith(".json")) {
-            Json.parseToJsonElement(text)
-        } else null
-        val allowed = historicalMouseLimits[relativePath]?.let { (index, expected) ->
-            val limits = (document as? JsonObject)?.get("limits") as? JsonArray
-            JsonPrimitive(expected).takeIf { limits?.getOrNull(index) == it }
+    // JsonObject would collapse duplicate members. Validate the RFC 8259 grammar
+    // while visiting strings, retaining each object's own set of decoded names.
+    private class VerificationJsonScanner(
+        private val file: String,
+        private val text: String,
+        private val visit: (List<Any>, String) -> Unit
+    ) {
+        private var offset = 0
+        private val scalar = Regex("""true|false|null|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?""")
+
+        private fun invalid(): Nothing = throw IllegalArgumentException("$file: Invalid JSON at offset $offset")
+
+        private fun whitespace() {
+            while (offset < text.length && text[offset] in " \r\n\t") offset++
         }
 
-        // Retain the raw scan and check escaped JSON strings in decoded form too.
-        val surfaces = if (document != null && '\\' in text) listOf(text, document.toString()) else listOf(text)
-        return forbiddenSurfacePatterns.filter { (label, pattern) ->
-            surfaces.any { surface ->
-                when (label) {
-                    "manual" -> {
-                        // Both literals contain one match. A second copy anywhere still fails.
-                        val literal = allowed?.toString()
-                        val scan = if (literal == null) surface else surface.replaceFirst(literal, "\"\"")
-                        pattern.containsMatchIn(scan)
-                    }
-                    "human review" -> pattern.findAll(surface).any { match ->
-                        allowedHumanReviewContexts[relativePath].orEmpty().none { context ->
-                            context.find(surface)?.range?.let { match.range.first in it } == true
-                        }
-                    }
-                    else -> pattern.containsMatchIn(surface)
+        private fun take(token: Char): Boolean {
+            whitespace()
+            if (text.getOrNull(offset) != token) return false
+            offset++
+            return true
+        }
+
+        private fun escape(): Char = when (val code = text.getOrNull(offset++) ?: invalid()) {
+            '"', '\\', '/' -> code
+            'b' -> '\b'
+            'f' -> '\u000c'
+            'n' -> '\n'
+            'r' -> '\r'
+            't' -> '\t'
+            'u' -> {
+                val digits = text.substring(offset, minOf(offset + 4, text.length))
+                if (digits.length != 4 || digits.any { it !in "0123456789abcdefABCDEF" }) invalid()
+                offset += 4
+                digits.toInt(16).toChar()
+            }
+            else -> invalid()
+        }
+
+        private fun string(): String {
+            if (!take('"')) invalid()
+            val decoded = StringBuilder()
+            while (offset < text.length) {
+                when (val c = text[offset++]) {
+                    '"' -> return decoded.toString()
+                    '\\' -> decoded.append(escape())
+                    in '\u0000'..'\u001f' -> invalid()
+                    else -> decoded.append(c)
                 }
             }
+            invalid()
+        }
+
+        // A String segment is an object name, an Int is an array index.
+        private fun value(path: List<Any>) {
+            whitespace()
+            when (text.getOrNull(offset)) {
+                '{' -> {
+                    offset++
+                    val names = mutableSetOf<String>()
+                    if (take('}')) return
+                    do {
+                        val name = string()
+                        require(names.add(name)) { "$file: Duplicate JSON key at offset $offset" }
+                        val child = path + name
+                        visit(child, name)
+                        if (!take(':')) invalid()
+                        value(child)
+                    } while (take(','))
+                    if (!take('}')) invalid()
+                }
+                '[' -> {
+                    offset++
+                    if (take(']')) return
+                    var index = 0
+                    do {
+                        value(path + index++)
+                    } while (take(','))
+                    if (!take(']')) invalid()
+                }
+                '"' -> visit(path, string())
+                else -> {
+                    val token = scalar.matchAt(text, offset) ?: invalid()
+                    offset += token.value.length
+                }
+            }
+        }
+
+        fun scan() {
+            value(emptyList())
+            whitespace()
+            if (offset != text.length) invalid()
+        }
+    }
+
+    private fun findDefaultSurfaceManualRetreatOffenders(relativePath: String, text: String): List<String> {
+        if (relativePath.startsWith("docs/verification-") && relativePath.endsWith(".json")) {
+            val limit = historicalMouseLimits[relativePath]
+            val offenders = mutableSetOf<String>()
+            VerificationJsonScanner(relativePath, text) { path, decoded ->
+                if (limit == null || path != listOf("limits", limit.first) || decoded != limit.second) {
+                    for ((label, pattern) in forbiddenSurfacePatterns) {
+                        if (pattern.containsMatchIn(decoded)) offenders.add("$relativePath contains $label")
+                    }
+                }
+            }.scan()
+            return offenders.toList()
+        }
+
+        return forbiddenSurfacePatterns.filter { (label, pattern) ->
+            if (label == "human review") {
+                pattern.findAll(text).any { match ->
+                    allowedHumanReviewContexts[relativePath].orEmpty().none { context ->
+                        context.find(text)?.range?.let { match.range.first in it } == true
+                    }
+                }
+            } else pattern.containsMatchIn(text)
         }.map { (label, _) -> "$relativePath contains $label" }
     }
 
@@ -11388,6 +11477,48 @@ class MappingCompletenessTest {
     }
 
     @Test
+    fun `verification JSON rejects duplicate decoded siblings and invalid syntax`() {
+        val path = "docs/verification-new.json"
+        for (candidate in listOf(
+            """{"steps":"\u006danual migration","steps":"ok"}""",
+            """[{"steps":1,"st\u0065ps":2}]""",
+            """{"a\/b":1,"a/b":2}"""
+        )) {
+            val failure = assertFailsWith<IllegalArgumentException>(candidate) {
+                findDefaultSurfaceManualRetreatOffenders(path, candidate)
+            }
+            assertTrue(failure.message.orEmpty().contains("Duplicate JSON key"), candidate)
+        }
+        for (candidate in listOf(
+            "NaN", "Infinity", "-Infinity", "01", "+1", "1.", "1e", "true false",
+            """{"a":1,}""", "[1,]", "\"\\q\"", "\"\\u00zz\"", "\"raw\ttab\"", "/*x*/null",
+            "", "{", "[", """{"a" 1}""", """{"a":"unfinished}""", "false\u000c"
+        )) {
+            assertFailsWith<IllegalArgumentException>(candidate) {
+                findDefaultSurfaceManualRetreatOffenders(path, candidate)
+            }
+        }
+        val valid = """[{"steps":-1.2e+3},{"st\u0065ps":[true,false,null]}]"""
+        assertEquals(emptyList(), findDefaultSurfaceManualRetreatOffenders(path, valid))
+    }
+
+    @Test
+    fun `verification JSON checks every decoded key and string value`() {
+        val path = "docs/verification-new.json"
+        val probes = listOf(
+            "\"\\nmanual\"" to "manual",
+            "\"human\\treview\"" to "human review",
+            "\"by\\nhand\"" to "by hand"
+        ) + forbiddenSurfacePatterns.map { (label, _) -> JsonPrimitive(label.uppercase()).toString() to label }
+        for ((literal, label) in probes) {
+            for (candidate in listOf(literal, """[{"steps":$literal}]""", """{"nested":[{$literal:0}]}""")) {
+                val offenders = findDefaultSurfaceManualRetreatOffenders(path, candidate)
+                assertTrue("$path contains $label" in offenders, "$candidate expected $label, got $offenders")
+            }
+        }
+    }
+
+    @Test
     fun `released mouse limits are accepted only at their exact root array positions`() {
         for ((path, limit) in historicalMouseLimits) {
             val (index, expected) = limit
@@ -11395,6 +11526,9 @@ class MappingCompletenessTest {
             val limits = Json.parseToJsonElement(text).jsonObject.getValue("limits").jsonArray
             assertEquals(JsonPrimitive(expected), limits[index], path)
             assertEquals(emptyList(), findDefaultSurfaceManualRetreatOffenders(path, text), path)
+            val escaped = text.replace("mouse", "\\u006douse").replace("\"limits\"", "\"lim\\u0069ts\"")
+            assertTrue("\\u006douse" in escaped)
+            assertEquals(emptyList(), findDefaultSurfaceManualRetreatOffenders(path, escaped), path)
         }
     }
 
@@ -11418,6 +11552,8 @@ class MappingCompletenessTest {
             val original = limitsAt(index)
             reject("""{"limits":$moved}""")
             reject("""{"nested":{"limits":$original}}""")
+            reject("""{"limits":{"$index":$literal}}""")
+            reject("""{"limits":$original,"other":{$literal:1}}""")
             reject("""{"limits":$original,"other":$literal}""")
             reject("""{"limits":$original,"steps":["Perform manual migration"]}""", label = "manual migration")
         }

@@ -175,30 +175,38 @@ HISTORICAL_MOUSE_LIMITS = {
 }
 
 
+def _reject_constant(token):
+    raise ValueError(f"Invalid JSON constant: {token}")
+
+
+def _verification_strings(value, path=()):
+    # Keep object names and array indices distinct, even for keys like "0".
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = (*path, key)
+            yield child_path, key
+            yield from _verification_strings(child, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value):
+            yield from _verification_strings(child, (*path, index))
+    elif isinstance(value, str):
+        yield path, value
+
+
 def check_verification_document(relative_path: str, text: str):
     """Check a proposed document before writing it or accepting its release."""
     try:
-        document = json.loads(text, object_pairs_hook=zip_consumer.unique)
+        document = json.loads(text, object_pairs_hook=zip_consumer.unique, parse_constant=_reject_constant)
     except ValueError as exc:
         raise ValueError(f"{relative_path}: {exc}") from exc
-    allowed = None
-    if relative_path in HISTORICAL_MOUSE_LIMITS and isinstance(document, dict):
-        index, expected = HISTORICAL_MOUSE_LIMITS[relative_path]
-        limits = document.get("limits")
-        if isinstance(limits, list) and len(limits) > index and limits[index] == expected:
-            allowed = json.dumps(expected)
-
-    surfaces = [text]
-    if "\\" in text:
-        surfaces.append(json.dumps(document, ensure_ascii=False))
-    offenders = []
-    for label, pattern in FORBIDDEN_SURFACE_PATTERNS.items():
-        for surface in surfaces:
-            if label == "manual" and allowed:
-                surface = surface.replace(allowed, '""', 1)
-            if re.search(pattern, surface, re.IGNORECASE):
-                offenders.append(label)
-                break
+    limit = HISTORICAL_MOUSE_LIMITS.get(relative_path)
+    offenders = {}
+    for path, value in _verification_strings(document):
+        if limit and path == ("limits", limit[0]) and value == limit[1]:
+            continue
+        for label, pattern in FORBIDDEN_SURFACE_PATTERNS.items():
+            if re.search(pattern, value, re.IGNORECASE):
+                offenders.setdefault(label, None)
     check(not offenders, f"{relative_path} contains {', '.join(offenders)}")
 
 

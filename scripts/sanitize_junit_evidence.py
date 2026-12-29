@@ -36,13 +36,16 @@ def path_pattern(roots):
             pattern = re.escape(path)
             if not path.startswith("/"):
                 pattern = r"[/\\]".join(map(re.escape, re.split(r"[/\\]", path)))
-            entries.append((label, pattern + r"(?=$|[/\\\s:;,'\x22)\]])", len(path)))
+            # Configured roots are private prefixes regardless of surrounding
+            # punctuation, including literal and XML-escaped angle brackets.
+            entries.append((label, pattern, len(path)))
     entries.sort(key=lambda entry: -entry[2])
     patterns = [(label, pattern) for label, pattern, _ in entries]
+    configured = re.compile("|".join(pattern for _, pattern in patterns), re.IGNORECASE) if patterns else None
     patterns.extend(COMMON_PATHS.items())
     patterns.append(("LEGACY", r"<(?:" + "|".join(ROOTS) + r")>"))
     regex = re.compile("|".join(f"({pattern})" for _, pattern in patterns), re.IGNORECASE)
-    return regex, [label for label, _ in patterns]
+    return regex, [label for label, _ in patterns], configured
 
 
 def sha256(data):
@@ -56,7 +59,7 @@ def sanitize_junit_evidence(source: Path, output: Path, **roots):
     files = sorted(p for p in source.rglob("*") if p.is_file() and p.suffix.lower() == ".xml")
     if not files:
         raise ValueError("No raw JUnit XML files found")
-    pattern, labels = path_pattern(roots)
+    pattern, labels, configured = path_pattern(roots)
     counts = Counter()
 
     def record(original, label):
@@ -89,12 +92,23 @@ def sanitize_junit_evidence(source: Path, output: Path, **roots):
                     element.set(key, clean(value))
             element.text = clean(element.text)
             element.tail = clean(element.tail)
+        # Check the actual serialization before writing a potentially private
+        # copy. Entities can hide a prefix on disk, and namespace declarations
+        # can expose one outside the parsed attribute values.
+        data = ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True)
+        if configured:
+            decoded = ET.fromstring(data)
+            fields = (field for node in decoded.iter() for field in (node.text, node.tail, *node.attrib.values()))
+            if configured.search(data.decode("utf-8")) or any(configured.search(field) for field in fields if field):
+                raise ValueError(f"Configured path remains in sanitized JUnit XML: {relative}")
         target = output / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        tree.write(target, encoding="utf-8", xml_declaration=True)
+        target.write_bytes(data)
         ET.parse(target)
+        if target.read_bytes() != data:
+            raise ValueError(f"Sanitized JUnit XML changed on disk: {relative}")
         verified.append({"path": relative.as_posix(), "rawSha256": sha256(path.read_bytes()),
-                         "sanitizedSha256": sha256(target.read_bytes())})
+                         "sanitizedSha256": sha256(data)})
 
     manifest = {
         "verifiedXml": len(verified),
