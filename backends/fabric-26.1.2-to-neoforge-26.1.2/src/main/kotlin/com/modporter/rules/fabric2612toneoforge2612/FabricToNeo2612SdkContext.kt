@@ -29,6 +29,19 @@ internal class FabricToNeo2612SdkContext(val sdkPair: SdkPair? = null) {
         val methods: Set<Pair<String, String>>,
     )
 
+    private val activeScratch = ThreadLocal<FabricPrivateTree>()
+    val scratch: FabricPrivateTree get() = checkNotNull(activeScratch.get()) { "No owned project copy" }
+
+    fun <T> withScratch(tree: FabricPrivateTree, action: () -> T): T {
+        check(activeScratch.get() == null)
+        activeScratch.set(tree)
+        return try {
+            action()
+        } finally {
+            activeScratch.remove()
+        }
+    }
+
     class ProjectState {
         var modId: String = ""
         var basePackage: String = ""

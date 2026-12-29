@@ -10,7 +10,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Generates the NeoForge 26.1.2 `@Mod` bootstrap class, dedicated client bootstrap holder
@@ -133,8 +132,7 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
             m.accept()
             changes.add(Change(target, 1, description, "(generated)", relPath, Confidence.HIGH, ruleId))
             if (write) {
-                Files.createDirectories(target.parent)
-                target.writeText(content)
+                sdk.scratch.write(target, content)
             }
         }
 
@@ -201,8 +199,7 @@ internal class FabricToNeo2612EntrypointAndBridgePass(
                 m.accept()
                 changes.add(Change(bmTarget, 1, "Generate NeoForge runtime biome modifier registration JSON", "(generated)", bmRel, Confidence.HIGH, FabricToNeo2612RuleIds.ENTRYPOINT_RUNTIME_BRIDGE))
                 if (write) {
-                    Files.createDirectories(bmTarget.parent)
-                    bmTarget.writeText(bmContent)
+                    sdk.scratch.write(bmTarget, bmContent)
                 }
             }
         }

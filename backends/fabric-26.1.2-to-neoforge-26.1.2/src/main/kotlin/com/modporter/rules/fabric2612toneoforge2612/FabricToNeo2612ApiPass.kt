@@ -37,9 +37,7 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.Files
 import java.nio.file.Path
-import kotlin.io.path.writeText
 
 /**
  * Pure JavaParser AST + symbol-ownership pass migrating Fabric 26.1.2 Loader & Fabric API calls
@@ -952,7 +950,7 @@ internal class FabricToNeo2612ApiPass(
         if (write) {
             for (f in modifiedFiles) {
                 val cu = parsed[f] ?: continue
-                f.writeText(cu.toString())
+                sdk.scratch.write(f, cu.toString())
             }
         }
 
@@ -1614,7 +1612,7 @@ internal class FabricToNeo2612ApiPass(
             state.removedDatagenFiles.add(df.toAbsolutePath().normalize())
             parsed.remove(df)
             if (write) {
-                Files.deleteIfExists(df)
+                sdk.scratch.delete(df)
             }
         }
     }

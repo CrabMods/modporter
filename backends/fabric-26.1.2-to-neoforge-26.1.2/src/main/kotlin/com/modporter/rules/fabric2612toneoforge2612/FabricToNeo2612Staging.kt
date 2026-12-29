@@ -5,8 +5,6 @@ import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.routes.MigrationContext
-import java.io.IOException
-import java.nio.file.Files
 import java.nio.file.Path
 
 /** Keep diagnostics visible during staging. Only a committed session supplies applied outcomes. */
@@ -15,8 +13,8 @@ internal class FabricToNeo2612Staging(
     private val beforeOperation: (Path, Boolean) -> Unit = { _, _ -> },
 ) {
     private class Session(val root: Path) {
-        val scratch: Path = Files.createTempDirectory("modporter-fabric2612-")
-        val project: Path = scratch.resolve("project")
+        val scratch = FabricPrivateTree.create(root.parent, ".modporter-fabric2612-")
+        val project: Path = scratch.base.resolve("project")
         lateinit var publication: FabricToNeo2612Publication
         val pending = mutableMapOf<Int, PassResult>()
         var blocked = false
@@ -31,8 +29,8 @@ internal class FabricToNeo2612Staging(
         current.remove()
         sdk.forget(session.project)
         try {
-            removePrivateTree(session.scratch)
-        } catch (failure: IOException) {
+            session.scratch.retire()
+        } catch (failure: Exception) {
             // Publication is already resolved. A scratch cleanup issue must not change its outcome.
             System.getLogger(javaClass.name).log(System.Logger.Level.WARNING, "Private project cleanup pending")
         }
@@ -79,7 +77,7 @@ internal class FabricToNeo2612Staging(
                 try {
                     val session = Session(root)
                     current.set(session)
-                    session.publication = FabricToNeo2612Publication(root, session.project, beforeOperation)
+                    session.publication = FabricToNeo2612Publication(root, session.scratch, beforeOperation = beforeOperation)
                 } catch (failure: Exception) {
                     close()
                     return error("Cannot snapshot stable project inputs (${failure.javaClass.simpleName}).")
@@ -91,7 +89,10 @@ internal class FabricToNeo2612Staging(
                 return error("Expected all Fabric passes in order on one project.")
             }
             val result = try {
-                checked(pass.apply(session.project)).portable(session.project)
+                session.scratch.verifyInventory()
+                sdk.withScratch(session.scratch) {
+                    checked(pass.apply(session.project)).portable(session.project)
+                }.also { session.scratch.verifyInventory() }
             } catch (failure: Exception) {
                 error("Cannot process project inputs (${failure.javaClass.simpleName}).")
             }

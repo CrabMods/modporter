@@ -18,7 +18,6 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Migrates Fabric 26.1.2 build scripts, wrapper, properties, `fabric.mod.json`, `.accesswidener`,
@@ -363,7 +362,7 @@ internal class FabricToNeo2612BuildAndMetadataPass(
         }
 
         val result = exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
-        if (write && result.errorCount == 0) plan.applyToPrivateCopy()
+        if (write && result.errorCount == 0) plan.applyToPrivateCopy(sdk.scratch)
         return result
     }
 
@@ -379,12 +378,11 @@ internal class FabricToNeo2612BuildAndMetadataPass(
             require(path !in updates && retired.add(path))
         }
 
-        fun applyToPrivateCopy() {
+        fun applyToPrivateCopy(tree: FabricPrivateTree) {
             for ((path, content) in updates) {
-                Files.createDirectories(path.parent)
-                path.writeText(content)
+                tree.write(path, content)
             }
-            retired.forEach(Files::delete)
+            retired.forEach(tree::delete)
         }
     }
 

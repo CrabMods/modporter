@@ -152,14 +152,8 @@ class FabricToNeo2612MigrationTest {
     }
 
     private fun runPipeline(projectDir: Path, write: Boolean = true): List<PassResult> {
-        val sdk = FabricToNeo2612SdkContext(null)
-        val passes = listOf(
-            FabricToNeo2612ApiPass(sdk),
-            FabricToNeo2612EntrypointAndBridgePass(sdk),
-            FabricToNeo2612BuildAndMetadataPass(sdk),
-            FabricToNeo2612ValidationPass(sdk),
-        )
-        return passes.map { if (write) it.apply(projectDir) else it.analyze(projectDir) }
+        val passes = FabricToNeo2612RulePackProvider().stagedPasses(FabricToNeo2612SdkContext())
+        return if (write) Pipeline(passes).run(projectDir).passResults else passes.map { it.analyze(projectDir) }
     }
 
     private fun stagedPipeline() = Pipeline(
@@ -486,14 +480,82 @@ class FabricToNeo2612MigrationTest {
         writeFabric2612Project(root, entrypointsJson = "{}", javaFiles = emptyMap(),
             mixinConfigs = mapOf("a.json" to """{"package":"demo","mixins":[],"refmap":"old"}"""))
         val sdk = FabricToNeo2612SdkContext()
-        val config = root.resolve("src/main/resources/a.json")
-        assertEquals(0, FabricToNeo2612BuildAndMetadataPass(sdk).apply(root).errorCount)
+        val scratch = FabricPrivateTree.create(tempDir, "mixin-stage-")
+        val project = FabricToNeo2612Publication(root, scratch) { _, _ -> }.project
+        val config = project.resolve("src/main/resources/a.json")
+        sdk.withScratch(scratch) {
+            assertEquals(0, FabricToNeo2612BuildAndMetadataPass(sdk).apply(project).errorCount)
+        }
         assertTrue("JAVA_25" in config.readText() && "refmap" !in config.readText())
-        assertEquals(0, FabricToNeo2612ValidationPass(sdk).apply(root).errorCount)
+        assertEquals(0, FabricToNeo2612ValidationPass(sdk).apply(project).errorCount)
         config.writeText("""{"package":"other","mixins":[],"compatibilityLevel":"JAVA_25"}""")
-        assertTrue(FabricToNeo2612ValidationPass(sdk).apply(root).refusals.any {
+        assertTrue(FabricToNeo2612ValidationPass(sdk).apply(project).refusals.any {
             it.ruleId == FabricToNeo2612RuleIds.VALIDATE_PORTABLE_MIXINS && it.file == config
         })
+    }
+
+    private fun journalIn(parent: Path): Path = Files.list(parent).use { paths ->
+        paths.filter { it.fileName.toString().startsWith(".modporter-publication-") }.toList().single()
+    }
+
+    @Test
+    fun swappedJournalOrIntermediateDirectoryCannotRedirectMutationOrCleanup() {
+        for (part in listOf("", "replacement", "replacement/nested", "original")) {
+            val parent = Files.createTempDirectory(tempDir, "swap-")
+            val root = Files.createDirectories(parent.resolve("source/nested")).parent
+            root.resolve("nested/a").writeText("a")
+            root.resolve("nested/b").writeText("b")
+            val scratch = FabricPrivateTree.create(parent, "stage-")
+            lateinit var foreign: Path
+            val publication = FabricToNeo2612Publication(root, scratch) { path, _ ->
+                if (part != "original" || path.fileName.toString() == "b") {
+                    val victim = journalIn(parent).resolve(part)
+                    Files.move(victim, parent.resolve("saved"))
+                    foreign = Files.createDirectory(victim).resolve("sentinel")
+                    foreign.writeText("foreign")
+                }
+            }
+            for (name in listOf("a", "b")) scratch.write(publication.project.resolve("nested/$name"), "updated")
+            assertFailsWith<Exception> { publication.publish() }
+            assertEquals("foreign", foreign.readText())
+            assertEquals("b", root.resolve("nested/b").readText())
+            if (part == "original") {
+                assertTrue(publication.recoveryRequired)
+                assertEquals("a", parent.resolve("saved/nested/a").readText())
+            } else assertEquals("a", root.resolve("nested/a").readText())
+        }
+    }
+
+    @Test
+    fun scratchReplacementAndUntrackedChildrenSurviveCleanup() {
+        val tree = FabricPrivateTree.create(tempDir, "private-")
+        tree.write(tree.base.resolve("data/file"), "ours")
+        Files.move(tree.base, tempDir.resolve("saved"))
+        val foreign = Files.createDirectories(tree.base.resolve("data")).resolve("file")
+        foreign.writeText("external")
+        assertFailsWith<Exception> { tree.write(foreign, "overwrite") }
+        assertFailsWith<Exception> { tree.retire() }
+        assertEquals("external", foreign.readText())
+        val other = FabricPrivateTree.create(tempDir, "private-")
+        val unknown = other.base.resolve("untracked")
+        unknown.writeText("keep")
+        assertFailsWith<Exception> { other.retire() }
+        assertEquals("keep", unknown.readText())
+    }
+
+    @Test
+    fun uncheckedCleanupFailurePreservesTheCommit() {
+        val root = Files.createDirectory(tempDir.resolve("cleanup"))
+        root.resolve("file").writeText("old")
+        val scratch = FabricPrivateTree.create(tempDir, "stage-")
+        val publication = FabricToNeo2612Publication(root, scratch, beforeCleanup = {
+            throw java.io.UncheckedIOException(IOException("injected"))
+        }) { _, _ -> }
+        scratch.write(publication.project.resolve("file"), "new")
+        publication.publish()
+        assertEquals("new", root.resolve("file").readText())
+        assertTrue(publication.cleanupPending)
+        assertFalse(publication.recoveryRequired)
     }
 
     private fun eventProject(root: Path, use: String, literal: String = "Decision.class") {
