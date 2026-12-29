@@ -2633,7 +2633,9 @@ class FabricToNeo262MigrationTest {
         return out.toByteArray()
     }
 
-    private fun assertRejectedDirectAndNested(data: ByteArray, reason: String, centralZip64Length: Boolean = false) {
+    private fun assertRejectedDirectAndNested(
+        data: ByteArray, reason: String, centralZip64Length: Boolean = false, missingDiskWithoutExtra: Boolean = false,
+    ) {
         val direct = Files.write(tempDir.resolve("direct.jar"), data)
         val nested = Files.write(tempDir.resolve("umbrella.jar"), storedJar("META-INF/jars/lib.jar" to data))
         for (path in listOf(direct, nested)) {
@@ -2641,7 +2643,9 @@ class FabricToNeo262MigrationTest {
                 FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("demo/Foo.class"))
             }
             // JarFile can reject a malformed central ZIP64 length before DirectoryRecords runs.
-            if (centralZip64Length && failure is java.util.zip.ZipException) {
+            if (missingDiskWithoutExtra && failure is java.util.zip.ZipException) {
+                assertEquals("Invalid CEN header (invalid zip64 extra len size)", failure.message, path.toString())
+            } else if (centralZip64Length && failure is java.util.zip.ZipException) {
                 assertTrue("invalid zip64 extra data field size" in failure.message.orEmpty().lowercase(), "$path: $failure")
             } else {
                 assertTrue(failure is IllegalArgumentException && reason in failure.message.orEmpty(), "$path: $failure")
@@ -2777,6 +2781,7 @@ class FabricToNeo262MigrationTest {
     private fun zip64Directory(
         method: Int, central64: Boolean, offset64: Boolean = false, disk64: Boolean = false,
         surplus: ByteArray = byteArrayOf(), trailing: ByteArray = byteArrayOf(),
+        otherCentralExtra: ByteArray = byteArrayOf(),
     ): ByteArray {
         val name = "demo/".toByteArray()
         val stream = if (method == ZipEntry.DEFLATED) byteArrayOf(3, 0) else byteArrayOf()
@@ -2793,7 +2798,7 @@ class FabricToNeo262MigrationTest {
         }
         val extra = fields(false)
         val central = 30 + name.size + extra.size + stream.size
-        val centralExtra = if (central64) fields(true) else byteArrayOf()
+        val centralExtra = if (central64) fields(true) else otherCentralExtra
         val centralLength = 46 + name.size + centralExtra.size
         val bytes = ByteBuffer.allocate(central + centralLength + 22).order(ByteOrder.LITTLE_ENDIAN)
         bytes.putInt(0x04034b50).putShort(45).putShort(0).putShort(method.toShort())
@@ -2850,10 +2855,21 @@ class FabricToNeo262MigrationTest {
         val unrequested = zip64Directory(ZipEntry.STORED, false)
         ByteBuffer.wrap(unrequested).order(ByteOrder.LITTLE_ENDIAN).putInt(18, 0).putInt(22, 0)
         assertRejectedDirectAndNested(unrequested, "Invalid ZIP64 field length")
-        val missing = zip64Directory(ZipEntry.STORED, false)
-        val bytes = ByteBuffer.wrap(missing).order(ByteOrder.LITTLE_ENDIAN)
-        bytes.putShort(bytes.getInt(missing.size - 6) + 34, (-1).toShort())
+        val noExtra = zip64Directory(ZipEntry.STORED, central64 = false, disk64 = true)
+        assertRejectedDirectAndNested(noExtra, "Missing ZIP64 disk number", missingDiskWithoutExtra = true)
+
+        // A complete unrelated field lets JarFile open the archive so DirectoryRecords must reject it.
+        val unrelated = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(0xCAFE.toShort()).putShort(0).array()
+        val missing = zip64Directory(ZipEntry.STORED, central64 = false, disk64 = true, otherCentralExtra = unrelated)
         assertRejectedDirectAndNested(missing, "Missing ZIP64 disk number")
+
+        // DEFLATE ends at its own stream boundary. Keep the uncompressed size zero so the
+        // directory scan reaches the missing ZIP64 compressed size before the disk number.
+        val missingSize = zip64Directory(ZipEntry.DEFLATED, central64 = false, disk64 = true, otherCentralExtra = unrelated)
+        val bytes = ByteBuffer.wrap(missingSize).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.putInt(bytes.getInt(missingSize.size - 6) + 20, -1)
+        assertRejectedDirectAndNested(missingSize, "Missing ZIP64 value")
     }
 
     @Test
