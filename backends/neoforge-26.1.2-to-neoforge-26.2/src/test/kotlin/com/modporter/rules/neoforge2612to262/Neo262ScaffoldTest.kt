@@ -15,6 +15,94 @@ import kotlin.test.assertTrue
 
 class Neo262ScaffoldTest {
     @Test
+    fun mixinIndexIsMandatoryAndPinned() {
+        assertTrue(Neo262ApiPass.loadMixinIndex().targets.isNotEmpty())
+        val missing = assertFailsWith<IllegalArgumentException> { Neo262ApiPass.loadMixinIndex { null } }
+        assertTrue(missing.message.orEmpty().contains("Missing /rules/neoforge2612to262/mixin-target-diff.json.gz"))
+        assertFailsWith<IllegalArgumentException> { Neo262ApiPass.loadMixinIndex { byteArrayOf(0).inputStream() } }
+    }
+
+    @Test
+    fun unchangedMixinOwnerStillChecksNestedTargets(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Hooks.java")
+        val source = """
+            package example;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            @Mixin(targets = "example.Unchanged")
+            class Hooks {
+                @Inject(method = "run", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/LivingEntity;knockback(DDD)V"))
+                void moved() {}
+                @Inject(method = "run", at = @At(value = "INVOKE", target = Specs.TARGET))
+                void dynamic() {}
+                @Inject(method = "run", at = @At(value = "INVOKE", target = "not-a-descriptor"))
+                void malformed() {}
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val reasons = Neo262ApiPass(context()).apply(dir).refusals.map { it.reason }
+        for (marker in listOf("knockback(DDD)V", "Specs.TARGET", "not-a-descriptor"))
+            assertTrue(reasons.any { marker in it }, reasons.toString())
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun receiverUsesOnlyVisibleDeclarationsAndOwnFields(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Scopes.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Scopes {
+                Other mc;
+                Minecraft game;
+                void run() {
+                    { Minecraft mc = null; Object yes = mc.screen; }
+                    { Object sibling = mc.screen; }
+                    Object earlier = mc.screen;
+                    Minecraft mc = null;
+                    Object later = mc.screen;
+                    java.util.function.Function<Other, Object> f = game -> game.screen;
+                    java.util.function.Function<Other, Object> g = (Other game) -> game.screen;
+                    { Other game = null; Object local = game.screen; Object field = this.game.screen; }
+                }
+                class Nested { Other game; Object nested = this.game.screen; }
+            }
+            class Peer { Minecraft mc; Object own = this.mc.screen; }
+        """.trimIndent())
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val out = file.readText()
+        for (expected in listOf("yes = mc.gui.screen()", "sibling = mc.screen;", "earlier = mc.screen;",
+            "later = mc.gui.screen()", "local = game.screen;", "field = this.game.gui.screen()",
+            "nested = this.game.screen;", "own = this.mc.gui.screen()")) assertTrue(expected in out, out)
+        assertEquals(2, out.split("-> game.screen;").size - 1, out)
+    }
+
+    @Test
+    fun blockChangedRefusesObservableFieldReads(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Reads.java")
+        for (value in listOf("nullable.level", "Reads.global", "observed", "this.observed")) {
+            val source = """
+                package example;
+                import net.minecraft.client.Minecraft;
+                class Reads {
+                    Object level;
+                    static Object global;
+                    volatile Object observed;
+                    void call(Reads nullable) {
+                        Minecraft.getInstance().levelRenderer.blockChanged($value, null, null, null, 0);
+                    }
+                }
+            """.trimIndent()
+            file.writeText(source)
+            val result = Neo262ApiPass(context()).apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_BLOCK_CHANGED_SIDE_EFFECT }, value)
+            assertEquals(source, file.readText())
+        }
+    }
+
+    @Test
     fun dependencyTablesBindReorderedKeysAndPreserveSurroundingText(@TempDir dir: Path) {
         val file = dir.resolve("src/main/resources/META-INF").createDirectories().resolve("neoforge.mods.toml")
         dir.resolve("build.gradle").writeText("plugins { id 'java' }\n")

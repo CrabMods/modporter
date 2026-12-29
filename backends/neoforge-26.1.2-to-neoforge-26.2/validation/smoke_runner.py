@@ -37,6 +37,15 @@ def _java_exe(home: Path) -> str:
     return str(home / "bin" / ("java.exe" if os.name == "nt" else "java"))
 
 
+def _merge_java_tool_options(existing: str | None) -> str:
+    """Append locale defaults while preserving caller-injected JAVA_TOOL_OPTIONS (e.g. -Duser.home=...)."""
+    parts = [p for p in (existing or "").strip().split() if p]
+    for opt in ("-Duser.language=en", "-Duser.country=US"):
+        if opt not in parts:
+            parts.append(opt)
+    return " ".join(parts)
+
+
 def _write_smoke_fixture(src_dir: Path, repo_root: Path) -> None:
     if src_dir.exists():
         raise FileExistsError(src_dir)
@@ -160,30 +169,35 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
         return []
     return [
         p for p in sorted(libs_dir.glob("*.jar"))
-        if not p.name.endswith(("-sources.jar", "-javadoc.jar")) and p.is_file()
+        if not p.name.endswith(("-sources.jar", "-javadoc.jar")) and p.is_file() and p.stat().st_size > 0
     ]
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    cli_java = _resolve_java_home("MODPORTER_JAVA_21_HOME", "JAVA_HOME")
-    jdk25 = _resolve_java_home("MODPORTER_JAVA_25_HOME")
+    _resolve_java_home("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+    jdk25 = _resolve_java_home("MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
@@ -193,22 +207,25 @@ def main(argv: list[str] | None = None) -> int:
     if not args.source:
         _write_smoke_fixture(input_dir, repo_root)
 
-    subprocess.run(
-        [
-            _java_exe(cli_java), "-jar", str(jar_path), "port",
-            "--src", str(input_dir), "--out", str(ported_dir),
-            "--from", "neoforge@26.1.2", "--to", "neoforge@26.2",
-            "--experimental", "--report", str(report_path),
-        ],
-        check=True,
-    )
+    port_cmd = [
+        cli, "port",
+        "--src", str(input_dir), "--out", str(ported_dir),
+        "--from", "neoforge@26.1.2", "--to", "neoforge@26.2",
+        "--experimental", "--report", str(report_path),
+    ]
+
+    cli_env = os.environ.copy()
+    cli_env["JAVA_TOOL_OPTIONS"] = _merge_java_tool_options(cli_env.get("JAVA_TOOL_OPTIONS"))
+    subprocess.run(port_cmd, env=cli_env, check=True)
+
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")
 
-    env = os.environ.copy()
-    env["JAVA_HOME"] = str(jdk25)
-    env["PATH"] = f"{jdk25 / 'bin'}{os.pathsep}{env.get('PATH', '')}"
+    gradle_env = os.environ.copy()
+    gradle_env["JAVA_HOME"] = str(jdk25)
+    gradle_env["PATH"] = f"{jdk25 / 'bin'}{os.pathsep}{gradle_env.get('PATH', '')}"
+    gradle_env["JAVA_TOOL_OPTIONS"] = _merge_java_tool_options(gradle_env.get("JAVA_TOOL_OPTIONS"))
     subprocess.run(
         [
             _java_exe(jdk25),
@@ -223,12 +240,12 @@ def main(argv: list[str] | None = None) -> int:
             f"-Porg.gradle.java.installations.paths={jdk25}",
         ],
         cwd=str(ported_dir),
-        env=env,
+        env=gradle_env,
         check=True,
     )
     built_jars = _find_built_jars(ported_dir)
     if not built_jars:
-        raise RuntimeError("No built JAR produced")
+        raise RuntimeError("No non-empty built JAR produced")
     for b in built_jars:
         if not zipfile.is_zipfile(b):
             raise RuntimeError(f"Invalid JAR: {b}")

@@ -4,6 +4,20 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
+import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.expr.TypePatternExpr
+import com.github.javaparser.ast.expr.VariableDeclarationExpr
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.CatchClause
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForEachStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.SwitchEntry
+import com.github.javaparser.ast.stmt.SwitchStmt
+import com.github.javaparser.ast.stmt.TryStmt
+import java.util.IdentityHashMap
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
@@ -36,6 +50,8 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.GZIPInputStream
 import kotlin.io.path.*
+
+private typealias FieldTypes = IdentityHashMap<Node, Map<String, String>>
 
 @Serializable
 internal data class Neo262MixinTargetEntry(
@@ -1239,39 +1255,95 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return changed
     }
 
-    private fun collectFieldTypes(cu: CompilationUnit): Map<String, String> {
-        val map = mutableMapOf<String, String>()
-        cu.findAll(FieldDeclaration::class.java).forEach { f ->
-            val typeName = f.elementType.asString()
-            f.variables.forEach { v -> map[v.nameAsString] = typeName }
+    // JavaParser nodes have structural equality and are mutated during the pass.
+    private fun collectFieldTypes(cu: CompilationUnit): FieldTypes {
+        val fields = FieldTypes()
+        for (owner in cu.findAll(TypeDeclaration::class.java)) {
+            fields[owner] = buildMap {
+                if (owner is RecordDeclaration) for (p in owner.parameters) put(p.nameAsString, p.type.asString())
+                for (field in owner.fields) for (v in field.variables) put(v.nameAsString, v.type.asString())
+            }
         }
-        return map
+        return fields
     }
 
-    private fun resolveScopedVarType(
-        varName: String,
-        node: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
-    ): String? {
-        // Walk enclosing callable (method/constructor) for local vars and parameters before falling back to fields.
-        val callable = generateSequence(node.parentNode.orElse(null)) { it.parentNode.orElse(null) }
-            .firstOrNull { it is com.github.javaparser.ast.body.CallableDeclaration<*> } as? com.github.javaparser.ast.body.CallableDeclaration<*>
-        if (callable != null) {
-            val local = callable.findAll(VariableDeclarator::class.java)
-                .firstOrNull { it.nameAsString == varName }
-            if (local != null) return local.type.asString()
-            val param = callable.parameters.firstOrNull { it.nameAsString == varName }
-            if (param != null) return param.type.asString()
+    private fun enclosingType(site: Node): Node? =
+        generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }.firstOrNull {
+            it is TypeDeclaration<*> || it is EnumConstantDeclaration ||
+                (it is ObjectCreationExpr && it.anonymousClassBody.isPresent)
         }
-        return fieldTypes[varName]
+
+    private fun thisField(scope: FieldAccessExpr, fields: FieldTypes): String? {
+        val receiver = scope.scope as? ThisExpr ?: return null
+        if (receiver.typeName.isPresent) return null
+        val owner = enclosingType(scope) ?: return null
+        return fields[owner]?.get(scope.nameAsString)
+    }
+
+    private fun resolveScopedVarType(varName: String, node: Node, fieldTypes: FieldTypes): String? {
+        val local = lexicalBinding(varName, node)
+        if (local != null) return local.type
+        val owner = enclosingType(node) ?: return null
+        return fieldTypes[owner]?.get(varName)
+    }
+
+    // An inferred parameter or flow-dependent binding still hides a same-named field.
+    private data class Binding(val type: String, val proven: Boolean = true)
+
+    private fun lexicalBinding(name: String, site: Node): Binding? {
+        fun parameter(p: Parameter): Binding? = if (p.nameAsString != name) null
+            else Binding(if (p.isVarArgs) p.type.asString() + "[]" else p.type.asString())
+        fun declaration(expr: Expression): Binding? =
+            (expr as? VariableDeclarationExpr)?.variables?.firstOrNull { it.nameAsString == name }
+                ?.let { Binding(it.type.asString()) }
+        var child = site
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: return null
+            when (parent) {
+                is TypeDeclaration<*>, is EnumConstantDeclaration -> return null
+                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) return null
+                is LambdaExpr -> parent.parameters.firstNotNullOfOrNull(::parameter)?.let { return it }
+                is CatchClause -> parameter(parent.parameter)?.let { return it }
+                is CallableDeclaration<*> -> {
+                    parent.parameters.firstNotNullOfOrNull(::parameter)?.let { return it }
+                    // Without flow analysis a pattern cannot establish a field receiver.
+                    if (parent.findAll(TypePatternExpr::class.java).any { it.nameAsString == name })
+                        return Binding("", false)
+                    return null
+                }
+                is VariableDeclarationExpr -> for (v in parent.variables) {
+                    if (v.nameAsString == name) return Binding(v.type.asString())
+                    if (v === child) break
+                }
+                is BlockStmt, is SwitchEntry -> {
+                    val statements = if (parent is BlockStmt) parent.statements else (parent as SwitchEntry).statements
+                    for (stmt in statements.takeWhile { it !== child }.asReversed()) {
+                        if (stmt is ExpressionStmt) declaration(stmt.expression)?.let { return it }
+                    }
+                }
+                is SwitchStmt -> if (parent.entries.any { entry ->
+                    entry.statements.any { it is ExpressionStmt && declaration(it.expression) != null }
+                }) return Binding("", false)
+                is ForEachStmt -> if (child === parent.body) declaration(parent.variable)?.let { return it }
+                is ForStmt -> for (init in parent.initialization) {
+                    if (init === child) break
+                    declaration(init)?.let { return it }
+                }
+                is TryStmt -> for (resource in parent.resources) {
+                    if (resource === child || child === parent.finallyBlock.orElse(null) || child is CatchClause) break
+                    declaration(resource)?.let { return it }
+                }
+            }
+            child = parent
+        }
     }
 
     private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
         typeName != null && (typeName == fqn || (typeName == simple && hasImport && simple !in locallyDeclared))
 
     private fun isProvablySideEffectFree(expr: Expression): Boolean = when (expr) {
-        is LiteralExpr, is NameExpr, is ThisExpr -> true
-        is FieldAccessExpr -> isProvablySideEffectFree(expr.scope)
+        is LiteralExpr, is ThisExpr -> true
+        is NameExpr -> lexicalBinding(expr.nameAsString, expr)?.proven == true
         else -> false
     }
 
@@ -1350,13 +1422,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isRuinedPortalPropertiesReceiver(
         scope: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasRuinedPortalPieceImport: Boolean,
         locallyDeclared: Set<String>,
     ): Boolean {
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         return varType == "$RUINED_PORTAL_PIECE_FQN.Properties" ||
@@ -1367,7 +1439,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isMobEffectReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasMobEffectImport: Boolean,
         hasInstantMobEffectImport: Boolean,
         locallyDeclared: Set<String>,
@@ -1380,7 +1452,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             val holderScope = scope.scope.orElse(null)
             val holderType = when {
                 holderScope is NameExpr -> resolveScopedVarType(holderScope.nameAsString, site, fieldTypes)
-                holderScope is FieldAccessExpr && holderScope.scope is ThisExpr -> fieldTypes[holderScope.nameAsString]
+                holderScope is FieldAccessExpr && holderScope.scope is ThisExpr -> thisField(holderScope, fieldTypes)
                 else -> null
             }
             if (holderType != null && (holderType.contains("MobEffect") || holderType.contains("InstantenousMobEffect") || holderType.contains("InstantaneousMobEffect"))) {
@@ -1395,7 +1467,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         return matchesType(varType, "MobEffect", MOB_EFFECT_FQN, hasMobEffectImport, locallyDeclared) ||
@@ -1406,7 +1478,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isBlockPosReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasBlockPosImport: Boolean,
         locallyDeclared: Set<String>,
     ): Boolean {
@@ -1414,7 +1486,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "BlockPos", BLOCK_POS_FQN, hasBlockPosImport, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
-            return matchesType(fieldTypes[scope.nameAsString], "BlockPos", BLOCK_POS_FQN, hasBlockPosImport, locallyDeclared)
+            return matchesType(thisField(scope, fieldTypes), "BlockPos", BLOCK_POS_FQN, hasBlockPosImport, locallyDeclared)
         }
         if (scope is ObjectCreationExpr) {
             val t = scope.type.nameWithScope
@@ -1435,20 +1507,15 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     ): Boolean {
         val hasMcGuiImport = imports.values.any { it.nameAsString.startsWith("net.minecraft.client.gui.") } ||
             packageName.startsWith("net.minecraft.client.gui")
-        var cur: com.github.javaparser.ast.Node? = site
-        while (cur != null) {
-            if (cur is ClassOrInterfaceDeclaration) {
-                for (ext in cur.extendedTypes) {
-                    val raw = ext.nameWithScope
-                    if (raw.startsWith("net.minecraft.client.gui.screens.")) return true
-                    val simple = raw.substringAfterLast('.')
-                    if (simple in locallyDeclared) continue
-                    val importedFqn = imports[simple]?.nameAsString
-                    if (importedFqn != null && importedFqn.startsWith("net.minecraft.client.gui.screens.")) return true
-                    if (hasMcGuiImport && (simple.endsWith("Screen") || simple == "ScreenBase")) return true
-                }
-            }
-            cur = cur.parentNode.orElse(null)
+        val owner = enclosingType(site) as? ClassOrInterfaceDeclaration ?: return false
+        for (ext in owner.extendedTypes) {
+            val raw = ext.nameWithScope
+            if (raw.startsWith("net.minecraft.client.gui.screens.")) return true
+            val simple = raw.substringAfterLast('.')
+            if (simple in locallyDeclared) continue
+            val importedFqn = imports[simple]?.nameAsString
+            if (importedFqn != null && importedFqn.startsWith("net.minecraft.client.gui.screens.")) return true
+            if (hasMcGuiImport && (simple.endsWith("Screen") || simple == "ScreenBase")) return true
         }
         return false
     }
@@ -1456,13 +1523,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isOptionsReceiver(
         scope: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasOptionsImport: Boolean,
         locallyDeclared: Set<String>,
     ): Boolean {
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         return matchesType(varType, "Options", OPTIONS_FQN, hasOptionsImport, locallyDeclared)
@@ -1471,7 +1538,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isEditBoxReceiver(
         scope: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasEditBoxImport: Boolean,
         locallyDeclared: Set<String>,
     ): Boolean {
@@ -1484,7 +1551,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         return matchesType(varType, "EditBox", EDIT_BOX_FQN, hasEditBoxImport, locallyDeclared)
@@ -1493,7 +1560,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isGameRendererReceiver(
         scope: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasGameRendererImport: Boolean,
         hasMinecraftImport: Boolean,
         imports: Map<String, ImportDeclaration>,
@@ -1505,7 +1572,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
         val varType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         return matchesType(varType, "GameRenderer", GAME_RENDERER_FQN, hasGameRendererImport, locallyDeclared)
@@ -1514,7 +1581,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isModelReceiver(
         scope: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         imports: Map<String, ImportDeclaration>,
         packageName: String,
         hasPoseStackImport: Boolean,
@@ -1532,7 +1599,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
         val rawType = when {
             scope is NameExpr -> resolveScopedVarType(scope.nameAsString, site, fieldTypes)
-            scope is FieldAccessExpr && scope.scope is ThisExpr -> fieldTypes[scope.nameAsString]
+            scope is FieldAccessExpr && scope.scope is ThisExpr -> thisField(scope, fieldTypes)
             else -> null
         } ?: return false
         val stripped = rawType.substringBefore('<').trim()
@@ -1553,7 +1620,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isMinecraftReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasMinecraftImport: Boolean,
         imports: Map<String, ImportDeclaration>,
         packageName: String,
@@ -1567,7 +1634,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             return scope.nameAsString == "minecraft" && isInsideScreenSubclass(site, imports, packageName, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
-            val resolved = fieldTypes[scope.nameAsString]
+            if (scope.scope.asThisExpr().typeName.isPresent) return false
+            val resolved = thisField(scope, fieldTypes)
             if (resolved != null) {
                 return matchesType(resolved, "Minecraft", MINECRAFT_FQN, hasMinecraftImport, locallyDeclared)
             }
@@ -1575,6 +1643,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
         if (scope is MethodCallExpr && scope.nameAsString == "getInstance") {
             val callScope = scope.scope.orElse(null)?.toString() ?: return false
+            if (resolveScopedVarType(callScope.substringBefore('.'), site, fieldTypes) != null) return false
             return callScope == MINECRAFT_FQN || (callScope == "Minecraft" && hasMinecraftImport && "Minecraft" !in locallyDeclared)
         }
         return false
@@ -1583,7 +1652,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     private fun isGuiReceiver(
         scope: com.github.javaparser.ast.expr.Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasGuiImport: Boolean,
         hasMinecraftImport: Boolean,
         imports: Map<String, ImportDeclaration>,
@@ -1594,7 +1663,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             return matchesType(resolveScopedVarType(scope.nameAsString, site, fieldTypes), "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.scope is ThisExpr) {
-            return matchesType(fieldTypes[scope.nameAsString], "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
+            return matchesType(thisField(scope, fieldTypes), "Gui", GUI_FQN, hasGuiImport, locallyDeclared)
         }
         if (scope is FieldAccessExpr && scope.nameAsString == "gui") {
             return isMinecraftReceiver(scope.scope, site, fieldTypes, hasMinecraftImport, imports, packageName, locallyDeclared)
@@ -1611,17 +1680,23 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
-        val mixinIndex = cachedMixinIndex ?: return
+        val mixinIndex = cachedMixinIndex
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val mixinAnn = cls.annotations.firstOrNull { ann ->
                 val n = ann.nameAsString
                 n == MIXIN_FQN || (n == "Mixin" && hasMixinImport)
             } ?: continue
-            val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, locallyDeclared)
+            fun unresolved(expr: Expression) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_MIXIN_MISSING_TARGET, file, expr.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Cannot resolve Mixin target expression '$expr' against the 26.2 index.",
+                )
+            }
+            val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, locallyDeclared, ::unresolved)
                 .map { fqn -> typeRenamesByFqn[fqn]?.to?.replace('$', '.') ?: fqn }
                 .distinct()
             val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
-            if (targetEntries.isEmpty()) continue
+            if (targetFqns.isEmpty()) unresolved(mixinAnn)
 
             for (method in cls.methods) {
                 val hasShadow = method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
@@ -1644,8 +1719,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 }
                 for (ann in method.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
-                    if (annSimple !in MIXIN_METHOD_INJECTORS) continue
-                    val targetedSpecs = extractMixinMethodSpecs(ann)
+                    val targetedSpecs = if (annSimple in MIXIN_METHOD_INJECTORS)
+                        extractMixinMethodSpecs(ann, ::unresolved) else emptyList()
                     for ((rawName, fullDesc) in targetedSpecs) {
                         for ((targetFqn, entry) in targetEntries) {
                             val movedTo = entry.removedMethods[rawName]
@@ -1676,8 +1751,12 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                         if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
                         for (pair in atAnn.pairs) {
                             if (pair.nameAsString != "target") continue
-                            val targetSpec = (pair.value as? StringLiteralExpr)?.asString()?.trim() ?: continue
-                            val m = MIXIN_AT_TARGET.matchEntire(targetSpec) ?: continue
+                            val targetSpec = (pair.value as? StringLiteralExpr)?.asString()?.trim()
+                            val m = targetSpec?.let { MIXIN_AT_TARGET.matchEntire(it) }
+                            if (m == null) {
+                                unresolved(pair.value)
+                                continue
+                            }
                             val ownerRaw = m.groupValues[1].replace('/', '.').replace('$', '.')
                             val owner262 = typeRenamesByFqn[ownerRaw]?.to?.replace('$', '.') ?: ownerRaw
                             val entry = mixinIndex.targets[owner262] ?: continue
@@ -1742,6 +1821,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         imports: Map<String, ImportDeclaration>,
         packageName: String,
         locallyDeclared: Set<String>,
+        unresolved: (Expression) -> Unit,
     ): List<String> {
         val out = mutableListOf<String>()
         fun collectExpr(expr: Expression) {
@@ -1762,6 +1842,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     out += expr.asString().replace('/', '.').replace('$', '.')
                 }
                 is ArrayInitializerExpr -> expr.values.forEach(::collectExpr)
+                else -> unresolved(expr)
             }
         }
         when (ann) {
@@ -1773,12 +1854,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return out
     }
 
-    private fun extractMixinMethodSpecs(ann: AnnotationExpr): List<Pair<String, String?>> {
+    private fun extractMixinMethodSpecs(ann: AnnotationExpr, unresolved: (Expression) -> Unit): List<Pair<String, String?>> {
         val raw = mutableListOf<String>()
         fun collect(expr: Expression) {
             when (expr) {
                 is StringLiteralExpr -> raw += expr.asString()
                 is ArrayInitializerExpr -> expr.values.forEach(::collect)
+                else -> unresolved(expr)
             }
         }
         if (ann is NormalAnnotationExpr) {
@@ -1792,14 +1874,17 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             val paren = s.indexOf('(')
             val name = (if (paren >= 0) s.substring(0, paren) else s).trim()
             val fullDesc = if (paren >= 0) s else null
-            if (name.isEmpty() || name == "<init>" || name == "<clinit>" || name.contains('*')) null else (name to fullDesc)
+            if (!MIXIN_METHOD_SPEC.matches(s)) {
+                unresolved(ann)
+                null
+            } else name to fullDesc
         }
     }
 
     private fun isBlockTagKeyExpr(
         expr: Expression,
         site: com.github.javaparser.ast.Node,
-        fieldTypes: Map<String, String>,
+        fieldTypes: FieldTypes,
         hasBlockTagsImport: Boolean,
         imports: Map<String, ImportDeclaration>,
         locallyDeclared: Set<String>,
@@ -2008,11 +2093,20 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.1.2-to-neoforge-26.2.refuse.mixin-missing-target"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
 
-        private val cachedMixinIndex: Neo262MixinTargetIndex? by lazy {
-            val stream = Neo262ApiPass::class.java.getResourceAsStream("/rules/neoforge2612to262/mixin-target-diff.json.gz")
-                ?: return@lazy null
-            val raw = GZIPInputStream(stream).bufferedReader().use { it.readText() }
-            Json { ignoreUnknownKeys = false }.decodeFromString<Neo262MixinTargetIndex>(raw)
+        private const val MIXIN_RESOURCE = "/rules/neoforge2612to262/mixin-target-diff.json.gz"
+        private val cachedMixinIndex by lazy { loadMixinIndex() }
+
+        internal fun loadMixinIndex(
+            open: (String) -> java.io.InputStream? = { Neo262ApiPass::class.java.getResourceAsStream(it) },
+        ): Neo262MixinTargetIndex {
+            val bytes = requireNotNull(open(MIXIN_RESOURCE)) { "Missing $MIXIN_RESOURCE" }.use { it.readBytes() }
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            require(java.util.HexFormat.of().formatHex(digest) ==
+                "ae1b8b72fe4ba364579492e7acb9f7139832195ee7caac1effa58df9773ebb40") {
+                "Unexpected $MIXIN_RESOURCE digest"
+            }
+            val raw = GZIPInputStream(bytes.inputStream()).bufferedReader().use { it.readText() }
+            return Json.decodeFromString<Neo262MixinTargetIndex>(raw)
         }
 
         internal fun loadCatalog(): Neo262ApiCatalog =
@@ -2064,7 +2158,10 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             "ModifyVariable", "ModifyExpressionValue", "ModifyReturnValue",
             "WrapOperation", "WrapMethod",
         )
-        private val MIXIN_AT_TARGET = Regex("""^L([A-Za-z0-9_$/]+);([A-Za-z0-9_$]+)(\(.*|:.*)$""")
+        private const val JVM_TYPE = """\[*+(?:[BCDFIJSZ]|L[A-Za-z0-9_$/]+;)"""
+        private const val JVM_METHOD = """\((?:$JVM_TYPE)*\)(?:V|$JVM_TYPE)"""
+        private val MIXIN_METHOD_SPEC = Regex("""(?:[A-Za-z0-9_$]+|<init>|<clinit>)(?:$JVM_METHOD)?""")
+        private val MIXIN_AT_TARGET = Regex("""L([A-Za-z0-9_$/]+);([A-Za-z0-9_$]+|<init>)($JVM_METHOD|:$JVM_TYPE)""")
         private val REMOVED_WILDCARD_PACKAGES = setOf(
             "net.minecraft.advancements.criterion",
         )
