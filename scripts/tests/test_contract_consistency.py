@@ -199,6 +199,18 @@ class ContractConsistencyTest(unittest.TestCase):
             del proof["source-namespace"]
             self.assertEqual(contracts.classify(row, True, proof), "REJECT")
 
+    def test_all_forge1165_projections_reject_missing_namespace(self):
+        specs = [s for s in self.specs.values() if s["route"] == "forge-1.16.5-to-forge-1.18.2"]
+        self.assertTrue(specs)
+        for spec in specs:
+            with self.subTest(contract=spec["id"]):
+                for row in contracts.project(spec, self.edges):
+                    proof = {k: True for k in row["requires"] if k != "source-namespace"}
+                    self.assertEqual(contracts.classify(row, True, proof), "REJECT", row)
+                weakened = [k for k in spec["requires"] if k != "source-namespace"]
+                with self.assertRaisesRegex(ValueError, "source-namespace"):
+                    contracts.validate({**spec, "requires": weakened}, self.edges)
+
     def test_backport_choices_do_not_replace_forward_owners(self):
         registry = self.specs["forge.forge1122.registries"]
         self.assertEqual(set(registry["from"]), {
@@ -268,6 +280,40 @@ class ContractConsistencyTest(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 read(invalid)
 
+    def test_kotlin_map_requires_one_active_literal_declaration(self):
+        active = 'private val TYPE_RENAMES = mapOf(\n    "a.Old" to "b.New",\n)'
+        history = "/* outer /* nested */\n" + active + "\n*/"
+        raw = 'val example = """\n' + active + '\n"""'
+        empty = "private val TYPE_RENAMES = emptyMap<String, String>()"
+
+        def read(source):
+            return list(inventory.kotlin_type_pairs("Pass.kt", source, "TYPE_RENAMES"))
+
+        for invalid in (history, raw, "// " + active, empty + "\n" + history,
+                        empty + "\n" + active, "val TYPE_RENAMES = compute()\n" + history,
+                        active.replace('"a.Old" to "b.New",', '/* "a.Old" to "b.New", */'),
+                        active + "\n/* unterminated"):
+            with self.subTest(source=invalid), self.assertRaises(ValueError):
+                read(invalid)
+        prefix = 'val text = "escaped \\" /* //" // """\n' + history + "\n" + raw + "\n"
+        self.assertEqual(read(prefix + active), [(str(prefix.count("\n") + 2), "type-pairs", ["a.Old", "b.New"])])
+
+    def test_reverse_tsv_cannot_replace_commented_kotlin_pair(self):
+        rev = self.specs["minecraft.atlas-set"]["reverse"]
+        pair = rev["evidence"][0].encode()
+        original = rules.backend_files
+
+        def without_pair(root, folder):
+            for path, data in original(root, folder):
+                if Path(path).name == rev["source"]:
+                    self.assertEqual(data.count(pair), 1)
+                    data = data.replace(pair, b"// " + pair)
+                yield path, data
+
+        with patch.object(rules, "backend_files", without_pair):
+            with self.assertRaisesRegex(ValueError, r"minecraft\.atlas-set: wrong table"):
+                rules.review(ROOT, route=rev["route"])
+
     def test_fabric_namespaces_and_pass_boundaries(self):
         first = self.specs["fabric.fabric1201.food-component"]
         second = self.specs["fabric.fabric1211.food-properties"]
@@ -289,9 +335,13 @@ class ContractConsistencyTest(unittest.TestCase):
                          [s["from"] for s in self.specs.values() if s["route"] == route])
         self.assertIn("fabric-1.19.2-to-fabric-1.20.1", self.live)
         self.assertNotIn("fabric-1.20.1-to-fabric-1.19.2", self.edges)
-        for a, b in (("1.18.2", "1.19.2"), ("26.1.2", "26.2")):
-            for left, right in ((a, b), (b, a)):
-                self.assertNotIn(f"fabric-{left}-to-fabric-{right}", self.edges)
+        forward = "fabric-1.18.2-to-fabric-1.19.2"
+        _, summary = rules.check_backend(ROOT, self.catalog, self.live[forward])
+        self.assertEqual(self.catalog.routes[forward]["status"], "EXPERIMENTAL")
+        self.assertEqual(summary["entries"]["type-pairs"], 35)
+        self.assertNotIn("fabric-1.19.2-to-fabric-1.18.2", self.edges)
+        self.assertNotIn("fabric-26.1.2-to-fabric-26.2", self.edges)
+        self.assertNotIn("fabric-26.2-to-fabric-26.1.2", self.edges)
 
     def test_composed_shadow_requires_both_literal_stages_and_their_evidence(self):
         route = "fabric-1.21.1-to-fabric-26.1.2"

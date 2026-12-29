@@ -258,7 +258,7 @@ PoseStack conversion remain outside these contracts.
 
 | Requested Fabric pair | Status in this checkout |
 | --- | --- |
-| 1.18.2 ↔ 1.19.2 | Pending in both directions. No registered route or pinned provider. |
+| 1.18.2 ↔ 1.19.2 | [Forward route](pipelines/fabric-1.18.2-to-fabric-1.19.2.json) registered as `EXPERIMENTAL` in v0.5.22 with 35 indexed type pairs. Reverse route unregistered. |
 | 1.19.2 ↔ 1.20.1 | Forward route registered. No reverse provider or paired contract. |
 | 1.20.1 ↔ 1.21.1 | Forward source reviewed. Reverse implementation pending. |
 | 1.21.1 ↔ 26.1.2 | Forward source reviewed. Reverse implementation pending. |
@@ -273,8 +273,9 @@ executable routes, packs or SDK profiles are declared here.
   The checker verifies the prefix constants, resource reference and relocation
   expression in `Forge1710To189FmlImports.kt`. Wildcard package records stay
   separate from type candidates. A type match says nothing about member parity.
-- `kotlin-type-map:<name>` reads a single literal `mapOf` or `linkedMapOf`
-  declaration in a named directional source. Each row must contain two quoted
+- `kotlin-type-map:<name>` reads a single active literal `mapOf` or `linkedMapOf`
+  declaration in a named directional source. Comments and string contents
+  cannot supply declarations. Each row must contain two quoted
   qualified names and a trailing comma. Duplicate keys, computed values,
   missing terminators and multiple matching declarations fail the scan.
   Code and literal searches remain available. These are static observations.

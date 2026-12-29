@@ -210,6 +210,15 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         self.assertGreaterEqual(len(unified_rows), 1018)
         self.assertTrue(all(row["status"] == "OK" for row in emitted))
 
+    def test_contract_cannot_drop_unified_namespace_guard(self):
+        rule = rl_rule()
+        rule["guards"].append("SOURCE_NAMESPACE")
+        rel = self._observe_doc(make_rule_set([rule]))
+        spec = {**self.specs_by_id[rule["contractId"]], "table": "unified-rules.json"}
+        _, findings = contracts.check_contract_drift([spec], {spec["route"]: rel}, self.edges)
+        self.assertEqual([f["code"] for f in findings], ["GUARD_WEAKENING_DRIFT"])
+        self.assertIn("source-namespace", findings[0]["reason"])
+
     def test_drift_checker_catches_every_drift_category(self):
         neo_route = "neoforge-1.21.1-to-neoforge-26.1.2"
         neo_rev = "neoforge-26.1.2-to-neoforge-1.21.1"

@@ -9,7 +9,8 @@
   "requires": [
     "resolved-owner",
     "target-sdk",
-    "type-reference-only"
+    "type-reference-only",
+    "source-namespace"
   ],
   "reject": [
     "shadowed-owner",

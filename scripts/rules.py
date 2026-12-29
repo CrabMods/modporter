@@ -221,8 +221,13 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
                 require(len(hits) == 1 and all(s.encode() in hits[0] for s in rev["evidence"]),
                         f"Unverified live reverse reference {rev['source']} for {contract['id']}")
                 if "table" in rev:
-                    relations.bind({**contract, "route": key, "table": rev["table"],
-                                    "from": contract["to"], "to": contract["from"]})
+                    inverse = {**contract, "route": key, "table": rev["table"],
+                               "from": contract["to"], "to": contract["from"]}
+                    relations.bind(inverse)
+                    # A TSV row and a historical string cannot prove an active Kotlin pair.
+                    role = spec["tables"].get(rev["source"])
+                    if role and role.startswith(KOTLIN_MAP):
+                        relations.bind({**inverse, "table": rev["source"]})
         if action == "candidates" and selected:
             for candidate in relations.candidates():
                 emit(candidate)

@@ -387,18 +387,88 @@ def json_records(name, value):
 
 FML_OWNERS = "fml-public-owners-1710-to-189.txt"
 KOTLIN_MAP = "kotlin-type-map:"
+KOTLIN_FQN = r"[A-Za-z_]\w*(?:(?:[.]|\\\$)[A-Za-z_]\w*)+"
+
+
+def _kotlin_map_code(path, text):
+    """Keep code and simple FQN literals, preserving line numbers for evidence."""
+    literal = re.compile(rf'"{KOTLIN_FQN}"')
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    code = []
+    stack = []
+    i = 0
+    while i < len(text):
+        state = stack[-1] if stack else None
+        ch = text[i]
+        width = 1
+        if state == "/*":
+            if text.startswith("/*", i):
+                stack.append("/*")
+                width = 2
+            elif text.startswith("*/", i):
+                stack.pop()
+                width = 2
+        elif state in ('"', '"""', "'", "`"):
+            if text.startswith(state, i):
+                stack.pop()
+                width = len(state)
+                if state == '"""':
+                    while text.startswith('"', i + width):
+                        width += 1
+            elif state in ('"', "'") and ch == "\\":
+                width = 2
+            elif state in ('"', '"""') and text.startswith("${", i):
+                # Nested strings in a template expression cannot close its outer string.
+                stack.append("{")
+                width = 2
+            elif ch == "\n" and state != '"""':
+                raise ValueError(f"Unterminated Kotlin literal in {path}")
+        elif text.startswith("//", i):
+            end = text.find("\n", i)
+            i = len(text) if end == -1 else end
+            continue
+        elif text.startswith("/*", i):
+            stack.append("/*")
+            width = 2
+            code.append(" ")
+        elif ch in ('"', "'", "`"):
+            match = literal.match(text, i) if not stack and ch == '"' else None
+            if match:
+                code.append(match.group())
+                i = match.end()
+                continue
+            delimiter = '"""' if text.startswith('"""', i) else ch
+            stack.append(delimiter)
+            width = len(delimiter)
+            if not state:
+                code.append("?")  # An unsupported literal must not vanish from a map row.
+        elif state == "{":
+            if ch == "{":
+                stack.append("{")
+            elif ch == "}":
+                stack.pop()
+        elif ch != "\n":
+            code.append(ch)
+        if ch == "\n":
+            code.append(ch)
+        i += width
+    require(not stack, f"Unterminated Kotlin comment or literal in {path}")
+    return "".join(code)
 
 
 def kotlin_type_pairs(path, text, variable):
     """Read only the named, literal FQN map. Never interpret Kotlin expressions."""
-    lines = text.splitlines()
+    code = _kotlin_map_code(path, text)
+    lines = code.split("\n")
+    declarations = re.findall(r"\b(?:val|var)\s+" + re.escape(variable) + r"\b", code)
     start = re.compile(r"\s*(?:private )?val " + re.escape(variable) + r" = (?:mapOf|linkedMapOf)\(")
-    starts = [i for i, line in enumerate(lines) if start.fullmatch(line)]
-    require(len(starts) == 1, f"Missing or ambiguous type map {path}/{variable}")
-    fqn = r"[A-Za-z_]\w*(?:(?:[.]|\\\$)[A-Za-z_]\w*)+"
-    pair = re.compile(rf'\s*"({fqn})" to "({fqn})",')
+    starts = [i for i, line in enumerate(lines) if start.fullmatch(line.rstrip())]
+    require(len(declarations) == len(starts) == 1, f"Missing or ambiguous type map {path}/{variable}")
+    pair = re.compile(rf'\s*"({KOTLIN_FQN})" to "({KOTLIN_FQN})",\s*')
     seen = set()
     for i in range(starts[0] + 1, len(lines)):
+        if not lines[i].strip():
+            continue
         if lines[i].strip() == ")":
             require(seen, f"Empty type map {path}/{variable}")
             return

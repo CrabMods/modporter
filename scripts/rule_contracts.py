@@ -242,6 +242,9 @@ def validate(spec, edges):
             f"{key}: unsupported reversibility")
     require(valid_names(spec["requires"]) and {"target-sdk", "resolved-owner"} <= set(spec["requires"]) <= GUARDS,
             f"{key}: missing or unsupported guard")
+    # The MCP table may also be one of several origins of a one-way merge.
+    if spec["route"] == "forge-1.16.5-to-forge-1.18.2" and "class-renames.tsv" in (spec["table"], *extra):
+        require("source-namespace" in spec["requires"], f"{key}: MCP mapping requires source-namespace")
     require(valid_names(spec["reject"]) and {"missing-target", "shadowed-owner"} <= set(spec["reject"]) <= REJECTIONS,
             f"{key}: incomplete rejection policy")
     if op == "append-literal":
@@ -599,6 +602,9 @@ def _check_unified_against_projection(rule, spec, proj, route, path, add_finding
                  f"Literal mismatch on {cid}: contract has {proj['literal']}, unified-v2 rule {rid} has {rule.get('literal')}")
 
     rule_guards = {UNIFIED_GUARDS[g] for g in rule["guards"]}
+    if "source-namespace" in rule_guards and "source-namespace" not in proj["requires"]:
+        fail("GUARD_WEAKENING_DRIFT",
+             f"Contract {cid} omits source-namespace required by unified-v2 rule {rid}")
     missing_guards = sorted(set(proj["requires"]) - rule_guards)
     if missing_guards:
         fail("GUARD_WEAKENING_DRIFT",
