@@ -2,6 +2,7 @@ package com.modporter.rules.neoforge1211tofabric1211
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.AccessSpecifier
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
@@ -308,10 +309,13 @@ internal class NeoForgeToFabricMappingsPass(
             check(id !in visiting) { "Cyclic ancestry at $id" }
             if (seen.putIfAbsent(id, type) != null) return
             visiting.add(id)
-            val parents = type.getAncestors(false)
-            // JavaParser can return an empty list for a local declaration even
-            // when incomplete lists were forbidden. Check explicit source edges.
             val source = type.toAst().orElse(null)
+            // JavaParser 3.26.4 skips getAncestors for classes without a fully
+            // qualified name. Resolve every direct edge of a local class instead.
+            val parents = if (source is ClassOrInterfaceDeclaration && source.isLocalClassDeclaration) {
+                val local = type.asClass()
+                listOf(local.superClass.orElseThrow()) + local.interfaces
+            } else type.getAncestors(false)
             if (source is TypeDeclaration<*>) {
                 check(parents.size >= parentTypes(source).size) { "Incomplete ancestry at $id" }
             }
@@ -341,13 +345,29 @@ internal class NeoForgeToFabricMappingsPass(
         }
     }
 
+    private fun isInheritedOrDeclared(
+        root: ResolvedReferenceTypeDeclaration, owner: ResolvedReferenceTypeDeclaration,
+        method: ResolvedMethodDeclaration,
+    ): Boolean {
+        if (owner.qualifiedName == root.qualifiedName) return true
+        val access = method.accessSpecifier()
+        if (access == AccessSpecifier.PRIVATE) return false
+        // Interface methods without an explicit access modifier are public.
+        if (owner.isInterface) return !method.isStatic
+        return access != AccessSpecifier.NONE || owner.packageName == root.packageName
+    }
+
+    private fun suppliesName(
+        root: ResolvedReferenceTypeDeclaration, owner: ResolvedReferenceTypeDeclaration, name: String,
+    ): Boolean = owner.declaredMethods.any { it.name == name && isInheritedOrDeclared(root, owner, it) }
+
     private fun implicitReceiver(
         call: MethodCallExpr, solver: CombinedTypeSolver, staticCall: Boolean,
     ): ResolvedReferenceType {
         // The nearest scope supplying the name wins, even if no overload there
         // applies. Never use the selected method's owner to narrow that scope.
-        fun suppliesName(root: ResolvedReferenceTypeDeclaration) =
-            hierarchy(root).any { owner -> owner.declaredMethods.any { it.name == call.nameAsString } }
+        fun suppliesCallName(root: ResolvedReferenceTypeDeclaration) =
+            hierarchy(root).any { suppliesName(root, it, call.nameAsString) }
 
         var child: Node = call
         while (true) {
@@ -356,7 +376,7 @@ internal class NeoForgeToFabricMappingsPass(
                 node.anonymousClassBody.orElse(null)?.any { it === child } == true
             if (node is TypeDeclaration<*> || anonymousBody) {
                 val root = JavaParserFacade.get(solver).getTypeDeclaration(node)
-                if (suppliesName(root)) return ReferenceTypeImpl(root)
+                if (suppliesCallName(root)) return ReferenceTypeImpl(root)
             }
             if (!staticCall) {
                 // A static nested class has its own this, but no enclosing this.
@@ -382,14 +402,15 @@ internal class NeoForgeToFabricMappingsPass(
         val named = imports.filter { !it.isAsterisk && it.name.identifier == call.nameAsString }
         val owners = if (named.isNotEmpty()) named.map { it.nameAsString.substringBeforeLast('.') }
             else imports.filter { it.isAsterisk }.map { it.nameAsString }
-        return ReferenceTypeImpl(owners.distinct().map { solver.solveType(it) }.filter(::suppliesName).single())
+        return ReferenceTypeImpl(owners.distinct().map { solver.solveType(it) }.single(::suppliesCallName))
     }
 
     private fun candidates(receiver: ResolvedReferenceType, call: MethodCallExpr): List<ResolvedMethodDeclaration> {
         val methods = linkedMapOf<ProjectMethod, ResolvedMethodDeclaration>()
-        for (owner in hierarchy(receiver.typeDeclaration.orElseThrow())) {
+        val root = receiver.typeDeclaration.orElseThrow()
+        for (owner in hierarchy(root)) {
             for (method in owner.declaredMethods) {
-                if (method.name != call.nameAsString) continue
+                if (method.name != call.nameAsString || !isInheritedOrDeclared(root, owner, method)) continue
                 val arity = method.numberOfParams
                 val acceptsArity = if (method.hasVariadicParameter()) call.arguments.size >= arity - 1
                     else call.arguments.size == arity
@@ -538,7 +559,8 @@ internal class NeoForgeToFabricMappingsPass(
             }
             matchesAll
         }
-        if (selected != null) {
+        // A non-inherited declaration cannot select among the applicable methods.
+        if (selected != null && isInheritedOrDeclared(receiver.typeDeclaration.orElseThrow(), selected.declaringType(), selected)) {
             val key = projectMethod(selected)
             require(matches.any { projectMethod(it) == key }) { "Selected declaration is not applicable" }
             // A resolved override may legitimately hide a declaration on its own
@@ -1202,14 +1224,8 @@ internal class NeoForgeToFabricMappingsPass(
 
                 if (oldName !in mappedNames && oldName != "forName") continue
                 val selected = runCatching { call.resolve() }.getOrNull()
-                val selectedOwner = selected?.let { prove(call, "declaring owner") { it.declaringType().qualifiedName } }
-                val checkCall = oldName in mappedNames && when {
-                    selectedOwner == null -> relevant(oldName, scopeExpr)
-                    else -> isMojangNs(selectedOwner) || selectedOwner in projectOwners
-                }
-                val resolvedDecl = if (checkCall) {
-                    if (!verifiedEnclosing(call)) continue
-                    prove(call, "method candidates for $oldName") {
+                val resolvedDecl = if (oldName in mappedNames) {
+                    val (target, owners) = prove(call, "method candidates for $oldName") {
                         val active = requireNotNull(solver)
                         val receiver = scopeExpr?.let { scope ->
                             val staticOwner = resolveStaticTypeChain(scope)
@@ -1223,10 +1239,29 @@ internal class NeoForgeToFabricMappingsPass(
                                 bounds.single()
                             }
                             scopeExpr != null -> error("Unresolved method receiver")
-                            selected != null -> implicitReceiver(call, active, selected.isStatic)
-                            else -> error("Unresolved implicit method")
+                            else -> implicitReceiver(call, active, selected?.isStatic == true)
                         }
-                        resolveMethodOnProvenTypes(call, target, active, selected)
+                        // An external declaration may win JavaParser's tie even when
+                        // other inherited declarations require incompatible mappings.
+                        val rootType = target.typeDeclaration.orElseThrow()
+                        target to hierarchy(rootType).filter { suppliesName(rootType, it, oldName) }
+                            .map { it.qualifiedName }
+                    } ?: continue
+                    if (owners.isNotEmpty() && owners.none { isMojangNs(it) || it in projectOwners }) {
+                        // A visible SDK import cannot make an external-only call relevant.
+                        if (oldName != "forName") continue
+                        selected
+                    } else {
+                        if (!verifiedEnclosing(call)) continue
+                        prove(call, "method candidates for $oldName") {
+                            val active = requireNotNull(solver)
+                            val method = resolveMethodOnProvenTypes(call, target, active, selected)
+                            if (scopeExpr == null && selected?.isStatic == true && !method.isStatic) {
+                                // A discarded static interface method proves no enclosing instance.
+                                check(implicitReceiver(call, active, false).qualifiedName == target.qualifiedName)
+                            }
+                            method
+                        }
                     }
                 } else selected
                 // Reflection survives import validation. Only inspect the JDK owner, including
