@@ -57,6 +57,21 @@ class ProjectPublicationTest {
     }
 
     @Test
+    fun committedHardLinkInVacatedStagingSlotSurvivesCleanup() {
+        val file = Files.writeString(root.resolve("one"), "old")
+        val error = assertThrows(IOException::class.java) {
+            publish(mapOf(file to "new")) { step, dir ->
+                if (step == "committed") Files.createLink(dir.resolve("new-0"), file)
+            }
+        }
+        assertTrue("Project committed, cleanup failed" in error.message.orEmpty())
+        assertTrue("Journal retained" in error.message.orEmpty())
+        assertEquals("new", Files.readString(file))
+        assertTrue(Files.isSameFile(file, journal().resolve("new-0")))
+        assertFalse(Files.exists(journal().resolve("original-0")))
+    }
+
+    @Test
     fun occupiedHardLinkBackupIsNeverAcquiredByCleanup() {
         val file = Files.writeString(root.resolve("one"), "old")
         val original = key(file)

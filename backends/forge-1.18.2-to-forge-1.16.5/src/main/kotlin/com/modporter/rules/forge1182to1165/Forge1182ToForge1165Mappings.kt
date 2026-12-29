@@ -247,7 +247,10 @@ internal class Forge1182ToForge1165Mappings private constructor(
         val source = mostSpecific(candidates.filter { method ->
             paramTypeHints == null || descriptorMatchesHints(method.desc, paramTypeHints, sourceIndex, projectSubtypeCheck)
         }, sourceIndex) ?: return null
-        return verifiedMethod(owner1182, source, sourceIndex, targetIndex)?.name
+        val target = verifiedMethod(owner1182, source, sourceIndex, targetIndex) ?: return null
+        // Unknown trailing hints cannot prove fixed arity on the ordinary overload path.
+        if (source.isVarArgs && paramTypeHints != null && paramTypeHints.lastOrNull() == null && !target.isVarArgs) return null
+        return target.name
     }
 
     internal fun descriptorMatchesHints(
@@ -266,24 +269,34 @@ internal class Forge1182ToForge1165Mappings private constructor(
         return true
     }
 
-    internal fun matchesSingleExpandedObjectVararg(
+    internal enum class ObjectVararg { DIRECT_ARRAY, EXPANDED, UNKNOWN }
+
+    internal fun singleObjectVararg(
         method: Forge1182BackportSdkIndex.Member,
         hints: List<String?>,
         sourceIndex: Forge1182BackportSdkIndex,
         projectSubtypeCheck: (String, String) -> Boolean,
-    ): Boolean {
-        if (!method.isVarArgs || hints.size != method.arity) return false
-        val last = hints.lastOrNull() ?: return false
-        if (last == "<null>" || last == "<lambda>" || last == "void" || last.endsWith("[]")) return false
+    ): ObjectVararg? {
+        if (!method.isVarArgs || hints.size != method.arity) return null
         val params = descriptorParamTypes(method.desc)
-        // Object... accepts a scalar reference or boxed primitive, unlike Object[]...
-        if (params.lastOrNull() != "java.lang.Object[]") return false
+        if (params.lastOrNull() != "java.lang.Object[]") return null
         for (i in 0 until params.lastIndex) {
-            val hint = hints[i] ?: return false
-            if (!hintMatchesParam(hint, params[i], sourceIndex, projectSubtypeCheck)) return false
+            val hint = hints[i] ?: return null
+            if (!hintMatchesParam(hint, params[i], sourceIndex, projectSubtypeCheck)) return null
         }
-        return true
+        return when (val last = hints.last()) {
+            null -> ObjectVararg.UNKNOWN
+            "<lambda>", "void" -> null
+            "<null>" -> ObjectVararg.DIRECT_ARRAY
+            else -> if (isObjectArray(last)) ObjectVararg.DIRECT_ARRAY else ObjectVararg.EXPANDED
+        }
     }
+
+    // int[] is one Object, whereas int[][] and String[] are both Object[].
+    private fun isObjectArray(hint: String) =
+        hint.endsWith("[]") && hint.removeSuffix("[]") !in primitives
+
+    private val primitives = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
 
     private fun hintMatchesParam(
         hint: String,
@@ -291,7 +304,6 @@ internal class Forge1182ToForge1165Mappings private constructor(
         sourceIndex: Forge1182BackportSdkIndex,
         projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): Boolean {
-        val primitives = setOf("boolean", "byte", "char", "short", "int", "long", "float", "double")
         if (hint == "<null>") return param !in primitives
         if (hint == "<lambda>") {
             if (param in primitives || param.endsWith("[]")) return false
@@ -300,6 +312,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
             return param.startsWith("java.util.function.") || param == "java.lang.Runnable" || param == "java.util.Comparator"
         }
         if (hint == param) return true
+        if (param == "java.lang.Object[]") return isObjectArray(hint)
         // Numeric primitive widening
         if (hint in primitives && param in primitives) {
             return when (hint) {

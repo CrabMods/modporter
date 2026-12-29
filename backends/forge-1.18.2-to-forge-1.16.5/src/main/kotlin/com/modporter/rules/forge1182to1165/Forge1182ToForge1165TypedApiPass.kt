@@ -50,6 +50,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.rules.forge1182to1165.Forge1182ToForge1165Mappings.ObjectVararg
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 
@@ -183,7 +184,7 @@ internal class Forge1182ToForge1165TypedApiPass(
             val original = sdkContext.readSource(file)
             val parseResult = parser.parse(original)
             val cu = parseResult.result.orElse(null)
-            if (cu == null) {
+            if (cu == null || !parseResult.isSuccessful) {
                 errors += "$rel: failed to parse Java 17 source: ${parseResult.problems.joinToString("; ") { it.verboseMessage }}"
                 continue
             }
@@ -219,13 +220,46 @@ internal class Forge1182ToForge1165TypedApiPass(
             .sortedWith(compareBy<String> { it.length }.thenBy { it })
             .firstOrNull()
             ?: "modporter.overlay"
+        // Bind on the original project trees. A caller may precede the declaring file
+        // and may have no other edits that would cause it to be published.
+        val mixinEdits = parsedFiles.associate { (_, rel, _) ->
+            rel to mutableListOf<Forge1182MixinRewriter.PlannedMixinEdit>()
+        }
+        val shadowUnits by lazy {
+            val units = parsedFiles.associateTo(linkedMapOf()) { (_, rel, cu) -> rel to cu }
+            // Test sources are outside the write set. Refuse a rename if they depend on it.
+            for (file in Forge1182BackportJavaLayout.javaFiles(project, includeTests = true)) {
+                val rel = project.relativize(file)
+                if (rel in units) continue
+                val result = parser.parse(sdkContext.readSource(file))
+                if (result.isSuccessful) units[rel] = result.result.get()
+                else errors += "$rel: [AMBIGUOUS_TARGET] Cannot verify @Shadow usages in unparsed source"
+            }
+            units
+        }
+        for ((_, rel, cu) in parsedFiles) {
+            val imports = buildSimpleImportMap(cu)
+            val wildcards = buildWildcardPackageList(cu)
+            val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
+            Forge1182MixinRewriter.planMixinRewrites(
+                cu, rel, imports, pkg, hierarchy.sourceClassFqns, sourceIndex, targetIndex, sdkContext.mappings,
+                resolveTypeFqn = { cit -> resolveTypeFqn(cit, imports, wildcards, pkg, hierarchy.sourceClassFqns, sourceIndex) },
+                isLocallyShadowed = ::isLocallyShadowed,
+                shadowUnits = { shadowUnits },
+                editsByFile = mixinEdits,
+                errors = errors,
+            )
+        }
         val pendingWrites = LinkedHashMap<Path, String>()
         var needsOverlayBridge = false
 
         for ((file, rel, cu) in parsedFiles) {
             val fileChanges = mutableListOf<Change>()
             val fileErrors = mutableListOf<String>()
-            val fileUsedBridge = transformCompilationUnit(cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, refusals, bridgePackage, tickerPlan, tagIndex)
+            val fileUsedBridge = transformCompilationUnit(
+                cu, rel, sourceIndex, targetIndex, hierarchy, fileChanges, fileErrors, refusals,
+                bridgePackage, tickerPlan, tagIndex, mixinEdits.getValue(rel),
+            )
             if (fileUsedBridge) needsOverlayBridge = true
             errors += fileErrors
 
@@ -356,6 +390,7 @@ internal class Forge1182ToForge1165TypedApiPass(
         bridgePackage: String = cu.packageDeclaration.map { it.nameAsString }.orElse("").ifEmpty { "modporter.overlay" },
         tickerPlan: Forge1182BlockEntityTickerBackport.ProjectTickerPlan = Forge1182BlockEntityTickerBackport.ProjectTickerPlan.EMPTY,
         tagIndex: Forge1182TagKeyBackport.ProjectTagIndex = Forge1182TagKeyBackport.ProjectTagIndex.EMPTY,
+        mixinEdits: List<Forge1182MixinRewriter.PlannedMixinEdit>,
     ): Boolean {
         val mappings = sdkContext.mappings
         val pkg = cu.packageDeclaration.map { it.nameAsString }.orElse("")
@@ -551,12 +586,12 @@ internal class Forge1182ToForge1165TypedApiPass(
                 continue
             }
 
-            // One expanded argument has the declared arity but is not an array argument.
+            // Equal arity does not prove that the last argument is a direct array.
             val method = sourceIndex.declaredMethods(primaryBin).singleOrNull { it.name == methodName }
-            val singleExpanded = method != null &&
-                mappings.matchesSingleExpandedObjectVararg(method, argHints, sourceIndex, subtypeCheck)
+            val single = method?.let { mappings.singleObjectVararg(it, argHints, sourceIndex, subtypeCheck) }
+            val needsExpansionProof = single == ObjectVararg.EXPANDED || single == ObjectVararg.UNKNOWN
             val mappedMethod = if (method != null && method.isVarArgs && method.isPublic && method.isStatic &&
-                (arity != method.arity || singleExpanded) && arity >= method.arity - 1 && scopeExpr is NameExpr &&
+                (arity != method.arity || needsExpansionProof) && arity >= method.arity - 1 && scopeExpr is NameExpr &&
                 simpleToOldFqn[scopeExpr.nameAsString] == primaryBin &&
                 sourceIndex.findMethodsByName(primaryBin, methodName).size == 1
             ) {
@@ -565,7 +600,7 @@ internal class Forge1182ToForge1165TypedApiPass(
                 val dst = if (candidate != null && target != null) {
                     targetIndex.findMethodsByName(target, candidate).singleOrNull()
                 } else null
-                if (candidate != null && (candidate != methodName || singleExpanded) &&
+                if (candidate != null &&
                     (dst == null || !dst.isVarArgs || !dst.isPublic || !dst.isStatic || dst.desc != method.desc)
                 ) {
                     errors += "$rel:$line: [AMBIGUOUS_TARGET] unverified varargs signature for $primaryBin#$methodName"
@@ -661,21 +696,6 @@ internal class Forge1182ToForge1165TypedApiPass(
                     "[MISSING_TARGET_SDK] Unverified call descriptor for $member")
             }
         }
-
-        // 4e. Plan paired-SDK Mixin verification & lossless remaps (@Mixin, @Accessor, @Shadow, @Inject, @Invoker, @At)
-        val mixinEdits = Forge1182MixinRewriter.planMixinRewrites(
-            cu = cu,
-            rel = rel,
-            simpleToOldFqn = simpleToOldFqn,
-            pkg = pkg,
-            sourceClassFqns = hierarchy.sourceClassFqns,
-            sourceIndex = sourceIndex,
-            targetIndex = targetIndex,
-            mappings = mappings,
-            resolveTypeFqn = { cit -> resolveTypeFqn(cit, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex) },
-            isLocallyShadowed = { ne, name -> isLocallyShadowed(ne, name) },
-            errors = errors,
-        )
 
         // 4f. Plan scoped inner-class ObjectCreationExpr renames (e.g. outerExpr.new WorldListEntry(...) -> outerExpr.new Entry(...))
         val scopedInnerCtorEdits = mutableListOf<Triple<ObjectCreationExpr, String, String>>()
@@ -1393,6 +1413,20 @@ internal class Forge1182ToForge1165TypedApiPass(
             is UnaryExpr -> resolveArgTypeHint(arg.expression, simpleToOldFqn, wildcardPackages, pkg, hierarchy, sourceIndex, enclosingTypeAncestors)
             is CastExpr -> when (val t = arg.type) {
                 is PrimitiveType -> t.asString()
+                is ArrayType -> {
+                    var element: Type = t
+                    var dimensions = 0
+                    while (element is ArrayType) {
+                        element = element.componentType
+                        dimensions++
+                    }
+                    val base = when (element) {
+                        is PrimitiveType -> element.asString()
+                        is ClassOrInterfaceType -> resolveTypeFqn(element, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
+                        else -> null
+                    }
+                    base?.let { it + "[]".repeat(dimensions) }
+                }
                 is ClassOrInterfaceType -> resolveTypeFqn(t, simpleToOldFqn, wildcardPackages, pkg, hierarchy.sourceClassFqns, sourceIndex)
                 else -> null
             }

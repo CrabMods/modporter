@@ -1649,6 +1649,44 @@ class Forge1182ToForge1165Test {
     }
 
     @Test
+    fun primitiveArrayCastRequiresTargetVarargs() {
+        val file = source("""
+            import net.minecraft.client.resources.language.I18n;
+            class Example { String one = I18n.get("key", (int[]) null); }
+        """)
+        val before = sha256(file)
+        val rejected = migrate(makeSdkPair(targetI18nVarargs = false))
+        assertTrue(rejected.errors.any { "unverified varargs signature" in it }, rejected.toString())
+        assertEquals(before, sha256(file))
+        val accepted = migrate()
+        assertEquals(0, accepted.errorCount, accepted.toString())
+        assertTrue("I18n.format(\"key\", (int[]) null)" in Files.readString(file))
+    }
+
+    @Test
+    fun unknownSingleArgumentCannotProveDirectArrayCompatibility() {
+        val file = source("""
+            import net.minecraft.client.resources.language.I18n;
+            class Example<T> { String one = I18n.get("key", (T) null); }
+        """)
+        val before = sha256(file)
+        val rejected = migrate(makeSdkPair(targetI18nVarargs = false))
+        assertTrue(rejected.errors.any { "unverified varargs signature" in it }, rejected.toString())
+        assertEquals(before, sha256(file))
+    }
+
+    @Test
+    fun directReferenceArrayDoesNotRequireTargetVarargs() {
+        val file = source("""
+            import net.minecraft.client.resources.language.I18n;
+            class Example { String one = I18n.get("key", (Object[]) null); }
+        """)
+        val result = migrate(makeSdkPair(targetI18nVarargs = false))
+        assertEquals(0, result.errorCount, result.toString())
+        assertTrue("I18n.format(\"key\", (Object[]) null)" in Files.readString(file))
+    }
+
+    @Test
     fun `unequal constants and effectful receivers reject atomically`() {
         val src = Files.createDirectories(tempDir.resolve("src/main/java/demo"))
         val file = src.resolve("Effect.java")
@@ -6258,6 +6296,76 @@ class Forge1182ToForge1165Test {
         assertTrue("Flags shadow = other::setFlag;" in out, out)
         assertTrue("Text local = other::setSharedFlag;" in out, out)
         assertTrue("Flags unrelated = external::setSharedFlag;" in out, out)
+    }
+
+    private val shadowExample = """
+        import net.minecraft.world.entity.Entity;
+        import org.spongepowered.asm.mixin.Mixin;
+        import org.spongepowered.asm.mixin.Shadow;
+        @Mixin(Entity.class)
+        abstract class Example {
+            @Shadow abstract void setSharedFlag(int bit, boolean state);
+        }
+    """.trimIndent()
+
+    private val shadowCaller = """
+        class Caller {
+            interface Flags { void apply(int bit, boolean state); }
+            void use(Example other, Unrelated unrelated) {
+                other.setSharedFlag(1, true);
+                Flags ref = other::setSharedFlag;
+                unrelated.setSharedFlag(1, true);
+                Flags local = unrelated::setSharedFlag;
+            }
+        }
+        class Unrelated { void setSharedFlag(int bit, boolean state) {} }
+    """.trimIndent()
+
+    private fun assertShadowCallerMigrated(declaration: Path, caller: Path) {
+        val result = migrate()
+        assertEquals(0, result.errorCount, result.toString())
+        assertTrue("void setFlag(int bit, boolean state)" in Files.readString(declaration))
+        val out = Files.readString(caller)
+        assertTrue("other.setFlag(1, true);" in out, out)
+        assertTrue("Flags ref = other::setFlag;" in out, out)
+        assertTrue("unrelated.setSharedFlag(1, true);" in out, out)
+        assertTrue("Flags local = unrelated::setSharedFlag;" in out, out)
+    }
+
+    @Test
+    fun siblingClassShadowCallsAndReferencesFollowTheirDeclaration() {
+        val file = source("$shadowExample\n$shadowCaller")
+        assertShadowCallerMigrated(file, file)
+    }
+
+    @Test
+    fun separateFileShadowCallerIsPublishedEvenWhenSortedBeforeDeclaration() {
+        val file = source(shadowExample)
+        val caller = Files.writeString(file.resolveSibling("Caller.java"), "package demo;\n$shadowCaller")
+        assertShadowCallerMigrated(file, caller)
+    }
+
+    @Test
+    fun shadowCallerOutsideMigratedSourcesBlocksAllWrites() {
+        val file = source(shadowExample)
+        val tests = Files.createDirectories(tempDir.resolve("src/test/java/demo"))
+        val caller = Files.writeString(tests.resolve("Caller.java"),
+            "package demo; class Caller { void use(Example other) { other.setSharedFlag(1, true); } }")
+        val before = listOf(sha256(file), sha256(caller))
+        val result = migrate()
+        assertTrue(result.errors.any { "Caller.java" in it && "AMBIGUOUS_TARGET" in it }, result.toString())
+        assertEquals(before, listOf(sha256(file), sha256(caller)))
+    }
+
+    @Test
+    fun unresolvedSeparateFileShadowCallerBlocksAllWrites() {
+        val file = source(shadowExample)
+        val caller = Files.writeString(file.resolveSibling("Caller.java"),
+            "package demo; class Caller { void use(Example other) { other.setSharedFlag(1); } }")
+        val before = listOf(sha256(file), sha256(caller))
+        val result = migrate()
+        assertTrue(result.errors.any { "Caller.java" in it && "AMBIGUOUS_TARGET" in it }, result.toString())
+        assertEquals(before, listOf(sha256(file), sha256(caller)))
     }
 
     @Test

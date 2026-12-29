@@ -116,9 +116,11 @@ internal object Forge1182MixinRewriter {
         mappings: Forge1182ToForge1165Mappings,
         resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
         isLocallyShadowed: (NameExpr, String) -> Boolean,
+        shadowUnits: () -> Map<Path, CompilationUnit>,
+        editsByFile: Map<Path, MutableList<PlannedMixinEdit>>,
         errors: MutableList<String>,
-    ): List<PlannedMixinEdit> {
-        val edits = mutableListOf<PlannedMixinEdit>()
+    ) {
+        val edits = editsByFile.getValue(rel)
         for (td in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
             val mixinAnn = findAnnotation(td.annotations, "Mixin") ?: continue
             val targets = extractAndVerifyMixinTargets(
@@ -200,6 +202,8 @@ internal object Forge1182MixinRewriter {
                 val shadowAnn = findAnnotation(md.annotations, "Shadow")
                 if (shadowAnn != null) {
                     planShadowMethod(
+                        shadowUnits = shadowUnits,
+                        editsByFile = editsByFile,
                         mixinType = td,
                         md = md,
                         ann = shadowAnn,
@@ -209,7 +213,6 @@ internal object Forge1182MixinRewriter {
                         targetIndex = targetIndex,
                         mappings = mappings,
                         resolveTypeFqn = resolveTypeFqn,
-                        edits = edits,
                         errors = errors,
                     )
                 }
@@ -248,7 +251,6 @@ internal object Forge1182MixinRewriter {
                 }
             }
         }
-        return edits
     }
 
     private fun extractAndVerifyMixinTargets(
@@ -504,6 +506,8 @@ internal object Forge1182MixinRewriter {
     }
 
     private fun planShadowMethod(
+        shadowUnits: () -> Map<Path, CompilationUnit>,
+        editsByFile: Map<Path, MutableList<PlannedMixinEdit>>,
         mixinType: ClassOrInterfaceDeclaration,
         md: MethodDeclaration,
         ann: AnnotationExpr,
@@ -513,7 +517,6 @@ internal object Forge1182MixinRewriter {
         targetIndex: Forge1182BackportSdkIndex,
         mappings: Forge1182ToForge1165Mappings,
         resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
-        edits: MutableList<PlannedMixinEdit>,
         errors: MutableList<String>,
     ) {
         val line = md.begin.map { it.line }.orElse(1)
@@ -545,17 +548,40 @@ internal object Forge1182MixinRewriter {
         val tgtMethod = resolvedNames.single()
         if (tgtMethod != srcMethodName) {
             val newMethodName = if (hasPrefix) "$prefix$tgtMethod" else tgtMethod
-            val usages = planMethodUsages(mixinType, md, newMethodName, rel, errors)
-            edits += PlannedMixinEdit(
+            for ((caller, unit) in shadowUnits()) {
+                if (md.isStatic && unit.imports.any {
+                        it.isStatic && !it.isAsterisk && it.nameAsString == "${mixinType.fullyQualifiedName.orElse("")}.$rawMethodName"
+                    }) {
+                    errors += "$caller: [AMBIGUOUS_TARGET] Cannot safely rename static import of @Shadow '$rawMethodName'"
+                }
+                val usages = planMethodUsages(mixinType, md, newMethodName, caller, errors, unit)
+                if (usages.isEmpty()) continue
+                val callerEdits = editsByFile[caller]
+                if (callerEdits == null) {
+                    errors += "$caller: [AMBIGUOUS_TARGET] @Shadow '$rawMethodName' used outside migrated sources"
+                    continue
+                }
+                callerEdits += PlannedMixinEdit(
+                    line = usages.first().node.begin.map { it.line }.orElse(1),
+                    description = "Remap bound @Shadow usages of '$rawMethodName' -> '$newMethodName'",
+                    before = rawMethodName,
+                    after = newMethodName,
+                    ruleId = RULE_MIXIN_SHADOW,
+                    applyAction = {
+                        for ((node, rename) in usages) {
+                            if (node.findCompilationUnit().orElse(null) === unit) rename()
+                            else errors += "$caller: [AMBIGUOUS_TARGET] Lost bound @Shadow usage of '$rawMethodName'"
+                        }
+                    },
+                )
+            }
+            editsByFile.getValue(rel) += PlannedMixinEdit(
                 line = line,
                 description = "Remap @Shadow method '$rawMethodName' -> '$newMethodName' (target ${targets.first().tgt1165})",
                 before = rawMethodName,
                 after = newMethodName,
                 ruleId = RULE_MIXIN_SHADOW,
-                applyAction = {
-                    md.setName(newMethodName)
-                    usages.forEach { it() }
-                },
+                applyAction = { md.setName(newMethodName) },
             )
         }
     }
@@ -606,7 +632,7 @@ internal object Forge1182MixinRewriter {
                 ruleId = RULE_MIXIN_OVERWRITE,
                 applyAction = {
                     md.setName(tgtMethod)
-                    usages.forEach { it() }
+                    usages.forEach { (_, rename) -> rename() }
                 },
             )
         }
@@ -1302,14 +1328,17 @@ internal object Forge1182MixinRewriter {
 
     // Bind on the intact AST, before any declaration or usage is renamed. A same-name
     // overload (including a method reference) is never evidence of this declaration.
+    private data class MethodUsage(val node: Node, val rename: () -> Unit)
+
     private fun planMethodUsages(
         mixinType: ClassOrInterfaceDeclaration,
         declaration: MethodDeclaration,
         newName: String,
         rel: Path,
         errors: MutableList<String>,
-    ): List<() -> Unit> {
-        val actions = mutableListOf<() -> Unit>()
+        scope: Node = mixinType,
+    ): List<MethodUsage> {
+        val actions = mutableListOf<MethodUsage>()
         val oldName = declaration.nameAsString
         fun binds(node: Node, resolve: () -> ResolvedMethodDeclaration): Boolean {
             try {
@@ -1329,15 +1358,15 @@ internal object Forge1182MixinRewriter {
                 return false
             }
         }
-        for (call in mixinType.findAll(MethodCallExpr::class.java)) {
+        for (call in scope.findAll(MethodCallExpr::class.java)) {
             if (call.nameAsString == oldName && binds(call) { call.resolve() }) {
-                actions.add { call.setName(newName) }
+                actions += MethodUsage(call) { call.setName(newName) }
             }
         }
-        for (reference in mixinType.findAll(MethodReferenceExpr::class.java)) {
+        for (reference in scope.findAll(MethodReferenceExpr::class.java)) {
             // resolve() uses the functional interface of the enclosing declaration or call.
             if (reference.identifier == oldName && binds(reference) { reference.resolve() }) {
-                actions.add { reference.setIdentifier(newName) }
+                actions += MethodUsage(reference) { reference.setIdentifier(newName) }
             }
         }
         return actions
