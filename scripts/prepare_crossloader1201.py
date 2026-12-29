@@ -14,6 +14,7 @@ FABRIC = "fabric-1.20.1-to-forge-1.20.1"
 FORGE = "forge-1.20.1-to-fabric-1.20.1"
 YARN = "1.20.1+build.10"
 YARN_SHA256 = "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea"
+CLASS_NAME = re.compile(r"(?:[A-Za-z_$][\w$]*\.)*(?:[A-Za-z_$][\w$]*|package-info|module-info)")
 
 
 def require(ok, message):
@@ -67,16 +68,32 @@ def official():
     return download(entry["url"], entry["sha1"], "sha1").decode().splitlines()
 
 
+def class_header(line):
+    names = line.removesuffix(":").split(" -> ")
+    require(line.endswith(":") and len(names) == 2 and all(CLASS_NAME.fullmatch(name) for name in names),
+            f"Invalid Mojang class header: {line}")
+    return names
+
+
 def projection():
     intermediary, inter_members = tiny("intermediary", "1.20.1",
         "26b60a7dac40e19609cdf095f7124a79ea426d8a84344bc8883c7210f0294799", "official\tintermediary")
     yarn, named_members = tiny("yarn", YARN, YARN_SHA256, "intermediary\tnamed")
+    # Only the normalized Yarn names identify containers. Check each hop independently
+    # before the projection can discard members missing from the other tables.
+    container_ids = {inter for inter, target in yarn.items() if target.endswith(("/package-info", "/module-info"))}
+    for obf, _, _, _ in inter_members:
+        if intermediary[obf] in container_ids:
+            raise ValueError(f"Unexpected Intermediary member under excluded container {obf}")
+    for inter, _, _, _ in named_members:
+        if inter in container_ids:
+            raise ValueError(f"Unexpected Yarn member under excluded container {inter}")
     rows = official()
     classes, owners = {}, {}
     for line in rows:
         if not line or line.startswith("#") or line[0].isspace():
             continue
-        real, obf = line.removesuffix(":").split(" -> ")
+        real, obf = class_header(line)
         require(real not in classes and obf not in owners, "Ambiguous Mojang class")
         classes[real] = obf
         owners[obf] = real
@@ -105,7 +122,7 @@ def projection():
         inter = intermediary.get(obf)
         target = yarn.get(inter) if inter else None
         mojang_container = real.endswith((".package-info", ".module-info"))
-        yarn_container = target and target.endswith(("/package-info", "/module-info"))
+        yarn_container = inter in container_ids
         if mojang_container or yarn_container:
             require(inter and target, f"Missing container mapping for {real}")
             require(mojang_container and yarn_container and real.rsplit(".", 1)[1] == target.rsplit("/", 1)[1],
@@ -122,7 +139,7 @@ def projection():
         if not line or line.startswith("#"):
             continue
         if not line[0].isspace():
-            real, obf = line.removesuffix(":").split(" -> ")
+            real, obf = class_header(line)
             inter = intermediary.get(obf)
             owner = yarn.get(inter) if inter else None
             excluded_container = owner in containers

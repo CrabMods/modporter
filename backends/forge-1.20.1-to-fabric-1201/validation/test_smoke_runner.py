@@ -284,6 +284,27 @@ class ProjectionContractTest(unittest.TestCase):
             self.project(["net.minecraft.first.package-info -> b:", "    malformed member"],
                          ["c\tb\tnet/minecraft/class_2"], [f"c\tnet/minecraft/class_2\t{self.ALIAS}2"])
 
+    def test_unindented_members_cannot_reset_container_ownership(self):
+        for line in ("int count -> probeR2f", "void run() -> probeR2m",
+                     "int count -> probeR2f:", "run() -> probeR2m:", "Item[] -> a2:",
+                     "Item -> a2", "Item -> a2 -> a3:", "Item -> a 2:", "Item -> a():",
+                     "Item -> a[]:", "-> a2:", "Item -> :"):
+            with self.subTest(line=line), self.assertRaisesRegex(ValueError, "Invalid Mojang class header"):
+                self.project(["net.minecraft.first.package-info -> b:", line],
+                             ["c\tb\tnet/minecraft/class_2"], [f"c\tnet/minecraft/class_2\t{self.ALIAS}2"])
+
+    def test_excluded_containers_reject_members_in_each_tiny_hop(self):
+        for kind, target in (("package-info", self.ALIAS + "2"), ("package-info", "net/minecraft/package-info"),
+                             ("module-info", "net/minecraft/module-info")):
+            for hop in ("Intermediary", "Yarn"):
+                for member in ("\tf\tI\tf\tcount", "\tm\t()V\tm\trun"):
+                    with self.subTest(target=target, hop=hop, member=member), \
+                            self.assertRaisesRegex(ValueError, f"Unexpected {hop} member under excluded container"):
+                        inter = ["c\tb\tnet/minecraft/class_2"]
+                        yarn = [f"c\tnet/minecraft/class_2\t{target}"]
+                        (inter if hop == "Intermediary" else yarn).append(member)
+                        self.project([f"net.minecraft.{kind} -> b:"], inter, yarn)
+
     def test_excluded_containers_cannot_hide_members(self):
         for kind in ("package-info", "module-info"):
             for member in ("    int field -> f", "\t1:1:void run() -> m"):
