@@ -879,6 +879,95 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun verticalReceiversWriteThroughDestinationArgumentsAndTheirAliases() {
+        checkVerticalFlows(
+            """
+                var a = java.util.List.of(world.floorOld());
+                Integer[] out = {7};
+                a.toArray(out);
+                return out[0] + 32L > 31L;
+            """,
+            """
+                class Writer {
+                    int n;
+                    void writeInto(Integer[] out) { out[0] = n; }
+                }
+                var writer = new Writer();
+                var receiver = writer;
+                writer.n = world.floorOld();
+                Integer[] out = {7};
+                var destination = out;
+                receiver.writeInto(destination);
+                return out[0] + 32L > 31L;
+            """
+        )
+    }
+
+    @Test fun taintedFunctionalVariablesReachAllParametersAcrossForwarders() {
+        checkVerticalFlows(
+            """
+                class Forward {
+                    static boolean call(java.util.function.Predicate<Integer> p, int x) {
+                        return p.test(x);
+                    }
+                }
+                java.util.function.Predicate<Integer> p = v -> v + 32L > 31L;
+                var a = java.util.List.of(world.floorOld());
+                return a.stream().anyMatch(x -> Forward.call(p, x));
+            """,
+            """
+                class Forward {
+                    boolean call(java.util.function.BiPredicate<Integer, Integer> p, int x) {
+                        return p.test(7, x);
+                    }
+                }
+                java.util.function.BiPredicate<Integer, Integer> p = (u, v) -> v + 32L > 31L;
+                var alias = p;
+                return new Forward().call(alias, world.floorOld());
+            """,
+            """
+                class Forward {
+                    boolean result;
+                    Forward(java.util.function.Predicate<Integer> p, int x) { result = p.test(x); }
+                }
+                java.util.function.Predicate<Integer> p = v -> v + 32L > 31L;
+                return new Forward(p, world.floorOld()).result;
+            """,
+            """
+                class Forward {
+                    static void call(Object f, int x) { ((java.util.function.IntConsumer) f).accept(x); }
+                }
+                long[] h = {32L};
+                java.util.function.IntConsumer p = v -> h[0] += v;
+                Object alias = p;
+                Forward.call(alias, world.floorOld());
+                return true;
+            """
+        )
+    }
+
+    @Test fun opaqueFunctionalArgumentBlocksFixedComparisonsOnlyWithVerticalInput() {
+        val predicate = "java.util.function.Predicate<Integer>"
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world, $predicate p) {
+                class Forward {
+                    static boolean call($predicate f, int x) { return f.test(x); }
+                }
+                $predicate unused = v -> v + 32L > 31L;
+                return Forward.call(p, world.floorOld());
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(code.replace("Forward.call(p,", "Forward.call(v -> true,"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(code.replace("return Forward.call(p,",
+            "$predicate known = v -> true; return Forward.call(known,"))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
     @Test fun forwardingCallsPropagateThroughNestedAndWrappedFunctionalTargets() {
         val list = "var a = new java.util.ArrayList<Integer>(); a.add(world.floorOld());"
         val predicate = "java.util.function.Predicate<Integer>"
@@ -996,6 +1085,34 @@ class Fabric1171MigrationTest {
             }
         """.trimIndent()))
         assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun readOnlyComparisonsSkipBothMutationAndOpaqueCallbackChecks() {
+        val original = javaFile.readText()
+        for (body in listOf(
+            """
+                Comparable<Integer> c = 7;
+                c.compareTo(world.floorOld());
+                var a = java.util.List.of(7);
+                return a.stream().anyMatch(v -> v + 32L > 31L);
+            """,
+            """
+                int[] a = {7};
+                java.util.Arrays.binarySearch(a, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
+            """
+                int[] a = {7}, b = {world.floorOld()};
+                java.util.Arrays.mismatch(a, b);
+                java.util.Arrays.compare(b, a);
+                return a[0] + 32L > 31L;
+            """
+        )) {
+            javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+                "boolean height(World world) { $body }"))
+            val result = run(preview = true)
+            assertEquals(0, result.totalErrors, "$body\n$result")
+        }
     }
 
     @Test fun readOnlyQueriesLeaveIndependentContainersAndCallbacksClean() {

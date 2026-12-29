@@ -376,8 +376,8 @@ final class TypedMigration {
             private final Elements elements;
             private final Map<Tree, Set<Element>> definitions = new IdentityHashMap<>();
             private final Map<Tree, Set<Element>> mutations = new IdentityHashMap<>();
-            private final Map<Tree, TreePath> argumentCalls = new IdentityHashMap<>();
-            private final Map<Tree, List<TreePath>> callbacks = new IdentityHashMap<>();
+            private record CallInput(TreePath path, boolean callback) {}
+            private final Map<Tree, List<CallInput>> calls = new IdentityHashMap<>();
             private final Set<Tree> opaqueScopes = Collections.newSetFromMap(new IdentityHashMap<>());
             private final Map<Element, List<Binding>> bindings = new HashMap<>();
             private final Map<Binding, Set<Binding>> aliases = new HashMap<>();
@@ -390,6 +390,7 @@ final class TypedMigration {
             private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
             private final Set<Element> tainted = new HashSet<>();
             private final Deque<TreePath> pending = new ArrayDeque<>();
+            private final Deque<Element> pendingCallbacks = new ArrayDeque<>();
 
             VerticalFlow(JavacTask task) {
                 trees = Trees.instance(task);
@@ -595,12 +596,15 @@ final class TypedMigration {
                     return switch (owner + "." + method.getSimpleName()) {
                         case "java.util.Objects.equals", "java.util.Objects.deepEquals",
                              "java.util.Arrays.equals", "java.util.Arrays.deepEquals",
+                             "java.util.Arrays.binarySearch", "java.util.Arrays.mismatch", "java.util.Arrays.compare",
                              "java.util.Collections.frequency", "java.util.Collections.disjoint",
                              "java.lang.Math.min", "java.lang.Math.max" -> true;
                         default -> false;
                     };
                 }
                 return switch (method.getSimpleName().toString()) {
+                    case "byteValue", "shortValue", "intValue", "longValue" ->
+                        integralKind(type) != TypeKind.NONE && method.getParameters().isEmpty();
                     case "contains", "containsAll", "containsKey", "containsValue", "indexOf", "lastIndexOf", "equals",
                          "hashCode", "get", "getOrDefault", "size", "isEmpty", "toString", "compareTo" -> true;
                     default -> false;
@@ -649,6 +653,20 @@ final class TypedMigration {
 
                 void bind(TreePath argument) {
                     work.add(argument);
+                    if (!resolveTarget()) opaqueScopes.add(scope(argument));
+                }
+
+                void bind(Element symbol) {
+                    reference(symbol);
+                    if (!resolveTarget()) {
+                        for (TreePath use : uses.getOrDefault(symbol, List.of())) opaqueScopes.add(scope(use));
+                        for (Binding binding : bindings.getOrDefault(symbol, List.of())) {
+                            opaqueScopes.add(scope(binding.value()));
+                        }
+                    }
+                }
+
+                private boolean resolveTarget() {
                     while (!work.isEmpty()) {
                         TreePath path = work.removeFirst();
                         Tree node = path.getLeaf();
@@ -672,7 +690,7 @@ final class TypedMigration {
                             scan(path, null);
                         }
                     }
-                    if (!resolved || opaque) opaqueScopes.add(scope(argument));
+                    return resolved && !opaque;
                 }
             }
 
@@ -686,37 +704,50 @@ final class TypedMigration {
                 if (trees.getElement(path) instanceof ExecutableElement method) {
                     if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) pending.add(path);
                     else if (returnsLiteral(node, method, trees)) literalResults.add(node);
-                    var args = node.getArguments();
-                    if (!args.isEmpty() && !query(method)) {
-                        for (ExpressionTree arg : args) argumentCalls.put(arg, path);
-                    }
-                    if (!args.isEmpty() && !method.getModifiers().contains(Modifier.STATIC) &&
-                            node.getMethodSelect() instanceof MemberSelectTree select) {
-                        TreePath receiver = new TreePath(new TreePath(path, select), select.getExpression());
-                        boolean invokesCallback = functional(trees.getTypeMirror(receiver)) ||
-                            functional(method.getEnclosingElement().asType());
-                        var parameters = method.getParameters();
-                        for (int i = 0; i < args.size(); i++) {
-                            ExpressionTree arg = args.get(i);
-                            // Both directions are worklist edges. In particular, x in x -> p.test(x)
-                            // may only become vertical after another callback has been expanded.
-                            if (invokesCallback) {
-                                callbacks.computeIfAbsent(arg, ignored -> new ArrayList<>()).add(receiver);
-                            }
-                            TypeMirror formal = parameters.get(Math.min(i, parameters.size() - 1)).asType();
-                            if (method.isVarArgs() && formal instanceof ArrayType array) formal = array.getComponentType();
-                            if (functional(formal)) {
-                                callbacks.computeIfAbsent(select.getExpression(), ignored -> new ArrayList<>())
-                                    .add(new TreePath(path, arg));
-                            }
-                        }
+                    // Queries still visit their children, but create neither mutation nor callback edges.
+                    if (!query(method)) {
+                        TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
+                            node.getMethodSelect() instanceof MemberSelectTree select
+                            ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
+                        indexCall(method, receiver, node.getArguments());
                     }
                 }
                 return super.visitMethodInvocation(node, p);
             }
 
+            @Override public Void visitNewClass(NewClassTree node, Void p) {
+                TreePath path = getCurrentPath();
+                if (trees.getElement(path) instanceof ExecutableElement constructor) {
+                    TreePath enclosing = node.getEnclosingExpression() == null ? null :
+                        new TreePath(path, node.getEnclosingExpression());
+                    indexCall(constructor, enclosing, node.getArguments());
+                }
+                return super.visitNewClass(node, p);
+            }
+
+            private void indexCall(ExecutableElement method, TreePath receiver, List<? extends ExpressionTree> args) {
+                var inputs = new ArrayList<CallInput>();
+                if (receiver != null) {
+                    inputs.add(new CallInput(receiver, functional(trees.getTypeMirror(receiver)) ||
+                        functional(method.getEnclosingElement().asType())));
+                }
+                var parameters = method.getParameters();
+                for (int i = 0; i < args.size(); i++) {
+                    TreePath arg = new TreePath(getCurrentPath(), args.get(i));
+                    int index = Math.min(i, parameters.size() - 1);
+                    TypeMirror formal = parameters.get(index).asType();
+                    if (method.isVarArgs() && index == parameters.size() - 1 && formal instanceof ArrayType array) {
+                        formal = array.getComponentType();
+                    }
+                    inputs.add(new CallInput(arg, functional(formal) || functional(trees.getTypeMirror(arg))));
+                }
+                for (CallInput input : inputs) calls.put(input.path().getLeaf(), inputs);
+            }
+
             private void taint(Element target) {
-                if (tainted.add(target)) pending.addAll(uses.getOrDefault(target, List.of()));
+                if (!tainted.add(target)) return;
+                pending.addAll(uses.getOrDefault(target, List.of()));
+                if (functional(target.asType())) pendingCallbacks.add(target);
             }
 
             private void propagateMutation(Element root, Set<Binding> seen) {
@@ -730,21 +761,21 @@ final class TypedMigration {
                 }
             }
 
-            // Any one vertical argument can be stored through any reference in the call.
-            // Expand the whole call once, even for varargs or cycles through backing views.
-            private void propagateCall(TreePath path, Set<Binding> mutated) {
-                MethodInvocationTree call = (MethodInvocationTree) path.getLeaf();
+            // A vertical receiver or argument can write through every reference in the call.
+            private void propagateCall(List<CallInput> inputs, Set<Binding> mutated) {
                 Inputs destinations = new Inputs() {
                     @Override void reference(Element symbol) { propagateMutation(symbol, mutated); }
                 };
-                for (ExpressionTree arg : call.getArguments()) {
-                    argumentCalls.remove(arg);
-                    TreePath input = new TreePath(path, arg);
-                    if (!trees.getTypeMirror(input).getKind().isPrimitive()) destinations.scan(input, null);
-                }
-                if (call.getMethodSelect() instanceof MemberSelectTree select &&
-                        !trees.getElement(path).getModifiers().contains(Modifier.STATIC)) {
-                    destinations.scan(new TreePath(new TreePath(path, select), select.getExpression()), null);
+                for (CallInput input : inputs) {
+                    TreePath path = input.path();
+                    calls.remove(path.getLeaf());
+                    if (trees.getTypeMirror(path).getKind().isPrimitive()) continue;
+                    destinations.scan(path, null);
+                    // Functional variables (including aliases) are queued once by taint.
+                    // Inline lambdas, method references and wrappers also need a target.
+                    if (input.callback() && !(variable(path) instanceof VariableElement v && functional(v.asType()))) {
+                        new Callback().bind(path);
+                    }
                 }
             }
 
@@ -753,16 +784,18 @@ final class TypedMigration {
             private void resolve() {
                 linkAliases();
                 Set<Binding> mutated = new HashSet<>();
-                while (!pending.isEmpty()) {
+                while (!pending.isEmpty() || !pendingCallbacks.isEmpty()) {
+                    if (!pendingCallbacks.isEmpty()) {
+                        new Callback().bind(pendingCallbacks.removeFirst());
+                        continue;
+                    }
                     for (TreePath path = pending.removeFirst(); path != null; path = path.getParentPath()) {
                         Tree node = path.getLeaf();
                         if (node instanceof MethodTree || node instanceof ClassTree ||
                                 literalResults.contains(node) || !vertical.add(node)) break;
                         for (Element target : mutations.getOrDefault(node, Set.of())) propagateMutation(target, mutated);
-                        TreePath call = argumentCalls.get(node);
+                        List<CallInput> call = calls.get(node);
                         if (call != null) propagateCall(call, mutated);
-                        // A tainted receiver supplies callback parameters, not every ordinary argument.
-                        for (TreePath argument : callbacks.getOrDefault(node, List.of())) new Callback().bind(argument);
                         definitions.getOrDefault(node, Set.of()).forEach(this::taint);
                     }
                 }
