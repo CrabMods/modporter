@@ -179,5 +179,39 @@ class DistributionContractTest(unittest.TestCase):
                 runner.distribution_args()
 
 
+class ProjectionContractTest(unittest.TestCase):
+    def test_projection_excludes_synthetic_package_and_module_info_classes(self):
+        import sys
+        from unittest.mock import patch
+
+        scripts_dir = str(Path(__file__).resolve().parents[3] / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import prepare_crossloader1201 as prep
+
+        inter_cls = {"a": "net/minecraft/class_1", "b": "net/minecraft/class_2", "c": "net/minecraft/class_3"}
+        inter_mem = {("a", "m", "m1", "()V"): "method_1"}
+        yarn_cls = {
+            "net/minecraft/class_1": "net/minecraft/item/Item",
+            "net/minecraft/class_2": "net/minecraft/unused/packageinfo/PackageInfo1",
+            "net/minecraft/class_3": "net/minecraft/unused/module-info",
+        }
+        yarn_mem = {("net/minecraft/class_1", "m", "method_1", "()V"): "use"}
+        official_rows = [
+            "net.minecraft.world.item.Item -> a:",
+            "    1:1:void use() -> m1",
+            "net.minecraft.advancements.package-info -> b:",
+            "net.minecraft.module-info -> c:",
+        ]
+        with patch.object(prep, "tiny", side_effect=[(inter_cls, inter_mem), (yarn_cls, yarn_mem)]), \
+                patch.object(prep, "official", return_value=official_rows):
+            table = prep.projection()
+        self.assertIn("c\tnet/minecraft/item/Item\tnet/minecraft/world/item/Item", table)
+        self.assertIn("\tm\t()V\tuse\tuse", table)
+        self.assertNotIn("package-info", table)
+        self.assertNotIn("PackageInfo1", table)
+        self.assertNotIn("module-info", table)
+
+
 if __name__ == "__main__":
     unittest.main()

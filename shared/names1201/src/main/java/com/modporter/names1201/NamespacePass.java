@@ -613,9 +613,11 @@ public final class NamespacePass {
             return null;
         }
         @Override public Void visitMemberSelect(MemberSelectTree n, Void p) {
+            if (start(n) < 0 || end(n) < 0) return null;
             return reference(n, n.getIdentifier().toString()) ? null : super.visitMemberSelect(n, p);
         }
         @Override public Void visitMemberReference(MemberReferenceTree n, Void p) {
+            if (start(n) < 0 || end(n) < 0) return null;
             suffix(n, n.getName().toString(), track(n, trees.getElement(getCurrentPath())));
             return super.visitMemberReference(n, p);
         }

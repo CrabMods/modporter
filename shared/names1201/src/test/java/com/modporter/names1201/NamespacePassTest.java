@@ -388,4 +388,23 @@ class NamespacePassTest {
         for (var key : List.of("plugin", "package", "refmap", "client"))
             assertThrows(IllegalArgumentException.class, () -> MixinConfig.sources("{\"" + key + "\":\"x\"," + config.substring(1)));
     }
+
+    @Test void inferredLambdaParameterizedMinecraftTypeDoesNotCrash() throws Exception {
+        String code = """
+                package demo;
+                import java.util.List;
+                import java.util.function.ToIntFunction;
+                import net.minecraft.test.Base;
+                class Child {
+                    static void accept(ToIntFunction<List<Base>> fn) {}
+                    static void wire() {
+                        accept(ctx -> ctx.get(0).read(1));
+                    }
+                }
+                """;
+        String mapped = convert(code, true);
+        assertTrue(mapped.contains("ctx -> ctx.get(0).count(1)"), mapped);
+        String back = convert(mapped, false);
+        assertTrue(back.contains("ctx -> ctx.get(0).read(1)"), back);
+    }
 }

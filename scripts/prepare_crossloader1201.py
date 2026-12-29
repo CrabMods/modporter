@@ -96,7 +96,9 @@ def projection():
     bound = {}
     for real, obf in classes.items():
         inter = intermediary.get(obf)
-        if real.startswith("net.minecraft.") and inter in yarn and yarn[inter].startswith("net/minecraft/"):
+        if (real.startswith("net.minecraft.") and not real.endswith((".package-info", ".module-info"))
+                and inter in yarn and yarn[inter].startswith("net/minecraft/")
+                and not yarn[inter].endswith(("/package-info", "/module-info"))):
             require(yarn[inter] not in bound, "Ambiguous Yarn class")
             bound[yarn[inter]] = real.replace(".", "/")
     out = ["tiny\t2\t0\tyarn\tmojang"]
