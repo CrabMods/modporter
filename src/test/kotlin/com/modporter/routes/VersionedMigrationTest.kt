@@ -157,6 +157,33 @@ class VersionedMigrationTest {
         assertEquals(before, snapshot(root))
     }
 
+    @Test fun `linked Java evidence after parent discovery prevents all plan file writes`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(temp.fileSystem.separator == "/")
+        val module = mod("build-root/loader")
+        val root = module.parent
+        val settings = root.resolve("settings.gradle")
+        settings.writeText("include ':loader'\n")
+        module.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' }")
+        assertEquals(root, ProjectInspector.inspectMigrationSource(module).root)
+
+        val external = mod("external").resolve("src/main/java/example/Example.java")
+        Files.createSymbolicLink(module.resolve("src/main/java/Linked.java"), external)
+        assertEquals(module, GradleModLayout.modModule(root))
+        val before = snapshot(temp)
+        val outside = temp.resolve("reports/plan.json")
+        for (target in listOf(settings, outside)) {
+            val error = assertFailsWith<UsageError> {
+                MultiHopCommand().parse(listOf("--plan-json", "--src", "$module", "--from", "$forge",
+                    "--to", "$next", "--experimental", "--plan-out", "$target"))
+            }
+            assertContains(error.message.orEmpty(), "--plan-out requires a verified source project root")
+            assertContains(error.message.orEmpty(), "Linked.java")
+            assertEquals("include ':loader'\n", settings.readText())
+            assertFalse(outside.parent.exists())
+            assertEquals(before, snapshot(temp))
+        }
+    }
+
     @Test fun `inspection refuses every linked source prefix at the root and in subprojects`() {
         org.junit.jupiter.api.Assumptions.assumeTrue(temp.fileSystem.separator == "/")
         val external = mod("external")

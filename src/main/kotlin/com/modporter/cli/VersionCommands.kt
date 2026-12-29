@@ -454,9 +454,12 @@ class MultiHopCommand : CliktCommand(
                     inspectionError = error.message ?: "Source inspection failed"
                 }
             }
-            // A refused plan is still written. Protect both the selected module and its Gradle root.
+            // Inspection can fail after finding a parent build but before returning its root.
             if (planFile != null && listOfNotNull(inspectedRoot, sourcePath).any { planFile.startsWith(it.toRealPath()) }) {
                 throw UsageError("--plan-out must not be inside the source project.")
+            }
+            if (planFile != null && sourcePath != null && inspectedRoot == null) {
+                throw UsageError("--plan-out requires a verified source project root: $inspectionError")
             }
             val planReport = MultiHopComposer.planJson(
                 MultiHopPlanRequest(
