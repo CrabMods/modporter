@@ -240,12 +240,38 @@ class Fabric1171MigrationTest {
     }
 
     @Test fun pairedLockBindsNamedGameAndExactCoordinates() {
+        assertEquals("1.18.2+build.1", Fabric1171Sdk.load(lockedPair()).targetYarn)
+        assertFailsWith<IllegalArgumentException> { Fabric1171Sdk.load(lockedPair(swap = true)) }
+    }
+
+    @Test fun everyLockedArchiveMustHaveAConfinedCompilerClasspath() {
+        assertEquals("0.16.10", Fabric1171Sdk.load(lockedPair()).targetLoader)
+        for (version in listOf("1.17.1", "1.18.2")) {
+            for (name in listOf("game-$version.jar", "loader-$version.jar", "yarn-$version+build.1-v2.jar")) {
+                val pair = lockedPair(manifestIn = name)
+                val failure = assertFailsWith<IllegalArgumentException>(name) { Fabric1171Sdk.load(pair) }
+                assertEquals("Unlocked SDK manifest class path", failure.message, name)
+                val before = snapshot()
+                val result = Pipeline(provider.passes { Fabric1171Sdk.load(pair) }).run(project)
+                assertEquals("fabric1171.loom", result.passResults.last().refusals.single().ruleId)
+                assertEquals(0, result.totalChanges)
+                assertEquals(before, snapshot())
+            }
+        }
+    }
+
+    private fun lockedPair(manifestIn: String? = null, swap: Boolean = false): SdkPair {
         val context = MigrationEngine.context(MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
             PlatformCoordinate.parse("fabric@1.18.2")), allowExperimental = true)
         val dir = temp.resolve("sdk").createDirectories()
         fun artifact(name: String, entries: Map<String, String>): String {
             val file = dir.resolve(name)
             JarOutputStream(Files.newOutputStream(file)).use { out ->
+                if (name == manifestIn) {
+                    out.putNextEntry(JarEntry("META-INF/MANIFEST.MF"))
+                    out.write("Manifest-Version: 1.0\r\nClass-Path: unlisted.jar\r\n\r\n".toByteArray())
+                    out.closeEntry()
+                }
                 for ((path, value) in entries) {
                     out.putNextEntry(JarEntry(path))
                     out.write(value.toByteArray())
@@ -264,19 +290,16 @@ class Fabric1171MigrationTest {
                 """{"id":"fabricloader","version":"$loader"}"""))
             return "[$yarn,$platform]"
         }
+        if (manifestIn != null) artifact("unlisted.jar", mapOf("external/Extra.class" to "fixture"))
         val old = game("1.17.1")
         val target = game("1.18.2")
         val lock = dir.resolve("sdk-lock.json")
         lock.put("""
             {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
-             "source":$old,"target":$target,
+             "source":${if (swap) target else old},"target":${if (swap) old else target},
              "sourceClasspath":${libs("1.17.1", "0.12.0")},"targetClasspath":${libs("1.18.2", "0.16.10")}}
         """)
-        fun readPair() = Fabric1171Sdk.load(requireNotNull(SdkPair.resolve(lock, context)))
-        assertEquals("1.18.2+build.1", readPair().targetYarn)
-        lock.writeText(lock.readText().replace("\"source\":$old,\"target\":$target",
-            "\"source\":$target,\"target\":$old"))
-        assertFailsWith<IllegalArgumentException> { readPair() }
+        return requireNotNull(SdkPair.resolve(lock, context))
     }
 
     @Test fun exactRangeAndLiteralCoordinates() {
@@ -404,6 +427,46 @@ class Fabric1171MigrationTest {
         }
         javaFile.writeText(original.replace("world.floorOld()", "world.floorOld() < 1 ? 240 : 128"))
         assertEquals(0, run().totalErrors)
+    }
+
+    @Test fun normalizesSignedComparisonsInEitherOrderBeforePublication() {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        fun comparison(body: String) = original.replace(signature, "boolean height(World world) { $body }")
+        for (expression in listOf(
+            "world.floorOld() - 128 < 128", "128 > world.floorOld() - 128",
+            "world.floorOld() + 32 >= 32", "32 <= 32 + world.floorOld()",
+            "128 - world.floorOld() > -128", "-128 < 128 - world.floorOld()",
+            "-(world.floorOld() + 13) == -269", "world.floorOld() + 32 != -32",
+            "world.floorOld() + 2147483640 < -2147483400",
+            "(long) (world.floorOld() + 2147483640) + 7L < -2147483393L",
+            "world.floorOld() + 9223372036854775800L < -9223372036854775560L",
+            "world.floorOld() + 2147483392 < 17"
+        )) {
+            javaFile.writeText(comparison("return $expression;"))
+            refused("yarn", "Fixed vertical bound")
+        }
+        javaFile.writeText(comparison("long h = 128 - world.floorOld(); return -128L < h;"))
+        refused("yarn", "Fixed vertical bound")
+        for (expression in listOf("128 - world.floorOld() < 127", "world.floorOld() - 128 < 126",
+            "world.floorOld() + 2147483640L < -2147483400L")) {
+            javaFile.writeText(comparison("return $expression;"))
+            assertEquals(0, run(preview = true).totalErrors, expression)
+        }
+    }
+
+    @Test fun refusesComparisonsWithoutASingleProvedVerticalTerm() {
+        val original = javaFile.readText()
+        for (condition in listOf(
+            "world.floorOld() - 128 < world.floorOld() + 128",
+            "world.floorOld() == -world.floorOld()",
+            "(short) world.floorOld() < 19",
+            "(flag ? world.floorOld() : 12) < 20"
+        )) {
+            javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+                "boolean height(World world, boolean flag) { return $condition; }"))
+            refused("yarn", "Unresolved vertical bound")
+        }
     }
 
     @Test fun evaluatesVerticalOperandsWithJavaPromotionAndOverflow() {

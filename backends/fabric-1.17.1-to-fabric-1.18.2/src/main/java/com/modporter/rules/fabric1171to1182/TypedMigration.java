@@ -96,10 +96,37 @@ final class TypedMigration {
         private record Edit(int end, String value) {}
         private final Map<Tree, Long> constants = new IdentityHashMap<>();
         private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
-        // An offset belongs to the attributed expression, including grouping and aliases.
-        // Missing offsets on vertical nodes mean that arithmetic is no longer proved.
-        private final Map<Tree, Long> offsets = new IdentityHashMap<>();
-        private final Map<Element, Long> verticalAliases = new HashMap<>();
+        // Each stage is sign * y + offset modulo its Java width. Widening sign-extends
+        // the int result, so keep that stage separate even if a later long offset cancels it.
+        private record Vertical(int sign, long offset, TypeKind width, Vertical narrow) {
+            long wrap(long value) { return width == TypeKind.INT ? (int) value : value; }
+
+            Vertical transform(int factor, long shift) {
+                return new Vertical(factor * sign, wrap(factor * offset + shift), width, narrow);
+            }
+
+            long atZero() {
+                return narrow == null ? offset : wrap(sign * narrow.atZero() + offset);
+            }
+
+            // Invert the signed shift at the operand width, not the promoted comparison width.
+            boolean fixedAt(long value) {
+                if (width == TypeKind.INT && (int) value != value) return false;
+                long bound = wrap(sign * (value - offset));
+                return narrow == null ? isLimit(bound, true) : narrow.fixedAt(bound);
+            }
+
+            // Ordered comparisons can also change truth at the signed wrap itself.
+            boolean wrapsAtLimit() {
+                long min = width == TypeKind.INT ? Integer.MIN_VALUE : Long.MIN_VALUE;
+                long max = width == TypeKind.INT ? Integer.MAX_VALUE : Long.MAX_VALUE;
+                return fixedAt(min) || fixedAt(max) || (narrow != null && narrow.wrapsAtLimit());
+            }
+        }
+
+        // A marked expression without a form has an unproved definition (e.g. a mutable alias).
+        private final Map<Tree, Vertical> forms = new IdentityHashMap<>();
+        private final Map<Element, Vertical> verticalAliases = new HashMap<>();
         private boolean worldScope;
         private Tree fixedBound;
 
@@ -324,7 +351,7 @@ final class TypedMigration {
             if (parent == null || tree == null) return null;
             TreePath path = new TreePath(parent, tree);
             if (tree instanceof VariableTree variable && vertical.contains(variable.getInitializer())) {
-                verticalAliases.put(trees.getElement(path), offsets.get(variable.getInitializer()));
+                verticalAliases.put(trees.getElement(path), forms.get(variable.getInitializer()));
             }
             if (tree instanceof AssignmentTree assignment && vertical.contains(assignment.getExpression())) {
                 // A mutable alias may have different definitions on distinct control-flow paths.
@@ -346,21 +373,29 @@ final class TypedMigration {
                     case LESS_THAN, GREATER_THAN, LESS_THAN_EQUAL, GREATER_THAN_EQUAL, EQUAL_TO, NOT_EQUAL_TO -> true;
                     default -> false;
                 };
-                if (vertical.contains(left)) checkBound(right, comparison);
-                if (vertical.contains(right)) checkBound(left, comparison);
-                if (!comparison && (vertical.contains(left) || vertical.contains(right))) {
-                    if (kind != TypeKind.INT && kind != TypeKind.LONG ||
-                            binary.getKind() != Tree.Kind.PLUS && binary.getKind() != Tree.Kind.MINUS) {
-                        throw reject(expr, "Unresolved vertical bound");
+                boolean leftY = vertical.contains(left), rightY = vertical.contains(right);
+                if (leftY || rightY) {
+                    // Two reads need not denote the same coordinate, even with identical spelling.
+                    if (leftY && rightY) throw reject(expr, "Unresolved vertical bound");
+                    ExpressionTree term = leftY ? left : right;
+                    ExpressionTree other = leftY ? right : left;
+                    checkBound(other, comparison);
+                    long scalar = constants.get(other);
+                    Vertical form = requireForm(term);
+                    if (comparison) {
+                        boolean ordered = binary.getKind() != Tree.Kind.EQUAL_TO && binary.getKind() != Tree.Kind.NOT_EQUAL_TO;
+                        if (form.fixedAt(scalar) || (ordered && form.wrapsAtLimit())) {
+                            throw reject(expr, "Fixed vertical bound");
+                        }
+                    } else {
+                        form = promote(expr, form, kind);
+                        Vertical result = switch (binary.getKind()) {
+                            case PLUS -> form.transform(1, scalar);
+                            case MINUS -> leftY ? form.transform(1, -scalar) : form.transform(-1, scalar);
+                            default -> throw reject(expr, "Unresolved vertical bound");
+                        };
+                        recordForm(expr, result);
                     }
-                    Long a = vertical.contains(left) ? offsets.get(left) : constants.get(left);
-                    Long b = vertical.contains(right) ? offsets.get(right) : constants.get(right);
-                    if (a == null || b == null) throw reject(expr, "Unresolved vertical bound");
-                    long delta = binary.getKind() == Tree.Kind.PLUS ? a + b : a - b;
-                    if (kind == TypeKind.INT) delta = (int) delta;
-                    if (isLimit(delta, false) || isLimit(-delta, false)) throw reject(expr, "Fixed vertical bound");
-                    vertical.add(expr);
-                    offsets.put(expr, delta);
                 }
                 if (value == null && !vertical.contains(left) && !vertical.contains(right) &&
                         (limitOperand(left, comparison) || limitOperand(right, comparison)) &&
@@ -369,17 +404,18 @@ final class TypedMigration {
             } else if (expr instanceof ParenthesizedTree group && vertical.contains(group.getExpression()) ||
                        expr instanceof TypeCastTree cast && vertical.contains(cast.getExpression()) ||
                        expr instanceof UnaryTree unary && vertical.contains(unary.getExpression())) {
-                vertical.add(expr);
-                if (expr instanceof ParenthesizedTree nested) offsets.put(expr, offsets.get(nested.getExpression()));
-                if (expr instanceof UnaryTree op) {
-                    Long delta = offsets.get(op.getExpression());
-                    if (delta == null || op.getKind() != Tree.Kind.UNARY_PLUS && op.getKind() != Tree.Kind.UNARY_MINUS) {
-                        throw reject(expr, "Unresolved vertical bound");
-                    }
-                    long next = op.getKind() == Tree.Kind.UNARY_MINUS ? -delta : delta;
-                    if (kind == TypeKind.INT) next = (int) next;
-                    if (isLimit(next, false) || isLimit(-next, false)) throw reject(expr, "Fixed vertical bound");
-                    offsets.put(expr, next);
+                if (expr instanceof ParenthesizedTree nested) {
+                    vertical.add(expr);
+                    forms.put(expr, forms.get(nested.getExpression()));
+                } else if (expr instanceof TypeCastTree conversion) {
+                    recordForm(expr, promote(expr, requireForm(conversion.getExpression()), kind));
+                } else if (expr instanceof UnaryTree op) {
+                    Vertical form = promote(expr, requireForm(op.getExpression()), kind);
+                    recordForm(expr, switch (op.getKind()) {
+                        case UNARY_PLUS -> form;
+                        case UNARY_MINUS -> form.transform(-1, 0);
+                        default -> throw reject(expr, "Unresolved vertical bound");
+                    });
                 }
             } else if (expr instanceof ConditionalExpressionTree choice) {
                 ExpressionTree yes = choice.getTrueExpression(), no = choice.getFalseExpression();
@@ -396,7 +432,10 @@ final class TypedMigration {
                 Element element = trees.getElement(path);
                 if (element != null && (verticalAliases.containsKey(element) || verticalSource(element))) {
                     vertical.add(expr);
-                    offsets.put(expr, verticalAliases.getOrDefault(element, 0L));
+                    Vertical form = verticalAliases.getOrDefault(element, new Vertical(1, 0, kind, null));
+                    if (form != null && (kind == TypeKind.INT || kind == TypeKind.LONG)) {
+                        forms.put(expr, promote(expr, form, kind));
+                    }
                 }
             }
             if (value != null) {
@@ -409,6 +448,27 @@ final class TypedMigration {
                     context instanceof ConditionalExpressionTree || horizontalArgument(parent, expr))) fixedBound = expr;
             }
             return null;
+        }
+
+        private Vertical requireForm(ExpressionTree term) {
+            Vertical form = forms.get(term);
+            if (form == null) throw reject(term, "Unresolved vertical bound");
+            return form;
+        }
+
+        private Vertical promote(Tree expr, Vertical form, TypeKind kind) {
+            if (form.width() == kind) return form;
+            if (form.width() == TypeKind.INT && kind == TypeKind.LONG) {
+                return new Vertical(1, 0, kind, form);
+            }
+            throw reject(expr, "Unresolved vertical bound");
+        }
+
+        private void recordForm(ExpressionTree expr, Vertical form) {
+            long delta = form.atZero();
+            if (isLimit(delta, false) || isLimit(-delta, false)) throw reject(expr, "Fixed vertical bound");
+            vertical.add(expr);
+            forms.put(expr, form);
         }
 
         private boolean limitOperand(Tree operand, boolean comparison) {

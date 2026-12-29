@@ -38,6 +38,9 @@ internal data class Fabric1171Sdk(
             var api: String? = null
             val apiIds = mutableSetOf<String>()
             for (path in listOf(game) + libraries) JarFile(path.toFile()).use { jar ->
+                require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) {
+                    "Unlocked SDK manifest class path"
+                }
                 fun json(file: String) = jar.getInputStream(requireNotNull(jar.getJarEntry(file)) {
                     "Missing $file in $path"
                 }).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
