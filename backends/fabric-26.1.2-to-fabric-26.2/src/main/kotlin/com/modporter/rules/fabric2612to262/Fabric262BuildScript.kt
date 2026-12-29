@@ -8,6 +8,13 @@ import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
 import java.nio.file.Path
 
+private val NON_CALLABLE_KEYWORDS = setOf(
+    "return", "assert", "throw", "yield", "if", "else", "while", "for", "switch", "case", "when",
+    "synchronized", "catch", "do", "try", "finally", "break", "continue", "new", "in", "as", "is",
+    "instanceof", "def", "var", "val", "final", "static", "public", "private", "protected", "void",
+    "boolean", "byte", "char", "short", "int", "long", "float", "double", "true", "false", "null",
+)
+
 /** A deliberately small set of direct, literal declarations parsed via [GradleDslParser]. Never evaluate a build. */
 internal class Fabric262BuildScript(
     private val info: Fabric262ProjectLayout.ProjectInfo,
@@ -57,10 +64,11 @@ internal class Fabric262BuildScript(
         val dot = getOrNull(dotIndex) ?: return null
         var member = when (dot.text) {
             ".", "?." -> dotIndex + 1
-            "*" -> {
-                // The shared lexer splits Groovy's spread dot into two tokens.
+            "*", "?" -> {
+                // The shared lexer splits Groovy's *. and ??. into two adjacent tokens.
                 val next = getOrNull(dotIndex + 1) ?: return null
-                if (next.text != "." || dot.endOffset != next.startOffset) return null
+                val suffix = if (dot.text == "*") "." else "?."
+                if (next.text != suffix || dot.endOffset != next.startOffset) return null
                 dotIndex + 2
             }
             else -> return null
@@ -75,16 +83,34 @@ internal class Fabric262BuildScript(
         return member.takeIf { it in indices }
     }
 
+    // Only the innermost delimiter matters: a closure inside an argument list restores statement newlines.
+    private fun List<GradleDslToken>.hidesNewlineBefore(left: Int): Boolean {
+        val stack = ArrayDeque<String>()
+        for (i in 0 until left) {
+            when (val delimiter = this[i].text) {
+                "(", "[", "{" -> stack.addLast(delimiter)
+                ")", "]", "}" -> stack.removeLast()
+            }
+        }
+        return when (stack.lastOrNull()) {
+            "(", "[" -> true
+            else -> false
+        }
+    }
+
     private fun Fabric262GradleSource.afterReceiver(i: Int): Int {
         var left = i - 1
         var after = i + 1
         while (code.getOrNull(left)?.text == "(" && code.getOrNull(after)?.text == ")") {
-            // The filtered stream can put a previous statement's closing brace next to '('.
             val target = code.getOrNull(left - 1)?.takeIf { prev ->
-                (prev.endOffset until code[left].startOffset).none { this.statements[it] in "\r\n" }
+                val gap = prev.endOffset until code[left].startOffset
+                gap.none { this.statements[it] == ';' } &&
+                    (gap.none { this.statements[it] in "\r\n" } || code.hidesNewlineBefore(left))
             }
             when (target?.kind) {
-                GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING, GradleDslTokenKind.RPAREN,
+                GradleDslTokenKind.IDENTIFIER ->
+                    if (target.text !in NON_CALLABLE_KEYWORDS || code.isMember(left - 1)) break
+                GradleDslTokenKind.STRING, GradleDslTokenKind.RPAREN,
                 GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> break
                 else -> Unit
             }

@@ -1793,6 +1793,8 @@ class Fabric262MigrationTest {
             "getMetaClass { handler }",
             "def put = project.dependencies /* lookup */\n['add']",
             "def put = (dependencies)['add']",
+            "def put = { return (dependencies)?['add'] }",
+            "assert (dependencies)?['add']",
             "handler.add { config }",
             "handler.add 'minecraft', libs.game",
             "dependencies.add \\\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
@@ -1859,6 +1861,16 @@ class Fabric262MigrationTest {
             "(project)?['minecraft_version']",
             "((project))['minecraft_version']",
             "foo(a, (project)['minecraft_version'])",
+            "def read = { return (project)['minecraft_version'] }",
+            "assert (project)['minecraft_version']",
+            "foo(); (project)['minecraft_version']",
+            "foo()\n    (project)['minecraft_version']",
+            "{ foo()\n    (project)['minecraft_version'] }",
+            "def nested = ({ foo()\r\n    (project)['minecraft_version'] })",
+            "def text = project??.<Object>getAt('minecraft_version')",
+            "project??.getAt('minecraft_version')",
+            "project??.'getAt'('minecraft_version')",
+            "(project)??.<Object>getAt('minecraft_version')",
             "project.getAt('minecraft_version')",
             "((project))?.getAt('minecraft_version')",
             "project.'getAt'('minecraft_version')",
@@ -1896,6 +1908,25 @@ class Fabric262MigrationTest {
             "def first = Collections.singletonList(project)[0]",
             "def second = Collections.singletonList((project)).<Object>getAt(0)",
             "def item = labels.<Object>getAt(0)",
+        ).joinToString("\n", postfix = "\n")
+        build.writeText(build.readText() + extra)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(extra))
+    }
+
+    @Test
+    fun preservesGroovyKeywordMemberCallsAndCallsAcrossHiddenNewlines() {
+        val root = tempDir.resolve("groovy-call-boundaries")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val extra = listOf(
+            "def result = helper.return(project)[0]",
+            "def first = (Collections.singletonList\n    (project)[0])",
+            "def items = [Collections.singletonList\n    (project)[0]]",
+            "def nested = { (Collections.singletonList\n    (project)[0]) }",
+            "def labels = project ? ['ok'] : []",
+            "def label = project ? 'a' : 'b'",
         ).joinToString("\n", postfix = "\n")
         build.writeText(build.readText() + extra)
         val result = migrate(root)
