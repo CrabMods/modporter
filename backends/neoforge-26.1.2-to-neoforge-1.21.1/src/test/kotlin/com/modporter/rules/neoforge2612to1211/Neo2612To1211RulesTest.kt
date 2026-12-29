@@ -486,7 +486,7 @@ class Neo2612To1211RulesTest {
             "x ? $slashy : y", "x ? y : $slashy", "return $slashy", "x in $slashy",
             "x as $slashy", "x instanceof $slashy", "assert $slashy", "throw $slashy",
             "switch (x) { case $slashy: break }", "x\n$slashy", "x && /* comment */ $slashy",
-            "consume({ x\n$slashy })", "[{ x\n$slashy }]"
+            "consume({ x\n$slashy })", "[{ x\n$slashy }]", "x // comment \\\n$slashy"
         )) {
             val script = header + expression + "\nneoForge { version = project.neo_version }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
@@ -537,6 +537,8 @@ class Neo2612To1211RulesTest {
         val divisor = "(project.ext.set('neo_version', '26.1.2.76') ?: 1)"
         for (expression in listOf(
             "(8\n    / $divisor / 2)", "[8\r\n    / $divisor / 2]",
+            "(8 \\\n    / $divisor / 2)", "(8 \\\r\n    / $divisor / 2)",
+            "8 \\\n    / $divisor / 2", "(/text/ \\\r\n    / $divisor / 2)",
             "([8][0] /* hidden */\n / $divisor / 2)", "[(/text/)\n / $divisor / 2]"
         )) {
             val script = header + "def n = $expression\nneoForge { version = project.neo_version }"
@@ -555,8 +557,11 @@ class Neo2612To1211RulesTest {
             "data", "gameTestServer", "configureEach", "mods", "parchment", "unitTest", "accessTransformers",
             "interfaceInjectionData", "addModdingDependenciesTo", "ideSyncTask")
         val declarations = names.flatMap {
-            listOf("def $it = other", "$it = action", "groovy.lang.Closure other = null, $it = action")
+            listOf("def $it = other", "$it = action", "groovy.lang.Closure other = null, $it = action",
+                "groovy.lang.Closure other = { 0 }, $it", "$it ?= action")
         } + listOf(
+            "def copy = [n, version]", "version ?= mod_version", "other { clientData += action }",
+            "clientData \\\n    ?= action",
             "groovy.lang.Closure other, clientData", "@Deprecated groovy.lang.Closure<Void> other, clientData",
             "groovy.lang.Closure<Void> other = null, clientData = action",
             "@Deprecated groovy.lang.Closure<Void> other = null,\n /* local */ clientData = action",
@@ -572,7 +577,8 @@ class Neo2612To1211RulesTest {
             "void clientData() {}", "def (other, version) = pair", "(clientData, other) = pair",
             "version = { v -> println(v) }", "clientData = /* local */\n{ println 'custom' }",
             "version = ({ it })", "items.each { clientData -> println(clientData) }"
-        )
+        ) + listOf("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=")
+            .map { "clientData $it action" }
         for (declaration in declarations) {
             val script = header + declaration + "\nneoForge { version(project.neo_version); runs { data { clientData() } } }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
@@ -580,6 +586,26 @@ class Neo2612To1211RulesTest {
             assertEquals(script, root.resolve("build.gradle").readText())
             assertEquals(pins, root.resolve("gradle.properties").readText())
         }
+    }
+
+    @Test
+    fun closureInitializerAndElvisAssignmentPreventDatagenRewrite() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            groovy.lang.Closure other = { 0 }, clientData
+            clientData ?= { println 'custom' }
+            neoForge {
+                version = project.neo_version
+                runs { data { clientData() } }
+            }
+        """.trimIndent()
+        val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+        assertTrue(result.passResults.flatMap { it.errors }.any { "Shadowed NeoForge version binding" in it })
+        assertEquals(script, root.resolve("build.gradle").readText())
+        assertEquals(pins, root.resolve("gradle.properties").readText())
     }
 
     @Test
@@ -619,9 +645,14 @@ class Neo2612To1211RulesTest {
             def adjacent = "${'$'}name${'$'}{project.name}${'$'}{mod_version}"
             other.clientData = action
             other?.runs = action
+            other.clientData ?= action
+            other?.runs += action
             def text = true && /other.&run other::run/
             def n = 8
-            def copy = [n, version]
+            def compared = version == n || version != n || version <= n || version >= n
+            def copy = [version, n]
+            def continued = 8 \
+                / 4 / 2
             def ratios = [n / 2, 8 / 2, (8) / 2, [8][0] / 2, n++ / 2, n-- / 2]
             def multiline = [(8
                 / 4 / 2), 8

@@ -442,7 +442,7 @@ internal class Neo2612To1211BuildPass(
     // operators. Fold them only at expression starts, never inside trivia or division.
     // Keep offsets intact so binding proof still reads the original, unmodified RHS.
     private fun bindingDocument(source: String, dialect: GradleDslDialect): GradleDslDocument {
-        if (dialect != GradleDslDialect.GROOVY || '/' !in source) {
+        if (dialect != GradleDslDialect.GROOVY || ('/' !in source && '\\' !in source)) {
             return GradleDslParser.parse(source, dialect).requireBalanced()
         }
         val code = source.toCharArray()
@@ -457,6 +457,13 @@ internal class Neo2612To1211BuildPass(
             val token = stream.next()
             if (token.isTrivia) continue
             val start = base + token.startOffset
+            // Consume both tokens before deciding whether a slash starts a literal.
+            // Only a standalone backslash can reach here, outside strings and comments.
+            if (token.text == "\\" && (source.startsWith("\\\n", start) || source.startsWith("\\\r\n", start))) {
+                val newline = stream.next()
+                code.fill(' ', start, base + newline.endOffset)
+                continue
+            }
             val dollar = source.startsWith("$/", start)
             if (!dollar && (afterValue || source[start] != '/')) {
                 // Groovy hides newlines inside (...) and [...], including across a
@@ -772,10 +779,11 @@ internal class Neo2612To1211BuildPass(
                 GradleDslTokenKind.NUMBER, GradleDslTokenKind.LBRACKET)) &&
                 '\n' !in doc.source.substring(end, next.startOffset)
         }
-        fun writes(i: Int) = tokens.getOrNull(i)?.kind in
+        fun assignment(i: Int) = tokens.getOrNull(i)?.kind in
             setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
-            text(i) in setOf("++", "--", "by") ||
-            (text(i) in setOf("?", "&", "|", "^", "<<", ">>") && text(i + 1) == "=")
+            (text(i) in setOf("?", "&", "|", "^", "<<", ">>") && text(i + 1) == "=") ||
+            (text(i) == ">>" && text(i + 1) == ">=") // >>>= in the shared lexer
+        fun writes(i: Int) = assignment(i) || text(i) in setOf("++", "--", "by")
 
         val bags = setOf("ext", "extra", "properties", "extraProperties")
         val owners = bags.associateWith { BindingOwner.BAG }.toMutableMap()
@@ -808,7 +816,7 @@ internal class Neo2612To1211BuildPass(
         val brackets = ArrayDeque<Int>()
         val parens = ArrayDeque<Int>()
         if (doc.allBlocks.any { block -> block.closureParameters.any { it.removeSurrounding("`") in dslNames } }) return true
-        fun shadowsDslName(i: Int): Boolean {
+        fun shadowsDslName(i: Int, inLoader: Boolean): Boolean {
             val previous = tokens.getOrNull(i - 1)
             val next = tokens.getOrNull(i + 1)
             if (previous?.text in declarations) return true
@@ -823,8 +831,14 @@ internal class Neo2612To1211BuildPass(
                 }
                 return text(j) in declarations
             }
-            if (next?.kind == GradleDslTokenKind.ASSIGN) {
-                return previous?.text == "," || tokens[i].startOffset !in assignmentStarts
+            // A closure initializer can split a declaration just before the comma.
+            // Named argument labels and verified loader member paths are not bare names.
+            if (previous?.text == "," && tokens[i].kind == GradleDslTokenKind.IDENTIFIER) {
+                if (dialect == GradleDslDialect.GROOVY && next?.text == ":") return false
+                return !(rootScript && inLoader && dot(i + 1))
+            }
+            if (assignment(i + 1)) {
+                return next?.kind != GradleDslTokenKind.ASSIGN || tokens[i].startOffset !in assignmentStarts
             }
             if (next?.text == "->" || next?.text == "in" && previous?.text == "(") return true
             if (dialect == GradleDslDialect.KOTLIN && next?.text == ":" && previous?.text in setOf("(", ",")) return true
@@ -833,19 +847,7 @@ internal class Neo2612To1211BuildPass(
             if (tokens[i].startOffset in statementStarts) return false
             if (next != null && next.startOffset !in statementStarts &&
                 next.text !in setOf("=", "(", ",", ")", ";", "}", "in", ":")) return false
-            if (previous?.kind == GradleDslTokenKind.IDENTIFIER || previous?.text in setOf(">", ">>", "]")) return true
-            // An uninitialized comma declarator can still hide a call. Look at the
-            // end of the type, so qualifiers, annotations and generics do not matter.
-            if (previous?.text == "," && dialect == GradleDslDialect.GROOVY) {
-                var start = i - 1
-                while (start > 0 && tokens[start].startOffset !in statementStarts) start--
-                if ((parens.lastOrNull() ?: -1) >= start || (brackets.lastOrNull() ?: -1) >= start) return false
-                return text(start) in declarations || (start + 1 until i).any { j ->
-                    tokens[j].kind == GradleDslTokenKind.IDENTIFIER && text(j + 1) in setOf("=", ",") &&
-                        (tokens[j - 1].kind == GradleDslTokenKind.IDENTIFIER || text(j - 1) in setOf(">", ">>", "]"))
-                }
-            }
-            return false
+            return previous?.kind == GradleDslTokenKind.IDENTIFIER || previous?.text in setOf(">", ">>", "]")
         }
         val taskInputs = doc.metadataTask()?.statements?.filter { line ->
             line.trailingBlock == null && line.tokens.map { it.text } ==
@@ -920,8 +922,8 @@ internal class Neo2612To1211BuildPass(
             // A slash left after folding is division. Refuse a missing operand
             // (e.g. a quoted command-like /'...'/ immediately before a brace).
             if (token.text == "/" && text(i + 1) in setOf(null, "}", "]", ")", ",", ";")) return true
-            if (segment in dslNames && (identifier || text(i + 1) == "(") && shadowsDslName(i)) return true
             val inLoader = loader != null && token.startOffset in loader.bodyStartOffset until loader.bodyEndOffset
+            if (segment in dslNames && (identifier || text(i + 1) == "(") && shadowsDslName(i, inLoader)) return true
             val scope = scopes.lastOrNull() ?: ownerScope
             val keys = if (inLoader) loaderKeys else pins
             if (identifier && !member && inClosure(token.startOffset)) capturedNames += token.text.removeSurrounding("`")
