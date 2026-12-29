@@ -2335,12 +2335,14 @@ class NeoForgeToFabric1211Test {
         }
     }
 
-    private fun conflictingProbeMappings(left: String, right: String): NeoForgeToFabricSdkContext.MappingTable {
+    private fun conflictingProbeMappings(
+        left: String, right: String, descriptor: String = "(I)V",
+    ): NeoForgeToFabricSdkContext.MappingTable {
         val classes = mapOf(left to "net.minecraft.target.A", right to "net.minecraft.target.B")
         return NeoForgeToFabricSdkContext.MappingTable(classes, classes.entries.associate { it.value to it.key },
             classes.keys.associate { owner ->
                 (owner to "probe") to listOf(NeoForgeToFabricSdkContext.MappedMethod(
-                    owner, "probe", if (owner == left) "alpha" else "beta", "(I)V", "(I)V"))
+                    owner, "probe", if (owner == left) "alpha" else "beta", descriptor, descriptor))
             }, emptyMap())
     }
 
@@ -2558,14 +2560,15 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    private val probeInterfaceOrders = listOf(
+        "External, Left, Right", "External, Right, Left",
+        "Left, External, Right", "Left, Right, External",
+        "Right, External, Left", "Right, Left, External",
+    )
+
     @Test
     fun externalOwnerCannotMaskConflictingInheritedMappingsInAnyOrder() {
-        val parents = listOf(
-            "External, Left, Right", "External, Right, Left",
-            "Left, External, Right", "Left, Right, External",
-            "Right, External, Left", "Right, Left, External",
-        )
-        for ((i, order) in parents.withIndex()) {
+        for ((i, order) in probeInterfaceOrders.withIndex()) {
             for (receiver in listOf("", "this.")) {
                 val root = tempDir.resolve("external-conflict-$i-${receiver.length}")
                 writeNeoForgeProject(root, mapOf("demo/Both.java" to """
@@ -2580,19 +2583,40 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    @Test
+    fun covariantReturnsCannotMaskConflictingInheritedMappingsInAnyOrder() {
+        for ((i, order) in probeInterfaceOrders.withIndex()) {
+            val root = tempDir.resolve("covariant-conflict-$i")
+            writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+                package demo;
+                import external.External;
+                import net.minecraft.test.Left;
+                import net.minecraft.test.Right;
+                abstract class Both implements $order { Integer run() { return probe(1); } }
+            """.trimIndent()))
+            assertAmbiguousWithoutWrites(root, externalProbeSdk(covariant = true), "method candidates for probe")
+        }
+    }
+
     // Keep these declarations on the solver's fixture path, outside projectOwners.
-    private fun externalProbeSdk(): NeoForgeToFabricSdkContext {
+    private fun externalProbeSdk(covariant: Boolean = false): NeoForgeToFabricSdkContext {
         val left = "net.minecraft.test.Left"
-        val base = conflictingProbeMappings(left, "net.minecraft.test.Right")
+        val descriptor = if (covariant) "(I)Ljava/lang/Integer;" else "(I)V"
+        val base = conflictingProbeMappings(left, "net.minecraft.test.Right", descriptor)
         val append = NeoForgeToFabricSdkContext.MappedMethod(left, "append", "addValue", "(I)V", "(I)V")
         val table = NeoForgeToFabricSdkContext.MappingTable(base.mojangToYarnClass, base.yarnToMojangClass,
             base.methodsByOwnerAndName + ((left to "append") to listOf(append)), emptyMap())
         val sources = mappingFixtureSources(table)
+        val mappedReturn = if (covariant) "Integer" else "void"
+        val externalReturn = if (covariant) "Number" else "void"
         sources.resolve("net/minecraft/test/Left.java").writeText(
-            "package net.minecraft.test; public interface Left { void probe(int i); void append(int i); }")
+            "package net.minecraft.test; public interface Left { $mappedReturn probe(int i); void append(int i); }")
+        sources.resolve("net/minecraft/test/Right.java").writeText(
+            "package net.minecraft.test; public interface Right { $mappedReturn probe(int i); }")
         val external = Files.createDirectories(sources.resolve("external"))
         for (name in listOf("External", "Other")) {
-            external.resolve("$name.java").writeText("package external; public interface $name { void probe(int i); }")
+            external.resolve("$name.java").writeText(
+                "package external; public interface $name { $externalReturn probe(int i); }")
         }
         external.resolve("ExternalOnly.java").writeText(
             "package external; public interface ExternalOnly extends External, Other {}")
@@ -2621,6 +2645,38 @@ class NeoForgeToFabric1211Test {
         val text = root.resolve("src/main/java/demo/Use.java").readText()
         assertTrue("probe(1);" in text && "other.probe(2);" in text, text)
         assertTrue("text.append(3);" in text && "mapped.addValue(4);" in text, text)
+    }
+
+    @Test
+    fun externalOnlyIntersectionLeavesTheCallUnchangedWithAMappedImport() {
+        val root = tempDir.resolve("external-intersection")
+        writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+            package demo;
+            import external.ExternalOnly;
+            import net.minecraft.test.Left;
+            class Use {
+                <T extends ExternalOnly & java.io.Serializable> void run(T value) { value.probe(1); }
+                void mapped(Left other) { other.probe(2); }
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(externalProbeSdk()).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Use.java").readText()
+        assertTrue("value.probe(1);" in text && "other.alpha(2);" in text, text)
+    }
+
+    @Test
+    fun aMappedSecondBoundRequiresAUniqueReceiver() {
+        val root = tempDir.resolve("mapped-intersection")
+        writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+            package demo;
+            import external.ExternalOnly;
+            import net.minecraft.test.Left;
+            class Use {
+                <T extends ExternalOnly & Left> void run(T value) { value.probe(1); }
+            }
+        """.trimIndent()))
+        assertAmbiguousWithoutWrites(root, externalProbeSdk(), "method candidates for probe")
     }
 
     @Test
@@ -2654,6 +2710,30 @@ class NeoForgeToFabric1211Test {
             val text = root.resolve("src/main/java/demo/Only.java").readText()
             assertTrue("alpha(1);" in text && "this.alpha(2);" in text && "alpha(3);" in text, text)
         }
+    }
+
+    @Test
+    fun returningToTheDeclaringPackageDoesNotRestoreALostPackagePrivateMethod() {
+        val root = tempDir.resolve("package-private-gap")
+        val left = "net.minecraft.test.Left"
+        writeNeoForgeProject(root, mapOf(
+            "p/Base.java" to "package p; public class Base { void probe() {} }",
+            "q/Mid.java" to "package q; public class Mid extends p.Base {}",
+            "p/Outer.java" to """
+                package p;
+                import $left;
+                abstract class Outer implements Left {
+                    class Inner extends q.Mid {
+                        void run() { probe(1); }
+                    }
+                }
+            """.trimIndent(),
+        ))
+        val result = NeoForgeToFabricMappingsPass(testSdk(conflictingProbeMappings(left, "net.minecraft.test.Right")))
+            .apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/p/Outer.java").readText()
+        assertTrue("alpha(1);" in text, text)
     }
 
     @Test

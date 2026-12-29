@@ -354,7 +354,18 @@ internal class NeoForgeToFabricMappingsPass(
         if (access == AccessSpecifier.PRIVATE) return false
         // Interface methods without an explicit access modifier are public.
         if (owner.isInterface) return !method.isStatic
-        return access != AccessSpecifier.NONE || owner.packageName == root.packageName
+        if (access != AccessSpecifier.NONE) return true
+        // Package access lost at an intermediate superclass cannot be regained
+        // by a subclass returning to the declaring package (JLS 8.4.8).
+        var current = root
+        val seen = hashSetOf<String>()
+        while (current.id != owner.id) {
+            if (current.packageName != owner.packageName || !current.isClass) return false
+            check(seen.add(current.id)) { "Cyclic superclass chain at ${current.id}" }
+            val parent = current.asClass().superClass.orElse(null) ?: return false
+            current = parent.typeDeclaration.orElseThrow()
+        }
+        return true
     }
 
     private fun suppliesName(
@@ -563,10 +574,11 @@ internal class NeoForgeToFabricMappingsPass(
         if (selected != null && isInheritedOrDeclared(receiver.typeDeclaration.orElseThrow(), selected.declaringType(), selected)) {
             val key = projectMethod(selected)
             require(matches.any { projectMethod(it) == key }) { "Selected declaration is not applicable" }
-            // A resolved override may legitimately hide a declaration on its own
-            // supertype. An unrelated owner with the same descriptor cannot.
+            // A selected override can hide its own ancestors. A covariant return
+            // does not distinguish an unrelated owner's signature (JLS 8.4.2).
             val lineage = hierarchy(selected.declaringType()).map { it.qualifiedName }.toSet()
-            require(matches.none { jvmMethodDescriptor(it) == key.descriptor &&
+            val parameters = key.descriptor.substringBefore(')')
+            require(matches.none { jvmMethodDescriptor(it).substringBefore(')') == parameters &&
                 it.declaringType().qualifiedName !in lineage }) { "Conflicting method owners" }
             return selected
         }
@@ -1225,27 +1237,26 @@ internal class NeoForgeToFabricMappingsPass(
                 if (oldName !in mappedNames && oldName != "forName") continue
                 val selected = runCatching { call.resolve() }.getOrNull()
                 val resolvedDecl = if (oldName in mappedNames) {
-                    val (target, owners) = prove(call, "method candidates for $oldName") {
+                    val (bounds, owners) = prove(call, "method candidates for $oldName") {
                         val active = requireNotNull(solver)
                         val receiver = scopeExpr?.let { scope ->
                             val staticOwner = resolveStaticTypeChain(scope)
                             if (staticOwner != null) ReferenceTypeImpl(active.solveType(staticOwner))
                             else resolveExprType(scope, active)
                         }
-                        val target = when {
-                            receiver != null -> {
-                                val bounds = receiverBounds(receiver)
-                                if (bounds.size != 1) bounds.forEach(::verifyReceiver)
-                                bounds.single()
-                            }
+                        val bounds = when {
+                            receiver != null -> receiverBounds(receiver)
                             scopeExpr != null -> error("Unresolved method receiver")
-                            else -> implicitReceiver(call, active, selected?.isStatic == true)
+                            else -> listOf(implicitReceiver(call, active, selected?.isStatic == true))
                         }
-                        // An external declaration may win JavaParser's tie even when
-                        // other inherited declarations require incompatible mappings.
-                        val rootType = target.typeDeclaration.orElseThrow()
-                        target to hierarchy(rootType).filter { suppliesName(rootType, it, oldName) }
-                            .map { it.qualifiedName }
+                        // Prove every bound before requiring a unique mapping receiver.
+                        // JavaParser may select an external method even on a mixed hierarchy.
+                        val owners = bounds.flatMap { bound ->
+                            val rootType = bound.typeDeclaration.orElseThrow()
+                            hierarchy(rootType).filter { suppliesName(rootType, it, oldName) }
+                                .map { it.qualifiedName }
+                        }
+                        bounds to owners
                     } ?: continue
                     if (owners.isNotEmpty() && owners.none { isMojangNs(it) || it in projectOwners }) {
                         // A visible SDK import cannot make an external-only call relevant.
@@ -1255,6 +1266,7 @@ internal class NeoForgeToFabricMappingsPass(
                         if (!verifiedEnclosing(call)) continue
                         prove(call, "method candidates for $oldName") {
                             val active = requireNotNull(solver)
+                            val target = bounds.single()
                             val method = resolveMethodOnProvenTypes(call, target, active, selected)
                             if (scopeExpr == null && selected?.isStatic == true && !method.isStatic) {
                                 // A discarded static interface method proves no enclosing instance.
