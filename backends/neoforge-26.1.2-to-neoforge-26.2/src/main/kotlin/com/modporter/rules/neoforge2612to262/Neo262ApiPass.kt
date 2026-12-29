@@ -15,6 +15,7 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
+import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
@@ -243,6 +244,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         add(RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG)
         add(RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG)
         add(RULE_REFUSE_MIXIN_MISSING_TARGET)
+        add(RULE_REFUSE_PATTERN_SCOPE)
         add(RULE_PARSE_ERROR)
         catalog.refusedTypes.forEach { add(it.ruleId) }
     }
@@ -294,7 +296,17 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     continue
                 }
                 val cu = parsed.result.get()
-                val localChanged = transformUnit(file, cu, parser, changes, refusals, hasCoreLib, staticOwners)
+                val unitChanges = mutableListOf<Change>()
+                val localChanged = try {
+                    transformUnit(file, cu, parser, unitChanges, refusals, hasCoreLib, staticOwners)
+                } catch (failure: UncertainPatternScope) {
+                    refusals += RuleRefusal(
+                        RULE_REFUSE_PATTERN_SCOPE, file, failure.site.begin.map { it.line }.orElse(1),
+                        "Cannot prove pattern variable scope for receiver '${failure.receiver}' after a guard.",
+                    )
+                    continue
+                }
+                changes += unitChanges
                 if (localChanged) {
                     val after = cu.toString()
                     if (after != before) {
@@ -327,7 +339,11 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         hasCoreLib: Boolean,
         staticOwners: StaticOwners,
     ): Boolean {
-        val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
+        // Import edits affect the whole file. Resolve individual references at their use sites.
+        val declarations = cu.findAll(TypeDeclaration::class.java)
+        val declaredInUnit = declarations.map { it.nameAsString }.toSet()
+        fun visibleTypes(site: Node) =
+            if (declarations.size == cu.types.size) declaredInUnit else declaredTypesAt(site)
         val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
         val packageName = cu.packageDeclaration.map { it.nameAsString }.orElse("")
         val hasEntityTypeImport = imports["EntityType"]?.nameAsString == ENTITY_TYPE_FQN ||
@@ -413,7 +429,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             val fqn = imp.nameAsString
             val delta = typeRenamesByFqn[fqn] ?: continue
             val oldSimple = fqn.substringAfterLast('.')
-            if (oldSimple in locallyDeclared) continue
+            if (oldSimple in declaredInUnit) continue
             val targetFqn = delta.to.replace('$', '.')
             seenNonStaticImports.remove(fqn)
             if (targetFqn in seenNonStaticImports) {
@@ -447,7 +463,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
             val expandedTargets = linkedSetOf<String>()
             for (simple in candidateNames) {
-                if (simple in locallyDeclared || simple in imports) continue
+                if (simple in declaredInUnit || simple in imports) continue
                 val delta = typeRenamesByFqn["$pkg.$simple"] ?: continue
                 val targetFqn = delta.to.replace('$', '.')
                 expandedTargets += targetFqn
@@ -466,6 +482,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         // 2c. Explicit refusal: removed 5-arg TreeConfiguration.TreeConfigurationBuilder constructor
         for (ctor in cu.findAll(ObjectCreationExpr::class.java)) {
             if (ctor.arguments.size != 5) continue
+            val locallyDeclared = visibleTypes(ctor)
             val typeName = ctor.type.nameWithScope
             val isTreeBuilder = when (typeName) {
                 "$TREE_CONFIG_FQN.TreeConfigurationBuilder" -> true
@@ -484,7 +501,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
 
         // 2d. Paired-SDK bytecode Mixin target verifier (@Mixin / @Shadow / injector targets)
-        verifyMixins(file, cu, imports, packageName, locallyDeclared, refusals, staticOwners)
+        verifyMixins(file, cu, imports, packageName, refusals, staticOwners)
 
         // Handle static imports of moved EntityType/BlockEntityType fields.
         for (imp in cu.findAll(ImportDeclaration::class.java)) {
@@ -510,6 +527,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         // Rewrite qualified and simple ClassOrInterfaceType references.
         val typeRefs = cu.findAll(ClassOrInterfaceType::class.java).toList()
         for (typeRef in typeRefs) {
+            val locallyDeclared = visibleTypes(typeRef)
             val rawName = typeRef.nameWithScope
             val refused = refusedByFqn[rawName]
             if (refused != null) {
@@ -578,6 +596,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val fieldAccesses = cu.findAll(FieldAccessExpr::class.java).toList()
         for (fa in fieldAccesses) {
             if (fa.parentNode.isEmpty) continue
+            val locallyDeclared = visibleTypes(fa)
             val scopeStr = fa.scope.toString()
             val fieldName = fa.nameAsString
 
@@ -893,6 +912,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         for (call in calls) {
             if (call.parentNode.isEmpty) continue
             val scope = call.scope.orElse(null) ?: continue
+            val locallyDeclared = visibleTypes(call)
             val name = call.nameAsString
 
             // Fully-qualified static call on a moved class (e.g. net.minecraft.commands.arguments.ColorArgument.color())
@@ -1218,7 +1238,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
 
         // 4b. MethodDeclaration overrides on MobEffect / InstantaneousMobEffect subclasses:
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            if (!extendsMobEffect(cls, hasMobEffectImport, hasInstantMobEffectImport, locallyDeclared)) continue
+            if (!extendsMobEffect(cls, hasMobEffectImport, hasInstantMobEffectImport, visibleTypes(cls))) continue
             for (method in cls.methods) {
                 val mName = method.nameAsString
                 val targetName = when {
@@ -1239,6 +1259,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         // 4c. GeodeBlockSettings (26.2 takes HolderSet<Block> for args 6 and 7 instead of TagKey<Block>)
         for (ctor in cu.findAll(ObjectCreationExpr::class.java).toList()) {
             if (ctor.arguments.size != 8) continue
+            val locallyDeclared = visibleTypes(ctor)
             val tName = ctor.type.nameWithScope
             val isGeode = tName == GEODE_BLOCK_SETTINGS_FQN ||
                 (tName == "GeodeBlockSettings" && hasGeodeBlockSettingsImport && "GeodeBlockSettings" !in locallyDeclared)
@@ -1276,7 +1297,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
 
         // 4d. EntitySubPredicate 26.2 migration (removed codec() interface method; Registries.ENTITY_SUB_PREDICATE_TYPE uses Codec instead of MapCodec)
-        if (migrateEntitySubPredicates(file, cu, parser, hasEntitySubPredicateImport, locallyDeclared, importsToAdd, changes)) {
+        if (migrateEntitySubPredicates(file, cu, parser, hasEntitySubPredicateImport, importsToAdd, changes)) {
             changed = true
         }
 
@@ -1289,6 +1310,35 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             changed = true
         }
         return changed
+    }
+
+    // JLS 6.3: member types cover the enclosing body (not its annotations).
+    // Local types start at their own declaration and stay in that statement group.
+    private fun declaredTypesAt(site: Node): Set<String> = buildSet {
+        var child = site
+        while (true) {
+            val parent = child.parentNode.orElse(null) ?: break
+            val body: List<Node>? = when (parent) {
+                is CompilationUnit -> parent.types
+                is TypeDeclaration<*> -> parent.members
+                is EnumConstantDeclaration -> parent.classBody
+                is ObjectCreationExpr -> parent.anonymousClassBody.orElse(null)
+                else -> null
+            }
+            if (body != null && (body.any { it === child } ||
+                    parent is EnumDeclaration && child is EnumConstantDeclaration ||
+                    parent is RecordDeclaration && child is Parameter)) {
+                for (member in body) if (member is TypeDeclaration<*>) add(member.nameAsString)
+            }
+            if (child is Statement && (parent is BlockStmt || parent is SwitchEntry)) {
+                val statements = if (parent is BlockStmt) parent.statements else (parent as SwitchEntry).statements
+                for (stmt in statements) {
+                    for (type in stmt.childNodes) if (type is TypeDeclaration<*>) add(type.nameAsString)
+                    if (stmt === child) break
+                }
+            }
+            child = parent
+        }
     }
 
     // JavaParser nodes have structural equality and are mutated during the pass.
@@ -1316,8 +1366,11 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return fields[owner]?.get(scope.nameAsString)
     }
 
+    private class UncertainPatternScope(val receiver: String, val site: Node) : RuntimeException()
+
     private fun resolveScopedVarType(varName: String, node: Node, fieldTypes: FieldTypes): String? {
         val local = lexicalBinding(varName, node)
+        if (local != null && !local.scopeCertain) throw UncertainPatternScope(varName, node)
         if (local != null) return local.type
         val owner = enclosingType(node) ?: return null
         return fieldTypes[owner]?.get(varName)
@@ -1331,6 +1384,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val readable: Boolean = true,
         val declaration: Node? = null,
         val captured: Boolean = false,
+        val scopeCertain: Boolean = true,
     )
 
     // JLS 6.3.1. Only a successful instanceof introduces its pattern.
@@ -1383,6 +1437,34 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return result
     }
 
+    // A parameter (even final) is never a constant variable. For a final
+    // boolean declaration only claim a constant value we can actually prove.
+    private fun namedLoopCondition(test: NameExpr, viaBreak: Completion): Completion {
+        val name = test.nameAsString
+        val binding = lexicalBinding(name, test)
+        if (binding != null && !binding.scopeCertain) return Completion.UNKNOWN
+        val variable = when (val declaration = binding?.declaration) {
+            is Parameter, is TypePatternExpr -> return Completion.NORMAL
+            is VariableDeclarator -> declaration
+            null -> (enclosingType(test) as? TypeDeclaration<*>)?.fields
+                ?.flatMap { it.variables }?.singleOrNull { it.nameAsString == name } ?: return Completion.UNKNOWN
+            else -> return Completion.UNKNOWN
+        }
+        val isFinal = when (val parent = variable.parentNode.orElse(null)) {
+            is VariableDeclarationExpr -> parent.isFinal
+            is FieldDeclaration -> {
+                val owner = parent.parentNode.orElse(null)
+                parent.isFinal || owner is AnnotationDeclaration ||
+                    (owner is ClassOrInterfaceDeclaration && owner.isInterface)
+            }
+            else -> return Completion.UNKNOWN
+        }
+        if (!isFinal) return Completion.NORMAL
+        if (variable.type.asString() != "boolean") return Completion.UNKNOWN
+        val literal = variable.initializer.orElse(null) as? BooleanLiteralExpr ?: return Completion.UNKNOWN
+        return if (literal.value) viaBreak else Completion.NORMAL
+    }
+
     private fun loopCompletion(stmt: Statement, condition: Expression?): Completion {
         val viaBreak = breakExit(stmt)
         if (viaBreak == Completion.NORMAL) return viaBreak
@@ -1390,6 +1472,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         while (test is EnclosedExpr) test = test.inner
         if (test == null || test is BooleanLiteralExpr && test.value) return viaBreak
         if (stmt is DoStmt && completion(stmt.body) != Completion.NORMAL) return Completion.UNKNOWN
+        if (test is NameExpr) return namedLoopCondition(test, viaBreak)
         return if (test is BooleanLiteralExpr || test is MethodCallExpr || test is InstanceOfExpr)
             Completion.NORMAL else Completion.UNKNOWN
     }
@@ -1417,10 +1500,10 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             Completion.NORMAL else Completion.UNKNOWN
     }
 
-    private fun followingPatterns(stmt: Statement, bind: (List<TypePatternExpr>, Boolean) -> Unit) {
+    private fun followingPatterns(stmt: Statement, wanted: String?, bind: (List<TypePatternExpr>, Boolean) -> Unit) {
         fun after(condition: Expression, truth: Boolean, other: Statement) {
             val patterns = flowPatterns(condition, truth)
-            if (patterns.isEmpty()) return
+            if (patterns.none { wanted == null || it.nameAsString == wanted }) return
             val edge = completion(other)
             if (edge != Completion.NORMAL) bind(patterns, edge == Completion.ABRUPT)
         }
@@ -1429,7 +1512,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 after(stmt.condition, false, stmt.thenStmt)
                 stmt.elseStmt.ifPresent { after(stmt.condition, true, it) }
             }
-            is LabeledStmt -> followingPatterns(stmt.statement) { patterns, certain ->
+            is LabeledStmt -> followingPatterns(stmt.statement, wanted) { patterns, certain ->
                 val edge = breakExit(stmt)
                 if (edge != Completion.NORMAL) bind(patterns, certain && edge == Completion.ABRUPT)
             }
@@ -1485,8 +1568,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             }
         }
         fun patterns(found: List<TypePatternExpr>, certain: Boolean = true) {
-            for (p in found) bind(p.nameAsString, Binding(if (certain) p.type.asString() else "",
-                proven = false, readable = certain, declaration = p))
+            for (p in found) bind(p.nameAsString, Binding(p.type.asString(),
+                proven = false, readable = certain, declaration = p, scopeCertain = certain))
         }
         var child = site
         while (true) {
@@ -1533,7 +1616,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     }
                     for (stmt in statements.takeWhile { it !== child }.asReversed()) {
                         if (stmt is ExpressionStmt) declare(stmt.expression)
-                        followingPatterns(stmt, ::patterns)
+                        followingPatterns(stmt, wanted, ::patterns)
                     }
                 }
                 is SwitchStmt, is SwitchExpr -> {
@@ -1938,7 +2021,6 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         cu: CompilationUnit,
         imports: Map<String, ImportDeclaration>,
         packageName: String,
-        locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
         staticOwners: StaticOwners,
     ) {
@@ -1946,7 +2028,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         fun owns(ann: AnnotationExpr, fqn: String): Boolean {
             val name = ann.nameAsString
             if (name == fqn) return true
-            if (name != fqn.substringAfterLast('.') || name in locallyDeclared) return false
+            if (name != fqn.substringAfterLast('.') || name in declaredTypesAt(ann)) return false
             imports[name]?.let { return it.nameAsString == fqn }
             val pkg = fqn.substringBeforeLast('.')
             if (packageName != pkg && cu.imports.none { it.isAsterisk && !it.isStatic && it.nameAsString == pkg })
@@ -1975,7 +2057,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     "[MISSING_TARGET_SDK] Cannot resolve Mixin target expression '$expr' against the 26.2 index.",
                 )
             }
-            val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, locallyDeclared, ::unresolved)
+            val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, declaredTypesAt(mixinAnn), ::unresolved)
                 .map(::targetOwner)
                 .distinct()
             val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
@@ -2234,7 +2316,6 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         cu: CompilationUnit,
         parser: JavaParser,
         hasEntitySubPredicateImport: Boolean,
-        locallyDeclared: Set<String>,
         importsToAdd: MutableSet<String>,
         changes: MutableList<Change>,
     ): Boolean {
@@ -2242,7 +2323,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         fun implementsEntitySubPredicate(types: List<ClassOrInterfaceType>): Boolean = types.any { t ->
             val raw = t.nameWithScope
             raw in ENTITY_SUB_PREDICATE_FQNS ||
-                (raw == "EntitySubPredicate" && hasEntitySubPredicateImport && "EntitySubPredicate" !in locallyDeclared)
+                (raw == "EntitySubPredicate" && hasEntitySubPredicateImport && "EntitySubPredicate" !in declaredTypesAt(t))
         }
 
         // 1. Strip dead @Override on codec() in EntitySubPredicate implementations (records & classes)
@@ -2373,6 +2454,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         const val RULE_REFUSE_TREE_CONFIG_BUILDER_5ARG = "neoforge-26.1.2-to-neoforge-26.2.refuse.tree-configuration-builder-5arg"
         const val RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG = "neoforge-26.1.2-to-neoforge-26.2.refuse.geode-block-settings-tag"
         const val RULE_REFUSE_MIXIN_MISSING_TARGET = "neoforge-26.1.2-to-neoforge-26.2.refuse.mixin-missing-target"
+        const val RULE_REFUSE_PATTERN_SCOPE = "neoforge-26.1.2-to-neoforge-26.2.refuse.pattern-scope"
         const val RULE_PARSE_ERROR = "neo262-java25-parse-error"
 
         private const val MIXIN_RESOURCE = "/rules/neoforge2612to262/mixin-target-diff.json.gz"

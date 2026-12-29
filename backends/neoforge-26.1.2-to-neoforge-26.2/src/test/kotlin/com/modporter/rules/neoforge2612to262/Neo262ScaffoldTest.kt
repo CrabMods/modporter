@@ -173,6 +173,99 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun siblingAnnotationDoesNotHideSpongeAtButEnclosingAnnotationDoes(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Hooks.java")
+        dir.resolve("src/main/java/audit").createDirectories().resolve("Constants.java")
+            .writeText("package audit; public class Constants { public static final int At = 1; }")
+        val descriptor = "bindFrameBufferTextures(IIIII)V"
+        val source = """
+            package example;
+            import static audit.Constants.At;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            class Unrelated { @interface At {} }
+            @Mixin(targets = "example.Unchanged")
+            class Hooks {
+                @Inject(method = "run", at = @At(value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/opengl/DirectStateAccess${'$'}Core;$descriptor"))
+                void nested() {}
+            }
+            class Outer {
+                @Mixin(targets = "example.Unchanged")
+                static class LocalHooks {
+                    @Audit(where = @At(target = "local-only")) void inspect() {}
+                }
+                @interface Audit { At where(); }
+                @interface At { String target(); }
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val refusal = Neo262ApiPass(context()).apply(dir).refusals.single()
+        assertEquals(Neo262ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET, refusal.ruleId)
+        assertTrue(descriptor in refusal.reason && "DirectStateAccess.Core" in refusal.reason, refusal.reason)
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun nonconstantLoopGuardsLeaveTheMinecraftFieldVisible(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Loops.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Loops {
+                Minecraft game;
+                static final boolean flag = true;
+                void inspect(Object value, boolean flag) {
+                    if (!(value instanceof Other game)) while (flag) {}
+                    Object result = game.screen;
+                }
+                void repeat(Object value, final boolean flag) {
+                    if (value instanceof Other game) {} else do {} while (flag);
+                    Object afterDo = game.screen;
+                }
+                void local(Object value) {
+                    boolean flag = true;
+                    if (!(value instanceof Other game)) for (; flag;) {}
+                    Object afterFor = game.screen;
+                }
+                void constant(Object value) {
+                    if (!(value instanceof Other game)) while (flag) {}
+                    Object pattern = game.screen;
+                }
+            }
+        """.trimIndent())
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val output = file.readText()
+        for (name in listOf("result", "afterDo", "afterFor"))
+            assertTrue("$name = game.gui.screen();" in output, output)
+        assertTrue("pattern = game.screen;" in output, output)
+    }
+
+    @Test
+    fun unresolvedLoopConstantRefusesReceiverInsteadOfSilentlySkippingIt(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Loops.java")
+        val source = """
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Loops {
+                Minecraft game;
+                void inspect(Object value) {
+                    if (!(value instanceof Other game)) while (Flags.ALWAYS) {}
+                    Object result = game.screen;
+                }
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val refusal = Neo262ApiPass(context()).apply(dir).refusals.single()
+        assertEquals(Neo262ApiPass.RULE_REFUSE_PATTERN_SCOPE, refusal.ruleId)
+        assertTrue("game" in refusal.reason, refusal.reason)
+        assertEquals(source, file.readText())
+    }
+
+    @Test
     fun nonCompletingGuardsCannotExposeTheMinecraftField(@TempDir dir: Path) {
         val file = dir.resolve("src/main/java/example").createDirectories().resolve("Loops.java")
         file.writeText("""
