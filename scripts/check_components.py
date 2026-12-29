@@ -91,13 +91,18 @@ def plan(changes, catalog, previous=None):
             for directory, spec in catalog.modules.values():
                 if catalog.routes_for(directory + "/") & affected:
                     scripts.update(spec.get("pythonTests", []))
-        elif path in {".github/workflows/ci.yml", "scripts/case_graph.py"}:
+        elif path in {".github/workflows/ci.yml", ".github/workflows/release.yml",
+                      "scripts/ci_zip.py", "scripts/release_zip.py", "scripts/case_graph.py"}:
             scripts.update(("test_ci_scope.py", "test_components.py", "test_case_graph.py"))
+            scripts.update(("test_ci_zip.py", "test_release_zip.py"))
         elif path == "scripts/standalone_release_gate.py":
             scripts.update(("test_legacy_rule_scope.py", "test_strict_artifacts.py", "test_components.py"))
         elif path == "scripts/update_release_readme.py":
             scripts.add("test_update_release_readme.py")
-        elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py"}:
+        elif path in {"scripts/check_components.py", "scripts/ci_scope.py", "scripts/release_scope.py",
+                      "scripts/release_coverage.py"}:
+            scripts.update(("test_release_coverage.py", "test_fabric_to_neoforge_1211_publication.py"))
+            scripts.update(("test_ci_zip.py", "test_release_zip.py"))
             scripts.update(("test_ci_scope.py", "test_strict_artifacts.py", "test_components.py",
                             "test_case_graph.py", "test_neo2612_backport_publication.py"))
         elif path.startswith("scripts/"):
@@ -133,7 +138,7 @@ def plan(changes, catalog, previous=None):
         routes.update(catalog.smoke)
         modules.update(catalog.modules)
     if package:
-        tasks.update({":shadowJar", ":componentZip"})
+        tasks.update({":componentZip"})
     if not tools and any(not Path("scripts/tests", s).is_file() for s in scripts):
         tools = True
     check = []
@@ -167,7 +172,7 @@ def compute(base=None, head=None):
         paths.remove(build)
     result = plan(paths, catalog, components.at(git, rev))
     if version_bump:
-        result["tasks"] = sorted(set(result["tasks"]) | {":shadowJar", ":componentZip"})
+        result["tasks"] = sorted(set(result["tasks"]) | {":componentZip"})
     return result
 
 
@@ -184,7 +189,7 @@ def main():
         components.require(git("rev-parse", args.head+"^{commit}") == git("rev-parse", "HEAD"), "Check out --head first")
     selected = compute(args.base, args.head)
     if args.package:
-        selected["tasks"] = sorted(set(selected["tasks"]) | {":shadowJar", ":componentZip"})
+        selected["tasks"] = sorted(set(selected["tasks"]) | {":componentZip"})
     print(json.dumps(selected, indent=2), flush=True)
     if not args.run:
         return
