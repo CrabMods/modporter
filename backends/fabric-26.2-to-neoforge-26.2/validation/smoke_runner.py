@@ -301,7 +301,7 @@ public class SmokeFabric262Mod implements ModInitializer {
         });
         ServerTickEvents.END_SERVER_TICK.register(server -> {});
         CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
-            dispatcher.register(Commands.literal("smokefabric262"));
+            dispatcher.register(Commands.literal("smokefabric262").executes(ctx -> 1));
         });
     }
 }

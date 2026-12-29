@@ -52,6 +52,11 @@ restoration leaves a diagnostic and the corresponding recovery material.
 Cleanup warnings after a commit are separate. This journal covers failures
 within the running process. It does not provide crash recovery.
 
+**Pending P1-4**. Windows JDKs can return a null `fileKey()`. A digest alone
+cannot distinguish an identical replacement during rollback. After Linux
+JVM validation passes, adopt the shared `PhysicalFileIdentity` implementation
+for rollback and temporary-file cleanup before Windows acceptance.
+
 The smoke gate checks all four ledger stages, fixture activity, the producer
 and SDK lock digests, and one inspected production archive. Run its offline
 controls with `python -B -m unittest discover -s backends/fabric-26.2-to-neoforge-26.2/validation`.
@@ -86,7 +91,20 @@ The biome modifier adds one entry per matching registration in order, using
 each registration's supplied mob category, weight and group sizes. Overlapping
 selectors and duplicate registrations retain their multiplicity.
 
-## Required dependencies
+## SDK classpath and required dependencies
+
+The exporter keeps Gradle resolution order and collapses only byte-identical
+JARs. The v1 lock stores the primary JAR separately, so its relative path
+includes a zero-based `gradle-index-N` directory. Custom locks without this
+directory place the primary JAR first. Regenerate older recipe locks to
+recover Gradle order. Embedded libraries follow direct entries. Unreadable
+archives and conflicting class owners block conversion on either side.
+
+The SDK pins Fabric Loader 0.20.1 and Fabric API 0.161.2+26.2. Direct Gradle
+coordinates must match those artifacts. Fabric metadata can instead give
+space-separated comparisons, which must all hold against the corresponding
+pin. Bare versions mean equality. Build metadata does not change SemVer
+precedence. Unsupported or unresolved declarations block publication.
 
 A direct Maven dependency whose artifact explicitly selects a Fabric variant
 such as `widgets-fabric-${minecraft_version}` needs a verified target

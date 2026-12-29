@@ -254,5 +254,19 @@
     "revision": 1,
     "from": "neoforge@26.2",
     "to": "neoforge@26.1.2"
+  },
+  {
+    "id": "fabric262-neoforge262",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "fabric@26.2",
+    "to": "neoforge@26.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.fabricmc.api.ModInitializer",
+      "net.fabricmc.api.ClientModInitializer",
+      "net.fabricmc.loader.api.FabricLoader",
+      "net.fabricmc.fabric.api."
+    ]
   }
 ]

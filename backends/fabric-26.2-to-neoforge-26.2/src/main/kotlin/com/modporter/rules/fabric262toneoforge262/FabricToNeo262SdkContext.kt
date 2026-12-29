@@ -6,13 +6,19 @@ import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JavaParserTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import com.modporter.registry.SdkPair
-import java.io.ByteArrayInputStream
 import java.io.DataInputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
+import java.util.zip.CRC32
+import java.util.zip.CheckedInputStream
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
 
@@ -53,7 +59,6 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
     }
 
     private val states = ConcurrentHashMap<Path, ProjectState>()
-    private val targetClassPresentCache = ConcurrentHashMap<String, Boolean>()
 
     fun state(projectDir: Path): ProjectState =
         states.computeIfAbsent(projectDir.toAbsolutePath().normalize()) { ProjectState() }
@@ -62,58 +67,36 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
         states.remove(projectDir.toAbsolutePath().normalize())
     }
 
-    private val targetJars: List<Path> by lazy {
-        val pair = sdkPair ?: return@lazy emptyList()
-        listOf(pair.target) + pair.targetClasspath
-    }
+    // Validate custom locks too, before a solver can silently choose the first definition.
+    private val sourceIndex = sdkPair?.let { Classpath(gradleOrder(it.source, it.sourceClasspath)) }
+    private val targetIndex = sdkPair?.let { Classpath(gradleOrder(it.target, it.targetClasspath)) }
 
     fun hasTargetSdk(): Boolean = sdkPair != null
 
-    /**
-     * Checks whether an internal or dotted class name exists in the pinned NeoForge 26.2 target
-     * SDK or target classpath (including nested jarjar and jars archives under META-INF).
-     */
-    fun targetHasClass(className: String): Boolean {
-        val pair = sdkPair ?: return false
-        val entries = candidateClassEntries(className)
-        if (entries.isEmpty()) return false
-        val cacheKey = entries.first()
-        return targetClassPresentCache.computeIfAbsent(cacheKey) {
-            findClassBytesInJars(listOf(pair.target) + pair.targetClasspath, entries) != null
-        }
-    }
+    fun targetHasClass(className: String): Boolean =
+        targetIndex?.let { index -> candidateClassEntries(className).any { it in index.owners } } ?: false
 
     /** AW owners are binary names. Neither nested-name guesses nor classpath order prove identity. */
     fun accessOwner(internalName: String): ClassMembers? {
-        val pair = sdkPair ?: return null
-        fun unique(jars: List<Path>): ClassMembers? {
-            val entry = "$internalName.class"
-            val definitions = jars.mapNotNull { jar ->
-                JarFile(jar.toFile()).use { archive ->
-                    archive.getJarEntry(entry)?.let { archive.getInputStream(it).use { stream -> stream.readBytes() } }
-                }
-            }
-            return definitions.singleOrNull()?.let { parseJvmClassMembers(it) }?.takeIf { it.internalName == internalName }
+        fun unique(index: Classpath?): ClassMembers? {
+            val bytes = index?.find(listOf("$internalName.class")) ?: return null
+            return parseJvmClassMembers(bytes).takeIf { it.internalName == internalName }
         }
-        val source = unique(listOf(pair.source) + pair.sourceClasspath) ?: return null
-        val target = unique(targetJars) ?: return null
+        val source = unique(sourceIndex) ?: return null
+        val target = unique(targetIndex) ?: return null
         return ClassMembers(internalName, target.fields.filterTo(linkedSetOf()) { field ->
             field in source.fields && source.fields.count { it.first == field.first } == 1 &&
                 target.fields.count { it.first == field.first } == 1
         }, target.methods.intersect(source.methods))
     }
 
-    fun createSourceSolver(info: FabricToNeo262ProjectLayout.ProjectInfo): CombinedTypeSolver? {
-        val pair = sdkPair ?: return null
-        return buildSolver(info, listOf(pair.source) + pair.sourceClasspath)
-    }
+    fun createSourceSolver(info: FabricToNeo262ProjectLayout.ProjectInfo): CombinedTypeSolver? =
+        sourceIndex?.let { buildSolver(info, it) }
 
-    fun createTargetSolver(info: FabricToNeo262ProjectLayout.ProjectInfo): CombinedTypeSolver? {
-        val pair = sdkPair ?: return null
-        return buildSolver(info, listOf(pair.target) + pair.targetClasspath)
-    }
+    fun createTargetSolver(info: FabricToNeo262ProjectLayout.ProjectInfo): CombinedTypeSolver? =
+        targetIndex?.let { buildSolver(info, it) }
 
-    private fun buildSolver(info: FabricToNeo262ProjectLayout.ProjectInfo, jars: List<Path>): CombinedTypeSolver {
+    private fun buildSolver(info: FabricToNeo262ProjectLayout.ProjectInfo, index: Classpath): CombinedTypeSolver {
         val solver = CombinedTypeSolver(ReflectionTypeSolver(true))
         val cfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
@@ -121,31 +104,101 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
         for (dir in info.javaRoots) {
             if (dir.isDirectory()) solver.add(JavaParserTypeSolver(dir, cfg))
         }
-        for (jar in jars) {
-            addJarAndNestedJij(solver, jar)
+        for (archive in index.archives) {
+            archive.open().use { solver.add(JarTypeSolver(it)) }
         }
         return solver
     }
 
-    private fun addJarAndNestedJij(solver: CombinedTypeSolver, jar: Path) {
-        Files.newInputStream(jar).use { solver.add(JarTypeSolver(it)) }
-        run {
-            JarFile(jar.toFile()).use { jf ->
-                val entries = jf.entries()
-                while (entries.hasMoreElements()) {
-                    val entry = entries.nextElement()
-                    if (!entry.isDirectory && entry.name.endsWith(".jar") &&
-                        (entry.name.startsWith("META-INF/jars/") || entry.name.startsWith("META-INF/jarjar/"))
-                    ) {
-                        val bytes = jf.getInputStream(entry).use { it.readBytes() }
-                        ByteArrayInputStream(bytes).use { solver.add(JarTypeSolver(it)) }
+    private class Archive(val label: String, val path: Path? = null, val open: () -> InputStream)
+
+    private class Classpath(jars: List<Path>) {
+        val archives = mutableListOf<Archive>()
+        val owners = mutableMapOf<String, Archive>()
+        private val seen = mutableSetOf<String>()
+
+        init {
+            // Keep explicit Gradle entries first, even when an earlier JAR embeds the same bytes.
+            val direct = jars.filter { jar ->
+                val digest = MessageDigest.getInstance("SHA-256")
+                Files.newInputStream(jar).use { input ->
+                    DigestInputStream(input, digest).transferTo(OutputStream.nullOutputStream())
+                }
+                seen.add(HexFormat.of().formatHex(digest.digest()))
+            }
+            for (jar in direct) {
+                val archive = Archive(jar.fileName.toString(), jar) { Files.newInputStream(jar) }
+                archives.add(archive)
+            }
+            direct.forEachIndexed { i, path -> inspect(path, archives[i]) }
+        }
+
+        private fun inspect(path: Path, archive: Archive) {
+            JarFile(path.toFile()).use { file ->
+                require(file.size() > 0) { "Empty SDK archive: ${archive.label}" }
+                for (entry in file.entries()) {
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    val nested = name.endsWith(".jar") &&
+                        (name.startsWith("META-INF/jars/") || name.startsWith("META-INF/jarjar/"))
+                    val crc = CRC32()
+                    val bytes = CheckedInputStream(file.getInputStream(entry), crc).use { input ->
+                        if (nested) input.readBytes() else {
+                            input.transferTo(OutputStream.nullOutputStream())
+                            null
+                        }
+                    }
+                    require(crc.value == entry.crc) { "Bad SDK entry CRC: ${archive.label}!/$name" }
+                    if (bytes != null) {
+                        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                        if (!seen.add(HexFormat.of().formatHex(digest))) continue
+                        val child = Archive("${archive.label}!/$name") { bytes.inputStream() }
+                        archives.add(child)
+                        // ZipInputStream alone accepts arbitrary bytes or a missing central directory.
+                        val temp = Files.createTempFile("modporter-sdk-", ".jar")
+                        try {
+                            Files.write(temp, bytes)
+                            inspect(temp, child)
+                        } finally {
+                            Files.delete(temp)
+                        }
+                    } else if (name.endsWith(".class") && name != "module-info.class" && !name.startsWith("META-INF/")) {
+                        val previous = owners.putIfAbsent(name, archive)
+                        require(previous == null) {
+                            "Duplicate SDK class $name: ${previous?.label} and ${archive.label}"
+                        }
                     }
                 }
+            }
+        }
+
+        fun find(entries: List<String>): ByteArray? {
+            val name = entries.firstOrNull { it in owners } ?: return null
+            val archive = owners.getValue(name)
+            archive.path?.let { path ->
+                JarFile(path.toFile()).use { file ->
+                    return file.getInputStream(file.getJarEntry(name)).use { it.readBytes() }
+                }
+            }
+            return ZipInputStream(archive.open()).use { zip ->
+                var entry = zip.nextEntry
+                while (entry != null && entry.name != name) entry = zip.nextEntry
+                checkNotNull(entry) { "Missing indexed SDK class $name" }
+                zip.readBytes()
             }
         }
     }
 
     companion object {
+        /** The v1 lock stores the primary JAR separately. Plain custom locks declare it first. */
+        internal fun gradleOrder(primary: Path, libraries: List<Path>): List<Path> {
+            val directory = primary.parent?.fileName.toString()
+            if (!directory.startsWith("gradle-index-")) return listOf(primary) + libraries
+            val index = directory.removePrefix("gradle-index-").toIntOrNull()
+            require(index != null && index in 0..libraries.size) { "Invalid SDK classpath position" }
+            return libraries.toMutableList().apply { add(index, primary) }
+        }
+
         fun candidateClassEntries(className: String): List<String> {
             val clean = className.trim()
                 .removePrefix("L")
@@ -168,42 +221,8 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
             return entries.toList()
         }
 
-        internal fun findClassBytesInJars(jars: List<Path>, classEntries: List<String>): ByteArray? {
-            val wanted = classEntries.toSet()
-            for (jar in jars) {
-                val found = run {
-                    JarFile(jar.toFile()).use archive@ { jf ->
-                        for (w in classEntries) {
-                            val e = jf.getJarEntry(w)
-                            if (e != null && !e.isDirectory) {
-                                return@archive jf.getInputStream(e).use { it.readBytes() }
-                            }
-                        }
-                        val entries = jf.entries()
-                        while (entries.hasMoreElements()) {
-                            val e = entries.nextElement()
-                            if (!e.isDirectory && e.name.endsWith(".jar") &&
-                                (e.name.startsWith("META-INF/jars/") || e.name.startsWith("META-INF/jarjar/"))
-                            ) {
-                                val nested = jf.getInputStream(e).use { it.readBytes() }
-                                ZipInputStream(ByteArrayInputStream(nested)).use { zis ->
-                                    var sub = zis.nextEntry
-                                    while (sub != null) {
-                                        if (!sub.isDirectory && sub.name in wanted) {
-                                            return@archive zis.readBytes()
-                                        }
-                                        sub = zis.nextEntry
-                                    }
-                                }
-                            }
-                        }
-                        null
-                    }
-                }
-                if (found != null) return found
-            }
-            return null
-        }
+        internal fun findClassBytesInJars(jars: List<Path>, classEntries: List<String>): ByteArray? =
+            Classpath(jars).find(classEntries)
 
         /**
          * Minimal, spec-compliant JVM classfile reader (supports up to Java 25 / major 69)
@@ -211,7 +230,7 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
          * methods `(name, descriptor)`.
          */
         fun parseJvmClassMembers(bytes: ByteArray): ClassMembers {
-            val input = DataInputStream(ByteArrayInputStream(bytes))
+            val input = DataInputStream(bytes.inputStream())
             val magic = input.readInt()
             require(magic == 0xCAFEBABE.toInt()) { "Invalid classfile magic" }
             input.readUnsignedShort() // minor

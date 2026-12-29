@@ -36,6 +36,7 @@ builds and resources before converting a copy of your project.
 | **NeoForge `1.21.1` -> Forge `1.20.1`** | Experimental | Forge `47.4.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.14](docs/verification-0.5.14-neo1211-backport.json) |
 | **NeoForge `1.21.1` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | [v0.5.1](docs/strict-0.5.1.json) · [v0.5.0](docs/strict-0.5.0.json) |
 | **NeoForge `26.1.2` -> NeoForge `1.21.1`** | Experimental | NeoForge `21.1.230`, Java `21`, Gradle `8.14.4`, ModDevGradle `2.0.140` | `--experimental` | [v0.5.15](docs/verification-0.5.15-neo2612-backport.json) |
+| **Fabric `26.2` -> NeoForge `26.2`** | Experimental (source only) | NeoForge `26.2.0.95`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.151` | `--experimental` | Outside this release |
 | **NeoForge `26.2` -> NeoForge `26.1.2`** | Experimental | NeoForge `26.1.2.126`, Java `25`, unobfuscated, Gradle `9.2.1`, ModDevGradle `2.0.148` | `--experimental` | [v0.5.20](docs/verification-0.5.20-neoforge-262-to-2612.json) · [v0.5.18](docs/verification-0.5.18-neoforge-262-to-2612.json) · [v0.5.17](docs/verification-0.5.17-neoforge-262-to-2612.json) |
 
 *Multi-hop `1.20.1 -> 26.1.2` runs sequentially (`1.20.1 -> 1.21.1`, then `1.21.1 -> 26.1.2`); verified end-to-end on Construction Wand, InstantWorldMirror.*

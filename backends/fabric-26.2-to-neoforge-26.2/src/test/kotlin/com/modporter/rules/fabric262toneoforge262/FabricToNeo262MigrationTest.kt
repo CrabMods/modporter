@@ -248,7 +248,13 @@ class FabricToNeo262MigrationTest {
                  "source":$source,"target":$target,"sourceClasspath":[],"targetClasspath":[$extra]}
             """.trimIndent())
             val pair = requireNotNull(com.modporter.registry.SdkPair.resolve(lock, context))
-            val passes = provider.create(context, com.modporter.registry.PipelineOptions(sdkPair = pair))
+            val options = com.modporter.registry.PipelineOptions(sdkPair = pair)
+            if (extra.isNotEmpty()) {
+                val error = kotlin.test.assertFailsWith<IllegalArgumentException> { provider.create(context, options) }
+                assertTrue("Duplicate SDK class $owner.class" in error.message.orEmpty())
+                continue
+            }
+            val passes = provider.create(context, options)
             assertEquals(listOf(10, 20, 30, 40), passes.map { it.order })
             val sdk = FabricToNeo262SdkContext(pair)
             val owners = listOf(
@@ -264,8 +270,7 @@ class FabricToNeo262MigrationTest {
             assertEquals(34, ids.distinct().size)
             assertTrue(passes.all { it.registeredRuleIds.isNotEmpty() })
             val members = sdk.accessOwner(owner)
-            if (extra.isEmpty()) assertTrue(("sampleField" to "I") in requireNotNull(members).fields)
-            else assertEquals(null, members)
+            assertTrue(("sampleField" to "I") in requireNotNull(members).fields)
         }
     }
 
@@ -428,6 +433,55 @@ class FabricToNeo262MigrationTest {
                 both
             }
             assertEquals(reports.first(), reports.last())
+        }
+    }
+
+    @Test
+    fun fabricPredicatesUseStableSdkVersionsAndRequireEveryBound() {
+        val loader = Fabric262Versions.LOADER
+        val api = Fabric262Versions.API
+        for (range in listOf("*", "=0.20.1", "0.20.1", "0.20.x", "^0.19.3", "~0.20.0",
+            ">0.20.1-rc.1 <=0.20.1", ">=0.19.3 <0.21")) {
+            assertTrue(Fabric262Versions.satisfies(loader, range), range)
+        }
+        for (range in listOf("=0.161.2+26.2", ">=0.152.1+26.2 <0.162.0", "0.161.2", ">=0.99.9")) {
+            assertTrue(Fabric262Versions.satisfies(api, range), range)
+        }
+        for (range in listOf("", "0.19.3", ">0.20.1", "~0.19.3", ">=0.20.x", ">=0.19 <0.20.1",
+            ">=2147483648.0.0", ">=0.19.0 || <0.1", ">=0.19.0+bad..tag", "==0.20.1")) {
+            assertFalse(Fabric262Versions.satisfies(loader, range), range)
+        }
+    }
+
+    @Test
+    fun unsupportedAndUnsatisfiedDependenciesLeaveProjectUntouched() {
+        for ((i, deps) in listOf(
+            """{"fabricloader":"=0.19.3"}""", """{"fabric-api":">=999.0.0+26.2"}""",
+            """{"fabric-api":"=0.152.1+26.2"}""", """{"fabric-api":"bogus+26.2"}""",
+            """{"fabricloader":">=${'$'}{missing}"}""", """{"fabric-api":">=0.152.1 <0.161.2"}""",
+        ).withIndex()) {
+            val root = tempDir.resolve("constraint-$i")
+            writeFabric262Project(root, dependsJson = deps, entrypointsJson = "{}", javaFiles = emptyMap())
+            val before = tree(root)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == FabricToNeo262RuleIds.METADATA_MODS_TOML && it.reason.startsWith("[MISSING_TARGET_SDK]")
+            }, deps)
+            assertEquals(0, result.totalChanges)
+            assertEquals(before, tree(root))
+        }
+    }
+
+    @Test
+    fun gradleCoordinatesMustMatchThePinnedSdkArtifacts() {
+        for ((i, replacement) in listOf("0.20.1" to "0.19.3", "0.161.2+26.2" to "999.0.0+26.2").withIndex()) {
+            val root = tempDir.resolve("coordinate-$i")
+            writeFabric262Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val properties = root.resolve("gradle.properties")
+            properties.writeText(properties.readText().replace(replacement.first, replacement.second))
+            val before = tree(root)
+            assertTrue(stagedPipeline().run(root).totalErrors > 0)
+            assertEquals(before, tree(root))
         }
     }
 
@@ -2263,6 +2317,17 @@ class FabricToNeo262MigrationTest {
     }
 
     @Test
+    fun sdkRestoresPrimarySlotWithoutSortingLibraries() {
+        val z = tempDir.resolve("z.jar")
+        val a = tempDir.resolve("a.jar")
+        val main = tempDir.resolve("gradle-index-1/minecraft.jar")
+        assertEquals(listOf(z, main, a), FabricToNeo262SdkContext.gradleOrder(main, listOf(z, a)))
+        kotlin.test.assertFailsWith<IllegalArgumentException> {
+            FabricToNeo262SdkContext.gradleOrder(tempDir.resolve("gradle-index-3/main.jar"), listOf(z, a))
+        }
+    }
+
+    @Test
     fun `nested SDK lookup returns the requested entry only from supported jar locations`() {
         fun archive(name: String, bytes: ByteArray): ByteArray {
             val output = java.io.ByteArrayOutputStream()
@@ -2284,6 +2349,33 @@ class FabricToNeo262MigrationTest {
             else assertTrue(payload.contentEquals(actual))
             assertEquals(null, FabricToNeo262SdkContext.findClassBytesInJars(listOf(jar), listOf("demo/Other.class")))
         }
+    }
+
+    @Test
+    fun sdkRejectsInvalidArchivesAndAmbiguousNestedClassesEvenAfterAnEarlierHit() {
+        fun jar(file: String, name: String, bytes: ByteArray): Path {
+            val path = tempDir.resolve(file)
+            java.util.zip.ZipOutputStream(Files.newOutputStream(path)).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+            return path
+        }
+        val entry = "demo/Owner.class"
+        val direct = jar("direct.jar", entry, byteArrayOf(1))
+        val other = jar("other.jar", entry, byteArrayOf(2))
+        val copy = jar("repeat.jar", "META-INF/jars/copy.jar", Files.readAllBytes(direct))
+        fun lookup(otherJar: Path) = FabricToNeo262SdkContext.findClassBytesInJars(listOf(direct, otherJar), listOf(entry))
+        assertTrue(byteArrayOf(1).contentEquals(lookup(copy)))
+        val conflict = jar("conflict.jar", "META-INF/jarjar/lib.jar", Files.readAllBytes(other))
+        val failure = kotlin.test.assertFailsWith<IllegalArgumentException> { lookup(conflict) }
+        assertTrue("Duplicate SDK class $entry" in failure.message.orEmpty())
+        val broken = Files.write(tempDir.resolve("invalid.jar"), byteArrayOf(0))
+        kotlin.test.assertFailsWith<java.util.zip.ZipException> { lookup(broken) }
+        val nested = jar("invalid-nested.jar", "META-INF/jars/truncated.jar", Files.readAllBytes(other).dropLast(22).toByteArray())
+        kotlin.test.assertFailsWith<java.util.zip.ZipException> { lookup(nested) }
+        kotlin.test.assertFailsWith<java.io.IOException> { lookup(tempDir.resolve("absent.jar")) }
     }
 
     @Test
@@ -2372,6 +2464,28 @@ class FabricToNeo262MigrationTest {
             val res = stagedPipeline().run(bad)
             assertTrue(res.totalErrors > 0, "Expected refusal for negative case $case")
             assertEquals(before, tree(bad), "Negative case $case must leave tree untouched")
+        }
+    }
+
+    @Test
+    fun tomlDescriptionsPreserveLineEndingsAndEscapeControls() {
+        val cases = listOf(
+            "one\ntwo" to "'''\none\ntwo'''",
+            "\none\n\n" to "'''\n\none\n\n'''",
+            "a\r\nb\rc" to "\"a\\r\\nb\\rc\"",
+            "x\n\u0000\u001f\u007f" to "\"x\\n\\u0000\\u001f\\u007f\"",
+            "'''\n\\\"\"\"" to "\"'''\\n\\\\\\\"\\\"\\\"\"",
+        )
+        for ((i, pair) in cases.withIndex()) {
+            val root = tempDir.resolve("description-$i")
+            writeFabric262Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val fmj = root.resolve("src/main/resources/fabric.mod.json")
+            val encoded = kotlinx.serialization.json.JsonPrimitive(pair.first).toString()
+            fmj.writeText(fmj.readText().replace("\"Demo Fabric 26.2 mod\"", encoded))
+            val result = stagedPipeline().run(root)
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
+            val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+            assertTrue("\ndescription = ${pair.second}\n" in toml, toml)
         }
     }
 

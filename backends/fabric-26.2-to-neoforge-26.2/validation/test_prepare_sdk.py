@@ -1,0 +1,106 @@
+"""Offline SDK export controls using synthetic archives only."""
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+import prepare_sdk as sdk
+
+
+def archive(**entries):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as jar:
+        for name, payload in entries.items():
+            jar.writestr(name, payload)
+    return out.getvalue()
+
+
+class SdkClasspathTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def jar(self, name, entries):
+        path = self.root / name
+        path.write_bytes(archive(**entries))
+        return path
+
+    def test_lock_preserves_gradle_order_for_both_sides_and_primary_slot(self):
+        markers = ("net/minecraft/resources/Identifier.class", "net/minecraft/world/item/Item.class")
+        source = self.jar("source.jar", dict.fromkeys(markers, b"source"))
+        target = self.jar("target.jar", dict.fromkeys(markers, b"target"))
+        z = self.jar("z.jar", {"demo/Z.class": b"z"})
+        a = self.jar("a.jar", {"net/neoforged/fml/ModList.class": b"a"})
+        loader = self.jar("loader.jar", {"demo/Loader.class": b"L"})
+        api = self.jar("api.jar", {"META-INF/jars/inside.jar": archive(**{"demo/Api.class": b"A"})})
+        alias = self.root / "alias.jar"
+        alias.write_bytes(z.read_bytes())
+        src = [z, api, source, alias, loader, a]
+        dst = [z, target, a, alias]
+
+        def export(work, *_):
+            files = dst if "neoforge" in work.name else src
+            (work / "classpath-spec.json").write_text(json.dumps({"compileClasspath": list(map(str, files))}))
+
+        with patch.object(sdk, "_download_verified", side_effect=[loader, api]), \
+                patch.object(sdk, "_copy_wrapper"), patch.object(sdk, "_run_gradle", side_effect=export):
+            result = sdk.prepare_sdks(self.root, self.root, self.root, self.root / "home")
+        lock = json.loads(Path(result["sdkLock"]).read_bytes())
+        for side, position, expected in (("source", 2, [z, api, source, loader, a]), ("target", 1, [z, target, a])):
+            self.assertEqual(f"gradle-index-{position}", Path(lock[side]["path"]).parent.name)
+            rows = lock[side + "Classpath"]
+            rows.insert(position, lock[side])
+            self.assertEqual([sdk._sha256(p) for p in expected], [r["sha256"] for r in rows])
+            self.assertEqual([p.read_bytes() for p in expected], [(self.root / r["path"]).read_bytes() for r in rows])
+
+    def test_class_ownership_includes_nested_jars_and_deduplicates_exact_archives(self):
+        first = self.jar("first.jar", {"demo/Foo.class": b"one"})
+        second = self.jar("second.jar", {"demo/Foo.class": b"one", "resource": b"different archive"})
+        with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Foo.class"):
+            sdk._inspect_classpath([first, second])
+        for folder in ("jars", "jarjar"):
+            container = self.jar("container.jar", {f"META-INF/{folder}/dep.jar": first.read_bytes()})
+            self.assertEqual(2, len(sdk._inspect_classpath([container, first, first])))
+            with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Foo.class"):
+                sdk._inspect_classpath([container, second])
+
+    def test_resource_only_jars_are_valid_but_invalid_entries_are_fatal(self):
+        valid = self.jar("resource.jar", {"metadata": b"test"})
+        self.assertEqual(1, len(sdk._inspect_classpath([valid])))
+        bad = self.root / "broken.jar"
+        bad.write_bytes(b"not a zip")
+        truncated = self.jar("crc.jar", {"demo/A.class": b"original"})
+        truncated.write_bytes(truncated.read_bytes().replace(b"original", b"modified"))
+        nested = self.jar("nested.jar", {"META-INF/jarjar/bad.jar": bad.read_bytes()})
+        for path in (bad, self.root / "missing.jar", self.root, self.jar("empty.jar", {}), truncated, nested):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, path.name):
+                sdk._inspect_classpath([valid, path])
+        with patch.object(zipfile, "ZipFile", side_effect=PermissionError("denied")):
+            with self.assertRaisesRegex(ValueError, "resource.jar"):
+                sdk._inspect_classpath([valid])
+
+    def test_missing_pin_is_not_prepended_to_the_export(self):
+        primary = self.jar("main.jar", {"demo/Main.class": b"m"})
+        pin = self.jar("pin.jar", {"demo/Pin.class": b"p"})
+        with self.assertRaisesRegex(ValueError, "pin.jar"):
+            sdk._collect_classpath_libs([primary], self.root / "libs", self.root / "out.jar",
+                                        ("demo/Main.class",), (pin,))
+
+    def test_predicate_versions_match_the_sdk_recipe_and_profile(self):
+        component = Path(__file__).resolve().parents[1]
+        values = next((component / "src/main").rglob("FabricToNeo262Values.kt")).read_text(encoding="utf-8")
+        version = json.loads((component / "component.json").read_bytes())["profiles"][0]["loaderVersion"]
+        self.assertIn(f'const val LOADER = "{version}"', values)
+        for key, (name, url, _) in zip(("LOADER", "API"), sdk.PINNED_SOURCE_MAVEN, strict=True):
+            pin = url.split("/")[-2]
+            self.assertIn(f'const val {key} = "{pin}"', values)
+            self.assertTrue(name.endswith(f"-{pin}.jar"))
+            self.assertIn(f':{pin}"', Path(sdk.__file__).read_text(encoding="utf-8"))
+
+
+if __name__ == "__main__":
+    unittest.main()

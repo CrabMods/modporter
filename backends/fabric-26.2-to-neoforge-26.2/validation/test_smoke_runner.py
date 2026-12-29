@@ -33,6 +33,12 @@ class SmokeEvidenceTest(unittest.TestCase):
         md = "**Mode**: APPLIED\n**Total skipped**: 0\n**Total errors**: 0\n**Total changes**: " + str(sum(activity.values()))
         return md, dict(schemaVersion=1, route=smoke.ROUTE_ID, dryRun=False, passes=passes)
 
+    def test_fixture_command_is_executable(self):
+        project = self.root / "fixture"
+        smoke._write_smoke_fixture(project, Path(__file__).resolve().parents[3])
+        source = next(project.rglob("SmokeFabric262Mod.java")).read_text(encoding="utf-8")
+        self.assertIn('dispatcher.register(Commands.literal("smokefabric262").executes(ctx -> 1));', source)
+
     def test_registration_matches_component(self):
         component = Path(__file__).resolve().parents[1]
         files = component / "src/main/kotlin/com/modporter/rules/fabric262toneoforge262"

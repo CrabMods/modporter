@@ -1149,8 +1149,8 @@ tasks.withType(JavaCompile).configureEach {
                     ">=$TARGET_MC_VERSION", "$TARGET_MC_VERSION.x", "*",
                 )
                 "java" -> constraint in setOf("25", ">=25", ">=21", ">=17", "*")
-                "fabricloader" -> isSatisfiedFabricLoaderConstraint(constraint)
-                "fabric-api" -> isSatisfiedFabricApiConstraint(constraint)
+                "fabricloader" -> Fabric262Versions.satisfies(Fabric262Versions.LOADER, constraint)
+                "fabric-api" -> Fabric262Versions.satisfies(Fabric262Versions.API, constraint)
                 else -> false
             }
             if (proven) continue
@@ -1176,6 +1176,7 @@ tasks.withType(JavaCompile).configureEach {
         }
 
         fun escToml(s: String): String = JsonPrimitive(s).toString().drop(1).dropLast(1)
+            .replace("\u007f", "\\u007f")
 
         val sb = StringBuilder()
         sb.appendLine("license = \"${escToml(meta.license)}\"")
@@ -1199,22 +1200,14 @@ tasks.withType(JavaCompile).configureEach {
         if (meta.contributors.isNotEmpty()) {
             sb.appendLine("credits = \"${escToml(meta.contributors.joinToString(", "))}\"")
         }
-        val normDesc = meta.description.replace("\r\n", "\n").replace("\r", "\n")
-        if ('\n' in normDesc) {
-            if ("'''" !in normDesc && '\\' !in normDesc && !normDesc.endsWith("'")) {
-                sb.appendLine("description = '''")
-                sb.append(normDesc)
-                if (!normDesc.endsWith("\n")) sb.appendLine()
-                sb.appendLine("'''")
-            } else {
-                val safeMulti = normDesc.replace("\\", "\\\\").replace("\"\"\"", "\\\"\\\"\\\"")
-                sb.appendLine("description = \"\"\"")
-                sb.append(safeMulti)
-                if (!safeMulti.endsWith("\n")) sb.appendLine()
-                sb.appendLine("\"\"\"")
-            }
+        val description = meta.description
+        // TOML trims the first LF after the opening delimiter. Close immediately after the value.
+        if ('\n' in description && "'''" !in description && !description.endsWith("'") &&
+            description.none { (it < ' ' && it != '\n' && it != '\t') || it == '\u007f' }) {
+            sb.appendLine("description = '''")
+            sb.append(description).appendLine("'''")
         } else {
-            sb.appendLine("description = \"${escToml(normDesc)}\"")
+            sb.appendLine("description = \"${escToml(description)}\"")
         }
 
         for (mixin in info.mixinDeclarations) {
@@ -1260,22 +1253,6 @@ tasks.withType(JavaCompile).configureEach {
         edits.put(tomlPath, sb.toString(), retire = fmj)
     }
 
-    private fun isSatisfiedFabricLoaderConstraint(constraint: String): Boolean {
-        if (constraint == "*") return true
-        val m = FABRIC_LOADER_CONSTRAINT.matchEntire(constraint) ?: return false
-        val major = m.groupValues[1].toIntOrNull() ?: return false
-        val minor = m.groupValues[2].toIntOrNull() ?: return false
-        val patch = m.groupValues[3].toIntOrNull() ?: return false
-        if (major != 0) return false
-        return minor < 20 || (minor == 20 && patch <= 1)
-    }
-
-    private fun isSatisfiedFabricApiConstraint(constraint: String): Boolean {
-        if (constraint == "*") return true
-        val raw = constraint.removePrefix(">=").removePrefix("=")
-        return raw.matches(FabricToNeo262Values.apiVersion)
-    }
-
     private fun provenVersion(coordinate: String, version: String, properties: Map<String, String>): Boolean {
         val allowed = when (coordinate) {
             "com.mojang:minecraft" -> setOf("minecraft_version")
@@ -1287,8 +1264,8 @@ tasks.withType(JavaCompile).configureEach {
         val resolved = if (key == null) version else properties[key] ?: return false
         return when (coordinate) {
             "com.mojang:minecraft" -> resolved == TARGET_MC_VERSION
-            "net.fabricmc:fabric-loader" -> resolved.matches(FabricToNeo262Values.loaderVersion)
-            else -> resolved.matches(FabricToNeo262Values.apiVersion)
+            "net.fabricmc:fabric-loader" -> resolved == Fabric262Versions.LOADER
+            else -> resolved == Fabric262Versions.API
         }
     }
 
@@ -1303,7 +1280,6 @@ tasks.withType(JavaCompile).configureEach {
 
         private val INTERNAL_NAME = FabricToNeo262Values.internalName
         private val MEMBER_NAME = FabricToNeo262Values.memberName
-        private val FABRIC_LOADER_CONSTRAINT = Regex("""^(?:>=|=)?(\d+)\.(\d+)\.(\d+)$""")
         private val PROPERTY_LOOKUPS = setOf(
             "property", "findProperty", "getProperty", "hasProperty", "gradleProperty", "getByName", "get", "getAt",
         )
