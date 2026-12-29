@@ -27,7 +27,7 @@ class Forge189To1710RulePackProvider : RulePackProvider {
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
         require(context.route.id == ROUTE && context.route.from == "forge@1.8.9" &&
             context.route.to == "forge@1.7.10")
-        return listOf(BackportPass(requireNotNull(options.sdkPair) { "$ROUTE requires --sdk-lock" }))
+        return listOf(BackportPass(options.sdkPair))
     }
 }
 
@@ -60,7 +60,7 @@ internal inline fun requireInput(valid: Boolean, reason: () -> String) {
 
 /** All transformations share the same decision. The host may continue after a failed Pass. */
 internal class BackportPass(
-    private val sdk: SdkPair,
+    private val sdk: SdkPair?,
     private val beforeInstall: (Path) -> Unit = {},
 ) : AnalyzeOnPreviewCopy {
     override val name = "Forge 1.8.9 to 1.7.10 backport"
@@ -78,7 +78,8 @@ internal class BackportPass(
         var relative = Path.of(".")
         var rule = Rule.SDK
         try {
-            SdkSurface.verify(sdk)
+            val verifiedSdk = sdk ?: throw InvalidInput("$ROUTE requires --sdk-lock")
+            SdkSurface.verify(verifiedSdk)
             rule = Rule.BUILD
             requireInput(Files.isDirectory(root) && !Files.isSymbolicLink(root)) { "Expected a real project directory" }
             val files = Files.walk(root).use { paths ->
@@ -132,9 +133,9 @@ internal class BackportPass(
                             val result = JavaBackport.rewrite(source)
                             if (result.edits.any { it.rule == Rule.KEY_INPUT }) {
                                 rule = Rule.SDK
-                                SdkSurface.verifyKeyInput(sdk)
+                                SdkSurface.verifyKeyInput(verifiedSdk)
                                 if (result.edits.any { "SideOnly" in it.after || "fontRenderer" in it.after || "TickEvent" in it.after || "ClientRegistry" in it.after }) {
-                                    SdkSurface.verifyClientListener(sdk)
+                                    SdkSurface.verifyClientListener(verifiedSdk)
                                 }
                                 rule = Rule.JAVA
                             }

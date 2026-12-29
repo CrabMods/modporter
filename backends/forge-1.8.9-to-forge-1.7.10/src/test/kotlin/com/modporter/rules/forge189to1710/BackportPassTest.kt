@@ -414,7 +414,6 @@ class BackportPassTest {
     }
 
     @Test fun serviceLoaderPreviewThenOneAtomicDecision() {
-        assertFails { RulePacks.create(PACK, context, PipelineOptions()) }
         val pass = pass()
         val root = project()
         val before = snapshot(root)
@@ -599,5 +598,22 @@ class BackportPassTest {
         }
         for (artifact in listOf("source", "target", null))
             assertEquals(reports("left-private-$artifact", artifact), reports("right-private-$artifact", artifact))
+    }
+
+    @Test fun providerResolvesWithoutSdkPairAndPassRefusesFailClosed() {
+        val root = project()
+        val before = snapshot(root)
+        for (opts in listOf(PipelineOptions(), PipelineOptions(offline = true))) {
+            val passes = RulePacks.create(PACK, context, opts)
+            val pass = assertIs<BackportPass>(passes.single())
+            for (result in listOf(pass.analyze(root), pass.apply(root))) {
+                assertTrue(result.changes.isEmpty() && result.errors.isEmpty() && result.fallbacks.isEmpty())
+                val refusal = result.refusals.single()
+                assertEquals(Rule.SDK.id, refusal.ruleId)
+                assertEquals(Path.of("."), refusal.file)
+                assertEquals("$ROUTE requires --sdk-lock", refusal.reason)
+                assertEquals(before, snapshot(root))
+            }
+        }
     }
 }
