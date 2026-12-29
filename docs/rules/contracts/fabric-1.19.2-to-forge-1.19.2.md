@@ -41,7 +41,7 @@ The [JUnit suite](../../../backends/fabric-1.19.2-to-forge-1.19.2/src/test/kotli
 **PENDING Linux JVM.** Run the component JUnit suite on a full JDK with
 symlink, hard-link and atomic-move support. The synthetic SDKs exercise
 source and target attribution. They provide no real-game compatibility evidence.
-Supply a route-bound `modporter.sdk-pair.v1` lock for smoke via `FABRIC1192_FORGE1192_SDK_LOCK`
+Smoke prepares the pair unless a custom lock is supplied via `FABRIC1192_FORGE1192_SDK_LOCK`
 or `--sdk-lock`. Both ordered classpaths must be complete. Manifest
 `Class-Path` entries, undeclared libraries, missing symbols and ambiguous
 calls veto the project before publication. Use the mapping namespace selected
@@ -55,6 +55,25 @@ preserves a racing editor's save and reports any original retained in the
 exclusive journal. Atomic moves protect individual entries. A machine crash
 can still require journal recovery.
 
-The pinned baseline lacks a ZIP auto-SDK recipe for this edge. Validate the
-component separately and keep distribution acceptance pending a reviewed
-recipe and real SDK verification.
+Run the extracted ZIP online and offline on Linux. Validate recipe bytes,
+namespace selection, complete classpaths, target compilation and the smoke
+receipt before qualifying this route.
+
+## Publication and SDK ownership
+
+The route binds the transaction directory, live parents and journal entries to
+physical identities. On directory replacement, stop recovery and preserve both
+trees for inspection. A cleanup warning after commit does not undo publication.
+The ZIP prepares JDK 17 SDKs. An explicit pair uses the route's `sdk.json` beside
+both primary JARs, with ordered relative classpaths. Each attribution checks
+the lock, file identities, SHA-256 and namespace before compiling from copies.
+The source Loom declaration and pinned properties select official or Yarn
+mappings. For standalone ZIP cache preparation specify `--mappings official`
+or `--mappings yarn`. Each namespace has its own cache.
+
+### Open shared-core follow-up P1-01
+
+The provider rejects literal parent traversal. The public engine still normalizes
+the root in `Pipeline.runPasses` before the provider sees it. Validate original
+root spelling before normalization and add preview and apply regression tests
+through `MigrationEngine.run`. Direct pass tests do not cover that boundary.

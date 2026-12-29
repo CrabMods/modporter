@@ -3,7 +3,6 @@ package com.modporter.rules.fabric1192toforge1192
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.modporter.core.pipeline.Change
-import com.modporter.registry.SdkPair
 import com.modporter.core.pipeline.Confidence
 import java.io.StringReader
 import java.nio.file.Files
@@ -185,7 +184,7 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     // Include helpers and the generated bridge. Never depend on a workstation classpath.
-    fun attribute(pair: SdkPair) {
+    fun attribute(pair: LockedSdk, yarn: Boolean) {
         rule = "scope"
         file = root
         val before = sources.associateWith { inputs.getValue(projectPath(root, it)).text }
@@ -195,8 +194,8 @@ internal class ProjectPlan(private val root: Path) {
                 after[root.relativize(path).joinToString("/")] = requireNotNull(text)
             }
         }
-        SdkAttribution.check(before, listOf(pair.source) + pair.sourceClasspath, true)
-        SdkAttribution.check(after, listOf(pair.target) + pair.targetClasspath, false)
+        SdkAttribution.check(before, pair, true, yarn)
+        SdkAttribution.check(after, pair, false, false)
     }
 
     fun commit(transaction: ProjectTransaction = ProjectTransaction()) = transaction.publish(root, inputs, outputs, ::verify)

@@ -5,7 +5,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.attribute.BasicFileAttributes
 
 private class InputDrift(val path: Path) : IOException("Reviewed file identity or bytes changed")
@@ -40,7 +39,7 @@ internal class PublicationFailure(val errors: List<String>, cause: Exception) : 
 
 internal class ProjectTransaction(
     private val beforePublish: (Path) -> Unit = {},
-    private val deleteBackup: (Path) -> Unit = { Files.delete(it) },
+    private val deleteBackup: (Path) -> Unit = {},
     private val beforeUndo: (Path) -> Unit = {},
 ) {
     fun publish(
@@ -49,6 +48,7 @@ internal class ProjectTransaction(
     ): List<ReportNote> {
         // Exclusive create is the project lock. Never reuse or remove another
         // writer's staging directory, even after a crash or incomplete recovery.
+        val guard: Journal
         val work = root.resolve(".modporter-f2f-1192")
         val staged = linkedMapOf<Path, Path>()
         val backups = linkedMapOf<Path, Path>()
@@ -59,7 +59,7 @@ internal class ProjectTransaction(
             for (path in inputs.keys + outputs.keys) checkProjectPath(root, path)
             require(outputs.all { (path, text) -> text != null || path in inputs }) { "Unreviewed retirement" }
             require(root.toRealPath() == root)
-            Files.createDirectory(work)
+            guard = Journal(work, inputs.keys + outputs.keys)
         } catch (failure: Exception) {
             throw PublicationFailure(listOf("Cannot acquire ${relative(work)} (${failure.javaClass.simpleName})"), failure)
         }
@@ -73,36 +73,35 @@ internal class ProjectTransaction(
                     continue
                 }
                 val tmp = work.resolve("${staged.size}.tmp")
-                Files.newOutputStream(tmp, java.nio.file.StandardOpenOption.CREATE_NEW).use { stream ->
-                    staged[path] = tmp
-                    stream.write(text.toByteArray())
-                }
+                guard.stage(tmp, text)
+                staged[path] = tmp
             }
             // Both publication and non-overwriting recovery require hard links.
             // Prove support before moving the first original out of the tree.
             current = work
-            val probe = Files.createLink(work.resolve("link-probe"), staged.values.first())
-            Files.delete(probe)
+            val probe = guard.link(work.resolve("link-probe"), staged.values.first())
+            guard.remove(probe)
             // Staging can take time. Repeat the full review under the lock,
             // then check each original again on both sides of the atomic move.
             verifyPlan(published, created)
             for (path in outputs.keys.sortedBy { outputs[it] == null }) {
                 current = path
                 beforePublish(path)
+                guard.verify()
                 checkProjectPath(root, path)
                 // Retirement is the last destructive step. Include edits and
                 // additions made while the earlier outputs were being linked.
                 if (outputs.getValue(path) == null) verifyPlan(published, created)
                 if (Files.notExists(path.parent, NOFOLLOW_LINKS)) {
                     require(path.parent.parent.toRealPath() == path.parent.parent)
-                    created.add(Files.createDirectory(path.parent))
+                    created.add(guard.createParent(path.parent))
                 }
                 require(path.parent.toRealPath() == path.parent)
                 inputs[path]?.let { original ->
                     original.verify(path)
                     val backup = work.resolve("${backups.size}-${path.fileName}.bak")
                     require(Files.notExists(backup, NOFOLLOW_LINKS))
-                    Files.move(path, backup, ATOMIC_MOVE)
+                    guard.claim(path, backup) { original.verify(path) }
                     backups[path] = backup
                     original.verify(backup)
                 }
@@ -111,7 +110,7 @@ internal class ProjectTransaction(
                     require(replacement.text == outputs.getValue(path))
                     // A hard link publishes without replacing a racing editor's
                     // file. The staged name also pins the identity for rollback.
-                    Files.createLink(path, tmp)
+                    guard.link(path, tmp)
                     published[path] = replacement
                 }
             }
@@ -124,6 +123,7 @@ internal class ProjectTransaction(
                 current = path
                 replacement.verify(path)
             }
+            guard.verifyAll()
         } catch (failure: Exception) {
             val reason = if (failure is InputDrift) {
                 "Reviewed file identity or bytes changed at ${relative(failure.path)}"
@@ -133,6 +133,7 @@ internal class ProjectTransaction(
             val errors = mutableListOf(reason)
             fun recover(path: Path, action: () -> Unit) {
                 try {
+                    guard.verify()
                     action()
                 } catch (error: Exception) {
                     errors.add("Recovery failed at ${relative(path)} (${error.javaClass.simpleName})")
@@ -146,31 +147,21 @@ internal class ProjectTransaction(
                     require(Files.notExists(undo, NOFOLLOW_LINKS))
                     beforeUndo(path)
                     checkProjectPath(root, path)
-                    Files.move(path, undo, ATOMIC_MOVE)
-                    // A save can win between the live check and the move.
-                    // Only unlink a verified publication in private storage.
-                    try {
-                        replacement.verify(undo)
-                    } catch (changed: Exception) {
-                        recover(undo) {
-                            Files.createLink(path, undo)
-                            Files.delete(undo)
-                        }
-                        throw changed
-                    }
-                    Files.delete(undo)
+                    guard.claim(path, undo) { replacement.verify(path) }
+                    replacement.verify(undo)
+                    guard.remove(undo)
                 }
             }
             for ((path, backup) in backups.entries.reversed()) recover(backup) {
                 // Restore the actual moved file, including any intervening edit.
                 // On a collision keep the backup for recovery, never overwrite.
                 checkProjectPath(root, path)
-                Files.createLink(path, backup)
-                Files.delete(backup)
+                guard.link(path, backup)
+                guard.remove(backup)
             }
-            for (tmp in staged.values) recover(tmp) { Files.delete(tmp) }
-            for (dir in created.asReversed()) recover(dir) { Files.delete(dir) }
-            recover(work) { Files.delete(work) }
+            for (tmp in staged.values) recover(tmp) { guard.remove(tmp) }
+            for (dir in created.asReversed()) recover(dir) { guard.removeDirectory(dir) }
+            recover(work) { guard.removeDirectory() }
             throw PublicationFailure(errors, failure)
         }
 
@@ -184,12 +175,12 @@ internal class ProjectTransaction(
                     "Migration committed. Retained ${relative(path)} (${error.javaClass.simpleName})."))
             }
         }
-        for (tmp in staged.values) cleanup(tmp) { Files.delete(tmp) }
+        for (tmp in staged.values) cleanup(tmp) { guard.remove(tmp) }
         for ((path, backup) in backups) cleanup(backup) {
             inputs.getValue(path).verify(backup)
-            deleteBackup(backup)
+            guard.remove(backup, deleteBackup)
         }
-        if (warnings.isEmpty()) cleanup(work) { Files.delete(work) }
+        if (warnings.isEmpty()) cleanup(work) { guard.removeDirectory() }
         return warnings
     }
 }

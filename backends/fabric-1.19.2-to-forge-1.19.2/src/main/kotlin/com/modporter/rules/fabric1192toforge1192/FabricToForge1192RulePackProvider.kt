@@ -29,9 +29,13 @@ class FabricToForge1192RulePackProvider : RulePackProvider {
 // plan so even the last Java file can veto the build and metadata conversions.
 internal class FabricToForgeProject(
     private val context: MigrationContext,
-    private val sdk: SdkPair?,
+    sdk: SdkPair?,
     private val transaction: ProjectTransaction = ProjectTransaction(),
 ) : ProjectScopedPass {
+    // Capture physical identities as soon as the resolved pair reaches this route.
+    private val binding = sdk?.let {
+        try { LockedSdk(it, context.route.id) } catch (_: Exception) { null }
+    }
     override val name = "Fabric 1.19.2 to Forge 1.19.2"
     override val order = 10
     override val migratesBuildRoot = true
@@ -84,8 +88,8 @@ internal class FabricToForgeProject(
             require(projectTypes.none { it.equals(bridge, ignoreCase = true) || it.startsWith("$bridge.") }) {
                 "Generated Forge entry class conflicts with a project type or package"
             }
-            if (sdk == null) return refused("Missing paired Fabric and Forge SDKs", "scope")
-            plan.attribute(sdk)
+            if (binding == null) return refused("Missing or invalid paired Fabric and Forge SDKs", "scope")
+            plan.attribute(binding, build.yarn)
             plan.verify()
         } catch (e: Entrypoints.Refusal) {
             return refused(requireNotNull(e.message), e.rule, e.line)

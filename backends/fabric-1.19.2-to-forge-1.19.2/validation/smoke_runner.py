@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import importlib.util
 from io import BytesIO
 import json
 import os
@@ -209,20 +210,25 @@ def main():
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC1192_FORGE1192_SDK_LOCK"))
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Provide --sdk-lock or FABRIC1192_FORGE1192_SDK_LOCK for the paired SDKs")
-    lock = args.sdk_lock.resolve(strict=True)
     work = args.work.resolve(strict=True)
     result = args.result.resolve()
     jar = args.jar.resolve(strict=True)
     producer = digest(jar)
-    lock_hash = digest(lock)
     cli, target = jdk("21"), jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
     rules = work / "rules.json"
     if result.parent != work or any(path.exists() for path in (source, project, report, rules, result)):
         raise ValueError("Expected a fresh component work directory and receipt")
+    if args.sdk_lock is not None:
+        lock = args.sdk_lock.resolve(strict=True)
+    else:
+        spec = importlib.util.spec_from_file_location("route_sdk", BACKEND / "validation/prepare_sdk.py")
+        recipe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recipe)
+        lock = Path(recipe.prepare_sdks(work / "sdk", BACKEND.parents[1], gradle_home=home,
+                                        jdk17_home=target.parents[1], mappings="official")["sdkLock"])
+    lock_hash = digest(lock)
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
