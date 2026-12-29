@@ -488,18 +488,26 @@ final class TypedMigration {
             // body of its own, and a local or anonymous subclass can expose distinct storage.
             private List<TreePath> dispatchTargets(ExecutableElement method) {
                 return dispatch.computeIfAbsent(method, selected -> {
-                    var bodies = new ArrayList<TreePath>();
+                    var bodies = new LinkedHashSet<TreePath>();
                     TreePath declaration = declarations.get(selected);
                     if (declaration != null && declaration.getLeaf() instanceof MethodTree tree &&
                             tree.getBody() != null) bodies.add(declaration);
-                    if (virtual(selected)) {
-                        for (var entry : declarations.entrySet()) {
-                            if (entry.getKey() instanceof ExecutableElement candidate && !candidate.equals(selected) &&
-                                    candidate.getSimpleName().equals(selected.getSimpleName()) &&
-                                    candidate.getParameters().size() == selected.getParameters().size() &&
-                                    entry.getValue().getLeaf() instanceof MethodTree override && override.getBody() != null &&
-                                    candidate.getEnclosingElement() instanceof TypeElement owner &&
-                                    elements.overrides(candidate, selected, owner)) bodies.add(entry.getValue());
+                    if (virtual(selected) && selected.getEnclosingElement() instanceof TypeElement base) {
+                        TypeMirror erasedBase = types.erasure(base.asType());
+                        for (Element element : declarations.keySet()) {
+                            if (!(element instanceof TypeElement sub) ||
+                                    !types.isSubtype(types.erasure(sub.asType()), erasedBase)) continue;
+                            // A subclass can implement an interface with a method inherited
+                            // from a parent that has no relationship to that interface.
+                            for (Element member : elements.getAllMembers(sub)) {
+                                if (!(member instanceof ExecutableElement candidate) ||
+                                        !candidate.getSimpleName().equals(selected.getSimpleName())) continue;
+                                TreePath source = declarations.get(candidate);
+                                if (source != null && source.getLeaf() instanceof MethodTree override &&
+                                        override.getBody() != null && elements.overrides(candidate, selected, sub)) {
+                                    bodies.add(source);
+                                }
+                            }
                         }
                     }
                     return List.copyOf(bodies);
@@ -851,20 +859,36 @@ final class TypedMigration {
                 };
             }
 
-            private boolean comparableMethod(ExecutableElement method, TreePath receiver, TypeElement enclosingType) {
+            private Set<TypeElement> boundTypes(TypeMirror receiver) {
+                Set<TypeElement> result = new LinkedHashSet<>();
+                Deque<TypeMirror> work = new ArrayDeque<>();
+                work.add(receiver);
+                while (!work.isEmpty()) {
+                    TypeMirror type = work.removeFirst();
+                    if (type instanceof TypeVariable variable) work.add(variable.getUpperBound());
+                    else if (type instanceof WildcardType wildcard) {
+                        if (wildcard.getExtendsBound() != null) work.add(wildcard.getExtendsBound());
+                    } else if (type instanceof IntersectionType intersection) {
+                        // Only the combined type may inherit the method and implement
+                        // Comparable. Preserve javac's intersection element as well.
+                        if (types.asElement(intersection) instanceof TypeElement combined) result.add(combined);
+                        work.addAll(intersection.getBounds());
+                    } else if (type instanceof DeclaredType declared &&
+                            declared.asElement() instanceof TypeElement actual) result.add(actual);
+                }
+                return result;
+            }
+
+            private boolean comparableMethod(ExecutableElement method, TypeMirror receiver) {
                 if (!(method.getEnclosingElement() instanceof TypeElement owner)) return false;
                 TypeElement comparable = elements.getTypeElement("java.lang.Comparable");
                 if (owner.equals(comparable)) return true;
                 // The receiver can inherit its implementation from a superclass that
                 // does not itself declare Comparable.
-                TypeElement actual = owner;
-                if (enclosingType != null) actual = enclosingType;
-                else if (receiver != null && types.asElement(trees.getTypeMirror(receiver)) instanceof TypeElement type) {
-                    actual = type;
-                }
-                for (Element member : comparable.getEnclosedElements()) {
-                    if (member instanceof ExecutableElement contract && elements.overrides(method, contract, actual)) {
-                        return true;
+                for (TypeElement actual : boundTypes(receiver)) {
+                    for (Element member : comparable.getEnclosedElements()) {
+                        if (member instanceof ExecutableElement contract &&
+                                elements.overrides(method, contract, actual)) return true;
                     }
                 }
                 return false;
@@ -879,7 +903,7 @@ final class TypedMigration {
                 boolean superCall = qualifier instanceof IdentifierTree id && id.getName().contentEquals("super") ||
                     qualifier instanceof MemberSelectTree member && member.getIdentifier().contentEquals("super");
                 if (receiver != null && !superCall) {
-                    if (!comparableMethod(method, receiver, null)) return false;
+                    if (!comparableMethod(method, trees.getTypeMirror(receiver))) return false;
                     comparisons.put(node, receiver);
                     return true;
                 }
@@ -888,7 +912,7 @@ final class TypedMigration {
                 // form supplies an explicit immutable value to prove at resolution.
                 for (TreePath at = getCurrentPath(); at != null; at = at.getParentPath()) {
                     if (at.getLeaf() instanceof ClassTree && trees.getElement(at) instanceof TypeElement type &&
-                            comparableMethod(method, receiver, type)) {
+                            comparableMethod(method, type.asType())) {
                         comparisons.put(node, null);
                         return true;
                     }
@@ -973,8 +997,19 @@ final class TypedMigration {
             private final class Callback extends Inputs {
                 private final Deque<TreePath> work = new ArrayDeque<>();
                 private final Set<Element> seen = new HashSet<>();
+                private final Set<Tree> seenPaths = Collections.newSetFromMap(new IdentityHashMap<>());
                 private final Set<Tree> targetScopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 private boolean resolved, opaque;
+
+                @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
+                    // Resolve inline factories just like bound ones. The work loop
+                    // will scan their receivers and arguments, including further calls.
+                    if (possibleCallable(trees.getTypeMirror(getCurrentPath()))) {
+                        work.add(getCurrentPath());
+                        return null;
+                    }
+                    return super.visitMethodInvocation(node, p);
+                }
 
                 @Override void reference(Element symbol) {
                     if (!seen.add(symbol)) return;
@@ -1013,6 +1048,7 @@ final class TypedMigration {
                     while (!work.isEmpty()) {
                         TreePath path = work.removeFirst();
                         Tree node = path.getLeaf();
+                        if (!seenPaths.add(node)) continue;
                         if (node instanceof ParenthesizedTree group) work.add(new TreePath(path, group.getExpression()));
                         else if (node instanceof TypeCastTree cast) work.add(new TreePath(path, cast.getExpression()));
                         else if (node instanceof ConditionalExpressionTree choice) {

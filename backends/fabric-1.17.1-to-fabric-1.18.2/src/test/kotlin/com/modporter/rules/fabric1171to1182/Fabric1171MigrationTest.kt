@@ -720,14 +720,17 @@ class Fabric1171MigrationTest {
         }
     }
 
-    private fun checkVerticalFlows(vararg bodies: String, returnType: String = "boolean") {
+    private fun checkVerticalFlows(
+        vararg bodies: String, returnType: String = "boolean", sourceCall: String = "world.floorOld()"
+    ) {
         val original = javaFile.readText()
         val signature = "int height(World world) { return world.floorOld(); }"
         for (body in bodies) {
             val code = "$returnType height(World world) { $body }"
+            assertTrue(sourceCall in code, body)
             javaFile.writeText(original.replace(signature, code))
             refused("yarn", "Unresolved vertical bound")
-            javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
+            javaFile.writeText(original.replace(signature, code.replace(sourceCall, "7")))
             val control = run(preview = true)
             assertEquals(0, control.totalErrors, "$body\n$control")
         }
@@ -1032,6 +1035,29 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun interfaceDispatchFindsStorageInheritedFromANonImplementingParent() {
+        val original = javaFile.readText()
+        val body = """
+            Integer[] out = {7};
+            interface Access { Integer[] getOut(); }
+            class Parent { public Integer[] getOut() { return out; } }
+            class Sink extends Parent implements Access {}
+            class Copier {
+                static void copy(Access a, World w) {
+                    java.util.List.of(w.floorOld()).toArray(a.getOut());
+                }
+            }
+            Copier.copy(new Sink(), world);
+            return out[0] + 32L > 31L;
+        """
+        checkVerticalFlows(body, sourceCall = "w.floorOld()")
+        val separate = body.replace("return out;", "return new Integer[1];")
+        javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $separate }"))
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
+    }
+
     @Test fun unrelatedSameSignatureDoesNotExposeStorage() {
         javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             boolean height(World world) {
@@ -1184,6 +1210,27 @@ class Fabric1171MigrationTest {
                 }
                 class Factory extends Base { @Override $factory nested() { $body } }
                 return new Factory().run();
+            """
+        )
+    }
+
+    @Test fun inlineFactoryReceiversRetainCallbacksAcrossMultipleCalls() {
+        val factory = "java.util.function.Supplier<java.util.function.IntConsumer>"
+        val sink = "v -> { long n = 32L; n += v; }"
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        checkVerticalFlows(
+            """
+                $forward
+                class Factory { static $factory build() { return () -> $sink; } }
+                Object alias = Factory.build().get();
+                $call
+            """,
+            """
+                $forward
+                interface Stage { $factory b(); }
+                class Factory { static Stage a() { return () -> () -> $sink; } }
+                Object alias = Factory.a().b().get();
+                $call
             """
         )
     }
@@ -1537,6 +1584,25 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun genericReceiversRetainInheritedComparableImplementations() {
+        fun check(bound: String) = """
+            class Base {
+                public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; }
+            }
+            class Gate extends Base implements Comparable<Integer> {}
+            class Check {
+                static <T extends $bound> int run(T c, World w) {
+                    return c.compareTo(w.floorOld());
+                }
+            }
+            return Check.run(new Gate(), world);
+        """
+        checkVerticalFlows(
+            check("Gate"), check("Base & Comparable<Integer>"),
+            returnType = "int", sourceCall = "w.floorOld()"
+        )
+    }
+
     @Test fun unboundComparableCannotClaimTheQueryExemption() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             int height(World world, Comparable<Integer> external) {
@@ -1552,6 +1618,20 @@ class Fabric1171MigrationTest {
     @Test fun readOnlyComparisonsSkipBothMutationAndOpaqueCallbackChecks() {
         val original = javaFile.readText()
         for (body in listOf(
+            """
+                class Base {
+                    public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; }
+                    public int compareTo(int v) { return 1; }
+                }
+                class Gate extends Base implements Comparable<Integer> {}
+                class Check {
+                    static <T extends Base & Comparable<Integer>> int run(T c, World w) {
+                        return c.compareTo(w.floorOld());
+                    }
+                }
+                Check.run(new Gate(), world);
+                return true;
+            """,
             """
                 Integer value = Integer.valueOf(7);
                 Comparable<Integer> c = value;
