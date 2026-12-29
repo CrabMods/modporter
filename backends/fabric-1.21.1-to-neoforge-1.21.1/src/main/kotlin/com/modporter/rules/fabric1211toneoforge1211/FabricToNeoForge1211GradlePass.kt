@@ -2,7 +2,7 @@ package com.modporter.rules.fabric1211toneoforge1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleExecution
@@ -13,8 +13,8 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
 
 /**
  * Migrates Fabric 1.21.1 Gradle/Loom build files, Mixin configs, and metadata to NeoForge 1.21.1:
@@ -26,7 +26,9 @@ import kotlin.io.path.isRegularFile
  */
 internal class FabricToNeoForge1211GradlePass(
     private val sdk: FabricToNeoForge1211SdkContext,
-) : Pass {
+) : ProjectScopedPass {
+    override fun finishProject(projectDir: Path) = sdk.discard()
+
     override val name = "Fabric 1.21.1 -> NeoForge 1.21.1 Gradle & Metadata"
     override val order = 30
     override val migratesBuildRoot = true
@@ -49,6 +51,7 @@ internal class FabricToNeoForge1211GradlePass(
         const val TARGET_GRADLE_SHA256 = "f1771298a70f6db5a29daf62378c4e18a17fc33c9ba6b14362e0cdf40610380d"
         const val TARGET_MODDEV_VERSION = "2.0.140"
         const val TARGET_NEOFORGE_VERSION = "21.1.230"
+        const val TARGET_BUNDLED_MIXINEXTRAS_VERSION = "0.5.3"
         const val TARGET_JAVA = 21
 
         private val prettyJson = Json { prettyPrint = true }
@@ -98,28 +101,18 @@ internal class FabricToNeoForge1211GradlePass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
-        val root = projectDir.toAbsolutePath().normalize()
-        val info = FabricToNeoForge1211ProjectLayout.inspect(root)
+    private fun execute(projectDir: Path, write: Boolean): PassResult =
+        sdk.runPass(this, projectDir, write, last = true, ::plan)
+
+    private fun plan(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): PassResult {
+        val root = info.root
         val changes = mutableListOf<Change>()
         val notes = mutableListOf<ReportNote>()
         val exec = RuleExecution()
 
-        fun finish(): PassResult {
-            val result = exec.recordIn(
-                PassResult(
-                    passName = name,
-                    changes = changes,
-                    notes = notes,
-                    registeredRuleIds = registeredRuleIds,
-                )
-            )
-            if (result.refusals.isNotEmpty()) {
-                sdk.recordRefusal()
-            }
-            sdk.flushOrDiscard(write = write, clearModFlag = true)
-            return result
-        }
+        fun finish(): PassResult = exec.recordIn(
+            PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds)
+        )
 
         if (info.hasBuildGradleKts && info.buildGradleText == null) {
             exec.match("f2n.1211.gradle.refusal-kotlin-dsl", root.resolve("build.gradle.kts"), 1)
@@ -177,16 +170,38 @@ internal class FabricToNeoForge1211GradlePass(
                     .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares nested Jar-in-Jar entries ${metaForCheck.jars}, which cannot be silently stripped.")
                 hasUnsupportedMetaOrDep = true
             }
+            if (metaForCheck.hasLoomInjectedInterfaces) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
+                    .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares custom loom:injected_interfaces, which requires Fabric Loom compile-time interface injection not supported by ModDevGradle.")
+                hasUnsupportedMetaOrDep = true
+            }
             val allEntrypoints = metaForCheck.mainEntrypoints +
                 metaForCheck.clientEntrypoints +
                 metaForCheck.serverEntrypoints +
                 metaForCheck.otherEntrypoints.values.flatten()
             for (ep in allEntrypoints) {
+                if (ep.contains("\${")) {
+                    exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                        .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder entrypoint '$ep' that is not defined in gradle.properties.")
+                    hasUnsupportedMetaOrDep = true
+                }
                 if (ep.contains("::")) {
                     exec.match("f2n.1211.gradle.refusal-unsupported-metadata", metaAnchor, 1)
                         .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares method-reference entrypoint '$ep', which cannot be synthesized into a NeoForge @Mod class.")
                     hasUnsupportedMetaOrDep = true
                 }
+            }
+            for (mxName in metaForCheck.rawMixins) {
+                if (mxName.contains("\${")) {
+                    exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                        .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder mixin config '$mxName' that is not defined in gradle.properties.")
+                    hasUnsupportedMetaOrDep = true
+                }
+            }
+            if (metaForCheck.accessWidener?.contains("\${") == true) {
+                exec.match("f2n.1211.gradle.refusal-missing-metadata", metaAnchor, 1)
+                    .refuse("NON_LOSSLESS_FEATURE: fabric.mod.json declares unresolved placeholder accessWidener '${metaForCheck.accessWidener}' that is not defined in gradle.properties.")
+                hasUnsupportedMetaOrDep = true
             }
             for ((epKey, epVals) in metaForCheck.otherEntrypoints) {
                 if (epVals.isNotEmpty() && epKey !in ALLOWED_OTHER_ENTRYPOINTS) {
@@ -213,6 +228,17 @@ internal class FabricToNeoForge1211GradlePass(
                 hasUnsupportedMetaOrDep = true
             }
         }
+        for (mx in info.mixinDeclarations) {
+            val cfgPath = mx.configPath ?: continue
+            val parsed = runCatching { Json.parseToJsonElement(sdk.readProjectText(cfgPath)).jsonObject }.getOrNull() ?: continue
+            val meObj = parsed["mixinextras"] as? JsonObject ?: continue
+            val minVer = meObj["minVersion"]?.jsonPrimitive?.content?.trim() ?: continue
+            if (isVersionGreaterThan(minVer, TARGET_BUNDLED_MIXINEXTRAS_VERSION)) {
+                exec.match("f2n.1211.gradle.refusal-unsupported-metadata", cfgPath, 1)
+                    .refuse("MISSING_TARGET_SDK: Mixin config '${mx.configName}' requires MixinExtras >= $minVer, but target NeoForge $TARGET_NEOFORGE_VERSION bundles MixinExtras $TARGET_BUNDLED_MIXINEXTRAS_VERSION.")
+                hasUnsupportedMetaOrDep = true
+            }
+        }
 
         if (rawModId == null || modVersion == null || mavenGroup == null || modLicense == null || hasUnsupportedMetaOrDep) {
             return finish()
@@ -223,7 +249,7 @@ internal class FabricToNeoForge1211GradlePass(
 
         // 1. gradle-wrapper.properties -> Gradle 8.14.4 (pinned SHA-256) + normalize gradlew CRLF -> LF
         val gradlewScript = root.resolve("gradlew")
-        if (gradlewScript.isRegularFile()) {
+        if (sdk.files.exists(gradlewScript)) {
             val rawScript = sdk.readProjectText(gradlewScript)
             if (rawScript.contains('\r')) {
                 val lfScript = rawScript.replace("\r\n", "\n").replace("\r", "\n")
@@ -233,7 +259,7 @@ internal class FabricToNeoForge1211GradlePass(
             }
         }
         val wrapperProps = root.resolve("gradle/wrapper/gradle-wrapper.properties")
-        if (wrapperProps.isRegularFile()) {
+        if (sdk.files.exists(wrapperProps)) {
             val orig = sdk.readProjectText(wrapperProps)
             val distRegex = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             val updated = if (distRegex.containsMatchIn(orig)) {
@@ -273,7 +299,7 @@ internal class FabricToNeoForge1211GradlePass(
             }
             rootProject.name = '$archivesName'
         """.trimIndent() + "\n"
-        if (settingsFile.isRegularFile() && sdk.readProjectText(settingsFile) != settingsContent) {
+        if (sdk.files.exists(settingsFile) && sdk.readProjectText(settingsFile) != settingsContent) {
             changes.add(Change(settingsFile, 1, "Rewrite settings.gradle for NeoForged ModDevGradle", "settings.gradle (Fabric)", "settings.gradle (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.settings"))
             exec.match("f2n.1211.gradle.settings", settingsFile, 1).accept()
             sdk.stageWrite(settingsFile, settingsContent)
@@ -291,7 +317,7 @@ internal class FabricToNeoForge1211GradlePass(
             appendLine("mod_group_id=$mavenGroup")
             appendLine("archives_base_name=$archivesName")
         }
-        if (propsFile.isRegularFile() && sdk.readProjectText(propsFile) != propsContent) {
+        if (sdk.files.exists(propsFile) && sdk.readProjectText(propsFile) != propsContent) {
             changes.add(Change(propsFile, 1, "Rewrite gradle.properties for NeoForge $TARGET_NEOFORGE_VERSION", "gradle.properties (Fabric)", "gradle.properties (NeoForge)", Confidence.HIGH, "f2n.1211.gradle.properties"))
             exec.match("f2n.1211.gradle.properties", propsFile, 1).accept()
             sdk.stageWrite(propsFile, propsContent)
@@ -371,7 +397,7 @@ internal class FabricToNeoForge1211GradlePass(
                 options.release = $TARGET_JAVA
             }
         """.trimIndent() + "\n"
-        if (buildFile.isRegularFile()) {
+        if (sdk.files.exists(buildFile)) {
             changes.add(Change(buildFile, 1, "Rewrite build.gradle from Fabric Loom to NeoForged ModDevGradle $TARGET_MODDEV_VERSION", "build.gradle (Loom)", "build.gradle (ModDevGradle)", Confidence.HIGH, "f2n.1211.gradle.build-script"))
             exec.match("f2n.1211.gradle.build-script", buildFile, 1).accept()
             sdk.stageWrite(buildFile, buildContent)
@@ -392,12 +418,18 @@ internal class FabricToNeoForge1211GradlePass(
                 updatedMap["compatibilityLevel"] = JsonPrimitive("JAVA_21")
                 changed = true
             }
-            if (mx.environment == "client" && mx.commonMixins.isNotEmpty()) {
+            val effectiveEnv = when {
+                mx.environment != "*" -> mx.environment
+                info.metadata?.environment == "client" -> "client"
+                info.metadata?.environment == "server" -> "server"
+                else -> "*"
+            }
+            if (effectiveEnv == "client" && mx.commonMixins.isNotEmpty()) {
                 val mergedClient = (mx.clientMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
                 updatedMap["client"] = JsonArray(mergedClient)
                 updatedMap.remove("mixins")
                 changed = true
-            } else if (mx.environment == "server" && mx.commonMixins.isNotEmpty()) {
+            } else if (effectiveEnv == "server" && mx.commonMixins.isNotEmpty()) {
                 val mergedServer = (mx.serverMixins + mx.commonMixins).distinct().map { JsonPrimitive(it) }
                 updatedMap["server"] = JsonArray(mergedServer)
                 updatedMap.remove("mixins")
@@ -420,6 +452,8 @@ internal class FabricToNeoForge1211GradlePass(
                     Regex("""@(?:net\.neoforged\.fml\.common\.)?Mod\s*\(""").containsMatchIn(sdk.readProjectText(jf))
                 }
             val tomlPath = info.primaryResourceRoot.resolve("META-INF/neoforge.mods.toml")
+            owned(sdk.files.resource(info.resourceRoots, "META-INF/neoforge.mods.toml") == null,
+                "Existing NeoForge metadata conflicts with generated output")
             val tomlContent = buildNeoForgeModsToml(meta, modVersion, modLicense, info.mixinDeclarations, hasSynthesizedOrPresentMod)
             changes.add(Change(tomlPath, 1, "Generate META-INF/neoforge.mods.toml from fabric.mod.json", "fabric.mod.json", "META-INF/neoforge.mods.toml", Confidence.HIGH, "f2n.1211.meta.neoforge-mods-toml"))
             exec.match("f2n.1211.meta.neoforge-mods-toml", tomlPath, 1).accept()
@@ -603,6 +637,30 @@ internal class FabricToNeoForge1211GradlePass(
     private fun tomlEscape(value: String): String =
         value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\r", "").replace("\n", "\\n")
 
+    private fun isVersionGreaterThan(required: String, maxSupported: String): Boolean {
+        val reqCore = required.trim().substringBefore('-').substringBefore('+')
+        val maxCore = maxSupported.trim().substringBefore('-').substringBefore('+')
+        val reqParts = reqCore.split('.').map { it.toIntOrNull() ?: return true }
+        val maxParts = maxCore.split('.').map { it.toIntOrNull() ?: return true }
+        val len = maxOf(reqParts.size, maxParts.size)
+        for (i in 0 until len) {
+            val r = reqParts.getOrElse(i) { 0 }
+            val m = maxParts.getOrElse(i) { 0 }
+            if (r != m) return r > m
+        }
+        return false
+    }
+
+    private fun isValidHttpUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        if (trimmed.isEmpty() || trimmed.contains("\${")) return false
+        return runCatching {
+            val uri = java.net.URI(trimmed)
+            val scheme = uri.scheme?.lowercase()
+            (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+        }.getOrDefault(false)
+    }
+
     private fun buildNeoForgeModsToml(
         meta: FabricToNeoForge1211ProjectLayout.FabricMetadata,
         resolvedVersion: String,
@@ -618,8 +676,8 @@ internal class FabricToNeoForge1211GradlePass(
         appendLine("modLoader=\"${if (hasCodeEntrypoint) "javafml" else "lowcodefml"}\"")
         appendLine("loaderVersion=\"${if (hasCodeEntrypoint) "[4,)" else "[1,)"}\"")
         appendLine("license=\"${tomlEscape(resolvedLicense)}\"")
-        if (!meta.issues.isNullOrBlank()) {
-            appendLine("issueTrackerURL=\"${tomlEscape(meta.issues)}\"")
+        if (isValidHttpUrl(meta.issues)) {
+            appendLine("issueTrackerURL=\"${tomlEscape(meta.issues!!.trim())}\"")
         }
         appendLine()
         appendLine("[[mods]]")
@@ -632,11 +690,16 @@ internal class FabricToNeoForge1211GradlePass(
         if (meta.description.isNotBlank()) {
             appendLine("description='''${meta.description.replace("'''", "")}'''")
         }
-        if (!meta.homepage.isNullOrBlank()) {
-            appendLine("displayURL=\"${tomlEscape(meta.homepage)}\"")
+        if (isValidHttpUrl(meta.homepage)) {
+            appendLine("displayURL=\"${tomlEscape(meta.homepage!!.trim())}\"")
         }
         appendLine()
         for (mx in mixins) {
+            // Fabric Loader never loads a client-only mixin config for a server-only mod (or vice versa);
+            // omitting unreachable opposite-environment configs avoids NeoForge MixinInitialisationError on absent template files.
+            val unreachableOppositeEnv = (mx.environment == "client" && meta.environment == "server") ||
+                (mx.environment == "server" && meta.environment == "client")
+            if (unreachableOppositeEnv) continue
             appendLine("[[mixins]]")
             appendLine("config=\"${tomlEscape(mx.configName)}\"")
             appendLine()
