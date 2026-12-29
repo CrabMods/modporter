@@ -286,7 +286,9 @@ class Neo2612To1211RulesTest {
             "java.toolchain.languageVersion = JavaLanguageVersion.of(25)\n"
         val binding = "neoForge { version = project.neo_version }"
         for (body in listOf(
-            "", "neoForge { version = '26.1.2.76' }", "neoForge { version = other.neo_version }",
+            "", "neoForge { version = '26.1.2.77' }", "neoForge { version = other.neo_version }",
+            "neoForge { version('26.1.2.77') }", "neoForge { version(neo_version); version = neo_version }",
+            "neoForge { version(\"\${neo_version}\") }",
             "neoForge { version = neoForgeVersion }", "neoForge { version = neo_version + '-dev' }",
             "neoForge { version = neo_version; version = '26.1.2.76' }",
             "neoForge { version = neo_version; setVersion('26.1.2.76') }",
@@ -305,7 +307,8 @@ class Neo2612To1211RulesTest {
             "neoForge { version = neo_version; def action = { delegate.label = 'x' } }",
             "neoForge { version = neo_version; def action = { other.change 'x' } }",
             "neoForge { version = neo_version; configure({ other.change() }) }",
-            "neoForge { version = neo_version; runs {\n    data {\n        clientData()\n    }\n} }",
+            "neoForge { version = neo_version; def sample = { delegate.label } }",
+            "neoForge { version = neo_version; def literal = '\${other.call()}' }",
             "neoForge { version = neo_version; this?.\"\$method\" '26.1.2.76' }",
             "neoForge { version = neo_version; \"\$method\"('26.1.2.76') }",
             "neoForge { version = neo_version; runs { other./\$method/('26.1.2.76') } }",
@@ -316,6 +319,8 @@ class Neo2612To1211RulesTest {
             "$binding\nproject.'neoForge'.\"version\" = '26.1.2.76'",
             "def neo_version = '26.1.2.76'\nneoForge { version = neo_version }",
             "$binding\nneoForge.version = '26.1.2.76'", "$binding\n$binding",
+            "$binding\nneoForge.ideSyncTask generateModMetadata",
+            "$binding\nneoForge.ideSyncTask(setVersion('26.1.2.76'))",
             "// $binding\nneoForge { runs { version = neo_version } }"
         )) {
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to header + body))
@@ -363,6 +368,20 @@ class Neo2612To1211RulesTest {
             "def leak = \"\$project.ext\"",
             "def leak = [project.properties]",
             "def leak = { return project.ext }",
+            "def key = 'neo_version'\ndef give = { def local = project.ext }\ngive().set(key, '26.1.2.76')",
+            "def bag = project.ext\ndef give = { def local = (bag) }",
+            "def bag = project.ext\ndef read = { bag.label }",
+            "def give() { def local = project.getProperties() }",
+            "def read = { project['extra']['label'] }",
+            "def read = { \"\${project.ext.label}\" }",
+            "def read = { /'\${project.ext.label}'/ }",
+            "def read = { println /'\${project.ext.label}'/ }",
+            "def read = { \$/\"\${project.ext.label}\"/\$ }",
+            "ext { nested = { project.ext.label } }",
+            "other { ext { label = 'ok' } }",
+            "other { inputs.properties replaceProperties }",
+            "var generateModMetadata = tasks.register(\"generateModMetadata\", ProcessResources) { project.properties replaceProperties }",
+            "var generateModMetadata = tasks.register(\"generateModMetadata\", ProcessResources) { inputs.properties project.ext }",
             "def bag = project.ext\nconsume(bag)",
             "def bag = project.ext\nbag {}",
             "def bag = project.ext\nbag.get(key)",
@@ -443,12 +462,163 @@ class Neo2612To1211RulesTest {
                 "def text = 'old'.replace('neo_version', 'new')\n" +
                 "def example = \"ext./neo_version/ = 'ignored'\"\ndef ratio = 8 / 4 / 2\n" +
                 "def seen = ext['neo_version']\n// neoForge.version = 'ignored'\n" +
-                "neoForge { version = $rhs; def sample = { delegate.label }; def literal = '\${other.call()}' }"
+                "ext { label = 'ok' }\nneoForge { version = $rhs }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
             assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
             assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
             assertTrue(dollarRead in root.resolve("build.gradle").readText())
             assertTrue("def quoted = project.ext.\"\$key\"[0]" in root.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun canonicalModDevDeclarationsMigrateOnlyTheBoundDataCall() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmod_id=example\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.152'
+            }
+            java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+            neoForge {
+                version = project.neo_version
+                parchment {
+                    mappingsVersion = project.parchment_mappings_version
+                    minecraftVersion = "1.21.1"
+                }
+                runs {
+                    client {
+                        client()
+                        systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+                    }
+                    server {
+                        server()
+                        programArgument '--nogui'
+                    }
+                    gameTestServer { type = "gameTestServer" }
+                    data {
+                        clientData()
+                        programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+                        gameDirectory = project.file('run-data')
+                    }
+                    configureEach {
+                        ideName = "${'$'}{mod_id} clientData()"
+                        systemProperty('forge.logging.markers', 'REGISTRIES')
+                        logLevel = org.slf4j.event.Level.DEBUG
+                    }
+                }
+                mods {
+                    "${'$'}{mod_id}" { sourceSet(sourceSets.main) }
+                    create("other") { sourceSet(sourceSets.other) }
+                }
+                unitTest { enable(); testedMod = mods.example; loadedMods = [mods.example, mods.other] }
+                accessTransformers = project.files('src/main/resources/META-INF/accesstransformer.cfg')
+                interfaceInjectionData.from("interfaces.json")
+                addModdingDependenciesTo(sourceSets.other)
+                ideSyncTask(tasks.named("generateMetadata"))
+            }
+            var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+                var replaceProperties = [neo_version: neo_version, mod_id: mod_id]
+                inputs.properties replaceProperties
+                expand replaceProperties
+                from "src/main/templates"
+                into "build/generated/sources/modMetadata"
+            }
+            sourceSets.main.resources.srcDir generateModMetadata
+            neoForge.ideSyncTask generateModMetadata
+            unrelated {
+                data {
+                    clientData()
+                }
+            }
+        """.trimIndent()
+        val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(script.replace("2.0.152", "2.0.140").replace("of(25)", "of(21)")
+            .replaceFirst("clientData()", "data()"), root.resolve("build.gradle").readText())
+        assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun directVersionCallsAndLiteralsMustMigrateWithTheProperty() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n"
+        for (binding in listOf("version(neo_version)", "version(project.neo_version)",
+            "version = '26.1.2.76'", "version(\"26.1.2.76\")")) {
+            val script = header + "neoForge { $binding; runs { data { clientData() } } }"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+            assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+            assertEquals(script.replace("26.1.2.76", "21.1.230").replace("clientData()", "data()"),
+                root.resolve("build.gradle").readText())
+            assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun slashiesAndExecutableExpressionsFailEvenInCanonicalDeclarations() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.148'\n}\n"
+        val setter = "\${delegate.setVersion(\"26.1.2.76\")}"
+        for (line in listOf(
+            "def s = /'$setter'/", "def s = \$/\"$setter\"/\$",
+            "runs { client { ideName = /'$setter'/ } }",
+            "runs { client { ideName = /plain/ } }",
+            "runs { client { ideName = \$/plain/\$ } }",
+            "runs { client { ideName = /a\"b/ } }",
+            "mods { /example/ { sourceSet(sourceSets.main) } }",
+            "mods { \"$setter\" { sourceSet(sourceSets.main) } }",
+            "mods { create(\"\${mod_id = 'other'}\") { sourceSet(sourceSets.main) } }",
+            "mods { create(mod_id) { sourceSet(sourceSets.main); change() } }",
+            "runs { client { systemProperty('key', mutate()) } }",
+            "runs { configureEach { programArguments.addAll('--all', other.run()) } }",
+            "runs { client { client() { setVersion('x') } } }",
+            "runs { client { server() } }",
+            "parchment { mappingsVersion = getVersion() }",
+            "unitTest { enable(); other() }", "accessTransformers.from(file(change()))",
+            "interfaceInjectionData { from(setVersion('x')) }", "ideSyncTask(unknown())",
+            "addModdingDependenciesTo(sourceSets.main).run()", "runs { other { client() } }",
+            "runs { client { -> client() } }", "unknown { }"
+        )) {
+            val script = header + "neoForge { version = neo_version; $line }"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+            assertTrue(result.totalErrors > 0, line)
+            assertEquals(script, root.resolve("build.gradle").readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun kotlinInfixCallsAndBagCapturesFailWithAnOtherwiseProvenBinding() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id(\"net.neoforged.moddev\") version \"2.0.140\"\n}\n" +
+            "infix fun net.neoforged.moddevgradle.dsl.NeoForgeExtension.pin(v: String) = setVersion(v)\n"
+        val binding = "version = project.property(\"neo_version\") as String"
+        val valid = header + "extra.apply { this[\"label\"] = \"ok\" }\nneoForge { $binding\n" +
+            "runs { client { client(); programArguments.addAll(\"--all\", \"--verbose\") } }\n" +
+            "mods { create(\"example\") { sourceSet(sourceSets.main) } } }"
+        val path = "build.gradle.kts"
+        val (project, ok) = runPipeline(mapOf("gradle.properties" to pins, path to valid))
+        assertEquals(0, ok.totalErrors, ok.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(valid, project.resolve(path).readText())
+        assertTrue("neo_version=21.1.230" in project.resolve("gradle.properties").readText())
+        val infix = "this pin \"26.1.2.76\""
+        val invalid = listOf("this.run { $infix }", infix, "runs { client { $infix } }",
+            "runs { client { ideName = $infix } }", "mods { create(\"example\") { $infix } }")
+            .map { "neoForge { $binding\n$it }" } + listOf(
+            "fun read() = project.extra[\"label\"]",
+            "fun read() = bag[\"label\"]\nval bag = project.extra",
+            "extra.apply { this[\"neo_version\"] = \"26.1.2.76\" }",
+            "extra.apply { this[\"other\"] = this }",
+            "extra.apply { }[key] = \"26.1.2.76\"",
+            "val bag = extra\nval read = { bag[\"label\"] }",
+            "fun read() { val local = project.properties }",
+            "val read = { project.extra[\"label\"] }",
+            "val read = { \"\${project.extra[\"label\"]}\" }"
+        ).map { "$it\nneoForge { $binding }" }
+        for (body in invalid) {
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, path to header + body))
+            assertTrue(result.totalErrors > 0, body)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(header + body, root.resolve(path).readText())
         }
     }
 
@@ -1353,6 +1523,11 @@ class Neo2612To1211RulesTest {
                     java.toolchain.languageVersion = JavaLanguageVersion.of(25)
                     neoForge {
                         version = project.neo_version
+                        runs {
+                            data {
+                                clientData()
+                            }
+                        }
                     }
                 """.trimIndent(),
                 "src/main/resources/META-INF/neoforge.mods.toml" to """
@@ -1405,6 +1580,8 @@ class Neo2612To1211RulesTest {
         assertTrue("2.0.140" in project.resolve("build.gradle").readText())
         assertTrue("JavaLanguageVersion.of(21)" in project.resolve("build.gradle").readText())
         assertTrue("version = project.neo_version" in project.resolve("build.gradle").readText())
+        assertTrue("data()" in project.resolve("build.gradle").readText())
+        assertFalse("clientData()" in project.resolve("build.gradle").readText())
         assertTrue("[21.1,)" in project.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
         assertTrue("[1.21.1,1.22)" in project.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText())
         assertTrue("34" in project.resolve("src/main/resources/pack.mcmeta").readText())

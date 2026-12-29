@@ -2,9 +2,11 @@ package com.modporter.rules.neoforge2612to1211
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslBlock
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslDocument
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.Pass
@@ -38,7 +40,6 @@ internal class Neo2612To1211BuildPass(
     private val java25 = Regex("""(?m)^[ \t]*(?:(?:java\.)?toolchain\.)?languageVersion(?:[ \t]*=[ \t]*|\.set\([ \t]*)JavaLanguageVersion\.of\([ \t]*25[ \t]*\)\)?""")
     private val javaCompat25 = Regex("""(?m)^[ \t]*(?:sourceCompatibility|targetCompatibility)[ \t]*=[ \t]*JavaVersion\.VERSION_25""")
     private val javaRelease25 = Regex("""(?m)^[ \t]*(?:options\.release(?:\.set)?|release\.set)\(?[ \t]*25[ \t]*\)?""")
-    private val datagen = Regex("""(?m)^[ \t]*data[ \t]*\{[ \t]*\r?\n[ \t]*clientData\([ \t]*\)""")
     private val buildNames = setOf("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts")
     private val curseId = "net.darkhax.curseforgegradle"
     private val cursePin = Regex("""(?m)^[ \t]*id[ \t]+(['"])net\.darkhax\.curseforgegradle\1[ \t]+version[ \t]+(['"])(1\.2\.30|1\.3\.33)\2[ \t]*\r?$""")
@@ -85,6 +86,7 @@ internal class Neo2612To1211BuildPass(
 
         lateinit var gameKey: String
         lateinit var loaderKey: String
+        lateinit var sourceLoader: String
         var propertyPlugin = false
         var sqlJetVersion: String? = null
         try {
@@ -111,7 +113,7 @@ internal class Neo2612To1211BuildPass(
                 val neoKeys = listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion")
                 val sourceGame = context.source.coordinate.minecraft
                 require(uniqueProperty(before, mcKeys) == sourceGame) { "Ambiguous Minecraft source binding" }
-                val sourceLoader = requireNotNull(uniqueProperty(before, neoKeys)) { "Missing NeoForge binding" }
+                sourceLoader = requireNotNull(uniqueProperty(before, neoKeys)) { "Missing NeoForge binding" }
                 require(Regex("""${Regex.escape(sourceGame)}\.\d+(?:-[A-Za-z0-9._-]+)?""").matches(sourceLoader)) {
                     "Expected one unambiguous NeoForge $sourceGame version property"
                 }
@@ -264,12 +266,13 @@ internal class Neo2612To1211BuildPass(
                             require(!hasVersionWrite(doc, setOf(loaderKey, gameKey), rootScript)) {
                                 "Shadowed NeoForge version binding"
                             }
-                            if (rootScript) {
-                                verifyLoaderBinding(original, doc, loaderKey)
+                            val loaderEdits = if (rootScript) {
+                                verifyLoaderBinding(original, doc, loaderKey, sourceLoader, loaderVersion)
                             } else {
                                 require(doc.bindingNames().none { it.second == "neoForge" }) {
                                     "Additional NeoForge configuration in ${project.relativize(script)}"
                                 }
+                                emptyList()
                             }
                             if (propertyPlugin) {
                                 val expected = if (script == project.resolve("build.gradle")) 1 else 0
@@ -313,7 +316,7 @@ internal class Neo2612To1211BuildPass(
                                 java25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
                                 javaCompat25.syntaxMatches().forEach { add(it.range to ("VERSION_25" to "VERSION_21")) }
                                 javaRelease25.syntaxMatches().forEach { add(it.range to ("25" to "21")) }
-                                datagen.syntaxMatches().forEach { add(it.range to ("clientData" to "data")) }
+                                addAll(loaderEdits)
                             }
                             var updated = StringBuilder(original).also { out ->
                                 for ((range, pair) in replacements.sortedByDescending { it.first.first }) {
@@ -376,32 +379,69 @@ internal class Neo2612To1211BuildPass(
         }
         val code = source.toCharArray()
         var previous: String? = null
-        var end = 0
-        val starts = setOf(".", "?.", "[", "(", ",", "=", ":")
-        for (token in GradleDslParser.lex(source, dialect).first) {
-            val start = token.startOffset
-            if (start < end || token.isTrivia || token.kind == GradleDslTokenKind.NEWLINE) continue
-            val dollar = source.startsWith("$/", start)
-            if (previous in starts && (dollar || token.text == "/")) {
-                val open = if (dollar) start + 1 else start
-                val close = source.indexOf(if (dollar) "/$" else "/", open + 1)
-                // Ambiguous escapes or embedded quotes cannot prove a member/key.
-                if (close < 0 || source.substring(open + 1, close).any { it in "\\\"\r\n" }) {
-                    require(previous != "." && previous != "?.") { "Shadowed NeoForge version binding" }
-                } else {
-                    end = close + if (dollar) 2 else 1
-                    // Right-align the folded token. Its end must still touch an adjacent
-                    // subscript and coincide with the end of a complete alias RHS.
-                    if (dollar) {
-                        code.copyInto(code, open + 2, open + 1, close)
-                        code[start] = ' '
-                        code[open] = ' '
-                    }
-                    code[if (dollar) open + 1 else open] = '"'
-                    code[end - 1] = '"'
-                }
+        val starts = setOf(null, ".", "?.", "[", "(", ",", "=", ":", "{", ";", "->", "return",
+            "=~", "==", "!=", "?", "?:", "+", "+=", "~", "in", "case", "throw")
+        var base = 0
+        var stream = GradleDslParser.lex(source, dialect).first.iterator()
+        while (stream.hasNext()) {
+            val token = stream.next()
+            if (token.isTrivia) continue
+            if (token.kind == GradleDslTokenKind.NEWLINE) {
+                if (previous != "." && previous != "?.") previous = null
+                continue
             }
-            previous = token.text
+            val start = base + token.startOffset
+            val dollar = source.startsWith("$/", start)
+            // A slashy command argument can follow an identifier without '('.
+            // Keep ordinary division such as 8 / 4 / 2 in the operator stream.
+            val quotedCommand = token.text == "/" && previous?.lastOrNull()?.let { it.isLetter() || it in "_'\"" } == true &&
+                source.getOrNull(start - 1)?.isWhitespace() == true && source.getOrNull(start + 1)?.isWhitespace() == false &&
+                source.substring(start + 1).takeWhile { it !in "/;\r\n" }.any { it == '\'' || it == '"' }
+            if (!dollar && !quotedCommand && (previous !in starts || !source.startsWith("/", start))) {
+                previous = token.text
+                continue
+            }
+            val open = if (dollar) start + 1 else start
+            val delimiter = if (dollar) "/$" else "/"
+            var close = open + 1
+            while (close < source.length && !source.startsWith(delimiter, close)) {
+                when {
+                    source.startsWith("\${", close) -> {
+                        // Let the shared scanner consume the expression, including its own
+                        // quoted arguments. Only quotes in slashy *text* are inert.
+                        val probe = "\"" + source.substring(close)
+                        val span = GradleDslParser.lex(probe, dialect).first.first().interpolations.first()
+                        close += span.length
+                        require(source[close - 1] == '}') { "Unclosed slashy interpolation" }
+                        continue
+                    }
+                    source.startsWith(if (dollar) "$/" else "\\/", close) -> {
+                        code[close++] = '_'
+                        code[close++] = '_'
+                        continue
+                    }
+                    source[close] == '\\' -> {
+                        require(previous != "." && previous != "?.") { "Shadowed NeoForge version binding" }
+                        code[close] = ' '
+                    }
+                    source[close] in "\"\r\n" -> code[close] = ' '
+                }
+                close++
+            }
+            require(close < source.length) { "Unclosed Gradle slashy string" }
+            // Right-align the folded string to preserve adjacency to subscripts. Restart
+            // after the delimiter: an unmatched quote in the payload may have consumed
+            // subsequent code in the original non-slashy token stream.
+            base = close + delimiter.length
+            if (dollar) {
+                code.copyInto(code, open + 2, open + 1, close)
+                code[start] = ' '
+                code[open] = ' '
+            }
+            code[if (dollar) open + 1 else open] = '"'
+            code[base - 1] = '"'
+            previous = "string"
+            stream = GradleDslParser.lex(source.substring(base), dialect).first.iterator()
         }
         return GradleDslParser.parse(code.concatToString(), dialect).requireBalanced()
     }
@@ -417,28 +457,181 @@ internal class Neo2612To1211BuildPass(
         }
     }
 
-    private fun verifyLoaderBinding(source: String, doc: GradleDslDocument, key: String) {
+    // The MDK registers a ProcessResources task outside neoForge. Its
+    // TaskInputs.properties(map) is not the project's properties bag.
+    private fun GradleDslDocument.metadataTask(): GradleDslBlock? =
+        topLevelStatements.singleOrNull { line ->
+            val parts = line.tokens.map { it.text }
+            parts.firstOrNull() in setOf("var", "def", "val") &&
+                parts.drop(1) == listOf("generateModMetadata", "=", "tasks", ".", "register", "(",
+                    "\"generateModMetadata\"", ",", "ProcessResources", ")") &&
+                line.trailingBlock?.closureParameters?.isEmpty() == true
+        }?.trailingBlock
+
+    private fun verifyLoaderBinding(
+        source: String, doc: GradleDslDocument, key: String, sourceLoader: String, targetLoader: String
+    ): List<Pair<IntRange, Pair<String, String>>> = buildList {
         val applied = SourceMask.appliedBuildCode(source)
         val moddev = Regex("""(?m)^[ \t]*id[ \t]*\(?[ \t]*(['"])net\.neoforged\.moddev\1""")
         require(moddev.findAll(applied).count() == 1) { "Unproved root ModDevGradle application" }
         val block = doc.topLevelBlocks.singleOrNull { it.qualifiedHeader == "neoForge" }
-        val names = doc.bindingNames()
-        require(block != null && block.closureParameters.isEmpty() && names.count { it.second == "neoForge" } == 1) {
+        val sync = doc.topLevelStatements.singleOrNull { line ->
+            line.trailingBlock == null && line.tokens.map { it.text } == listOf(
+                "neoForge", ".", "ideSyncTask", "generateModMetadata")
+        }?.takeIf { doc.dialect == GradleDslDialect.GROOVY && doc.metadataTask() != null }
+        require(block != null && doc.bindingNames().filter { it.second == "neoForge" }
+            .all { it.first == block.headerStartOffset || it.first == sync?.startOffset }) {
             "Expected one unambiguous top-level neoForge block"
         }
-        val assignment = block.statements.singleOrNull { it.assignmentTarget == "version" }
-        val setters = names.filter { (offset, name) -> offset in block.bodyStartOffset until block.bodyEndOffset &&
-            name in setOf("version", "setVersion", "neoFormVersion", "setNeoFormVersion") }
-        require(assignment != null && assignment.trailingBlock == null &&
-            assignment.tokens.getOrNull(1)?.text == "=" && setters.singleOrNull()?.first == assignment.startOffset) {
-            "Expected one direct neoForge version assignment"
+        // Folded slashies never qualify as ordinary strings here. Arrows can be
+        // consumed as closure parameters before the parser exposes the statements.
+        require(block.bodySpan.slice(source) == block.bodyText && doc.tokens.none {
+            it.startOffset in block.bodyStartOffset until block.bodyEndOffset &&
+                (it.kind == GradleDslTokenKind.ARROW || it.text == "/" || it.text == "$/")
+        }) { "Unproved NeoForge closure or slashy string" }
+        val version = requireNotNull(block.statements.singleOrNull { it.tokens.firstOrNull()?.text == "version" }) {
+            "Expected one direct neoForge version binding"
         }
-        val rhs = assignment.assignmentValueSpan?.slice(source)
-        val bound = when (doc.dialect) {
-            GradleDslDialect.GROOVY -> rhs == key || rhs == "project.$key"
-            GradleDslDialect.KOTLIN -> rhs == "project.property(\"$key\") as String"
+        val tokens = version.tokens
+        require(version.trailingBlock == null) { "Unexpected version closure" }
+        val value = when {
+            tokens.getOrNull(1)?.text == "=" -> tokens.drop(2)
+            tokens.getOrNull(1)?.text == "(" && tokens.last().text == ")" -> tokens.drop(2).dropLast(1)
+            else -> emptyList()
         }
-        require(bound) { "Unproved neoForge version binding to $key" }
+        val literal = value.singleOrNull()
+        if (literal != null && literal.text in setOf("\"$sourceLoader\"", "'$sourceLoader'") &&
+            (doc.dialect == GradleDslDialect.GROOVY || literal.text.startsWith('"'))) {
+            add((literal.startOffset + 1 until literal.endOffset - 1) to (sourceLoader to targetLoader))
+        } else {
+            val rhs = value.map { it.text }
+            val bound = when (doc.dialect) {
+                GradleDslDialect.GROOVY -> rhs == listOf(key) || rhs == listOf("project", ".", key)
+                GradleDslDialect.KOTLIN -> rhs == listOf("project", ".", "property", "(", "\"$key\"", ")", "as", "String")
+            }
+            require(bound) { "Unproved neoForge version binding to $key" }
+        }
+        val grammar = ModDevDeclarations(doc.dialect)
+        for (statement in block.statements) {
+            if (statement === version) continue
+            require(grammar.accepts(statement)) { "Unproved NeoForge declaration at ${statement.startOffset}" }
+        }
+        for (call in grammar.datagen) add((call.startOffset until call.endOffset) to ("clientData" to "data"))
+    }
+
+    // Match complete statement headers, with a separate grammar for each owner.
+    // A space always separates tokens, so identifiers cannot fuse across trivia.
+    // Only checked strings produce '#'. No expression or block is a wildcard.
+    private class ModDevDeclarations(private val dialect: GradleDslDialect) {
+        val datagen = mutableListOf<GradleDslToken>()
+        private val id = "[A-Za-z_][A-Za-z_0-9]*"
+        private val identifier = Regex(id)
+        private val property = "(?:project \\. )?$id"
+        private val template = Regex("""[$](?:\{$id(?:\.$id)*}|$id(?:\.$id)*)""")
+        private val modName = Regex("""(?:[a-z][a-z0-9_]*|${template.pattern})""")
+        private val sourceSet = """sourceSets \. $id"""
+        private val file = """(?:project \. )?file \( # \)"""
+        private val argument = """(?:#|$property|$file(?: \. getAbsolutePath \( \)| \. absolutePath)?)"""
+        private val mod = """mods (?:\. $id|\[ (?:#|$property) ]|\. getByName \( (?:#|$property) \))"""
+        private val runs = setOf("client", "server", "clientData", "serverData", "data", "gameTestServer", "configureEach")
+        private val files = setOf("accessTransformers", "interfaceInjectionData")
+
+        private fun header(statement: GradleDslStatement): String {
+            val parts = statement.tokens.map { token ->
+                when (token.kind) {
+                    GradleDslTokenKind.STRING -> {
+                        require(token.text.first() == '"' || dialect == GradleDslDialect.GROOVY) {
+                            "Expected a ModDevGradle string"
+                        }
+                        require('\\' !in token.text && '$' !in template.replace(token.text, "")) {
+                            "Unproved NeoForge string interpolation"
+                        }
+                        "#"
+                    }
+                    GradleDslTokenKind.IDENTIFIER -> token.text.also {
+                        require(identifier.matches(it)) { "Unproved NeoForge identifier at ${token.startOffset}" }
+                    }
+                    else -> token.text.also {
+                        require(it in setOf(".", "(", ")", "[", "]", ",", "=")) {
+                            "Unproved NeoForge expression at ${token.startOffset}"
+                        }
+                    }
+                }
+            }
+            return parts.joinToString(" ")
+        }
+
+        private fun String.call(name: String, args: String): Boolean {
+            val prefix = Regex.escape(name)
+            return matches(Regex("""$prefix \( $args \)""")) ||
+                (dialect == GradleDslDialect.GROOVY && matches(Regex("$prefix $args")))
+        }
+
+        private fun GradleDslBlock.leaves(check: (String) -> Boolean) =
+            statements.all { it.trailingBlock == null && check(header(it)) }
+
+        fun accepts(statement: GradleDslStatement): Boolean {
+            val head = header(statement)
+            val body = statement.trailingBlock
+            if (body == null) {
+                return head.call("addModdingDependenciesTo", sourceSet) ||
+                    head.call("ideSyncTask", """(?:#|$id|tasks \. (?:$id|named \( # \)))""") ||
+                    files.any { name ->
+                        head.call("$name . from", "(?:#|$file)") ||
+                            head.matches(Regex("""$name = (?:(?:project \. )?files \( #(?: , #)* \)|\[ #(?: , #)* ])"""))
+                    }
+            }
+            return when (head) {
+                "runs" -> body.statements.all(::runDefinition)
+                "mods" -> body.statements.all(::modEntry)
+                "parchment" -> body.leaves {
+                    it.matches(Regex("""(?:mappingsVersion|minecraftVersion) = (?:#|$property)"""))
+                }
+                "unitTest" -> body.leaves {
+                    it == "enable ( )" || it.matches(Regex("""testedMod = $mod""")) ||
+                        it.matches(Regex("""loadedMods = \[ $mod(?: , $mod)* ]"""))
+                }
+                in files -> body.leaves { it.call("from", "(?:#|$file)") || it.call("publish", file) }
+                else -> false
+            }
+        }
+
+        private fun modEntry(statement: GradleDslStatement): Boolean {
+            val body = statement.trailingBlock ?: return false
+            val head = header(statement)
+            if (head != "#" && !head.matches(Regex("""create \( (?:#|$property) \)"""))) return false
+            for (token in statement.tokens.filter { it.kind == GradleDslTokenKind.STRING }) {
+                if (!modName.matches(token.text.drop(1).dropLast(1))) return false
+            }
+            return body.statements.isNotEmpty() && body.leaves { it.call("sourceSet", sourceSet) }
+        }
+
+        private fun runDefinition(statement: GradleDslStatement): Boolean {
+            val body = statement.trailingBlock ?: return false
+            val name = header(statement)
+            if (name !in runs) return false
+            return body.statements.all { line ->
+                if (line.trailingBlock != null) return@all false
+                val head = header(line)
+                when {
+                    head == "clientData ( )" && name in setOf("clientData", "data") -> {
+                        datagen += line.tokens.first()
+                        true
+                    }
+                    head == "client ( )" -> name == "client"
+                    head == "server ( )" -> name == "server"
+                    head == "serverData ( )" -> name in setOf("serverData", "data")
+                    head == "type = #" -> name == "gameTestServer" &&
+                        line.tokens.last().unquotedLiteralOrNull(dialect) == "gameTestServer"
+                    head.matches(Regex("""ideName = (?:#|$property)""")) -> true
+                    head.matches(Regex("""gameDirectory = $file""")) -> true
+                    head.matches(Regex("""logLevel = (?:org \. slf4j \. event \. )?Level \. (?:TRACE|DEBUG|INFO|WARN|ERROR)""")) -> true
+                    head.call("systemProperty", "# , $argument") -> true
+                    head.call("programArgument", "#") -> true
+                    else -> head.call("programArguments . addAll", "$argument(?: , $argument)*")
+                }
+            }
+        }
     }
 
     // One name projection for every receiver, property and method segment. A variable
@@ -453,7 +646,8 @@ internal class Neo2612To1211BuildPass(
 
     private fun hasVersionWrite(
         doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean,
-        aliases: Map<String, BindingOwner> = emptyMap(), ownerScope: BindingOwner? = null
+        aliases: Map<String, BindingOwner> = emptyMap(), ownerScope: BindingOwner? = null,
+        captured: Boolean = false, capturedNames: MutableSet<String> = mutableSetOf()
     ): Boolean {
         val dialect = doc.dialect
         val tokens = doc.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
@@ -491,10 +685,42 @@ internal class Neo2612To1211BuildPass(
         val ownerEnds = mutableMapOf<Int, BindingOwner>()
         val ownerStarts = mutableMapOf<Int, Int>()
         val statementStarts = doc.allStatements.mapTo(mutableSetOf()) { it.startOffset }
-        val closureReads = setOf(GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING,
-            GradleDslTokenKind.NUMBER, GradleDslTokenKind.DOT, GradleDslTokenKind.SAFE_DOT,
-            GradleDslTokenKind.SEMICOLON, GradleDslTokenKind.RBRACE, GradleDslTokenKind.ARROW,
-            GradleDslTokenKind.LBRACKET, GradleDslTokenKind.RBRACKET)
+        val taskInputs = doc.metadataTask()?.statements?.filter { line ->
+            line.trailingBlock == null && line.tokens.map { it.text } ==
+                listOf("inputs", ".", "properties", "replaceProperties")
+        }?.map { it.tokens[2].startOffset }.orEmpty()
+        // Only direct top-level configuration may consume a bag as a closure
+        // receiver. Its body cannot capture/return another bag or invoke a mutator.
+        val bagBlocks = doc.topLevelBlocks.filter {
+            !captured && it.qualifiedHeader in setOf("ext", "extra.apply")
+        }
+        val bagReceivers = mutableSetOf<Int>()
+        for (block in bagBlocks) {
+            val after = doc.tokens.firstOrNull { it.startOffset >= block.endOffset && !it.isTrivia }
+            if (after != null && after.kind !in setOf(GradleDslTokenKind.NEWLINE, GradleDslTokenKind.SEMICOLON)) return true
+            if (doc.tokens.any { it.startOffset in block.bodyStartOffset until block.bodyEndOffset &&
+                    it.kind == GradleDslTokenKind.ARROW }) return true
+            for (line in block.statements) {
+                val parts = line.tokens
+                if (line.trailingBlock != null || parts.size < 3 || parts[parts.lastIndex - 1].text != "=") return true
+                val lhs = parts.dropLast(2)
+                val key = when {
+                    lhs.size == 1 && lhs.first().kind == GradleDslTokenKind.IDENTIFIER -> lhs.first().text.removeSurrounding("`")
+                    lhs.size == 4 && lhs[0].text == "this" && lhs[1].text == "[" && lhs[3].text == "]" -> {
+                        bagReceivers += lhs[0].startOffset
+                        lhs[2].staticName(dialect)?.takeIf { lhs[2].kind == GradleDslTokenKind.STRING }
+                    }
+                    else -> null
+                }
+                if (key == null || key in pins || key in bags || parts.last().kind !in setOf(
+                        GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER, GradleDslTokenKind.IDENTIFIER)) return true
+            }
+        }
+        val bagHeaders = bagBlocks.mapTo(mutableSetOf()) { it.headerStartOffset }
+        // Expression-bodied functions and unbraced lambdas have no brace scope.
+        val functions = doc.topLevelStatements.filter { line ->
+            line.tokens.any { it.text == "fun" || it.kind == GradleDslTokenKind.ARROW }
+        }.map { it.startOffset until it.endOffset }
         // Resolve aliases only at the end of the complete RHS. The delimiter stacks
         // propagate ownership through ((project.ext)) and stop at (project.ext).label.
         val aliasAtEnd = doc.allStatements.mapNotNull { statement ->
@@ -503,12 +729,22 @@ internal class Neo2612To1211BuildPass(
             if (target.kind != GradleDslTokenKind.IDENTIFIER) return@mapNotNull null
             statement.endOffset to (target.text.removeSurrounding("`") to statement)
         }.toMap()
+        val scopes = ArrayDeque<BindingOwner?>()
+        fun inClosure(offset: Int) = captured || scopes.isNotEmpty() || functions.any { offset in it }
         fun track(end: Int, owner: BindingOwner, start: Int = end) {
+            // Check at discovery, before grouping, subscripting or aliasing can
+            // turn a closure's implicit return into an apparently safe local.
+            if (owner == BindingOwner.BAG && inClosure(tokens[end].startOffset)) {
+                require(tokens[end].startOffset in bagReceivers) { "Shadowed NeoForge version binding" }
+            }
             ownerEnds[end] = owner
             ownerStarts[end] = start
-            aliasAtEnd[tokens[end].endOffset]?.let { (alias, _) -> owners[alias] = owner }
+            aliasAtEnd[tokens[end].endOffset]?.let { (alias, _) ->
+                // A function can refer to a script property declared later.
+                require(owner != BindingOwner.BAG || alias !in capturedNames) { "Shadowed NeoForge version binding" }
+                owners[alias] = owner
+            }
         }
-        val scopes = ArrayDeque<BindingOwner?>()
         val brackets = ArrayDeque<Int>()
         val parens = ArrayDeque<Int>()
         val grouped = mutableSetOf<Int>()
@@ -521,26 +757,21 @@ internal class Neo2612To1211BuildPass(
             val inLoader = loader != null && token.startOffset in loader.bodyStartOffset until loader.bodyEndOffset
             val scope = scopes.lastOrNull() ?: ownerScope
             val keys = if (inLoader) loaderKeys else pins
-            // Interpolations run outside the static binding-name projection. Nested
-            // closures may also change delegate, so only inert reads are provable.
-            if (inLoader) {
-                // A slashy literal outside a foldable expression can leave a raw
-                // interpolation marker in the identifier stream.
-                if (token.hasInterpolation || (identifier && '$' in token.text)) return true
-                if (scopes.size > 1 && (token.kind !in closureReads ||
-                    ((identifier || token.kind == GradleDslTokenKind.STRING || token.text == "]") && invocation(i)))) return true
-            }
+            if (identifier && !member && inClosure(token.startOffset)) capturedNames += token.text.removeSurrounding("`")
             for (span in token.interpolations) {
                 val expression = span.slice(doc.source)
                 val body = if (expression.startsWith("\${")) expression.substring(2, expression.length - 1)
                     else expression.substring(1)
-                if (hasVersionWrite(bindingDocument(body, dialect), pins, false, owners, scope)) return true
+                if (hasVersionWrite(bindingDocument(body, dialect), pins, false, owners, scope,
+                        inClosure(token.startOffset), capturedNames)) return true
             }
             val start = if (member) ownerStarts[i - 2] ?: i else i
-            if (segment != null && (identifier || member)) owners[segment]?.let { track(i, it, start) }
+            if (segment != null && (identifier || member) && token.startOffset !in taskInputs) {
+                owners[segment]?.let { track(i, it, start) }
+            }
             if (scope != null && identifier && segment in setOf("delegate", "it", "this")) track(i, scope)
             // Static setter counting cannot see computed names, including implicit calls.
-            if ((inLoader || (!member && scope == BindingOwner.BAG)) &&
+            if (!member && scope == BindingOwner.BAG &&
                 segment == null && token.kind == GradleDslTokenKind.STRING && invocation(i)) return true
             if (rootScript && identifier && text(i - 1) in setOf("def", "val", "var") &&
                 (segment in pins || segment == "project" || segment == "version")) return true
@@ -588,7 +819,7 @@ internal class Neo2612To1211BuildPass(
                 else -> {
                     if (receiver != null && (token.text == "\\" || text(i + 1) == "\\")) return true
                     if (!identifier && !member) continue
-                    if (writes(i + 1) && (segment in pins || segment == "project" ||
+                    if (writes(i + 1) && ((!inLoader && segment in pins) || segment == "project" ||
                             segment in bags || (receiver != null && (segment == null || segment in keys)))) return true
                     if (i in ownerEnds && text(i - 1) in setOf("++", "--")) return true
                     if (receiver != null && segment == null) {
@@ -617,6 +848,7 @@ internal class Neo2612To1211BuildPass(
         // property/subscript access. Never infer what a method returns or captures.
         for ((end, owner) in ownerEnds) {
             if (owner != BindingOwner.BAG || end in grouped) continue
+            if (tokens[end].startOffset in bagHeaders) continue
             val next = end + 1
             if (invocation(end)) return true
             if (dot(next)) {
