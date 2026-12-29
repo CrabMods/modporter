@@ -36,8 +36,25 @@ internal class Fabric262BuildScript(
 
     init {
         require(document.isBalanced) { "Unbalanced Gradle build" }
-        val receivers = setOf("project", "rootProject", "ext", "extra", "dependencies",
-            "plugins", "inputs", "tasks", "processResources")
+        // Statements omit closure parameters and may split before '='. Keep literals opaque
+        // in the token stream so neither their contents nor tokens across them can match.
+        val code = document.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+        require(code.indices.none { i ->
+            val token = code[i]
+            val next = code.getOrNull(i + 1)
+            when (token.text.removeSurrounding("`")) {
+                "::", "invokeMethod", "getMetaMethod" -> true
+                ".", "?." -> next?.text == "&"
+                "dependencies" -> {
+                    var after = i + 1
+                    while (code.getOrNull(after)?.text == ")") after++
+                    code.getOrNull(after)?.kind == GradleDslTokenKind.LBRACKET
+                }
+                else -> false
+            }
+        }) { "Indirect Gradle dependency addition via callable reference or dynamic dispatch" }
+        require(!Fabric262ProjectLayout.shadowsReceiver(code, source)) { "Shadowed Gradle receiver" }
+        val receivers = Fabric262ProjectLayout.receiverNames + setOf("plugins", "inputs", "tasks", "processResources")
         for (parsedStmt in document.allStatements) {
             val headerEnd = parsedStmt.trailingBlock?.openBraceOffset ?: parsedStmt.endOffset
             val raw = statements.substring(parsedStmt.startOffset, headerEnd)
@@ -76,11 +93,20 @@ internal class Fabric262BuildScript(
                 if (name != "add" && !(qualified && tokens[i].unquotedLiteralOrNull(dialect) == "add")) {
                     return@filter false
                 }
+                // A trailing closure's opening brace is outside the statement header.
                 val next = tokens.getOrNull(i + 1)
-                qualified || next?.text == "(" ||
-                    (dialect == GradleDslDialect.GROOVY &&
-                        next?.kind in setOf(GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER,
-                            GradleDslTokenKind.LBRACKET, GradleDslTokenKind.NUMBER))
+                val start = next?.startOffset ?: parsedStmt.trailingBlock?.openBraceOffset ?: return@filter false
+                if ((tokens[i].endOffset until start).any { statements[it] in "\r\n;" }) {
+                    return@filter false
+                }
+                if (statements[start] in "({") return@filter true
+                if (dialect != GradleDslDialect.GROOVY || next == null) return@filter false
+                when (next.kind) {
+                    GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> true
+                    GradleDslTokenKind.IDENTIFIER -> next.text !in setOf("as", "in", "instanceof")
+                    GradleDslTokenKind.LBRACKET -> start > tokens[i].endOffset
+                    else -> false
+                }
             }
             if (additions.isNotEmpty()) {
                 val call = requireNotNull(additions.singleOrNull()) { "Multiple Gradle additions in one statement" }

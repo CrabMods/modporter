@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslStatementKind
+import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
@@ -21,6 +22,63 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 
 internal object Fabric262ProjectLayout {
+    val receiverNames = setOf("project", "rootProject", "ext", "extra", "dependencies")
+
+    /** Inspect the complete script, including embedded closures and split declarations. */
+    fun shadowsReceiver(tokens: List<GradleDslToken>, source: String): Boolean {
+        fun direct(i: Int) = tokens[i].kind == GradleDslTokenKind.IDENTIFIER &&
+            tokens[i].text.removeSurrounding("`") in receiverNames &&
+            tokens.getOrNull(i - 1)?.text !in setOf(".", "?.")
+
+        // Match binding slots, not the receiver of a qualified expression or a type name.
+        fun binds(from: Int, end: Int) = (from until end).any { i ->
+            direct(i) && (i + 1 == end || tokens[i + 1].text in setOf(",", ")", ":"))
+        }
+
+        val opens = ArrayDeque<Int>()
+        for ((i, token) in tokens.withIndex()) {
+            val previous = tokens.getOrNull(i - 1)
+            val next = tokens.getOrNull(i + 1)
+            val open = opens.lastOrNull()
+            when (token.text) {
+                "(", "[", "{" -> opens.addLast(i)
+                ")", "]", "}" -> {
+                    if (open == null) continue
+                    opens.removeLast()
+                    if (token.text != ")") continue
+                    val prefix = tokens.getOrNull(open - 1)?.text
+                    if (prefix == "for") {
+                        val end = (open + 1 until i).firstOrNull { tokens[it].text in setOf("in", ":", ";") }
+                        if (end != null && binds(open + 1, end)) return true
+                    }
+                    val loopTuple = prefix == "(" && tokens.getOrNull(open - 2)?.text == "for"
+                    if ((loopTuple || prefix in setOf("def", "val", "var") || next?.text in setOf("=", "->")) &&
+                        binds(open + 1, i)) return true
+                }
+                "->" -> {
+                    if (open != null && tokens[open].text == "{" && binds(open + 1, i)) return true
+                    if (i > 0 && direct(i - 1)) return true
+                }
+                else -> {
+                    if (!direct(i)) continue
+                    if (next?.kind == GradleDslTokenKind.ASSIGN || previous?.text in setOf("def", "val", "var")) {
+                        return true
+                    }
+                    // Uninitialized Groovy declarators can precede or follow an initializer.
+                    // Commas in argument lists and collection literals are not declarators.
+                    if (open != null && tokens[open].text != "{") continue
+                    if (next?.text == "," && (previous?.kind == GradleDslTokenKind.IDENTIFIER ||
+                            previous?.text in setOf(">", ">>", "]"))) return true
+                    if (previous?.text == "," && (next == null || next.text in setOf(",", ";", "}") ||
+                            (token.endOffset until next.startOffset).any { source[it] == '\n' || source[it] == '\r' })) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
     /** Check each declarator, excluding commas inside calls, lists and embedded closures. */
     fun shadows(stmt: GradleDslStatement, name: String): Boolean {
         val tokens = stmt.tokens
@@ -44,8 +102,10 @@ internal object Fabric262ProjectLayout {
             }
         }
         val lhs = tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
-        val index = lhs.indexOfFirst { it.text.removeSurrounding("`") == name }
-        if (index < 0) return false
+        val index = lhs.indices.firstOrNull { i ->
+            lhs[i].text.removeSurrounding("`") == name &&
+                (name !in receiverNames || lhs.getOrNull(i - 1)?.text !in setOf(".", "?."))
+        } ?: return false
         if (stmt.statementKind == GradleDslStatementKind.ASSIGNMENT || stmt.headName == "import") {
             return index == lhs.lastIndex
         }

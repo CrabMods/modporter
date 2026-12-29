@@ -1761,8 +1761,70 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsCallableReferencesAndDynamicDependencyDispatch() {
+        for ((i, script) in listOf(
+            """def put = dependencies.&add; put("minecraft", "com.mojang:minecraft:1.21.1")""",
+            "def put = (handler).&other",
+            "val put = dependencies::add",
+            "val put = ::other",
+            "dependencies.invokeMethod('add', args)",
+            "def put = dependencies.metaClass.getMetaMethod('add', types)",
+            "def put = project.dependencies /* lookup */\n['add']",
+            "def put = (dependencies)['add']",
+            "handler.add { config }",
+            "handler.add 'minecraft', libs.game",
+        ).withIndex()) {
+            val case = tempDir.resolve("dispatch-$i")
+            val root = case.resolve("input")
+            val kotlin = script.startsWith("val ")
+            writeProject(root, kotlinDsl = kotlin)
+            val build = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+            build.writeText(build.readText() + script + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "addition" in it.reason
+            }, "$script $result")
+        }
+    }
+
+    @Test
+    fun preservesAddPropertyReadsQualifiedWritesAndInertDispatchText() {
+        val root = tempDir.resolve("property-reads")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val reads = """
+            def label = [add: 'ok'].add
+            def another = obj.add; println(obj.add)
+            def converted = obj.add as String
+            def first = obj.add[0]
+            def pair = [obj.add, obj?.add]
+            def read = { obj.add }
+            other.project = label
+            other?.dependencies = label
+            def comparisons = [project == other, rootProject != other, ext <= other, extra >= other]
+            // dependencies.&add project = value
+            /* ::other invokeMethod getMetaMethod dependencies['add'] */
+            def text = 'dependencies.&add ::add invokeMethod getMetaMethod dependencies[0] project = x'
+        """.trimIndent()
+        build.writeText(build.readText() + reads + "\n")
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(reads in build.readText())
+        assertTrue("minecraft_version=26.2" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
     fun rejectsGradleReceiverShadowsInLaterGroovyDeclarators() {
         for ((i, declaration) in listOf(
+            "java.lang.Object n = 0, project\n= [:].withDefault { '1.21.1' }",
+            "java.lang.Object n = 0, rootProject",
+            "java.lang.Object extra, n = 1",
+            "dependencies /* assignment */\n= handler",
+            "(n,\n ext)\n= values",
+            "for (java.lang.Object project\n in values) { println project }",
+            "for (Object dependencies : handlers) { println dependencies }",
+            "values.each { rootProject,\n n -> println n }",
+            "def fn = (n, java.lang.Object extra) -> n",
             "def n = 0, project = [:].withDefault { '1.21.1' }",
             "def n = [1, 2], m = 0,\n    rootProject = [:]",
             "def n = { -> 0 }, ext = [:]",
@@ -1774,6 +1836,29 @@ class Fabric262MigrationTest {
             writeProject(root)
             val build = root.resolve("build.gradle")
             build.writeText(build.readText().replace("dependencies {", "$declaration\ndependencies {"))
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
+                    "Shadowed Gradle receiver" in it.reason
+            }, "$declaration $result")
+        }
+    }
+
+    @Test
+    fun rejectsMultilineKotlinReceiverBindings() {
+        for ((i, declaration) in listOf(
+            "val (n,\n `project`) = pair",
+            "for ((n, extra) in pairs) { println(n) }",
+            "for ((n: Int, extra: Any) in pairs) { println(n) }",
+            "pairs.forEach { (dependencies, n) -> println(n) }",
+            "values.forEach { rootProject: Any,\n n: Any -> println(n) }",
+            "`ext`\n= other",
+        ).withIndex()) {
+            val case = tempDir.resolve("kotlin-shadow-$i")
+            val root = case.resolve("input")
+            writeProject(root, kotlinDsl = true)
+            val build = root.resolve("build.gradle.kts")
+            build.writeText(build.readText() + declaration + "\n")
             val result = refused(case, root, case.resolve("output"), false)
             assertTrue(result.passResults.flatMap { it.refusals }.any {
                 it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
