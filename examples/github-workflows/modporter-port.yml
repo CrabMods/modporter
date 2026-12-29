@@ -1,4 +1,4 @@
-# Synced by scripts/update_release_readme.py for ModPorter v0.5.21.
+# Synced by scripts/update_release_readme.py for ModPorter v0.5.22.
 name: ModPorter Source Migration
 
 on:
@@ -14,6 +14,7 @@ on:
           - 'forge@1.8.9 -> forge@1.12.2'
           - 'forge@1.12.2 -> forge@1.16.5'
           - 'forge@1.16.5 -> forge@1.18.2'
+          - 'fabric@1.18.2 -> fabric@1.19.2'
           - 'forge@1.18.2 -> forge@1.19.2'
           - 'fabric@1.19.2 -> fabric@1.20.1'
           - 'forge@1.19.2 -> forge@1.20.1'
@@ -61,14 +62,14 @@ jobs:
           echo "MODPORTER_JAVA_21_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "MODPORTER_JAVA_25_HOME=$JAVA_HOME_25_X64" >> "$GITHUB_ENV"
 
-      - name: Download and verify ModPorter v0.5.21
+      - name: Download and verify ModPorter v0.5.22
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip &&
-          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.21/modporter-0.5.21-components.zip.sha256 &&
-          sha256sum -c modporter-0.5.21-components.zip.sha256 &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.22/modporter-0.5.22-components.zip &&
+          curl -fsSLO https://github.com/CrabMods/modporter/releases/download/v0.5.22/modporter-0.5.22-components.zip.sha256 &&
+          sha256sum -c modporter-0.5.22-components.zip.sha256 &&
           test ! -e ./modporter-cli &&
-          unzip -q modporter-0.5.21-components.zip -d ./modporter-cli &&
+          unzip -q modporter-0.5.22-components.zip -d ./modporter-cli &&
           ./modporter-cli/modporter routes
 
       - name: Inspect and port mod source
@@ -83,6 +84,7 @@ jobs:
             'forge@1.8.9 -> forge@1.12.2') EXTRA_ARGS="--from forge@1.8.9 --to forge@1.12.2 --experimental" ;;
             'forge@1.12.2 -> forge@1.16.5') EXTRA_ARGS="--from forge@1.12.2 --to forge@1.16.5 --experimental" ;;
             'forge@1.16.5 -> forge@1.18.2') EXTRA_ARGS="--from forge@1.16.5 --to forge@1.18.2 --experimental" ;;
+            'fabric@1.18.2 -> fabric@1.19.2') EXTRA_ARGS="--from fabric@1.18.2 --to fabric@1.19.2 --experimental" ;;
             'forge@1.18.2 -> forge@1.19.2') EXTRA_ARGS="--from forge@1.18.2 --to forge@1.19.2 --experimental" ;;
             'fabric@1.19.2 -> fabric@1.20.1') EXTRA_ARGS="--from fabric@1.19.2 --to fabric@1.20.1 --experimental" ;;
             'forge@1.19.2 -> forge@1.20.1') EXTRA_ARGS="--from forge@1.19.2 --to forge@1.20.1 --experimental" ;;

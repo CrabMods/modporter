@@ -192,3 +192,53 @@ class PublicSdkTests(unittest.TestCase):
                 "custom --sdk-lock is optional."
             )
             distribution.validate_sdk_route_notes(good_future)
+
+    def test_fabric_1182_route_manifest_and_generated_note_reject_legacy_prompt(self):
+        route = "fabric-1.18.2-to-fabric-1.19.2"
+        catalog = components.load(ROOT)
+        self.assertEqual(sdk.JDKS.get(route), (17,))
+        self.assertIn(route, catalog.routes)
+
+        manifest_path = ROOT / "backends" / route / "component.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        manifest_note = manifest["routes"][0]["note"]
+        self.assertEqual(catalog.routes[route]["note"], manifest_note)
+
+        # Verify generated CLI route registry (routes/migrations.json) carries the exact manifest note.
+        with tempfile.TemporaryDirectory() as tmp_out:
+            gen_dir = Path(tmp_out)
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(ROOT)
+                components.generate(gen_dir)
+            finally:
+                os.chdir(old_cwd)
+            generated_routes = json.loads((gen_dir / "routes" / "migrations.json").read_bytes())
+            gen_edge = next(r for r in generated_routes if r["id"] == route)
+            self.assertEqual(gen_edge["note"], manifest_note)
+
+        for required_token in (
+            "--experimental",
+            "automatically",
+            "Java 21",
+            "Python 3.11+",
+            "JDK 17",
+            "--offline",
+            "optional",
+        ):
+            self.assertIn(required_token, manifest_note, f"Missing {required_token!r} in {route} note")
+        self.assertNotIn("Use --experimental and --sdk-lock", manifest_note)
+        distribution.validate_sdk_route_notes(catalog)
+
+        # Auto-SDK activates without --sdk-lock, while explicit custom --sdk-lock stays strictly passed through.
+        base_args = ["port", "--experimental", "--src", str(ROOT), "--from", "fabric@1.18.2", "--to", "fabric@1.19.2"]
+        self.assertEqual(sdk.requested(base_args, []), [route])
+        self.assertEqual(sdk.requested([*base_args, "--sdk-lock", "custom.json"], []), [])
+
+        # Reject the old prompt even if someone restores it in the source manifest.
+        mutated = copy.deepcopy(catalog)
+        mutated.routes[route]["note"] = (
+            "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Yarn Fabric development SDKs."
+        )
+        with self.assertRaisesRegex(ValueError, route):
+            distribution.validate_sdk_route_notes(mutated)
