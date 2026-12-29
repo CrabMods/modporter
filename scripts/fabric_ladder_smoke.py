@@ -35,21 +35,12 @@ def candidate(archive, work, result, route):
     return cli, lock, producer
 
 
-def _known_key(text):
-    # A linked label can end the key before any punctuation in its destination.
-    key = re.split(r"[:=：]|\]\s*[\[(]", text, maxsplit=1)[0]
-    compact = re.sub(r"[\W_]+", "", key).lstrip("0123456789").casefold()
-    return compact in {"mode", "route", "totalchanges", "totalskipped", "totalerrors"}
-
-
 def _summary_field(line):
-    # Detect visible keys only. Never accept a normalized spelling as canonical.
+    # Match plain-text duplicates only. Markup is forbidden before splitting lines.
     text = unescape(line)
-    if _known_key(text):
-        return True
-    text = re.sub(r"""<!--.*?-->|</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""", "", text)
-    text = re.sub(r"\](?:\[[^]]*\]|\((?:[^()]|\([^()]*\))*\))", "", text)
-    if _known_key(text):
+    key = re.split(r"[:=：]", text, maxsplit=1)[0]
+    compact = re.sub(r"[\W_]+", "", key).lstrip("0123456789").casefold()
+    if compact in {"mode", "route", "totalchanges", "totalskipped", "totalerrors"}:
         return True
     # Also catch fields embedded in prose and malformed leading field declarations.
     words = re.sub(r"[^\w:=：]+", " ", re.sub(r"[*_`]", "", text))
@@ -59,6 +50,11 @@ def _summary_field(line):
 
 
 def validate_markdown(markdown, ledger):
+    # Summary duplicate checks span the whole report. The generator needs no HTML
+    # or link delimiters, even in the tables. Allow plain arrows (->) in pass names.
+    decoded = unescape(markdown)
+    if any(token in decoded for token in ("<", "-->", "[", "]")):
+        raise ValueError("Unexpected markup in smoke report")
     if re.search(r"(?i)[a-z]:[/\\]|\\|(?<![\w.-])/(?![\s|])|(?:^|[\s\x60/(])\.\.(?:/|$)|"
                  r"~[\w.-]*/|\bfile:|(?:\$[{]?|\$env:|%)(?:home|userprofile|homepath|appdata|localappdata)\b|"
                  r"(?:password|secret|token|api[_-]?key)\s*[:=]|\[redacted\]", markdown, re.M):
