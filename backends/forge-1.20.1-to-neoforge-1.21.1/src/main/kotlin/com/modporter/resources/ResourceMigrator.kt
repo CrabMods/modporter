@@ -196,6 +196,7 @@ class ResourceMigrationPass(
     override val order = 5
 
     internal var layoutMutationHook: ((Path) -> Unit)? = null
+    internal var afterTempPublishHook: ((Path) -> Unit)? = null
 
     override fun analyze(projectDir: Path): PassResult = processResources(projectDir, dryRun = true)
     override fun apply(projectDir: Path): PassResult = processResources(projectDir, dryRun = false)
@@ -215,14 +216,14 @@ class ResourceMigrationPass(
         val museumItemRegistry by lazy { LegacyMuseumItemRegistry(collectJavaSourceInfos(projectDir).map { it.content }) }
 
         // Preflight all layout moves, merges, tag normalizations, and mods.toml renames before any mutation.
-        val layoutPlan = planResourceLayout(resourceDirs, templateDirs, folderRenames)
+        val layoutPlan = planResourceLayout(projectDir, resourceDirs, templateDirs, folderRenames)
         if (!layoutPlan.accepted) {
             return PassResult(name, layoutPlan.changes, layoutPlan.blockers)
         }
         changes.addAll(layoutPlan.changes)
         if (!dryRun) {
             try {
-                applyResourceLayout(layoutPlan, layoutMutationHook)
+                applyResourceLayout(projectDir, layoutPlan, layoutMutationHook)
             } catch (rolledBack: ResourceLayoutRolledBackException) {
                 errors.add(rolledBack.message ?: "Resource layout migration failed and rolled back cleanly")
                 return PassResult(name, emptyList(), errors)
@@ -242,8 +243,11 @@ class ResourceMigrationPass(
             // Transform JSON data files: conditions, recipe format, namespace
             val dataDir = resourceDir.resolve("data")
             if (dataDir.exists()) {
+                val virtualData = if (dryRun) {
+                    layoutPlan.postLayoutDataFiles[dataDir.toAbsolutePath().normalize()]
+                } else null
+                transformDataJsonFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
                 if (!dryRun) {
-                    transformDataJsonFiles(dataDir, projectDir, changes, errors)
                     transformDataFunctionFiles(dataDir, changes, errors)
                     generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
                 }
@@ -498,24 +502,80 @@ class ResourceMigrationPass(
         val writes: LinkedHashMap<Path, ByteArray>,
         val originalHashes: Map<Path, String>,
         val deletes: List<Path>,
+        val deleteWitnesses: Map<Path, Pair<Path, String>>,
         val prunedDirs: List<Path>,
+        val postLayoutDataFiles: Map<Path, Map<Path, ByteArray>>,
         val blockers: List<String>
     ) {
         val accepted: Boolean get() = blockers.isEmpty()
     }
 
+    private fun validateAncestorChain(
+        path: Path,
+        projectRoot: Path,
+        canonicalProjectRoot: Path?,
+        label: String,
+        blockers: MutableList<String>
+    ) {
+        val normalizedRoot = projectRoot.toAbsolutePath().normalize()
+        val normalizedPath = path.toAbsolutePath().normalize()
+        var cursor: Path? = normalizedPath.parent
+        var nearestExisting: Path? = null
+        while (cursor != null) {
+            if (Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                if (nearestExisting == null) nearestExisting = cursor
+                if (Files.isSymbolicLink(cursor)) {
+                    blockers.add("Resource migration refused: symbolic link ancestor $cursor of $label is not admitted")
+                    return
+                }
+                if (!Files.isDirectory(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                    blockers.add("Resource migration refused: ancestor $cursor of $label is not a directory")
+                    return
+                }
+            }
+            if (cursor == normalizedRoot) break
+            cursor = cursor.parent
+        }
+        if (canonicalProjectRoot != null && nearestExisting != null && normalizedPath.startsWith(normalizedRoot)) {
+            val realNearest = runCatching { nearestExisting.toRealPath() }.getOrNull()
+            if (realNearest == null || !realNearest.startsWith(canonicalProjectRoot)) {
+                blockers.add(
+                    "Resource migration refused: ancestor $nearestExisting of $label resolves outside project root"
+                )
+            }
+        }
+    }
+
+    private fun recordRelocationTarget(relocationTargets: MutableMap<Path, Path>, from: Path, to: Path) {
+        val normFrom = from.toAbsolutePath().normalize()
+        val normTo = to.toAbsolutePath().normalize()
+        for ((orig, mapped) in relocationTargets.entries.toList()) {
+            if (mapped == normFrom) {
+                relocationTargets[orig] = normTo
+            }
+        }
+        if (normFrom !in relocationTargets) {
+            relocationTargets[normFrom] = normTo
+        }
+    }
+
     private fun planResourceLayout(
+        projectDir: Path,
         resourceDirs: List<Path>,
         templateDirs: List<Path>,
         folderRenames: Map<String, String>
     ): ResourceLayoutPlan {
+        val normalizedProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
         val changes = mutableListOf<Change>()
         val blockers = mutableListOf<String>()
         val writes = linkedMapOf<Path, ByteArray>()
         val originalHashes = linkedMapOf<Path, String>()
         val deletes = linkedSetOf<Path>()
+        val deleteWitnesses = linkedMapOf<Path, Pair<Path, String>>()
         val requiredDirs = linkedSetOf<Path>()
         val candidatePrunedDirs = linkedSetOf<Path>()
+        val postLayoutDataFiles = linkedMapOf<Path, Map<Path, ByteArray>>()
 
         for (rawResourceDir in resourceDirs.map { it.toAbsolutePath().normalize() }.distinct()) {
             // 1. META-INF/mods.toml -> META-INF/neoforge.mods.toml (fail closed on differing existing target)
@@ -551,6 +611,9 @@ class ResourceMigrationPass(
                                 if (!transformed.contentEquals(targetBytes)) {
                                     writes[target] = transformed
                                     originalHashes[target] = sha256Hex(targetBytes)
+                                    deleteWitnesses[modsToml] = target to sha256Hex(transformed)
+                                } else {
+                                    deleteWitnesses[modsToml] = target to sha256Hex(targetBytes)
                                 }
                             } else {
                                 blockers.add(
@@ -564,6 +627,7 @@ class ResourceMigrationPass(
                         writes[target] = transformed
                         deletes.add(modsToml)
                         originalHashes[modsToml] = sha256Hex(sourceBytes)
+                        deleteWitnesses[modsToml] = target to sha256Hex(transformed)
                     }
                 }
             }
@@ -588,6 +652,7 @@ class ResourceMigrationPass(
                 }
 
                 val workingFiles = LinkedHashMap<Path, ByteArray>(initialDataFiles)
+                val relocationTargets = linkedMapOf<Path, Path>()
                 val dataRequiredDirs = linkedSetOf<Path>()
                 val dataPrunedDirs = linkedSetOf<Path>()
 
@@ -613,6 +678,7 @@ class ResourceMigrationPass(
                                 source = dir,
                                 target = targetPath,
                                 workingFiles = workingFiles,
+                                relocationTargets = relocationTargets,
                                 symlinkPaths = symlinkPaths,
                                 allExistingDirs = allExistingDirs,
                                 requiredTargetDirs = dataRequiredDirs,
@@ -632,6 +698,7 @@ class ResourceMigrationPass(
                         forgeDataDir = forgeDataDir,
                         resourceDir = rawResourceDir,
                         workingFiles = workingFiles,
+                        relocationTargets = relocationTargets,
                         symlinkPaths = symlinkPaths,
                         allExistingDirs = allExistingDirs,
                         changes = changes,
@@ -645,13 +712,20 @@ class ResourceMigrationPass(
                 normalizeCommonTagFilePaths(
                     resourceDir = rawResourceDir,
                     workingFiles = workingFiles,
+                    relocationTargets = relocationTargets,
                     symlinkPaths = symlinkPaths,
                     changes = changes,
                     blockers = blockers,
                     candidatePrunedDirs = dataPrunedDirs
                 )
 
-                // Compute exact file diffs against initial snapshot
+                // Capture sorted post-layout data snapshot for strict dry-run == apply parity (P1-3)
+                val sortedPostLayout = LinkedHashMap<Path, ByteArray>(workingFiles.size).apply {
+                    workingFiles.entries.sortedBy { it.key.toString() }.forEach { (k, v) -> put(k, v) }
+                }
+                postLayoutDataFiles[dataDir] = sortedPostLayout
+
+                // Compute exact file diffs against initial snapshot + delete witnesses (P0-1)
                 for ((path, bytes) in workingFiles) {
                     val original = initialDataFiles[path]
                     if (original == null || !original.contentEquals(bytes)) {
@@ -665,6 +739,10 @@ class ResourceMigrationPass(
                     if (origPath !in workingFiles) {
                         deletes.add(origPath)
                         originalHashes[origPath] = sha256Hex(initialDataFiles.getValue(origPath))
+                        val witnessTarget = relocationTargets[origPath]
+                        if (witnessTarget != null && witnessTarget in workingFiles) {
+                            deleteWitnesses[origPath] = witnessTarget to sha256Hex(workingFiles.getValue(witnessTarget))
+                        }
                     }
                 }
 
@@ -718,30 +796,33 @@ class ResourceMigrationPass(
             writes[target] = transformed
             deletes.add(modsToml)
             originalHashes[modsToml] = sha256Hex(sourceBytes)
+            deleteWitnesses[modsToml] = target to sha256Hex(transformed)
         }
 
-        // Validate target paths and parent chains on disk before approving plan
+        // Validate target paths and ALL existing ancestors up to project root even when intermediate dirs are absent (P0-3)
         for (target in writes.keys) {
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) &&
                 !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
             ) {
                 blockers.add("Resource migration refused: target $target already exists and is not a regular file")
             }
-            var ancestor = target.parent
-            while (ancestor != null && Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
-                if (!Files.isDirectory(ancestor, LinkOption.NOFOLLOW_LINKS)) {
-                    blockers.add("Resource migration refused: ancestor $ancestor of $target is not a directory")
-                    break
-                }
-                ancestor = ancestor.parent
-            }
+            validateAncestorChain(target, normalizedProjectRoot, canonicalProjectRoot, target.toString(), blockers)
         }
         for (dir in requiredDirs) {
-            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) &&
+            if (Files.isSymbolicLink(dir)) {
+                blockers.add("Resource migration refused: target directory $dir is a symbolic link")
+            } else if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) &&
                 !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
             ) {
                 blockers.add("Resource migration refused: target directory $dir exists and is not a directory")
             }
+            validateAncestorChain(dir, normalizedProjectRoot, canonicalProjectRoot, dir.toString(), blockers)
+        }
+        for (src in deletes) {
+            validateAncestorChain(src, normalizedProjectRoot, canonicalProjectRoot, src.toString(), blockers)
+        }
+        for ((_, witness) in deleteWitnesses) {
+            validateAncestorChain(witness.first, normalizedProjectRoot, canonicalProjectRoot, witness.first.toString(), blockers)
         }
 
         val sortedWrites = LinkedHashMap<Path, ByteArray>(writes.size).apply {
@@ -756,8 +837,10 @@ class ResourceMigrationPass(
             writes = sortedWrites,
             originalHashes = originalHashes,
             deletes = deletes.filter { it !in sortedWrites }.sortedBy { it.toString() },
+            deleteWitnesses = deleteWitnesses,
             prunedDirs = sortedPrunedDirs,
-            blockers = blockers
+            postLayoutDataFiles = postLayoutDataFiles,
+            blockers = blockers.distinct()
         )
     }
 
@@ -765,6 +848,7 @@ class ResourceMigrationPass(
         source: Path,
         target: Path,
         workingFiles: LinkedHashMap<Path, ByteArray>,
+        relocationTargets: MutableMap<Path, Path>,
         symlinkPaths: Set<Path>,
         allExistingDirs: List<Path>,
         requiredTargetDirs: MutableSet<Path>,
@@ -805,8 +889,10 @@ class ResourceMigrationPass(
             if (existingBytes == null) {
                 workingFiles[destination] = incomingBytes
                 workingFiles.remove(file)
+                recordRelocationTarget(relocationTargets, file, destination)
             } else if (existingBytes.contentEquals(incomingBytes)) {
                 workingFiles.remove(file)
+                recordRelocationTarget(relocationTargets, file, destination)
             } else {
                 blockers.add(
                     "Resource migration refused [res-folder-rename] $destination: conflicting file content " +
@@ -819,6 +905,7 @@ class ResourceMigrationPass(
     private fun normalizeCommonTagFilePaths(
         resourceDir: Path,
         workingFiles: LinkedHashMap<Path, ByteArray>,
+        relocationTargets: MutableMap<Path, Path>,
         symlinkPaths: Set<Path>,
         changes: MutableList<Change>,
         blockers: MutableList<String>,
@@ -913,6 +1000,7 @@ class ResourceMigrationPass(
                 workingFiles[target] = accumulatorBytes
                 for (src in sources) {
                     workingFiles.remove(src)
+                    recordRelocationTarget(relocationTargets, src, target)
                     var parent = src.parent
                     while (parent != null && parent.startsWith(commonTagsDir) && parent != commonTagsDir) {
                         candidatePrunedDirs.add(parent)
@@ -921,6 +1009,121 @@ class ResourceMigrationPass(
                 }
             }
         }
+    }
+
+    /**
+     * Strict RFC-8259 duplicate-key detector for tag JSON objects (catches duplicate keys that
+     * kotlinx.serialization's JsonObject map silently overwrites, e.g. duplicate `values` or `replace`).
+     */
+    private fun findDuplicateJsonObjectKey(text: String): String? {
+        var pos = 0
+        val len = text.length
+
+        fun skipWs() {
+            while (pos < len && text[pos] in charArrayOf(' ', '\t', '\r', '\n')) pos++
+        }
+
+        fun readString(): String? {
+            skipWs()
+            if (pos >= len || text[pos] != '"') return null
+            pos++
+            val sb = StringBuilder()
+            while (pos < len) {
+                val ch = text[pos++]
+                when (ch) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (pos >= len) return null
+                        when (val esc = text[pos++]) {
+                            '"', '\\', '/' -> sb.append(esc)
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > len) return null
+                                val code = text.substring(pos, pos + 4).toIntOrNull(16) ?: return null
+                                sb.append(code.toChar())
+                                pos += 4
+                            }
+                            else -> return null
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            return null
+        }
+
+        fun scanValue(): String? {
+            skipWs()
+            if (pos >= len) return null
+            return when (text[pos]) {
+                '{' -> {
+                    pos++
+                    val seen = hashSetOf<String>()
+                    skipWs()
+                    if (pos < len && text[pos] == '}') {
+                        pos++
+                        return null
+                    }
+                    while (pos < len) {
+                        val key = readString() ?: return null
+                        if (!seen.add(key)) return key
+                        skipWs()
+                        if (pos >= len || text[pos] != ':') return null
+                        pos++
+                        scanValue()?.let { return it }
+                        skipWs()
+                        if (pos >= len) return null
+                        if (text[pos] == ',') {
+                            pos++
+                            continue
+                        }
+                        if (text[pos] == '}') {
+                            pos++
+                            return null
+                        }
+                        return null
+                    }
+                    null
+                }
+                '[' -> {
+                    pos++
+                    skipWs()
+                    if (pos < len && text[pos] == ']') {
+                        pos++
+                        return null
+                    }
+                    while (pos < len) {
+                        scanValue()?.let { return it }
+                        skipWs()
+                        if (pos >= len) return null
+                        if (text[pos] == ',') {
+                            pos++
+                            continue
+                        }
+                        if (text[pos] == ']') {
+                            pos++
+                            return null
+                        }
+                        return null
+                    }
+                    null
+                }
+                '"' -> {
+                    readString()
+                    null
+                }
+                else -> {
+                    while (pos < len && text[pos] !in charArrayOf(',', ']', '}', ' ', '\t', '\r', '\n')) pos++
+                    null
+                }
+            }
+        }
+
+        return scanValue()
     }
 
     private fun parseStrictTagJson(
@@ -934,6 +1137,9 @@ class ResourceMigrationPass(
             ?: return TagParseResult.Invalid("malformed tag JSON in $label")
         val root = element as? JsonObject
             ?: return TagParseResult.Invalid("tag JSON root must be an object in $label")
+        findDuplicateJsonObjectKey(text)?.let { dup ->
+            return TagParseResult.Invalid("duplicate key '$dup' in tag JSON $label")
+        }
 
         val replaceElement = root["replace"]
         val explicitReplace: Boolean? = if (replaceElement == null) {
@@ -1017,8 +1223,15 @@ class ResourceMigrationPass(
         return TagMergeResult.Merged(encoded.toByteArray(Charsets.UTF_8))
     }
 
-    private fun applyResourceLayout(plan: ResourceLayoutPlan, mutationHook: ((Path) -> Unit)? = null) {
+    private fun applyResourceLayout(
+        projectDir: Path,
+        plan: ResourceLayoutPlan,
+        mutationHook: ((Path) -> Unit)? = null
+    ) {
         require(plan.accepted) { "Resource layout plan refused: ${plan.blockers.joinToString("; ")}" }
+
+        val normalizedProjectRoot = projectDir.toAbsolutePath().normalize()
+        val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
 
         // Pre-verify unchanged inputs before mutating anything on disk
         for ((path, expectedSha) in plan.originalHashes) {
@@ -1040,8 +1253,17 @@ class ResourceMigrationPass(
         val removedDirs = mutableListOf<Path>()
 
         fun ensureDirTracked(dir: Path) {
+            val normalized = dir.toAbsolutePath().normalize()
+            val ancestorBlockers = mutableListOf<String>()
+            validateAncestorChain(normalized, normalizedProjectRoot, canonicalProjectRoot, normalized.toString(), ancestorBlockers)
+            if (Files.isSymbolicLink(normalized)) {
+                ancestorBlockers.add("Resource migration refused: directory $normalized is a symbolic link")
+            }
+            if (ancestorBlockers.isNotEmpty()) {
+                throw IllegalStateException(ancestorBlockers.first())
+            }
             val missing = mutableListOf<Path>()
-            var cursor: Path? = dir.toAbsolutePath().normalize()
+            var cursor: Path? = normalized
             while (cursor != null && !Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
                 missing.add(cursor)
                 cursor = cursor.parent
@@ -1065,32 +1287,30 @@ class ResourceMigrationPass(
                     if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                         throw IllegalStateException("Refusing to overwrite unexpected target file: $target")
                     }
-                    writeNewFileExclusively(target, bytes)
-                    writtenFiles.add(
-                        AppliedFileWrite(
-                            path = target,
-                            existedBefore = false,
-                            previousBytes = null,
-                            writtenSha256 = writtenSha
+                    // Register writtenFiles IMMEDIATELY after createLink/move publishes target (before temp cleanup: P1-2)
+                    writeNewFileExclusively(target, bytes) {
+                        writtenFiles.add(
+                            AppliedFileWrite(
+                                path = target,
+                                existedBefore = false,
+                                previousBytes = null,
+                                writtenSha256 = writtenSha
+                            )
                         )
-                    )
+                    }
                 } else {
-                    if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
-                        throw IllegalStateException("Refusing to overwrite missing or non-regular target file: $target")
-                    }
-                    val currentBytes = Files.readAllBytes(target)
-                    if (sha256Hex(currentBytes) != expectedOriginalSha) {
-                        throw IllegalStateException("Refusing to overwrite target modified after preflight: $target")
-                    }
-                    replaceVerifiedFileAtomically(target, expectedOriginalSha, bytes)
-                    writtenFiles.add(
-                        AppliedFileWrite(
-                            path = target,
-                            existedBefore = true,
-                            previousBytes = currentBytes,
-                            writtenSha256 = writtenSha
+                    // Write temp file first, then perform final pre-swap verification immediately before move (P0-2;
+                    // shared PhysicalFileIdentity integration deferred until 5a719f8a lands).
+                    replaceVerifiedFileAtomically(target, expectedOriginalSha, bytes) { previousBytes ->
+                        writtenFiles.add(
+                            AppliedFileWrite(
+                                path = target,
+                                existedBefore = true,
+                                previousBytes = previousBytes,
+                                writtenSha256 = writtenSha
+                            )
                         )
-                    )
+                    }
                 }
             }
             for (src in plan.deletes) {
@@ -1098,6 +1318,16 @@ class ResourceMigrationPass(
                     "Missing preflight hash for source file scheduled for deletion: $src"
                 }
                 mutationHook?.invoke(src)
+                // P0-1: Before deleting deduplicated/moved source, verify destination witness still exists & matches expected SHA-256
+                plan.deleteWitnesses[src]?.let { (witnessPath, expectedWitnessSha) ->
+                    if (!Files.isRegularFile(witnessPath, LinkOption.NOFOLLOW_LINKS) ||
+                        sha256Hex(Files.readAllBytes(witnessPath)) != expectedWitnessSha
+                    ) {
+                        throw IllegalStateException(
+                            "Refusing to delete source $src: target witness $witnessPath is missing or modified"
+                        )
+                    }
+                }
                 if (!Files.isRegularFile(src, LinkOption.NOFOLLOW_LINKS)) {
                     throw IllegalStateException("Refusing to delete missing or non-regular source file: $src")
                 }
@@ -1143,25 +1373,27 @@ class ResourceMigrationPass(
             }
             for (write in writtenFiles.asReversed()) {
                 runCatching {
-                    if (!Files.isRegularFile(write.path, LinkOption.NOFOLLOW_LINKS)) {
-                        throw IllegalStateException(
-                            "Rollback refused: written target is missing or non-regular: ${write.path}"
-                        )
-                    }
-                    val currentSha = sha256Hex(Files.readAllBytes(write.path))
-                    if (currentSha != write.writtenSha256) {
-                        throw IllegalStateException(
-                            "Rollback refused to modify foreign content at ${write.path} " +
-                                "(expected ${write.writtenSha256}, found $currentSha)"
-                        )
-                    }
                     if (write.existedBefore) {
+                        // Write temp file first, then verify writtenSha256 immediately before restoring previousBytes (P0-2)
                         replaceVerifiedFileAtomically(
-                            write.path,
-                            write.writtenSha256,
-                            requireNotNull(write.previousBytes)
+                            target = write.path,
+                            expectedSha256 = write.writtenSha256,
+                            bytes = requireNotNull(write.previousBytes),
+                            mismatchMessagePrefix = "Rollback refused to modify foreign content"
                         )
                     } else {
+                        if (!Files.isRegularFile(write.path, LinkOption.NOFOLLOW_LINKS)) {
+                            throw IllegalStateException(
+                                "Rollback refused: written target is missing or non-regular: ${write.path}"
+                            )
+                        }
+                        val currentSha = sha256Hex(Files.readAllBytes(write.path))
+                        if (currentSha != write.writtenSha256) {
+                            throw IllegalStateException(
+                                "Rollback refused to modify foreign content at ${write.path} " +
+                                    "(expected ${write.writtenSha256}, found $currentSha)"
+                            )
+                        }
                         Files.delete(write.path)
                     }
                 }.onFailure(::recordRollbackError)
@@ -1187,7 +1419,11 @@ class ResourceMigrationPass(
         }
     }
 
-    private fun writeNewFileExclusively(target: Path, bytes: ByteArray) {
+    private fun writeNewFileExclusively(
+        target: Path,
+        bytes: ByteArray,
+        onPublished: (() -> Unit)? = null
+    ) {
         val temp = Files.createTempFile(target.parent, ".${target.fileName}.", ".modporter.tmp")
         try {
             Files.write(temp, bytes)
@@ -1196,25 +1432,42 @@ class ResourceMigrationPass(
             } catch (_: UnsupportedOperationException) {
                 Files.move(temp, target)
             }
+            // Record publication BEFORE temp cleanup so cleanup errors still roll back the published target (P1-2)
+            onPublished?.invoke()
+            afterTempPublishHook?.invoke(target)
         } finally {
             Files.deleteIfExists(temp)
         }
     }
 
-    private fun replaceVerifiedFileAtomically(target: Path, expectedSha256: String, bytes: ByteArray) {
-        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) ||
-            sha256Hex(Files.readAllBytes(target)) != expectedSha256
-        ) {
-            throw IllegalStateException("Refusing to overwrite modified target file: $target")
-        }
+    private fun replaceVerifiedFileAtomically(
+        target: Path,
+        expectedSha256: String,
+        bytes: ByteArray,
+        mismatchMessagePrefix: String = "Refusing to overwrite target modified after preflight",
+        onPublished: ((ByteArray) -> Unit)? = null
+    ) {
+        // Write full payload to temp file BEFORE the final verification to minimize check-then-act window (P0-2)
         val temp = Files.createTempFile(target.parent, ".${target.fileName}.", ".modporter.tmp")
         try {
             Files.write(temp, bytes)
+            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw IllegalStateException("$mismatchMessagePrefix (missing or non-regular): $target")
+            }
+            val currentBytes = Files.readAllBytes(target)
+            val currentSha = sha256Hex(currentBytes)
+            if (currentSha != expectedSha256) {
+                throw IllegalStateException(
+                    "$mismatchMessagePrefix at $target (expected $expectedSha256, found $currentSha)"
+                )
+            }
             try {
                 Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
                 Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
             }
+            onPublished?.invoke(currentBytes)
+            afterTempPublishHook?.invoke(target)
         } finally {
             Files.deleteIfExists(temp)
         }
@@ -2369,6 +2622,7 @@ class ResourceMigrationPass(
         forgeDataDir: Path,
         resourceDir: Path,
         workingFiles: LinkedHashMap<Path, ByteArray>,
+        relocationTargets: MutableMap<Path, Path>,
         symlinkPaths: Set<Path>,
         allExistingDirs: List<Path>,
         changes: MutableList<Change>,
@@ -2423,11 +2677,13 @@ class ResourceMigrationPass(
                     }
                     workingFiles[target] = incomingBytes
                     workingFiles.remove(file)
+                    recordRelocationTarget(relocationTargets, file, target)
                 } else if (isJson) {
                     when (val merged = mergeTagJsonStrict(existingBytes, incomingBytes, target.toString(), file.toString())) {
                         is TagMergeResult.Merged -> {
                             workingFiles[target] = merged.bytes
                             workingFiles.remove(file)
+                            recordRelocationTarget(relocationTargets, file, target)
                         }
                         is TagMergeResult.Refused -> {
                             blockers.add("Resource migration refused [res-forge-to-c-tags] $target: ${merged.reason}")
@@ -2435,6 +2691,7 @@ class ResourceMigrationPass(
                     }
                 } else if (existingBytes.contentEquals(incomingBytes)) {
                     workingFiles.remove(file)
+                    recordRelocationTarget(relocationTargets, file, target)
                 } else {
                     blockers.add(
                         "Resource migration refused [res-forge-to-c-tags] $target: conflicting non-JSON file " +
@@ -2464,8 +2721,10 @@ class ResourceMigrationPass(
                 if (existingBytes == null) {
                     workingFiles[target] = incomingBytes
                     workingFiles.remove(file)
+                    recordRelocationTarget(relocationTargets, file, target)
                 } else if (existingBytes.contentEquals(incomingBytes)) {
                     workingFiles.remove(file)
+                    recordRelocationTarget(relocationTargets, file, target)
                 } else {
                     blockers.add(
                         "Resource migration refused [res-forge-to-neoforge] $target: conflicting non-tag content " +
@@ -2487,17 +2746,23 @@ class ResourceMigrationPass(
         dataDir: Path,
         projectDir: Path,
         changes: MutableList<Change>,
-        errors: MutableList<String>
+        errors: MutableList<String>,
+        dryRun: Boolean = false,
+        virtualDataFiles: Map<Path, ByteArray>? = null
     ) {
         val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
         val canonicalProjectRoot = runCatching { projectDir.toRealPath() }.getOrNull()
+        val normalizedDataDir = dataDir.toAbsolutePath().normalize()
         fun ownsDataFile(file: Path, category: String): Boolean {
-            val relative = dataDir.relativize(file)
-            return relative.nameCount >= 3 && relative.getName(1).toString() == category &&
-                canonicalProjectRoot != null &&
+            val lexical = file.toAbsolutePath().normalize()
+            val relative = normalizedDataDir.relativize(lexical)
+            if (relative.nameCount < 3 || relative.getName(1).toString() != category) return false
+            if (virtualDataFiles != null) {
+                return lexical.startsWith(lexicalProjectRoot)
+            }
+            return canonicalProjectRoot != null &&
                 Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS) &&
                 runCatching {
-                    val lexical = file.toAbsolutePath().normalize()
                     val real = file.toRealPath()
                     lexical.startsWith(lexicalProjectRoot) &&
                         real == canonicalProjectRoot.resolve(lexicalProjectRoot.relativize(lexical))
@@ -2505,11 +2770,22 @@ class ResourceMigrationPass(
         }
         val codeAwardedAdvancements = detectCodeAwardedAdvancements(projectDir)
         val recipeCodecHints = collectRecipeDataCodecHints(projectDir)
-        Files.walk(dataDir)
-            .filter { it.toString().endsWith(".json") && Files.isRegularFile(it) }
-            .forEach { file ->
+        val jsonEntries: List<Pair<Path, () -> String>> = if (virtualDataFiles != null) {
+            virtualDataFiles.entries
+                .filter { it.key.toString().endsWith(".json") }
+                .sortedBy { it.key.toString() }
+                .map { (path, bytes) -> path to { bytes.toString(Charsets.UTF_8) } }
+        } else {
+            Files.walk(dataDir).use { stream ->
+                stream.filter { it.toString().endsWith(".json") && Files.isRegularFile(it) }
+                    .sorted()
+                    .map { path -> path to { path.readText() } }
+                    .toList()
+            }
+        }
+        jsonEntries.forEach { (file, readContent) ->
                 try {
-                    var content = file.readText()
+                    var content = readContent()
                     var modified = false
                     val filePath = file.toString().replace("\\", "/")
                     val isRecipeFile = filePath.contains("/recipe/")
@@ -2970,7 +3246,7 @@ class ResourceMigrationPass(
                         }
                     }
 
-                    if (modified) {
+                    if (modified && !dryRun) {
                         file.writeText(content)
                     }
                 } catch (e: Exception) {

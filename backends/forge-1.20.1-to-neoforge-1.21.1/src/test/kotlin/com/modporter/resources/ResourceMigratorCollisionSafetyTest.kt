@@ -571,4 +571,119 @@ class ResourceMigratorCollisionSafetyTest {
         assertTrue(existingCTag.exists(), "rollback must not delete foreign file at pre-existing target")
         assertEquals(foreignExisting, existingCTag.readText(), "rollback must not overwrite foreign file at pre-existing target")
     }
+
+    @Test
+    fun `dedup delete refuses when target witness disappears or mutates before deleting source (P0-1)`() {
+        val project = newProject("p0-1-dedup-witness")
+        val sameModifier = """{"type":"probe:same_modifier"}""" + "\n"
+        val forgeMod = writeFile(project, "src/main/resources/data/forge/loot_modifiers/probe.json", sameModifier)
+        val neoMod = writeFile(project, "src/main/resources/data/neoforge/loot_modifiers/probe.json", sameModifier)
+
+        val pass = ResourceMigrationPass(db)
+        pass.layoutMutationHook = { path ->
+            if (path.toAbsolutePath().normalize() == forgeMod.toAbsolutePath().normalize()) {
+                Files.delete(neoMod)
+            }
+        }
+        val result = pass.apply(project)
+        assertTrue(
+            result.errors.any { it.contains("target witness") },
+            result.errors.joinToString("\n")
+        )
+        assertTrue(forgeMod.exists(), "source must NOT be deleted when dedup target witness vanished!")
+        assertEquals(sameModifier, forgeMod.readText())
+    }
+
+    @Test
+    fun `symlink ancestor with absent intermediate directory refuses pre-write and never writes outside root (P0-3)`() {
+        val externalDir = tempDir.resolve("external-symlink-target").createDirectories()
+        val project = newProject("p0-3-symlink-ancestor")
+        writeFile(
+            project,
+            "src/main/resources/data/forge/tags/items/ore_probe.json",
+            """{"values":["probe:ore"]}""" + "\n"
+        )
+        val dataC = project.resolve("src/main/resources/data/c")
+        Files.createSymbolicLink(dataC, externalDir)
+        val beforeExternal = treeManifest(externalDir)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(
+            dry.errors.any { it.contains("symbolic link ancestor") || it.contains("resolves outside project root") },
+            dry.errors.joinToString("\n")
+        )
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertDryRunApplyParity(dry, apply)
+        assertEquals(beforeExternal, treeManifest(externalDir), "symlink ancestor must never allow writes outside project root!")
+        assertTrue(project.resolve("src/main/resources/data/forge/tags/items/ore_probe.json").exists())
+    }
+
+    @Test
+    fun `duplicate keys in tag json refuse pre-write with zero loss (P1-1)`() {
+        for ((label, badJson) in listOf(
+            "duplicate-values" to """{"values":["probe:a"],"values":["probe:b"]}""" + "\n",
+            "duplicate-replace" to """{"replace":false,"replace":true,"values":["probe:a"]}""" + "\n",
+        )) {
+            val project = newProject("p1-1-$label")
+            writeFile(project, "src/main/resources/data/forge/tags/items/ore_probe.json", badJson)
+            writeFile(project, "src/main/resources/data/c/tags/items/ore_probe.json", """{"values":["probe:c"]}""" + "\n")
+            val before = treeManifest(project)
+
+            val dry = runViaRulePackProvider(project, dryRun = true)
+            assertTrue(dry.errors.any { it.contains("duplicate key") }, "$label dry: ${dry.errors}")
+            val apply = runViaRulePackProvider(project, dryRun = false)
+            assertDryRunApplyParity(dry, apply)
+            assertEquals(before, treeManifest(project), "$label must leave tree untouched")
+        }
+    }
+
+    @Test
+    fun `temp cleanup failure after createLink still rolls back newly published target (P1-2)`() {
+        val project = newProject("p1-2-after-publish-fail")
+        val target = project.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        val before = treeManifest(project)
+
+        val pass = ResourceMigrationPass(db)
+        pass.afterTempPublishHook = { published ->
+            if (published.toAbsolutePath().normalize() == target.toAbsolutePath().normalize()) {
+                assertTrue(target.exists(), "target must already be published before temp cleanup hook")
+                throw IOException("Simulated temp cleanup failure after publish")
+            }
+        }
+        val result = pass.apply(project)
+        assertTrue(result.errors.any { it.contains("rolled back cleanly") }, result.errors.joinToString("\n"))
+        assertFalse(target.exists(), "rollback must remove published target even when post-publish temp cleanup failed")
+        assertEquals(before, treeManifest(project))
+    }
+
+    @Test
+    fun `forge common tag reference inside tag json has strict dry-run and apply parity (P1-3)`() {
+        val project = newProject("p1-3-dry-apply-namespace-parity")
+        writeFile(
+            project,
+            "src/main/resources/data/forge/tags/items/ore_probe.json",
+            """{"values":["#forge:ingots/iron","probe:ore_a"]}""" + "\n"
+        )
+        writeFile(
+            project,
+            "src/main/resources/data/c/tags/items/ore_probe.json",
+            """{"values":["probe:ore_b"]}""" + "\n"
+        )
+        val before = treeManifest(project)
+
+        val dry = runViaRulePackProvider(project, dryRun = true)
+        assertTrue(dry.errors.isEmpty(), dry.errors.joinToString("\n"))
+        assertEquals(before, treeManifest(project), "dry-run must not mutate any files")
+        assertTrue(
+            dry.changes.any { it.ruleId == "res-common-tag-namespace" },
+            "dry-run must report #forge:ingots/iron namespace transform: ${dry.changes.map { it.ruleId }}"
+        )
+
+        val apply = runViaRulePackProvider(project, dryRun = false)
+        assertTrue(apply.errors.isEmpty(), apply.errors.joinToString("\n"))
+        assertDryRunApplyParity(dry, apply)
+        val mergedText = project.resolve("src/main/resources/data/c/tags/item/ore_probe.json").readText()
+        assertTrue(mergedText.contains("#c:ingots/iron"), mergedText)
+        assertFalse(mergedText.contains("#forge:ingots/iron"), mergedText)
+    }
 }
