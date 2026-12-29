@@ -1,6 +1,7 @@
-"""Standalone component gate. Requires a prepared route-specific private SDK lock."""
+"""Standalone component gate. Uses the public recipe or an explicit verified lock."""
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -128,11 +129,7 @@ def main():
     parser.add_argument("--result", required=True, type=Path)
     parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FORGE1182_FABRIC1182_SDK_LOCK"))
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Provide --sdk-lock or FORGE1182_FABRIC1182_SDK_LOCK for the paired 1.18.2 SDKs")
-    lock = args.sdk_lock.resolve(strict=True)
     producer = args.jar.resolve(strict=True)
-    producer_hash, lock_hash = digest(producer), digest(lock)
     work = args.work.resolve(strict=True)
     jdk = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
     java = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -142,6 +139,16 @@ def main():
     rules = work / "rule-report.json"
     if any(p.exists() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
+    if args.sdk_lock is not None:
+        lock = args.sdk_lock.resolve(strict=True)
+    else:
+        spec = importlib.util.spec_from_file_location("route_sdk", BACKEND / "validation/prepare_sdk.py")
+        recipe = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(recipe)
+        lock = Path(recipe.prepare_sdks(work / "sdk", BACKEND.parents[1], gradle_home=home,
+                                        jdk17_home=jdk, mappings="yarn")["sdkLock"])
+    lock_hash = digest(lock)
+    producer_hash = digest(producer)
     shutil.copytree(BACKEND / "src/test/resources/forge1182", src)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
     shutil.copy2(BACKEND.parents[1] / wrapper, src / wrapper)

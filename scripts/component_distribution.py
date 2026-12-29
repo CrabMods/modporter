@@ -138,7 +138,9 @@ def sdk_files(catalog):
     for route in sdk_routes:
         prefix = f"backends/{route}/"
         paths.add(prefix + "component.json")
-        if route.startswith("fabric-"):
+        if route in zip_sdk.CROSS_LOADER:
+            paths.add("scripts/cross_loader_sdk.py")
+        if route.startswith("fabric-") or route in zip_sdk.CROSS_LOADER_FORGE_ROUTES:
             paths.add(prefix + "validation/prepare_sdk.py")
         if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2"}:
             paths.add(prefix + "validation/smoke_runner.py")

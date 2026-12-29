@@ -21,6 +21,11 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.net.URLClassLoader
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.jar.JarFile
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
@@ -906,8 +911,14 @@ class ForgeToFabric1182Test {
     @Test fun withdrawAllOutputsIfUnattributedJavaAppears(@TempDir sandbox: Path) {
         val path = project(sandbox)
         val late = path.resolve(java + "Late.java")
+        val asset = path.resolve("src/main/resources/assets/probe/opaque.png")
+        Files.createDirectories(asset.parent)
+        Files.write(asset, byteArrayOf(-1, 0, 1))
         fun contents() = Files.walk(path).use { stream ->
-            stream.filter { Files.isRegularFile(it) && it != late }.toList().associateWith { Files.readString(it) }
+            stream.filter { Files.isRegularFile(it) && it != late }.toList().associateWith {
+                Files.readAttributes(it, BasicFileAttributes::class.java).fileKey() to
+                    Base64.getEncoder().encodeToString(Files.readAllBytes(it))
+            }
         }
         val before = contents()
         val worker = ForgeToFabricPass(context, sdk, beforePublish = { key ->
@@ -920,11 +931,127 @@ class ForgeToFabric1182Test {
     }
 
     @Test fun presenceOnBothClasspathsDoesNotProveMappingOrDependency(@TempDir sandbox: Path) {
-        for (owner in listOf("net.minecraft.unreviewed.SharedName", "unbound.external.Transitive")) {
+        for (owner in listOf("net.minecraft.unreviewed.SharedName", "unbound.external.Transitive", "javax.unbound.Transitive")) {
             val root = project(sandbox)
             Files.writeString(root.resolve(java + "Extra.java"),
                 "package org.example; public class Extra { $owner unproven; }")
             refused(root, JavaMigration.SCOPE)
         }
+    }
+
+    @Test fun linkedRootAndIntermediateDirectoryAreRejected(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        val alias = Files.createSymbolicLink(sandbox.resolve("root-link"), root)
+        for (result in listOf(pass().analyze(alias), pass().apply(alias))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        val original = root.resolve("src/main/java")
+        val moved = Files.move(original, sandbox.resolve("moved-java"))
+        Files.createSymbolicLink(original, moved)
+        for (result in listOf(pass().analyze(root), pass().apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        assertTrue(Files.isSymbolicLink(original))
+    }
+
+    @Test fun replacementOfJournalOrParentStopsRecovery(@TempDir sandbox: Path) {
+        for (relative in listOf(".modporter-forge1182-fabric1182", "src/main/java")) {
+            val root = project(sandbox)
+            val victim = root.resolve(relative)
+            val evidence = sandbox.resolve(victim.fileName)
+            val worker = ForgeToFabricPass(context, sdk, beforePublish = {
+                if (Files.notExists(evidence)) {
+                    Files.move(victim, evidence)
+                    Files.createDirectory(victim)
+                    Files.writeString(victim.resolve("0.tmp"), "foreign")
+                }
+            })
+            assertFailsWith<IOException> { worker.apply(root) }
+            assertEquals("foreign", Files.readString(victim.resolve("0.tmp")))
+            assertTrue(Files.list(evidence).use { it.findAny().isPresent })
+        }
+    }
+
+    @Test fun journalRejectsOccupiedBackupAndReplacedStagingFile(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val live = Files.writeString(root.resolve("live"), "original")
+        val dir = root.resolve("private")
+        val guard = Journal(dir, listOf(live))
+        val slot = Files.writeString(dir.resolve("backup"), "foreign")
+        assertFailsWith<IOException> { guard.claim(live, slot) {} }
+        assertEquals("foreign", Files.readString(slot))
+        assertEquals("original", Files.readString(live))
+        val staged = dir.resolve("staged")
+        guard.stage(staged, "same")
+        val other = Files.writeString(root.resolve("other"), "same")
+        val identity = Files.readAttributes(other, BasicFileAttributes::class.java).fileKey()
+        Files.move(other, staged, REPLACE_EXISTING)
+        assertFailsWith<IllegalStateException> { guard.remove(staged) }
+        assertEquals(identity, Files.readAttributes(staged, BasicFileAttributes::class.java).fileKey())
+    }
+
+    @Test fun validJarReplacementsRefuseBeforePublication(@TempDir sandbox: Path) {
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context)
+        val root = project(sandbox)
+        val worker = pass(pair)
+        val copy = Files.copy(pair.source, sandbox.resolve("copy.jar"))
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        for (result in listOf(worker.analyze(root), worker.apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        // Keep every class valid. Only a digest check can detect the extra entry
+        // when the pass first sees the already substituted artifact.
+        JarFile(pair.source.toFile()).use { archive ->
+            JarOutputStream(Files.newOutputStream(copy)).use { output ->
+                for (entry in archive.entries().asSequence()) {
+                    output.putNextEntry(JarEntry(entry.name))
+                    archive.getInputStream(entry).use { it.copyTo(output) }
+                    output.closeEntry()
+                }
+                output.putNextEntry(JarEntry("extra"))
+                output.closeEntry()
+            }
+        }
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        JarFile(pair.source.toFile()).use { assertTrue(it.getEntry("extra") != null) }
+        for (result in listOf(pass(pair).analyze(root), pass(pair).apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+    }
+
+    @Test fun rejectUnreviewedMemberEvenWhenBothMappedOwnersExposeIt(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        Files.writeString(root.resolve(java + "Extra.java"),
+            "package org.example; class Extra { int x = net.minecraft.world.item.Item.unreviewed(); }")
+        refused(root, JavaMigration.SCOPE)
+    }
+
+    @Test fun competingBuildInputsVetoCommit(@TempDir sandbox: Path) {
+        for (key in listOf("settings.gradle.kts", "build-logic")) {
+            val root = project(sandbox)
+            val late = root.resolve(key)
+            val original = FileImage.read(root.resolve(TOML))
+            val worker = ForgeToFabricPass(context, sdk, beforePublish = {
+                if (Files.notExists(late)) {
+                    if (key == "build-logic") Files.createDirectory(late) else Files.writeString(late, "foreign")
+                }
+            })
+            assertFailsWith<IOException> { worker.apply(root) }
+            assertTrue(Files.exists(late))
+            assertEquals(original, FileImage.read(root.resolve(TOML)))
+            assertTrue(Files.notExists(root.resolve(JSON)))
+        }
+    }
+
+    @Test fun committedCleanupPreservesReplacedJournalEntry(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        val foreign = Files.writeString(sandbox.resolve("foreign"), "editor")
+        val worker = ForgeToFabricPass(context, sdk, beforeCleanup = { directory ->
+            Files.move(foreign, directory.resolve("new-0"), REPLACE_EXISTING)
+        })
+        val result = worker.apply(root)
+        assertTrue(result.changes.isNotEmpty() && result.notes.single().text.contains("committed"))
+        assertTrue(Files.isRegularFile(root.resolve(JSON)) && Files.notExists(root.resolve(TOML)))
+        assertEquals("editor", Files.readString(root.resolve(".modporter-forge1182-fabric1182/new-0")))
     }
 }

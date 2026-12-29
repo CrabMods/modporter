@@ -15,6 +15,12 @@ import javax.tools.ToolProvider
 internal object FixtureSdks {
     private val forge = mapOf(
         "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
+        "com.mojang.brigadier.builder.LiteralArgumentBuilder" to """
+            public class LiteralArgumentBuilder {
+                public LiteralArgumentBuilder executes(java.util.function.ToIntFunction<Object> run) { return this; }
+            }
+        """,
+        "javax.unbound.Transitive" to "public class Transitive {}",
         "unbound.external.Transitive" to "public class Transitive {}",
         "net.minecraftforge.fml.common.Mod" to """
             public @interface Mod {
@@ -47,7 +53,7 @@ internal object FixtureSdks {
                 public void register(net.minecraftforge.eventbus.api.IEventBus bus) {}
             }
         """,
-        "net.minecraft.world.item.Item" to "public class Item { public Item(Properties p) {} public static class Properties {} }",
+        "net.minecraft.world.item.Item" to "public class Item { public static int unreviewed() { return 1; } public Item(Properties p) {} public static class Properties {} }",
         "net.minecraft.world.level.block.Block" to "public class Block { public Block(net.minecraft.world.level.block.state.BlockBehaviour.Properties p) {} }",
         "net.minecraft.world.level.block.state.BlockBehaviour" to """
             public class BlockBehaviour { public static class Properties { public static Properties of(net.minecraft.world.level.material.Material material) { return null; } } }
@@ -87,13 +93,14 @@ internal object FixtureSdks {
         "net.minecraftforge.client.event.EntityRenderersEvent" to """
             public class EntityRenderersEvent {
                 public static class RegisterRenderers {
-                    public void registerEntityRenderer(Object type, java.util.function.Function<Object, Object> factory) {}
+                    public void registerEntityRenderer(Object type, java.util.function.Function<net.minecraft.client.renderer.entity.EntityRendererProvider.Context, Object> factory) {}
                 }
             }
         """,
-        "net.minecraft.world.entity.EntityType" to "public class EntityType { public static Object SNOWBALL; }",
+        "net.minecraft.world.entity.EntityType" to "public class EntityType { public static EntityType SNOWBALL; }",
+        "net.minecraft.client.renderer.entity.EntityRendererProvider" to "public interface EntityRendererProvider { class Context {} }",
         "net.minecraft.client.renderer.entity.ThrownItemRenderer" to
-            "public class ThrownItemRenderer { public ThrownItemRenderer(Object context) {} }",
+            "public class ThrownItemRenderer { public ThrownItemRenderer(net.minecraft.client.renderer.entity.EntityRendererProvider.Context context) {} }",
         "net.minecraftforge.client.event.RenderGameOverlayEvent" to """
             public class RenderGameOverlayEvent {
                 public enum ElementType { ALL, TEXT }
@@ -114,8 +121,7 @@ internal object FixtureSdks {
 
     private fun command(name: String) = """
         public class $name {
-            public static $name literal(String value) { return null; }
-            public $name executes(java.util.function.ToIntFunction<Object> run) { return null; }
+            public static com.mojang.brigadier.builder.LiteralArgumentBuilder literal(String value) { return null; }
         }
     """
 
@@ -130,10 +136,16 @@ internal object FixtureSdks {
 
     private val fabric = mapOf(
         "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
+        "com.mojang.brigadier.builder.LiteralArgumentBuilder" to """
+            public class LiteralArgumentBuilder {
+                public LiteralArgumentBuilder executes(java.util.function.ToIntFunction<Object> run) { return this; }
+            }
+        """,
+        "javax.unbound.Transitive" to "public class Transitive {}",
         "unbound.external.Transitive" to "public class Transitive {}",
         "net.fabricmc.api.ModInitializer" to "public interface ModInitializer { void onInitialize(); }",
         "net.fabricmc.api.ClientModInitializer" to "public interface ClientModInitializer { void onInitializeClient(); }",
-        "net.minecraft.item.Item" to "public class Item { public Item(Settings settings) {} public static class Settings {} }",
+        "net.minecraft.item.Item" to "public class Item { public static int unreviewed() { return 1; } public Item(Settings settings) {} public static class Settings {} }",
         "net.minecraft.block.Block" to "public class Block { public Block(AbstractBlock.Settings settings) {} }",
         "net.minecraft.block.AbstractBlock" to """
             public class AbstractBlock { public static class Settings { public static Settings of(Material material) { return null; } } }
@@ -170,12 +182,13 @@ internal object FixtureSdks {
             callback("HudRenderCallback", "EVENT", "void render(Object graphics, float delta)"),
         "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry" to """
             public class EntityRendererRegistry {
-                public static void register(Object type, java.util.function.Function<Object, Object> factory) {}
+                public static void register(Object type, java.util.function.Function<net.minecraft.client.render.entity.EntityRendererFactory.Context, Object> factory) {}
             }
         """,
-        "net.minecraft.entity.EntityType" to "public class EntityType { public static Object SNOWBALL; }",
+        "net.minecraft.entity.EntityType" to "public class EntityType { public static EntityType SNOWBALL; }",
+        "net.minecraft.client.render.entity.EntityRendererFactory" to "public interface EntityRendererFactory { class Context {} }",
         "net.minecraft.client.render.entity.FlyingItemEntityRenderer" to
-            "public class FlyingItemEntityRenderer { public FlyingItemEntityRenderer(Object context) {} }",
+            "public class FlyingItemEntityRenderer { public FlyingItemEntityRenderer(net.minecraft.client.render.entity.EntityRendererFactory.Context context) {} }",
         "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to
             callback("ItemTooltipCallback", "EVENT", "void tooltip(Object stack, Object flags, java.util.List<Object> lines)"),
         "net.minecraft.text.LiteralText" to "public class LiteralText { public LiteralText(String text) {} }"

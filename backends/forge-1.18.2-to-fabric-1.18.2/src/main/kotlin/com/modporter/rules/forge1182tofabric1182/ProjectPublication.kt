@@ -6,8 +6,6 @@ import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.security.DigestInputStream
@@ -86,7 +84,7 @@ internal data class ProjectInputs(val files: Map<String, FileImage>, val resourc
 }
 
 private class PublicationStep(
-    val key: String, val path: Path, val original: FileImage?, dir: Path, index: Int
+    val key: String, val path: Path, val original: FileImage?, dir: Path, index: Int, private val guard: Journal
 ) {
     val staged = dir.resolve("new-$index")
     val backup = dir.resolve("old-$index")
@@ -97,7 +95,7 @@ private class PublicationStep(
 
     fun stage(text: String?) {
         if (text == null) return
-        Files.writeString(staged, text, CREATE_NEW)
+        guard.stage(staged, text)
         replacement = FileImage.read(staged).also { check(it.text == text) }
     }
 
@@ -105,14 +103,13 @@ private class PublicationStep(
         check(path.parent.toRealPath() == path.parent)
         if (original != null) {
             check(FileImage.read(path) == original)
-            // Atomic moves target only private, unique journal names. Verify what was actually
-            // detached before installing anything, including at the final mods.toml retirement.
-            Files.move(path, backup, ATOMIC_MOVE)
+            // Verify the detached input before installing any public name.
+            guard.claim(path, backup) { check(FileImage.read(path) == original) }
             detached = true
             check(FileImage.read(backup) == original)
         }
         if (replacement != null) {
-            Files.createLink(path, staged) // atomic create-if-absent, including fabric.mod.json
+            guard.link(path, staged) // atomic create-if-absent, including fabric.mod.json
             installed = true
         }
     }
@@ -129,52 +126,50 @@ private class PublicationStep(
         if (installed && !Files.notExists(path, NOFOLLOW_LINKS)) {
             // A later editor owns any different identity or bytes. Never unlink it by name.
             if (FileImage.read(path) == replacement) {
-                Files.move(path, undo, ATOMIC_MOVE)
-                try {
-                    check(FileImage.read(undo) == replacement)
-                } catch (changed: Exception) {
-                    Files.createLink(path, undo)
-                    throw changed
-                }
-                Files.delete(undo)
+                guard.claim(path, undo) { check(FileImage.read(path) == replacement) }
+                check(FileImage.read(undo) == replacement)
+                guard.remove(undo)
             }
         }
         if (detached) {
-            Files.createLink(path, backup)
-            Files.delete(backup)
+            guard.link(path, backup)
+            guard.remove(backup)
             detached = false
         }
     }
 
     fun cleanup() {
-        Files.deleteIfExists(staged)
+        if (replacement != null) guard.remove(staged)
         if (detached) {
             check(FileImage.read(backup) == original)
-            Files.delete(backup)
+            guard.remove(backup)
         }
     }
 }
 
 /** No replacement moves onto public names. An incomplete rollback keeps the recovery journal. */
 internal fun publish(
-    root: Path, plan: ProjectInputs, writes: Map<String, String?>, beforePublish: (String) -> Unit
+    root: Path, plan: ProjectInputs, writes: Map<String, String?>, beforePublish: (String) -> Unit,
+    beforeCleanup: (Path) -> Unit, verifyLayout: (Path) -> Unit
 ): List<ReportNote> {
     val inputs = plan.files
     check(writes.keys.last() == TOML && writes[TOML] == null && JSON !in inputs && writes[JSON] != null)
     for (key in inputs.keys + plan.resources.keys + writes.keys) projectPath(root, key)
     require(writes.keys.all { it == JSON || it in inputs }) { "Unreviewed publication" }
-    val dir = Files.createDirectory(root.resolve(".modporter-forge1182-fabric1182"))
+    val dir = root.resolve(".modporter-forge1182-fabric1182")
+    val guard = Journal(dir, (inputs.keys + writes.keys).map { root.resolve(it) })
     // Reserve the new descriptor first. Filesystems without hard links fail before any input moves.
     val ordered = listOf(JSON) + writes.keys.filterNot { it == JSON }
-    val steps = ordered.mapIndexed { index, key -> PublicationStep(key, root.resolve(key), inputs[key], dir, index) }
+    val steps = ordered.mapIndexed { index, key -> PublicationStep(key, root.resolve(key), inputs[key], dir, index, guard) }
     fun cleanup() {
         steps.forEach { it.cleanup() }
-        Files.delete(dir)
+        guard.removeDirectory()
     }
     try {
         steps.forEach { it.stage(writes[it.key]) }
         for (step in steps) {
             beforePublish(step.key)
+            guard.verify()
             checkProjectPath(root, step.path)
             if (step.key == TOML) plan.verifyResources(root)
             step.install()
@@ -185,10 +180,14 @@ internal fun publish(
         }
         plan.verifyResources(root)
         verifyJavaInventory(root, inputs.keys)
+        guard.verifyAll()
+        verifyLayout(dir)
+        guard.verifyAll()
     } catch (failure: Exception) {
         val error = IOException("Could not publish Forge to Fabric plan", failure)
         for (step in steps.asReversed()) {
             try {
+                guard.verify()
                 step.rollback()
             } catch (rollback: Exception) {
                 error.addSuppressed(rollback)
@@ -207,6 +206,7 @@ internal fun publish(
     }
     // The complete plan is committed. A locked journal cannot turn it into an unapplied migration.
     return try {
+        beforeCleanup(dir)
         cleanup()
         emptyList()
     } catch (failure: Exception) {
