@@ -1421,6 +1421,50 @@ class ProtocolTest(unittest.TestCase):
             self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
                              "unjournaled_loop")
 
+    def test_fabric_escaped_and_anonymous_use_blocks(self):
+        for call in ["`use`<java.io.BufferedWriter, Unit> { sink -> BODY }",
+                     "use<java.io.BufferedWriter, Unit>(block = fun(sink: java.io.BufferedWriter) { BODY })",
+                     "`use`(block = (fun(sink: java.io.BufferedWriter): Unit { BODY }),)"]:
+            source = ("fun flush() { Files.newBufferedWriter(file)."
+                      + call.replace("BODY", "chunks.forEach { sink.append(it) }") + " }")
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+
+    def test_fabric_typed_writer_scope_results(self):
+        for expr in ["sink.let { s: java.io.BufferedWriter -> s }",
+                     "sink.let { s: BufferedWriter -> if (ok) StringBuilder() else s }",
+                     "sink.let { it }", "sink.run { this }", "with(sink) { this }"]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val sink = " + expr + "; sink.append(it) } } }")
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+
+    def test_fabric_writer_scope_buffer_tails(self):
+        for block, alias, buffer in [
+            ("sink.let { s -> val x = s.toString(); RESULT }", "s", "StringBuilder(x)"),
+            ("sink.let { s: java.io.BufferedWriter -> log(s)\n RESULT }", "s", "java.lang.StringBuffer()"),
+            ("sink.let { log(it); RESULT }", "it", "StringWriter()"),
+            ("sink.run { log(this); RESULT }", "this", "CharArrayWriter()"),
+            ("with(sink) { log(this); RESULT }", "this", "ByteArrayOutputStream()"),
+            ("sink.let { s -> log(s); if (ok) StringWriter() else RESULT }", "s", "StringBuilder()"),
+            ("sink.run { log(this); when (n) { 0 -> RESULT; else -> StringBuffer() } }", "this", "StringWriter()"),
+        ]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val sink = " + block + "; sink.append(it) } } }")
+            self.fabric_pair(source.replace("RESULT", alias), source.replace("RESULT", buffer), "unjournaled_loop")
+
+    def test_fabric_renamed_writer_aliases(self):
+        for local in ["val dest = VALUE",
+                      "val both = Pair(VALUE, OTHER); val (dest, _) = both",
+                      "val via = VALUE; val both = Pair(OTHER, via); val (_, next) = both; val dest = next",
+                      "val dest = VALUE; val sink = StringBuilder()",
+                      "val dest = VALUE.let { s: java.io.Writer -> s }"]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      + local + "; dest.append(it) } } }")
+            self.fabric_pair(source.replace("VALUE", "sink").replace("OTHER", "0"),
+                             source.replace("VALUE", "StringWriter()").replace("OTHER", "sink"),
+                             "unjournaled_loop")
+
     def test_fabric_recursive_writer_aliases(self):
         for local in ["val both = Pair(A, B); val (sink, _) = both",
                       "val both = Pair(A, B); val copy = both; val (sink, _) = copy",
@@ -1539,6 +1583,14 @@ class ProtocolTest(unittest.TestCase):
             self.fabric_pair(source, source.replace("Pair(live, staged)", "Pair(staged, live)"),
                              "unjournaled_loop")
 
+    def test_fabric_wrapped_branch_tuple_destinations(self):
+        for result in ["both.also { }", "both.apply { }", "both!!", "((both!!.also { log(it) })).apply { }!!"]:
+            source = self.fabric_journal("val journal = alias; val again: Path; val (a, _) = if (ok) { "
+                                         "val both = Pair(live, staged); " + result
+                                         + " } else Pair(staged, live); again = a")
+            self.fabric_pair(source, source.replace("Pair(live, staged)", "Pair(staged, live)"),
+                             "unjournaled_loop")
+
     def test_fabric_branch_local_aliases_and_conditional_journals(self):
         local = "{ val branchAlias = live; again = branchAlias }"
         for branch in ["if (c) ARM else { again = other }", "if (c) again = other else ARM",
@@ -1611,6 +1663,13 @@ class ProtocolTest(unittest.TestCase):
             source = ('fun probe() { val (sig, _) = if (ok) { ' + arm
                       + ' } else Pair("x", 0); Regex("^$sig") }')
             self.fabric_pair(source, source.replace('Pair("//", 0)', 'Pair("v", "//")'),
+                             "adopted GradleDslParser regressed")
+
+    def test_fabric_wrapped_branch_tuple_regex(self):
+        for result in ["both.also { }", "both.apply { }", "both!!", "(both.apply { }!!).also { log(it) }"]:
+            source = ('fun probe() { val (sig, _) = if (ok) { val both = Pair("//", "v"); '
+                      + result + ' } else Pair("x", 0); Regex("^$sig") }')
+            self.fabric_pair(source, source.replace('Pair("//", "v")', 'Pair("v", "//")'),
                              "adopted GradleDslParser regressed")
 
     def test_fabric_delegated_parent_and_getter_bodies(self):

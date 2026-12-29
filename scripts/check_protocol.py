@@ -240,6 +240,17 @@ class Kotlin:
             arms.extend(other)
         return arms, end
 
+    def block_arms(self, start, end):
+        """Only the final expression in a block contributes its result."""
+        arms = []
+        while start < end:
+            if self.word(start) == ";":
+                start += 1
+                continue
+            arms, after = self.value_arms(start, end)
+            start = max(start + 1, after)
+        return arms
+
     def _value_arms(self, start, limit):
         """Return possible result spans and the first token after the expression.
 
@@ -252,14 +263,7 @@ class Kotlin:
             if word(i) != "{" or i not in self.close:
                 return self.value_arms(i, stop)
             end = self.close[i]
-            arms, j = [], i + 1
-            while j < end:
-                if word(j) == ";":
-                    j += 1
-                    continue
-                arms, after = self.value_arms(j, end)
-                j = max(j + 1, after)
-            return arms, end + 1
+            return self.block_arms(i + 1, end), end + 1
 
         if start >= limit:
             return [], start
@@ -797,12 +801,28 @@ def tuple_components(tokens, first, end):
     return [(first, split), (split + 1, end)] if split is not None else []
 
 
+def unwrap_receiver_preserving(tokens, first, end):
+    """Peel complete postfix operations whose result is the original receiver."""
+    while True:
+        first, end = tokens.unwrap(first, end)
+        if end - first > 2 and tokens.words[end - 2:end] == ["!", "!"]:
+            end -= 2
+            continue
+        brace = tokens.open.get(end - 1)
+        if (brace is not None and brace > first + 2 and tokens.word(brace) == "{"
+                and tokens.word(brace - 2) == "." and tokens.word(brace - 1) in ("also", "apply")):
+            end = brace - 2
+            continue
+        return first, end
+
+
 def component_arms(tokens, arms, path, expand=None, seen=frozenset()):
     """Resolve each selected component before any name in the pattern becomes visible."""
     if not path:
         yield from arms
         return
     for first, end in arms:
+        first, end = unwrap_receiver_preserving(tokens, first, end)
         if expand and first + 1 == end and tokens.word(first).isidentifier():
             start, sources = expand(tokens.word(first), first)
             if sources:
@@ -1104,25 +1124,41 @@ def stream_calls(tokens):
             yield tokens.starts[start], tokens.starts[tokens.close[i + 1]] + 1, tokens.word(first)
 
 
-def writer_shadow(tokens, body, use, name):
-    """Find the innermost binding hiding this use parameter at the receiver."""
-    binding = body
-    for i in range(body + 1, use):
-        if tokens.word(i) == "{" and tokens.close.get(i, 0) > use and name in tokens.parameters(i + 1):
-            binding = i
+def writer_shadow(tokens, writers, use, name):
+    """Follow the receiver's reachable bindings back to enclosing file writers."""
+    body = min(writers)
     assignments, resolve = binding_arms(tokens, use)
     word = tokens.word
+    scopes = [(i, writers.get(i) or tokens.parameters(i + 1)) for i in range(use - 1, body - 1, -1)
+              if word(i) == "{" and i in tokens.close]
+
+    def parameter(symbol, at):
+        return next((i for i, names in scopes if i < at < tokens.close[i] and symbol in names), None)
 
     def refers_to_writer(symbol, at, seen):
         start = resolve(symbol, at)
-        parameter = binding if symbol == name and binding <= at else body
-        if not isinstance(start, int) or start < parameter:
-            return symbol == name and parameter == body
+        binding = parameter(symbol, at)
+        if not isinstance(start, int) or (binding is not None and start < binding):
+            return binding in writers
         for rhs, arms in assignments[start].items():
             key = start, rhs
-            if rhs < at and key not in seen and any(aliases(a, b, seen | {key}) for a, b in arms):
+            if body < rhs < at and key not in seen and any(aliases(a, b, seen | {key}) for a, b in arms):
                 return True
         return False
+
+    def constructor(first, end):
+        head = first + (word(first) == "new")
+        while head + 2 < end and word(head + 1) == "." and word(head + 2).isidentifier():
+            head += 2
+        if word(head + 1) == "(" and tokens.close.get(head + 1) == end - 1:
+            return head
+        return None
+
+    buffers = {"StringBuilder", "StringBuffer", "StringWriter", "CharArrayWriter", "ByteArrayOutputStream"}
+
+    def buffer_result(first, end):
+        head = constructor(*unwrap_receiver_preserving(tokens, first, end))
+        return head is not None and word(head) in buffers
 
     def aliases(first, end, seen, parameters=None):
         def reference(i):
@@ -1130,49 +1166,56 @@ def writer_shadow(tokens, body, use, name):
                 return parameters[word(i)]
             return refers_to_writer(word(i), i, seen)
 
-        first, end = tokens.unwrap(first, end)
+        first, end = unwrap_receiver_preserving(tokens, first, end)
         if first + 1 == end:
             return reference(first)
 
-        # also/apply return the receiver. let returns the lambda result.
+        # Scope functions return the block's tail, not its earlier statements.
         brace = tokens.open.get(end - 1)
-        if brace is not None and word(brace) == "{" and word(brace - 2) == ".":
-            method = word(brace - 1)
-            if method in ("also", "apply"):
-                return aliases(first, brace - 2, seen, parameters)
-            if method == "let":
-                result = brace + 1
-                param = "it"
-                if word(result + 1) == "->":
-                    param, result = word(result), result + 2
+        if brace is not None and word(brace) == "{":
+            receiver = None
+            param, result = "this", brace + 1
+            if word(brace - 2) == "." and word(brace - 1) in ("let", "run"):
                 receiver = aliases(first, brace - 2, seen, parameters)
-                return aliases(result, end - 1, seen, {**(parameters or {}), param: receiver})
+                if word(brace - 1) == "let":
+                    param = "it"
+                    arrow = result + 1
+                    if word(arrow) == ":":
+                        arrow = tokens.type_end(arrow + 1)
+                    if word(arrow) == "->":
+                        param, result = word(result), arrow + 1
+            elif word(first) == "with" and word(first + 1) == "(" and tokens.close.get(first + 1) == brace - 1:
+                receiver = aliases(first + 2, brace - 1, seen, parameters)
+            if receiver is not None:
+                arms = tokens.block_arms(result, end - 1)
+                if receiver:
+                    # Only proven copies on every path disconnect an active writer.
+                    return not arms or not all(buffer_result(a, b) for a, b in arms)
+                local = {**(parameters or {}), param: receiver}
+                return any(aliases(a, b, seen, local) for a, b in arms)
 
         # A buffer copies data even when its constructor reads the writer.
         # A stream adapter instead forwards writes to its first argument.
-        head = first + (word(first) == "new")
-        while head + 2 < end and word(head + 1) == "." and word(head + 2).isidentifier():
-            head += 2
-        if word(head + 1) == "(" and tokens.close.get(head + 1) == end - 1:
-            if word(head) in ("StringBuilder", "StringBuffer", "StringWriter", "CharArrayWriter",
-                              "ByteArrayOutputStream"):
-                return False
-            if word(head) in ("BufferedWriter", "PrintWriter", "OutputStreamWriter"):
-                arms, _ = tokens.value_arms(head + 2, end - 1)
-                return any(aliases(a, b, seen, parameters) for a, b in arms)
+        head = constructor(first, end)
+        if head is not None and word(head) in buffers:
+            return False
+        if head is not None and word(head) in ("BufferedWriter", "PrintWriter", "OutputStreamWriter"):
+            arms, _ = tokens.value_arms(head + 2, end - 1)
+            return any(aliases(a, b, seen, parameters) for a, b in arms)
         # An unknown wrapper may still forward the writer.
         return any(reference(i) for i in range(first, end)
                    if word(i).isidentifier() and word(i - 1) != "." and word(i + 1) != "(")
 
     if refers_to_writer(name, use, set()):
         return None
+    binding = parameter(name, use) or body
     start = resolve(name, use)
     return max(binding, start) if isinstance(start, int) else binding
 
 
 def use_lambda(tokens, i):
     """Locate the lambda passed to .use, including a grouped or named block argument."""
-    if tokens.words[i:i + 2] != [".", "use"]:
+    if tokens.word(i) != "." or tokens.word(i + 1).strip("`") != "use":
         return None
     i = tokens.generics(i + 2)
     end = None
@@ -1188,15 +1231,22 @@ def use_lambda(tokens, i):
         i, end = tokens.unwrap(i, end)
     if tokens.word(i + 1) == "@" and (tokens.word(i).isidentifier() or tokens.word(i).startswith("`")):
         i += 2
+    if tokens.words[i:i + 2] == ["fun", "("] and i + 1 in tokens.close:
+        params = tokens.parameters(i + 2, ")")
+        i = tokens.close[i + 1] + 1
+        if tokens.word(i) == ":":
+            i = tokens.type_end(i + 1)
+    else:
+        params = tokens.parameters(i + 1) or {"it"}
     if tokens.word(i) == "{" and i in tokens.close and (end is None or tokens.close[i] == end - 1):
-        return i
+        return i, params
     return None
 
 
 def stream_write(code, pairs, tokens, pos, owner, name):
     """Distinguish output handles from in-memory buffers and unrelated write methods."""
     prefix = code[owner[0] if owner else 0:pos]
-    writer = None
+    writers = {}
     for opener in PUBLISH.finditer(code, owner[0] if owner else 0, pos):
         if (opener["file"] not in {"newOutputStream", "newBufferedWriter"}
                 and opener["extension"] not in {"outputStream", "bufferedWriter", "FileOutputStream", "FileWriter"}):
@@ -1211,22 +1261,24 @@ def stream_write(code, pairs, tokens, pos, owner, name):
             i += 1
         elif tokens.words[i:i + 2] == ["!", "!"]:
             i += 2
-        body = use_lambda(tokens, i)
-        if body is not None and tokens.starts[body] < pos < tokens.starts[tokens.close[body]]:
-            params = tokens.parameters(body + 1) or {"it"}
-            if name in params:
-                writer = body
-    if writer is not None:
-        shadow = writer_shadow(tokens, writer, tokens.at(pos), name)
+        block = use_lambda(tokens, i)
+        if block is not None:
+            body, params = block
+            if tokens.starts[body] < pos < tokens.starts[tokens.close[body]]:
+                writers[body] = params
+    named_writer = any(name in params for params in writers.values())
+    if writers:
+        shadow = writer_shadow(tokens, writers, tokens.at(pos), name)
         if shadow is None:
             return True
-        prefix = code[tokens.starts[shadow]:pos]
+        if named_writer:
+            prefix = code[tokens.starts[shadow]:pos]
     if re.search(rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
                  rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix):
         return True
     buffer = (rf'\b(?:val|var|StringBuilder|StringBuffer|StringWriter|ByteArrayOutputStream)\s+{name}\s*=\s*'
               r'(?:new\s+)?(?:java\.(?:io|lang)\.)?(?:ByteArrayOutputStream|StringWriter|StringBuilder|StringBuffer)\s*\(')
-    return writer is None and STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
+    return not named_writer and STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
 
 
 def private_destination(text, code, pairs, tokens, owner, pos, argument=None):
