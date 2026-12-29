@@ -380,6 +380,7 @@ final class TypedMigration {
             private final Map<Element, TreePath> declarations = new HashMap<>();
             private final Map<ExecutableElement, List<TreePath>> dispatch = new HashMap<>();
             private final Map<Tree, List<TreePath>> factoryReturns = new IdentityHashMap<>();
+            private final Map<TreePath, ExecutableElement> numericCalls = new IdentityHashMap<>();
             private final Map<TreePath, ExpressionTree> inlineWrites = new IdentityHashMap<>();
             private final Map<Tree, Closure> closures = new IdentityHashMap<>();
             private final Map<Tree, TreePath> comparisons = new IdentityHashMap<>();
@@ -897,10 +898,23 @@ final class TypedMigration {
 
             private final class References extends Inputs {
                 final Set<Element> symbols = new HashSet<>();
+                private final Deque<TreePath> returned = new ArrayDeque<>();
                 boolean inline;
 
                 References(TreePath path) {
-                    if (!trees.getTypeMirror(path).getKind().isPrimitive()) scan(path, null);
+                    if (trees.getTypeMirror(path).getKind().isPrimitive()) return;
+                    scan(path, null);
+                    // Scan each returned expression from its own declaration path, even
+                    // when factories return calls to one another.
+                    if (returned.isEmpty()) return;
+                    Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+                    seen.add(path.getLeaf());
+                    while (!returned.isEmpty()) {
+                        TreePath value = returned.removeFirst();
+                        if (seen.add(value.getLeaf()) && !trees.getTypeMirror(value).getKind().isPrimitive()) {
+                            scan(value, null);
+                        }
+                    }
                 }
 
                 @Override void reference(Element symbol) { symbols.add(symbol); }
@@ -928,7 +942,10 @@ final class TypedMigration {
                     if (!result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
                             trees.getElement(getCurrentPath()) instanceof ExecutableElement method && !query(method)) {
                         // A non-functional wrapper can expose a callback through a field.
-                        for (TreePath target : dispatchTargets(method, isSuperDispatch(node))) include(target);
+                        boolean exact = isSuperDispatch(node);
+                        for (TreePath target : dispatchTargets(method, exact)) include(target);
+                        // Only returned storage aliases the result of a functional factory.
+                        followFactoryContract(method, exact, returned::add, owner -> {}, () -> {});
                     }
                     return super.visitMethodInvocation(node, p);
                 }
@@ -1410,9 +1427,9 @@ final class TypedMigration {
             @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                 TreePath path = getCurrentPath();
                 if (trees.getElement(path) instanceof ExecutableElement method) {
-                    if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) {
-                        pending.add(new Pending(path, INDEPENDENT));
-                    }
+                    TypeMirror result = trees.getTypeMirror(path);
+                    boolean numeric = result != null && numericResult(result);
+                    if (numeric && verticalSource(method, elements)) pending.add(new Pending(path, INDEPENDENT));
                     TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
                         node.getMethodSelect() instanceof MemberSelectTree select
                         ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
@@ -1420,6 +1437,7 @@ final class TypedMigration {
                         if (returnsLiteral(node, method, trees)) literalResults.add(node);
                         indexCall(method, isSuperDispatch(node), receiver, node.getArguments());
                     }
+                    if (numeric && !literalResults.contains(node)) numericCalls.put(path, method);
                 }
                 return super.visitMethodInvocation(node, p);
             }
@@ -1907,6 +1925,13 @@ final class TypedMigration {
 
             private void resolve() {
                 indexBindings();
+                // All declarations and SAM implementations are now indexed. Only a
+                // reached return value can carry vertical provenance across a call.
+                Map<Tree, List<TreePath>> returnConsumers = new IdentityHashMap<>();
+                numericCalls.forEach((callPath, method) ->
+                    followFactoryContract(method, isSuperDispatch((MethodInvocationTree) callPath.getLeaf()),
+                        value -> returnConsumers.computeIfAbsent(value.getLeaf(), ignored -> new ArrayList<>()).add(callPath),
+                        owner -> {}, () -> {}));
                 inlineWrites.forEach((path, value) -> mutations.computeIfAbsent(value, ignored -> new HashSet<>())
                     .addAll(new References(path).symbols));
                 linkAliases();
@@ -1935,6 +1960,9 @@ final class TypedMigration {
                         if (node instanceof MethodTree || node instanceof ClassTree || literalResults.contains(node)) break;
                         origin = advance(vertical, node, origin);
                         if (origin == null) break;
+                        for (TreePath consumer : returnConsumers.getOrDefault(node, List.of())) {
+                            pending.add(new Pending(consumer, INDEPENDENT));
+                        }
                         for (Element target : mutations.getOrDefault(node, Set.of())) propagateMutation(target, INDEPENDENT);
                         // Record the entering site before resolving any callbacks from
                         // this call. Each argument still reaches its own formal once.

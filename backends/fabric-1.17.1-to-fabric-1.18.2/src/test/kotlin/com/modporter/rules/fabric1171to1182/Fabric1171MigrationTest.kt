@@ -2263,6 +2263,67 @@ class Fabric1171MigrationTest {
         )
     }
 
+    private fun checkFactoryWrite(write: String) {
+        fun body(factory: String) = """
+            interface BoxBase { default int[] get() { return new int[1]; } }
+            interface BoxMaker extends BoxBase { @Override int[] get(); }
+            class Writer {
+                void run(BoxMaker m) { $write }
+            }
+            int[] box = {7};
+            $factory
+            long n = 32L;
+            n += box[0];
+            return true;
+        """
+        checkVerticalFlows(
+            body("new Writer().run(() -> box);"),
+            body("""
+                class Source { int[] read() { return box; } }
+                new Writer().run(new Source()::read);
+            """)
+        )
+    }
+
+    @Test fun inlineFactoryWritesReachCapturedStorage() {
+        checkFactoryWrite("((BoxBase) m).get()[0] = world.floorOld();")
+    }
+
+    @Test fun aliasedFactoryWritesReachCapturedStorage() {
+        checkFactoryWrite("int[] a = ((BoxBase) m).get(); a[0] = world.floorOld();")
+    }
+
+    private fun numericFactory(type: String, setup: String) = """
+        interface Base { default $type get() { return 7; } }
+        interface Maker extends Base { @Override $type get(); }
+        $setup
+        long n = 32L;
+        n += m.get();
+        return true;
+    """
+
+    @Test fun numericFactoryReferencesCarryReturnedBoundsToTheInvocation() {
+        fun reference(type: String) = numericFactory(type, """
+            class Reader { $type read() { return world.floorOld(); } }
+            Base m = (Maker) new Reader()::read;
+        """)
+        checkVerticalFlows(reference("int"), reference("Integer"))
+    }
+
+    @Test fun numericFactoryLambdasCarryReturnedBoundsToTheInvocation() {
+        checkVerticalFlows(
+            numericFactory("int", "Base m = (Maker) () -> world.floorOld();"),
+            numericFactory("int", """
+                class Factory { Maker make() { return () -> world.floorOld(); } }
+                Base m = new Factory().make();
+            """),
+            numericFactory("Integer", """
+                class Factory { Maker make() { return () -> { return world.floorOld(); }; } }
+                Base m = new Factory().make();
+            """)
+        )
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
