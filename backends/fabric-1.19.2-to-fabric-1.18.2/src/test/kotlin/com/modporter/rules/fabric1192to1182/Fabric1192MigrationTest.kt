@@ -2276,4 +2276,53 @@ class Fabric1192MigrationTest {
         assertEquals(0, Fabric1192ResourceAndValidationPass(sdk).apply(root).errorCount)
         assertTrue("~1.18.2" in fmj.readText())
     }
+
+    @Test
+    fun playerEntityOverlaySendMessageIsPreservedOnlyWhenPresentOnTargetSdk() {
+        val source = """
+            package com.synth.demo;
+            import net.minecraft.entity.player.PlayerEntity;
+            import net.minecraft.text.Text;
+            class OverlayExample {
+                void notifyPlayer(PlayerEntity player) {
+                    player.sendMessage(Text.literal("ping"), true);
+                }
+            }
+        """.trimIndent()
+        fun playerJar(tag: String, includeOverlay: Boolean): Path {
+            val pool = ClassPool(true)
+            val text = pool.makeClass("net.minecraft.text.Text")
+            val pe = pool.makeClass("net.minecraft.entity.player.PlayerEntity")
+            if (includeOverlay) {
+                pe.addMethod(CtNewMethod.make("public void sendMessage(net.minecraft.text.Text msg, boolean overlay) {}", pe))
+            }
+            val jar = tempDir.resolve("player-overlay-$tag.jar")
+            JarOutputStream(Files.newOutputStream(jar)).use { z ->
+                z.putNextEntry(JarEntry(pe.name.replace('.', '/') + ".class"))
+                z.write(pe.toBytecode())
+                z.closeEntry()
+            }
+            return jar
+        }
+        val srcOverlay = playerJar("src", true)
+        val dstWithOverlay = playerJar("dst-with", true)
+        val dstWithoutOverlay = playerJar("dst-without", false)
+
+        val okRoot = tempDir.resolve("overlay-ok")
+        writeSyntheticProject(okRoot, mapOf("com/synth/demo/OverlayExample.java" to source))
+        val okSdk = contractSdk(sourceExtra = listOf(srcOverlay), targetExtra = listOf(dstWithOverlay))
+        val okRes = Fabric1192TypedApiPass(okSdk).apply(okRoot)
+        assertEquals(0, okRes.errorCount, okRes.refusals.toString())
+        val okFlush = Fabric1192ResourceAndValidationPass(okSdk).apply(okRoot)
+        assertEquals(0, okFlush.errorCount, okFlush.refusals.toString())
+        val migrated = okRoot.resolve("src/main/java/com/synth/demo/OverlayExample.java").readText()
+        assertTrue(migrated.contains("""player.sendMessage(new LiteralText("ping"), true);"""), migrated)
+
+        val blockedRoot = tempDir.resolve("overlay-blocked")
+        writeSyntheticProject(blockedRoot, mapOf("com/synth/demo/OverlayExample.java" to source))
+        val blockedSdk = contractSdk(sourceExtra = listOf(srcOverlay), targetExtra = listOf(dstWithoutOverlay))
+        val blockedRes = Fabric1192TypedApiPass(blockedSdk).apply(blockedRoot)
+        assertTrue(blockedRes.refusals.any { it.ruleId == "fabric.1192.chat.send-message" }, blockedRes.refusals.toString())
+        assertEquals(source, blockedRoot.resolve("src/main/java/com/synth/demo/OverlayExample.java").readText())
+    }
 }

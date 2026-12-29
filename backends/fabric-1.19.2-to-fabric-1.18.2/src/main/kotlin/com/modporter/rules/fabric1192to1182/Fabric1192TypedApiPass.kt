@@ -517,6 +517,12 @@ private static java.util.stream.IntStream __mpMathHelperStream(int seed, int low
                     refuseChat("unproved source descriptor")
                     continue
                 }
+                if (overlay && owner == "net.minecraft.entity.player.PlayerEntity" &&
+                    targetIdx.publicInstanceMethod(owner, "sendMessage", sourceDescriptor)
+                ) {
+                    // PlayerEntity#sendMessage(Text, boolean) exists with identical descriptor in both 1.19.2 and 1.18.2 SDKs.
+                    continue
+                }
                 val feedback = owner == "net.minecraft.server.command.ServerCommandSource"
                 val targetOwner = if (overlay) "net.minecraft.server.network.ServerPlayerEntity" else owner
                 val (targetName, targetDescriptor) = when {
