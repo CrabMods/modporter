@@ -152,6 +152,7 @@ internal class Fabric262BuildScript(
         val close = when (open) {
             "(" -> ")"
             "[" -> "]"
+            "{" -> "}"
             else -> return null
         }
         var depth = 1
@@ -247,6 +248,7 @@ internal class Fabric262BuildScript(
             val open = when (close) {
                 ")" -> "("
                 "]" -> "["
+                "}" -> "{"
                 else -> return when (token.kind) {
                     GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> at - 1
                     else -> null
@@ -616,6 +618,26 @@ internal class Fabric262BuildScript(
         }
     }
 
+    private fun Fabric262GradleSource.configuresExtraProperties(dot: Int, member: Int): Boolean {
+        // Groovy can put type arguments before the method name, Kotlin after it.
+        if ((dot + 1 until member).any { memberName(code, it) == "ExtraPropertiesExtension" }) return true
+        var at = member + 1
+        if (code.getOrNull(at)?.text == "<") {
+            val end = code.afterCastArguments(at) ?: return true
+            if ((at + 1 until end).any { memberName(code, it) == "ExtraPropertiesExtension" }) return true
+            at = end
+        }
+        // Inspect the target argument only, leaving unrelated configuration bodies alone.
+        while (code.getOrNull(at)?.text == "(") at++
+        val target = code.getOrNull(at) ?: return false
+        if (target.kind == GradleDslTokenKind.STRING) return literalValue(target) == "ext"
+        while (code.getOrNull(at + 1)?.text == ".") {
+            if (memberName(code, at) == "ExtraPropertiesExtension") return true
+            at += 2
+        }
+        return memberName(code, at) == "ExtraPropertiesExtension"
+    }
+
     private fun verifyConsumers() {
         val taskInputs = taskInputOffsets()
         val keys = owners.keys + info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
@@ -633,18 +655,23 @@ internal class Fabric262BuildScript(
                     code.getOrNull(i - 1)?.text in setOf("[", ",", "(")) continue
                 val offset = base + token.startOffset
                 if (name in keys) reads.add(offset)
+                val call = next?.text == "(" && input.callTargetBefore(i + 1) != null
                 when (name) {
                     "properties" -> require(input === script && offset in taskInputs) { message }
                     "getProperties" -> require(next?.text != "(") { message }
                     "project", "rootProject", "getProject", "getRootProject", "findProject" -> {
-                        val call = next?.text == "(" && input.callTargetBefore(i + 1) != null
                         val end = when {
                             name == "getProject" || name == "getRootProject" -> {
                                 if (!call || code.getOrNull(i + 2)?.text != ")") continue
                                 i + 3
                             }
-                            call && (name == "project" || name == "findProject") ->
-                                requireNotNull(code.afterGroup(i + 1)) { message }
+                            call && (name == "project" || name == "findProject") -> {
+                                var end = requireNotNull(code.afterGroup(i + 1)) { message }
+                                if (name == "project" && code.getOrNull(end)?.text == "{") {
+                                    end = requireNotNull(code.afterGroup(end)) { message }
+                                }
+                                end
+                            }
                             name == "findProject" -> continue
                             else -> i + 1
                         }
@@ -652,6 +679,31 @@ internal class Fabric262BuildScript(
                         val memberIndex = code.memberAfterDot(after)
                         val getAt = memberIndex != null && input.memberName(code, memberIndex) == "getAt"
                         require(!code.isSubscript(after) && !getAt) { message }
+                    }
+                    "ext", "extra", "extraProperties", "getExtraProperties" -> {
+                        val end = if (name == "getExtraProperties") {
+                            if (!call || code.getOrNull(i + 2)?.text != ")") continue
+                            i + 3
+                        } else i + 1
+                        val after = input.afterReceiver(i, end)
+                        val memberIndex = code.memberAfterDot(after)
+                        val member = memberIndex?.let { input.memberName(code, it) }
+                        val suffix = code.getOrNull(after)?.text
+                        require(!code.isSubscript(after) && member !in setOf("get", "getAt", "has", "getValue") &&
+                            suffix != "{" && !(name in setOf("ext", "extra") && suffix == "(")) { message }
+                    }
+                    "extensions", "getExtensions" -> {
+                        val end = if (name == "getExtensions") {
+                            if (!call || code.getOrNull(i + 2)?.text != ")") continue
+                            i + 3
+                        } else i + 1
+                        val after = input.afterReceiver(i, end)
+                        val memberIndex = code.memberAfterDot(after)
+                        val member = memberIndex?.let { input.memberName(code, it) }
+                        require(!code.isSubscript(after) &&
+                            member !in setOf("getAt", "getByName", "findByName", "getByType", "findByType") &&
+                            !(member == "configure" && memberIndex != null &&
+                                input.configuresExtraProperties(after, memberIndex))) { message }
                     }
                     "apply" -> require(code.getOrNull(i + if (next?.text == "(") 2 else 1)?.text != "from") { message }
                     "findProperty", "property", "gradleProperty", "hasProperty" -> {
