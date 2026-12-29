@@ -13,7 +13,11 @@ import javax.tools.ToolProvider
 
 /** Small disjoint type universes for JUnit. These are not platform compatibility evidence. */
 internal object FixtureSdks {
+    private val dispatcher = "com.mojang.brigadier.CommandDispatcher" to
+        "public class CommandDispatcher { public void register(Object node) {} }"
+
     private val forge = mapOf(
+        dispatcher,
         "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
         "com.mojang.brigadier.builder.LiteralArgumentBuilder" to """
             public class LiteralArgumentBuilder {
@@ -92,8 +96,7 @@ internal object FixtureSdks {
             public class RegisterCommandsEvent {
                 public Object getBuildContext() { return null; }
                 public Object getCommandSelection() { return null; }
-                public Dispatcher getDispatcher() { return null; }
-                public static class Dispatcher { public void register(Object node) {} }
+                public com.mojang.brigadier.CommandDispatcher getDispatcher() { return null; }
             }
         """,
         "net.minecraft.commands.Commands" to command("Commands"),
@@ -146,6 +149,7 @@ internal object FixtureSdks {
     """
 
     private val fabric = mapOf(
+        dispatcher,
         "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
         "com.mojang.brigadier.builder.LiteralArgumentBuilder" to """
             public class LiteralArgumentBuilder {
@@ -188,8 +192,7 @@ internal object FixtureSdks {
         "net.minecraft.util.ActionResult" to "public enum ActionResult { PASS }",
         "net.minecraft.util.TypedActionResult" to "public class TypedActionResult { public static TypedActionResult pass(Object s) { return null; } }",
         "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback" to callback("CommandRegistrationCallback", "EVENT",
-            "void register(Dispatcher dispatcher, Object access, Object env)",
-            "public static class Dispatcher { public void register(Object node) {} }"),
+            "void register(com.mojang.brigadier.CommandDispatcher dispatcher, Object access, Object env)"),
         "net.minecraft.server.command.CommandManager" to command("CommandManager"),
         "net.minecraft.client.option.KeyBinding" to "public class KeyBinding { public KeyBinding(String a, int b, String c) {} }",
         "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to """
@@ -212,7 +215,7 @@ internal object FixtureSdks {
         "net.minecraft.text.Text" to "public class Text { public static Text literal(String text) { return null; } }"
     )
 
-    fun create(root: Path, context: MigrationContext, omit: String? = null): SdkPair {
+    fun create(root: Path, context: MigrationContext, omit: String? = null, extraFabricClass: String? = null): SdkPair {
         fun jar(name: String, entries: Map<String, String>): String {
             val classes = Files.createDirectories(root.resolve("$name-classes"))
             val sources = entries.map { (fqcn, text) ->
@@ -240,9 +243,13 @@ internal object FixtureSdks {
             val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
             return """{"path":"$name.jar","sha256":"$hash"}"""
         }
+        val target = fabric.filterKeys { it != omit }.toMutableMap()
+        if (extraFabricClass != null) {
+            target[extraFabricClass] = "public class ${extraFabricClass.substringAfterLast('.')} {}"
+        }
         val lock = Files.writeString(root.resolve("sdk.json"), """
             {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
-             "source":${jar("forge", forge)},"target":${jar("fabric", fabric.filterKeys { it != omit })},
+             "source":${jar("forge", forge)},"target":${jar("fabric", target)},
              "sourceClasspath":[],"targetClasspath":[]}
         """.trimIndent())
         val tables = java.util.Properties()

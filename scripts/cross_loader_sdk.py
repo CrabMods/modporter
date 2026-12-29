@@ -65,20 +65,28 @@ def tiny(data, namespaces):
 def mapping_index(base, version, namespace, files):
     name, files_hash, data = read_proof(base, version, namespace)
     files[name] = files_hash
+    names = set()
+    intermediary = {}
     if namespace == "yarn":
         mapped = tiny(data, "intermediary\tnamed")
         path, checksum, raw = read_proof(base, version, "intermediary")
         files[path] = checksum
         intermediary = tiny(raw, "official\tintermediary")
-        names = set(mapped.values())
+        names.update(mapped.values())
         for owner in intermediary.values():
             prefix = owner
             while prefix not in mapped and "$" in prefix:
                 prefix = prefix.rsplit("$", 1)[0]
             names.add(mapped[prefix] + owner[len(prefix):] if prefix in mapped else owner)
-    else:
-        names = {line.split(" -> ")[0].replace(".", "/") for line in data.decode().splitlines()
-                 if not line.startswith((" ", "#")) and line.endswith(":") and " -> " in line}
+        path, checksum, data = read_proof(base, version, "official")
+        files[path] = checksum
+    # Tiny can omit unchanged classes. Never override an explicit intermediary mapping.
+    for line in data.decode().splitlines():
+        if line.startswith((" ", "#")) or not line.endswith(":") or " -> " not in line:
+            continue
+        official, obf = line[:-1].replace(".", "/").split(" -> ", 1)
+        if namespace == "official" or (official == obf and obf not in intermediary):
+            names.add(official)
     if MARKERS[namespace][:-6] not in names:
         raise ValueError("Incomplete mapping namespace proof")
     return names
@@ -214,6 +222,7 @@ def prepare(route, output, root, *, gradle_home, jdk17_home, mappings):
     stage_mapping(output, gradle_home, version, mappings)
     if mappings == "yarn":
         stage_mapping(output, gradle_home, version, "intermediary")
+        stage_mapping(output, gradle_home, version, "official")
 
     def stage(path, name):
         destination = output / name

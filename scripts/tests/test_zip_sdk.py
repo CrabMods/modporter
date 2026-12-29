@@ -231,6 +231,16 @@ class PublicSdkTests(unittest.TestCase):
                 cache = Path(temp).resolve()
                 yarn = sdk.cached_pair(route, False, cache, "pin", "yarn")
                 self.assertEqual(yarn, sdk.cached_pair(route, True, cache, "pin", "yarn"))
+                client = yarn.parent / "client.txt"
+                self.assertEqual(sdk.validate(yarn, route, "yarn")[Path("client.txt")], sdk.digest(client))
+                original = client.read_bytes()
+                client.unlink()
+                with self.assertRaisesRegex(ValueError, "Missing or indirect mapping namespace proof"):
+                    sdk.cached_pair(route, True, cache, "pin", "yarn")
+                client.write_bytes(b"wrong client mappings")
+                with self.assertRaisesRegex(ValueError, "Changed mapping namespace proof"):
+                    sdk.cached_pair(route, True, cache, "pin", "yarn")
+                client.write_bytes(original)
                 if route in sdk.CROSS_LOADER_FABRIC_ROUTES:
                     with self.assertRaisesRegex(ValueError, "online first"):
                         sdk.cached_pair(route, True, cache, "pin", "official")
@@ -244,16 +254,28 @@ class PublicSdkTests(unittest.TestCase):
                         sdk.cached_pair(route, False, cache, "pin", "official")
                     self.assertEqual(build.call_count, 1)
 
-                # A valid re-hashed archive with an unreviewed foreign class must still fail.
+                # Rehash each archive independently so only the namespace proof can reject it.
                 data = json.loads(yarn.read_bytes())
                 side = "source" if route in sdk.CROSS_LOADER_FABRIC_ROUTES else "target"
                 jar = yarn.parent / data[side]["path"]
-                with zipfile.ZipFile(jar, "a") as archive:
-                    archive.writestr("net/minecraft/world/item/CreativeModeTab.class", b"mixed")
-                data[side]["sha256"] = sdk.digest(jar)
-                yarn.write_text(json.dumps(data))
-                with self.assertRaisesRegex(ValueError, "namespace class"):
+                clean = jar.read_bytes()
+
+                def with_class(name):
+                    jar.write_bytes(clean)
+                    with zipfile.ZipFile(jar, "a") as archive:
+                        archive.writestr(name, b"fixture")
+                    data[side]["sha256"] = sdk.digest(jar)
+                    yarn.write_text(json.dumps(data))
                     sdk.validate(yarn, route, "yarn")
+
+                if route == "forge-1.19.2-to-fabric-1.19.2":
+                    with_class("net/minecraft/client/telemetry/events/WorldLoadFinishedEvent.class")
+                for name in ("net/minecraft/world/item/CreativeModeTab.class",
+                             "net/minecraft/world/item/Item.class", "net/minecraft/fake/Unverified.class"):
+                    with self.subTest(route=route, name=name):
+                        with self.assertRaisesRegex(ValueError, "namespace class") as error:
+                            with_class(name)
+                        self.assertIn(name, str(error.exception))
                 (yarn.parent / pins["yarn"][0]).write_bytes(b"wrong build")
                 with self.assertRaisesRegex(ValueError, "Changed mapping namespace proof"):
                     sdk.validate(yarn, route, "yarn")

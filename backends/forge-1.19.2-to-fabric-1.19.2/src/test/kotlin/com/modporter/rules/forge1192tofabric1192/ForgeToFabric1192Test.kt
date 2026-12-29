@@ -1132,6 +1132,29 @@ class ForgeToFabric1192Test {
         assertFailsWith<IOException> { LockedSdk(pair, route.id) }
     }
 
+    @Test fun yarnOnlyAdmitsProvenUnmappedIdentityClasses(@TempDir sandbox: Path) {
+        fun binding(name: String): LockedSdk {
+            val pair = FixtureSdks.create(sandbox.resolve(name), context, extraFabricClass = name)
+            return LockedSdk(pair, route.id)
+        }
+        val event = "net.minecraft.client.telemetry.events.WorldLoadFinishedEvent"
+        val accepted = binding(event)
+        accepted.Snapshot(false).use { snapshot ->
+            JarFile(snapshot.classpath(true).first().toFile()).use { jar ->
+                assertTrue(jar.getEntry(event.replace('.', '/') + ".class") != null)
+            }
+        }
+        Files.writeString(sandbox.resolve(event).resolve("client.txt"), "changed")
+        val changed = assertFailsWith<IOException> { accepted.Snapshot(false).use { it.classpath(true) } }
+        assertEquals("Changed mapping namespace proof", changed.message)
+
+        for (name in listOf("net.minecraft.world.item.Item", "net.minecraft.fake.Unverified")) {
+            val rejected = binding(name)
+            val error = assertFailsWith<IOException> { rejected.Snapshot(false).use { it.classpath(true) } }
+            assertEquals("Unverified mapping namespace class: ${name.replace('.', '/')}.class", error.message)
+        }
+    }
+
     @Test fun mappingProofRejectsUnlistedClassesAndChangedTable(@TempDir sandbox: Path) {
         val mixed = sandbox.resolve("mixed.jar")
         JarOutputStream(Files.newOutputStream(mixed)).use { out ->
