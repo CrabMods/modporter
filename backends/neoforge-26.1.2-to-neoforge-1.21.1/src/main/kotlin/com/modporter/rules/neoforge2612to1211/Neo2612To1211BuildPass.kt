@@ -87,6 +87,7 @@ internal class Neo2612To1211BuildPass(
         lateinit var gameKey: String
         lateinit var loaderKey: String
         lateinit var sourceLoader: String
+        lateinit var isProjectProperty: (String) -> Boolean
         var propertyPlugin = false
         var sqlJetVersion: String? = null
         try {
@@ -109,6 +110,7 @@ internal class Neo2612To1211BuildPass(
                     props.load(text.reader())
                     return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
                 }
+                isProjectProperty = { key -> !uniqueProperty(before, listOf(key)).isNullOrBlank() }
                 val mcKeys = listOf("minecraft_version", "minecraftVersion", "mc_version")
                 val neoKeys = listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion")
                 val sourceGame = context.source.coordinate.minecraft
@@ -263,7 +265,10 @@ internal class Neo2612To1211BuildPass(
                             val isSettings = script.fileName.toString().startsWith("settings.gradle")
                             val doc = bindingDocument(original, GradleDslDialect.fromFileName(script.fileName.toString()))
                             val rootScript = !isSettings && script.parent == project
-                            require(!hasVersionWrite(doc, setOf(loaderKey, gameKey), rootScript)) {
+                            val projectVersions = doc.topLevelStatements.filter {
+                                it.isProjectVersion(doc.dialect, isProjectProperty)
+                            }.mapTo(mutableSetOf()) { it.startOffset }
+                            require(!hasVersionWrite(doc, setOf(loaderKey, gameKey), rootScript, projectVersions)) {
                                 "Shadowed NeoForge version binding"
                             }
                             val loaderEdits = if (rootScript) {
@@ -389,6 +394,50 @@ internal class Neo2612To1211BuildPass(
         else -> text == "++" || text == "--"
     }
 
+    // Anchor the shared brace/quote scanner at the opening dollar itself. In a full
+    // string its shorthand identifier scanner can absorb the next dollar instead.
+    private fun interpolationEnd(text: String, start: Int, dialect: GradleDslDialect): Int {
+        val probe = "\"" + text.substring(start)
+        val span = GradleDslParser.lex(probe, dialect).first.first().interpolations.first()
+        val end = start + span.length
+        require(text[end - 1] == '}') { "Shadowed NeoForge version binding: incomplete interpolation" }
+        return end
+    }
+
+    private fun GradleDslToken.interpolationBodies(dialect: GradleDslDialect): List<String> {
+        // Slashy text has already been folded to double quotes, leaving expressions intact.
+        if (kind != GradleDslTokenKind.STRING || !text.startsWith('"') || '$' !in text) return emptyList()
+        val escapes = dialect != GradleDslDialect.KOTLIN || !text.startsWith("\"\"\"")
+        fun startsName(i: Int) = text.getOrNull(i)?.let { it == '_' || it.isLetter() } == true
+        fun nameEnd(start: Int): Int {
+            var i = start + 1
+            while (i < text.length && (text[i] == '_' || text[i].isLetterOrDigit())) i++
+            return i
+        }
+        val bodies = mutableListOf<String>()
+        var i = 1
+        while (i < text.length) {
+            when {
+                escapes && text[i] == '\\' -> i += 2
+                text.startsWith("\${", i) -> {
+                    val end = interpolationEnd(text, i, dialect)
+                    bodies += text.substring(i + 2, end - 1)
+                    i = end
+                }
+                text[i] == '$' && startsName(i + 1) -> {
+                    val start = i + 1
+                    i = nameEnd(start)
+                    while (dialect == GradleDslDialect.GROOVY && text.getOrNull(i) == '.' && startsName(i + 1)) {
+                        i = nameEnd(i + 1)
+                    }
+                    bodies += text.substring(start, i)
+                }
+                else -> i++
+            }
+        }
+        return bodies
+    }
+
     // The shared lexer recognizes all four quote styles but treats slashy delimiters as
     // operators. Fold them only at expression starts, never inside trivia or division.
     // Keep offsets intact so binding proof still reads the original, unmodified RHS.
@@ -399,6 +448,9 @@ internal class Neo2612To1211BuildPass(
         val code = source.toCharArray()
         var afterValue = false
         var afterDot = false
+        var afterTry = false
+        var parenBracketDepth = 0
+        val enclosingDepths = ArrayDeque<Int>()
         var base = 0
         var stream = GradleDslParser.lex(source, dialect).first.iterator()
         while (stream.hasNext()) {
@@ -407,7 +459,22 @@ internal class Neo2612To1211BuildPass(
             val start = base + token.startOffset
             val dollar = source.startsWith("$/", start)
             if (!dollar && (afterValue || source[start] != '/')) {
+                // Groovy hides newlines inside (...) and [...], including across a
+                // restart of the token stream after folding a slashy literal.
+                when (token.kind) {
+                    GradleDslTokenKind.LPAREN, GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LBRACE -> {
+                        enclosingDepths.addLast(parenBracketDepth)
+                        // Closures and try resources have visible statement boundaries.
+                        parenBracketDepth = if (token.text == "{" || (afterTry && token.text == "(")) 0
+                            else parenBracketDepth + 1
+                    }
+                    GradleDslTokenKind.RPAREN, GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE ->
+                        parenBracketDepth = requireNotNull(enclosingDepths.removeLastOrNull()) { "Unmatched Gradle delimiter" }
+                    GradleDslTokenKind.NEWLINE -> if (parenBracketDepth > 0) continue
+                    else -> Unit
+                }
                 afterValue = token.endsGroovyValue()
+                afterTry = token.text == "try"
                 if (token.kind != GradleDslTokenKind.NEWLINE) afterDot = token.text == "." || token.text == "?."
                 continue
             }
@@ -417,15 +484,11 @@ internal class Neo2612To1211BuildPass(
             while (close < source.length && !source.startsWith(delimiter, close)) {
                 when {
                     source.startsWith("\${", close) -> {
-                        // Let the shared scanner consume the expression, including its own
-                        // quoted arguments. Only quotes in slashy *text* are inert.
-                        val probe = "\"" + source.substring(close)
-                        val span = GradleDslParser.lex(probe, dialect).first.first().interpolations.first()
-                        close += span.length
-                        require(source[close - 1] == '}') { "Unclosed slashy interpolation" }
+                        close = interpolationEnd(source, close, dialect)
                         continue
                     }
-                    source.startsWith(if (dollar) "$/" else "\\/", close) -> {
+                    source.startsWith(if (dollar) "$/" else "\\/", close) ||
+                        (dollar && source.startsWith("\$\$", close)) -> {
                         code[close++] = '_'
                         code[close++] = '_'
                         continue
@@ -452,6 +515,7 @@ internal class Neo2612To1211BuildPass(
             code[base - 1] = '"'
             afterValue = true
             afterDot = false
+            afterTry = false
             stream = GradleDslParser.lex(source.substring(base), dialect).first.iterator()
         }
         return GradleDslParser.parse(code.concatToString(), dialect).requireBalanced()
@@ -546,7 +610,7 @@ internal class Neo2612To1211BuildPass(
         private val mod = """mods (?:\. $id|\[ (?:#|$property) ]|\. getByName \( (?:#|$property) \))"""
         companion object {
             private val runs = setOf("client", "server", "clientData", "serverData", "data", "gameTestServer", "configureEach")
-            private val files = setOf("accessTransformers", "interfaceInjectionData")
+            val files = setOf("accessTransformers", "interfaceInjectionData")
             val names = runs + files + setOf("neoForge", "version", "runs", "mods", "parchment",
                 "unitTest", "addModdingDependenciesTo", "ideSyncTask")
         }
@@ -659,8 +723,35 @@ internal class Neo2612To1211BuildPass(
 
     private enum class BindingOwner { PROJECT, BAG, LOADER }
 
+    private fun GradleDslStatement.isProjectVersion(
+        dialect: GradleDslDialect, isProjectProperty: (String) -> Boolean
+    ): Boolean {
+        if (trailingBlock != null || tokens.firstOrNull()?.text != "version" || tokens.getOrNull(1)?.text != "=") {
+            return false
+        }
+        val rhs = tokens.drop(2)
+        val value = rhs.singleOrNull()
+        if (value?.kind == GradleDslTokenKind.STRING) {
+            return (dialect == GradleDslDialect.GROOVY || value.text.startsWith('"')) &&
+                !value.unquotedLiteralOrNull(dialect).isNullOrBlank()
+        }
+        if (dialect == GradleDslDialect.KOTLIN && rhs.size == 8 &&
+            rhs.take(4).map { it.text } == listOf("project", ".", "property", "(") &&
+            rhs.takeLast(3).map { it.text } == listOf(")", "as", "String")) {
+            val key = rhs[4].unquotedLiteralOrNull(dialect) ?: return false
+            return rhs[4].text == "\"$key\"" && isProjectProperty(key)
+        }
+        val property = when {
+            value != null -> value
+            rhs.size == 3 && rhs[0].text == "project" && rhs[1].text == "." -> rhs[2]
+            else -> return false
+        }
+        return property.kind == GradleDslTokenKind.IDENTIFIER && isProjectProperty(property.text)
+    }
+
     private fun hasVersionWrite(
         doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean,
+        projectVersions: Set<Int> = emptySet(),
         aliases: Map<String, BindingOwner> = emptyMap(), ownerScope: BindingOwner? = null,
         captured: Boolean = false, capturedNames: MutableSet<String> = mutableSetOf()
     ): Boolean {
@@ -704,6 +795,15 @@ internal class Neo2612To1211BuildPass(
         // declaration can bind that name. Inspect tokens even outside the loader,
         // including parameters that the shared parser strips from block statements.
         val dslNames = ModDevDeclarations.names
+        // Only direct DSL statements get their own RHS proof in verifyLoaderBinding.
+        // A declaration, nested assignment or comma suffix cannot borrow that proof.
+        val assignmentStarts = projectVersions.toMutableSet()
+        if (rootScript && loader != null) {
+            for (line in loader.statements) {
+                val first = line.tokens.firstOrNull()?.text
+                if (first == "version" || first in ModDevDeclarations.files) assignmentStarts += line.startOffset
+            }
+        }
         val declarations = setOf("def", "var", "val", "final", "fun")
         val brackets = ArrayDeque<Int>()
         val parens = ArrayDeque<Int>()
@@ -723,10 +823,8 @@ internal class Neo2612To1211BuildPass(
                 }
                 return text(j) in declarations
             }
-            if (next?.text == "=") {
-                var rhs = i + 2
-                while (text(rhs) == "(") rhs++
-                if (text(rhs) == "{") return true
+            if (next?.kind == GradleDslTokenKind.ASSIGN) {
+                return previous?.text == "," || tokens[i].startOffset !in assignmentStarts
             }
             if (next?.text == "->" || next?.text == "in" && previous?.text == "(") return true
             if (dialect == GradleDslDialect.KOTLIN && next?.text == ":" && previous?.text in setOf("(", ",")) return true
@@ -736,13 +834,16 @@ internal class Neo2612To1211BuildPass(
             if (next != null && next.startOffset !in statementStarts &&
                 next.text !in setOf("=", "(", ",", ")", ";", "}", "in", ":")) return false
             if (previous?.kind == GradleDslTokenKind.IDENTIFIER || previous?.text in setOf(">", ">>", "]")) return true
-            // Groovy permits multiple declarators under one type or 'def'.
+            // An uninitialized comma declarator can still hide a call. Look at the
+            // end of the type, so qualifiers, annotations and generics do not matter.
             if (previous?.text == "," && dialect == GradleDslDialect.GROOVY) {
                 var start = i - 1
                 while (start > 0 && tokens[start].startOffset !in statementStarts) start--
                 if ((parens.lastOrNull() ?: -1) >= start || (brackets.lastOrNull() ?: -1) >= start) return false
-                return text(start) in declarations || (tokens[start].kind == GradleDslTokenKind.IDENTIFIER &&
-                    tokens[start + 1].kind == GradleDslTokenKind.IDENTIFIER)
+                return text(start) in declarations || (start + 1 until i).any { j ->
+                    tokens[j].kind == GradleDslTokenKind.IDENTIFIER && text(j + 1) in setOf("=", ",") &&
+                        (tokens[j - 1].kind == GradleDslTokenKind.IDENTIFIER || text(j - 1) in setOf(">", ">>", "]"))
+                }
             }
             return false
         }
@@ -824,12 +925,13 @@ internal class Neo2612To1211BuildPass(
             val scope = scopes.lastOrNull() ?: ownerScope
             val keys = if (inLoader) loaderKeys else pins
             if (identifier && !member && inClosure(token.startOffset)) capturedNames += token.text.removeSurrounding("`")
-            for (span in token.interpolations) {
-                val expression = span.slice(doc.source)
-                val body = if (expression.startsWith("\${")) expression.substring(2, expression.length - 1)
-                    else expression.substring(1)
-                if (hasVersionWrite(bindingDocument(body, dialect), pins, false, owners, scope,
-                        inClosure(token.startOffset), capturedNames)) return true
+            for (body in token.interpolationBodies(dialect)) {
+                val expression = bindingDocument(body, dialect)
+                if (expression.bindingNames().any { (_, name) ->
+                        name in bags || name == "getExtraProperties" || name == "setVersion"
+                    }) return true
+                if (hasVersionWrite(expression, pins, false, aliases = owners, ownerScope = scope,
+                        captured = inClosure(token.startOffset), capturedNames = capturedNames)) return true
             }
             val start = if (member) ownerStarts[i - 2] ?: i else i
             if (segment != null && (identifier || member) && token.startOffset !in taskInputs) {
