@@ -57,7 +57,7 @@ private val hostPath = Regex("""(?i)(?:[a-z]:[/\\]|\\\\|file:/|(?:^|[\s('"=])/(?
 private fun diagnostic(failure: Exception): String {
     // Filesystem, SDK and parser exceptions can embed arbitrary paths or complete inputs.
     val message = failure.message.orEmpty()
-    if (failure is RouteRefusal || failure is JavaMigration.Refusal ||
+    if (failure is com.modporter.names1201.NamespacePass.Problem || failure is RouteRefusal || failure is JavaMigration.Refusal ||
         failure.javaClass == IllegalArgumentException::class.java ||
         failure.javaClass == IllegalStateException::class.java) {
         if (message.isNotBlank() && !hostPath.containsMatchIn(message)) return message
@@ -69,6 +69,7 @@ private fun diagnostic(failure: Exception): String {
 internal class ForgeToFabricPass(
     private val context: MigrationContext,
     private val sdk: SdkPair?,
+    private val beforeCleanup: (Path) -> Unit = {},
     private val beforePublish: (String) -> Unit = {}
 ) : Pass {
     override val name = "Forge 1.20.1 to Fabric 1.20.1 (PROTOCOL_V1)"
@@ -129,6 +130,9 @@ internal class ForgeToFabricPass(
             rule = e.rule
             file = e.path
             return refused(e, e.line)
+        } catch (e: com.modporter.names1201.NamespacePass.Problem) {
+            file = e.path
+            return refused(e, e.line)
         } catch (e: JavaMigration.Refusal) {
             rule = e.rule
             file = e.path
@@ -136,7 +140,7 @@ internal class ForgeToFabricPass(
         } catch (e: Exception) {
             return refused(e)
         }
-        if (write) ProjectPublication(root, before, beforePublish).publish(writes)
-        return PassResult(name, changes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
+        val notes = if (write) ProjectPublication(root, before, beforePublish).publish(writes, beforeCleanup) else emptyList()
+        return PassResult(name, changes, notes = notes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
     }
 }

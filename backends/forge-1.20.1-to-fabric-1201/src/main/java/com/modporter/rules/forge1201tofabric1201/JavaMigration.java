@@ -51,6 +51,8 @@ final class JavaMigration {
     private final List<SourceEdit> edits = new ArrayList<>();
     final Set<String> events = new HashSet<>();
     private String entry;
+    private Map<String, NamespacePass.Unit> mapped;
+    private final Set<Element> handles = new HashSet<>();
     private final Set<String> mixins = new HashSet<>();
 
     private JavaMigration(String id) {
@@ -87,8 +89,7 @@ final class JavaMigration {
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var output = new LinkedHashMap<String, String>();
         try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
-            files.setLocationFromPaths(StandardLocation.CLASS_PATH, jars);
-            files.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
+            NamespacePass.closedClasspath(files, jars);
             var inputs = sources.entrySet().stream().map(e -> new Source(e.getKey(), e.getValue())).toList();
             var task = (JavacTask) compiler.getTask(null, files, diagnostics,
                     List.of("--release", "17", "-proc:none", "-implicit:none"), null, inputs);
@@ -107,7 +108,8 @@ final class JavaMigration {
                 attributed.add(new Unit(tree, Trees.instance(task), path, sources.get(path)));
             }
             if (!target) checkBindings(task, attributed);
-            var mapped = target ? Map.<String, NamespacePass.Unit>of() : NamespacePass.plan(sources, jars, other, false);
+            if (target) NamespacePass.checkTargets(task, units, sources, mapped);
+            else mapped = NamespacePass.plan(sources, jars, other, false);
             for (var unit : attributed) {
                 if (!target) {
                     var plan = mapped.get(unit.path);
@@ -121,8 +123,34 @@ final class JavaMigration {
                     unit.collectEdits(edits);
                 }
             }
+            if (!target) for (var unit : attributed) checkHandles(unit);
         }
         return output;
+    }
+
+    private void checkHandles(Unit unit) {
+        new TreePathScanner<Void, Void>() {
+            private void check(Tree node) {
+                if (!handles.contains(unit.trees.getElement(getCurrentPath()))) return;
+                var parent = getCurrentPath().getParentPath();
+                unit.require(parent.getLeaf() instanceof MemberSelectTree select &&
+                        select.getExpression() == node && select.getIdentifier().contentEquals("get") &&
+                        parent.getParentPath().getLeaf() instanceof MethodInvocationTree call &&
+                        call.getMethodSelect() == select && call.getArguments().isEmpty() && call.getTypeArguments().isEmpty() &&
+                        unit.trees.getElement(parent) instanceof ExecutableElement getter &&
+                        getter.getEnclosingElement().toString().equals("net.minecraftforge.registries.RegistryObject") &&
+                        !getter.getModifiers().contains(Modifier.STATIC) && getter.getParameters().isEmpty(),
+                        REGISTRY, node, "Registry handle escapes its direct get() operation");
+            }
+            @Override public Void visitIdentifier(IdentifierTree n, Void p) {
+                check(n);
+                return null;
+            }
+            @Override public Void visitMemberSelect(MemberSelectTree n, Void p) {
+                check(n);
+                return super.visitMemberSelect(n, p);
+            }
+        }.scan(unit.tree, null);
     }
 
     // Inspect the complete attributed source graph before even planning import removals.
@@ -186,7 +214,7 @@ final class JavaMigration {
             unit.require(entry == null && args.keySet().equals(Set.of("value")) &&
                     id.equals(unit.constant(args.get("value"))), API, annotation, "Expected a unique matching @Mod id");
             entry = qualified;
-            body = new RegistryPass(unit, id).convert();
+            body = new RegistryPass(unit, id, handles).convert();
         } else {
             unit.require(args.keySet().equals(Set.of("modid", "bus")) ||
                     args.keySet().equals(Set.of("modid", "bus", "value")), API, annotation,

@@ -15,7 +15,61 @@ import static com.modporter.names1201.PairedNames.*;
 /** Java 17 attribution on locked classpaths only. No source lookup, processors or class emission. */
 public final class NamespacePass {
     public record Edit(int start, int end, String text) {}
-    public record Unit(String text, List<Edit> edits, boolean mixin) {}
+    private record Binding(Key key, ElementKind kind, boolean isStatic) {}
+    private record Use(int end, Binding binding) {}
+    private record OverrideEdge(Key declaration, Key base) {}
+    public static final class Unit {
+        private final String text, mixinClass;
+        private final List<Edit> edits;
+        private final List<Use> uses;
+        private final Set<OverrideEdge> dispatch;
+
+        private Unit(String text, List<Edit> edits, String mixinClass, List<Use> uses, Set<OverrideEdge> dispatch) {
+            this.text = text;
+            this.edits = List.copyOf(edits);
+            this.mixinClass = mixinClass;
+            this.uses = List.copyOf(uses);
+            this.dispatch = Set.copyOf(dispatch);
+        }
+        public String text() { return text; }
+        public List<Edit> edits() { return edits; }
+        public String mixinClass() { return mixinClass; }
+        public boolean mixin() { return mixinClass != null; }
+
+        // A backend may retire an entire proven API operation. Require an exact
+        // one-to-one count, so a surviving use cannot share its exemption.
+        public Unit consumeStatic(String owner, String name, int count) {
+            var kept = uses.stream().filter(u -> !u.binding.isStatic ||
+                    !u.binding.key.owner().equals(owner) || !u.binding.key.name().equals(name)).toList();
+            require(count > 0 && uses.size() - kept.size() == count, "Ambiguous retired API use " + name);
+            return new Unit(text, edits, mixinClass, kept, dispatch);
+        }
+    }
+
+    public static final class Problem extends IllegalArgumentException {
+        public final String path;
+        public final int line;
+        Problem(String path, long line, String message) {
+            super(message);
+            this.path = path;
+            this.line = Math.toIntExact(Math.max(1, line));
+        }
+    }
+
+    public static void closedClasspath(StandardJavaFileManager files, List<Path> jars) throws IOException {
+        for (var path : jars) {
+            try (var jar = new java.util.jar.JarFile(path.toFile())) {
+                var manifest = jar.getManifest();
+                require(manifest == null || manifest.getMainAttributes().getValue("Class-Path") == null,
+                        "Manifest Class-Path is outside the SDK lock");
+            }
+        }
+        files.setLocationFromPaths(StandardLocation.CLASS_PATH, jars);
+        var actual = new ArrayList<Path>();
+        files.getLocationAsPaths(StandardLocation.CLASS_PATH).forEach(actual::add);
+        require(actual.equals(jars), "Compiler classpath differs from the ordered SDK lock");
+        files.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
+    }
     private final PairedNames names;
     private final JavacTask source, target;
     private final Trees trees;
@@ -42,8 +96,7 @@ public final class NamespacePass {
 
     private static JavacTask task(JavaCompiler compiler, StandardJavaFileManager files, List<Path> jars,
                                   Map<String, String> inputs, DiagnosticCollector<JavaFileObject> errors) throws IOException {
-        files.setLocationFromPaths(StandardLocation.CLASS_PATH, jars);
-        files.setLocationFromPaths(StandardLocation.SOURCE_PATH, List.of());
+        closedClasspath(files, jars);
         return (JavacTask) compiler.getTask(null, files, errors,
                 List.of("--release", "17", "-proc:none", "-implicit:none"), null,
                 inputs.entrySet().stream().map(e -> new Input(e.getKey(), e.getValue())).toList());
@@ -51,15 +104,21 @@ public final class NamespacePass {
 
     private static void verifyErrors(DiagnosticCollector<JavaFileObject> errors) {
         for (var d : errors.getDiagnostics()) if (d.getKind() == Diagnostic.Kind.ERROR)
-            throw new IllegalArgumentException("SDK attribution failed at line " + d.getLineNumber() + " (" + d.getCode() + ")");
+            throw new Problem(d.getSource() != null && "mem".equals(d.getSource().toUri().getScheme())
+                    ? d.getSource().toUri().getPath().substring(1) : "src/main/java",
+                    d.getLineNumber(), "SDK attribution failed (" + d.getCode() + ")");
     }
 
-    public static void verify(Map<String, String> text, List<Path> jars) throws IOException {
+    public static void verify(Map<String, String> text, List<Path> jars, Map<String, Unit> plans) throws IOException {
         var compiler = ToolProvider.getSystemJavaCompiler();
         require(compiler != null, "A full JDK is required");
         var errors = new DiagnosticCollector<JavaFileObject>();
         try (var files = compiler.getStandardFileManager(errors, Locale.ROOT, StandardCharsets.UTF_8)) {
-            task(compiler, files, jars, text, errors).analyze();
+            var task = task(compiler, files, jars, text, errors);
+            var units = task.parse();
+            task.analyze();
+            verifyErrors(errors);
+            checkTargets(task, units, text, plans);
             verifyErrors(errors);
         }
     }
@@ -82,10 +141,11 @@ public final class NamespacePass {
             var result = new LinkedHashMap<String, Unit>();
             for (var unit : units) {
                 String path = unit.getSourceFile().toUri().getPath().substring(1);
+                var scanner = pass.new Scanner(unit, text.get(path));
                 try {
-                    result.put(path, pass.new Scanner(unit, text.get(path)).run());
+                    result.put(path, scanner.run());
                 } catch (IllegalArgumentException problem) {
-                    throw new IllegalArgumentException(path + " - " + problem.getMessage(), problem);
+                    throw new Problem(path, scanner.line, problem.getMessage());
                 }
             }
             verifyErrors(errors);
@@ -171,11 +231,145 @@ public final class NamespacePass {
         return name;
     }
 
+    private static Binding binding(JavacTask task, Element e) {
+        if (e == null || !(e.getEnclosingElement() instanceof TypeElement owner) ||
+                !(e.getKind().isField() || e.getKind() == ElementKind.METHOD)) return null;
+        return new Binding(new Key(binary(task, owner), e.getSimpleName().toString(), descriptor(task, e.asType())),
+                e.getKind(), e.getModifiers().contains(Modifier.STATIC));
+    }
+
+    // Compare Minecraft and project override relationships, including declarations
+    // which did not override anything before the namespace change.
+    private static Set<OverrideEdge> dispatch(JavacTask task, ExecutableElement method, NamespacePass mapping) {
+        Set<OverrideEdge> result = new HashSet<>();
+        if (method.getKind() != ElementKind.METHOD || method.getModifiers().contains(Modifier.STATIC)) return result;
+        var owner = (TypeElement) method.getEnclosingElement();
+        var queue = new ArrayDeque<TypeMirror>(task.getTypes().directSupertypes(owner.asType()));
+        Set<Element> seen = new HashSet<>();
+        while (!queue.isEmpty()) {
+            var parent = queue.remove();
+            var type = (TypeElement) task.getTypes().asElement(parent);
+            if (!seen.add(type)) continue;
+            queue.addAll(task.getTypes().directSupertypes(parent));
+            boolean minecraft = binary(task, type).startsWith(MC);
+            if (!minecraft && Trees.instance(task).getPath(type) == null) continue;
+            for (var base : type.getEnclosedElements()) {
+                if (base.getKind() != ElementKind.METHOD || !base.getSimpleName().equals(method.getSimpleName()) ||
+                        !task.getElements().overrides(method, (ExecutableElement) base, owner)) continue;
+                Key key = binding(task, method).key;
+                Key inherited = binding(task, base).key;
+                if (mapping != null) {
+                    inherited = minecraft ? mapping.member(base) : mapping.projectKey(base, inherited);
+                    key = mapping.projectKey(method, key);
+                }
+                result.add(new OverrideEdge(key, inherited));
+            }
+        }
+        return result;
+    }
+
+    private Key projectKey(Element method, Key key) {
+        String name = renamed(method);
+        return new Key(key.owner(), name == null ? key.name() : name, names.descriptor(key.descriptor()));
+    }
+
+    public static void checkTargets(JavacTask task, Iterable<? extends CompilationUnitTree> units,
+                                    Map<String, String> text, Map<String, Unit> plans) {
+        var trees = Trees.instance(task);
+        var pending = new HashSet<>(plans.keySet());
+        for (var unit : units) {
+            String path = unit.getSourceFile().toUri().getPath().substring(1);
+            if (!pending.remove(path)) continue;
+            var plan = plans.get(path);
+            boolean unchanged = plan.text.equals(text.get(path));
+            Map<Integer, Binding> expected = new TreeMap<>();
+            Set<String> names = new HashSet<>();
+            for (var use : plan.uses) {
+                expected.put(use.end, use.binding);
+                names.add(use.binding.key.name());
+            }
+            Map<Integer, Binding> actual = new TreeMap<>();
+            Set<OverrideEdge> edges = new HashSet<>();
+            new TreePathScanner<Void, Void>() {
+                @Override public Void visitImport(ImportTree n, Void p) { return null; }
+                @Override public Void visitMethod(MethodTree n, Void p) {
+                    edges.addAll(dispatch(task, (ExecutableElement) trees.getElement(getCurrentPath()), null));
+                    return super.visitMethod(n, p);
+                }
+                private void check(Tree n, String name) {
+                    if (!names.contains(name)) return;
+                    int end = Math.toIntExact(trees.getSourcePositions().getEndPosition(unit, n));
+                    if (end < 0 || unchanged && !expected.containsKey(end)) return;
+                    var resolved = binding(task, trees.getElement(getCurrentPath()));
+                    if (resolved != null) actual.put(end, resolved);
+                }
+                @Override public Void visitIdentifier(IdentifierTree n, Void p) {
+                    check(n, n.getName().toString());
+                    return null;
+                }
+                @Override public Void visitMemberSelect(MemberSelectTree n, Void p) {
+                    check(n, n.getIdentifier().toString());
+                    return super.visitMemberSelect(n, p);
+                }
+                @Override public Void visitMemberReference(MemberReferenceTree n, Void p) {
+                    check(n, n.getName().toString());
+                    return super.visitMemberReference(n, p);
+                }
+            }.scan(unit, null);
+            // Pretty printing and callback extraction change offsets. Require the
+            // same ordered, unambiguous sequence of surviving symbol uses.
+            var found = actual.entrySet().iterator();
+            for (var entry : expected.entrySet()) {
+                var hit = found.hasNext() ? found.next() : null;
+                if (hit == null || !entry.getValue().equals(hit.getValue()) ||
+                        unchanged && !entry.getKey().equals(hit.getKey()))
+                    throw new Problem(path, hit == null ? 1 : unit.getLineMap().getLineNumber(hit.getKey() - 1),
+                            "Target member binding changed: " + entry.getValue().key);
+            }
+            if (found.hasNext() || !plan.dispatch.equals(edges))
+                throw new Problem(path, 1, "Ambiguous target references or changed override relationship");
+        }
+        require(pending.isEmpty(), "Incomplete target attribution graph");
+    }
+
+    static List<Edit> ordered(List<Edit> edits) {
+        var sorted = edits.stream().distinct().sorted(Comparator.comparingInt(Edit::start)
+                .thenComparingInt(Edit::end)).toList();
+        int cursor = 0;
+        for (var edit : sorted) {
+            require(edit.start >= cursor && edit.end > edit.start, "Overlapping namespace edits");
+            cursor = edit.end;
+        }
+        return sorted;
+    }
+
     private final class Scanner extends TreePathScanner<Void, Void> {
         private final CompilationUnitTree unit;
         private final String text;
         private final List<Edit> edits = new ArrayList<>();
-        private String mixin;
+        private String mixin, mixinClass;
+        private long line = 1;
+        private final Map<Integer, Binding> expected = new TreeMap<>();
+        private final Set<OverrideEdge> edges = new HashSet<>();
+
+        @Override public Void scan(Tree n, Void p) {
+            if (n != null && start(n) >= 0) line = unit.getLineMap().getLineNumber(start(n));
+            return super.scan(n, p);
+        }
+
+        private String track(Tree node, Element e) {
+            String name = renamed(e);
+            if (name != null) {
+                var sourceBinding = binding(source, e);
+                var key = sourceBinding.key;
+                var mapped = key.owner().startsWith(MC) ? names.member(key) :
+                        new Key(key.owner(), name, names.descriptor(key.descriptor()));
+                var value = new Binding(mapped, sourceBinding.kind, sourceBinding.isStatic);
+                var previous = expected.put(end(node), value);
+                require(previous == null || previous.equals(value), "Ambiguous reference span");
+            }
+            return name;
+        }
         Scanner(CompilationUnitTree unit, String text) { this.unit = unit; this.text = text; }
 
         Unit run() {
@@ -183,15 +377,24 @@ public final class NamespacePass {
             require(!pkg.startsWith("net.minecraft.") && !pkg.startsWith("org.spongepowered.") &&
                     !pkg.startsWith("net.fabricmc.") && !pkg.startsWith("net.minecraftforge."), "SDK namespace shadow");
             scan(unit, null);
-            edits.sort(Comparator.comparingInt(Edit::start));
+            var sorted = ordered(edits);
             StringBuilder out = new StringBuilder();
             int cursor = 0;
-            for (var e : edits) {
+            for (var e : sorted) {
                 require(e.start() >= cursor, "Overlapping namespace edits");
                 out.append(text, cursor, e.start()).append(e.text());
                 cursor = e.end();
             }
-            return new Unit(out.append(text, cursor, text.length()).toString(), List.copyOf(edits), mixin != null);
+            var uses = new ArrayList<Use>();
+            int delta = 0, index = 0;
+            for (var entry : expected.entrySet()) {
+                while (index < sorted.size() && sorted.get(index).end <= entry.getKey()) {
+                    var edit = sorted.get(index++);
+                    delta += edit.text.length() - (edit.end - edit.start);
+                }
+                uses.add(new Use(entry.getKey() + delta, entry.getValue()));
+            }
+            return new Unit(out.append(text, cursor, text.length()).toString(), sorted, mixinClass, uses, edges);
         }
 
         private int start(Tree n) { return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit, n)); }
@@ -252,7 +455,7 @@ public final class NamespacePass {
                 return true;
             }
             if (!Set.of("this", "super", "class").contains(spelling)) {
-                String name = renamed(e);
+                String name = track(node, e);
                 if (node instanceof IdentifierTree && name != null && !name.equals(spelling)) {
                     for (var scope = trees.getScope(getCurrentPath()); scope != null; scope = scope.getEnclosingScope()) {
                         for (var local : scope.getLocalElements())
@@ -272,11 +475,13 @@ public final class NamespacePass {
             return reference(n, n.getIdentifier().toString()) ? null : super.visitMemberSelect(n, p);
         }
         @Override public Void visitMemberReference(MemberReferenceTree n, Void p) {
-            suffix(n, n.getName().toString(), renamed(trees.getElement(getCurrentPath())));
+            suffix(n, n.getName().toString(), track(n, trees.getElement(getCurrentPath())));
             return super.visitMemberReference(n, p);
         }
         @Override public Void visitMethod(MethodTree n, Void p) {
-            var name = renamed(trees.getElement(getCurrentPath()));
+            var method = (ExecutableElement) trees.getElement(getCurrentPath());
+            edges.addAll(dispatch(source, method, NamespacePass.this));
+            var name = renamed(method);
             if (name != null && !n.getName().contentEquals(name)) {
                 int a = end(n.getReturnType());
                 require(a >= 0, "Missing method return span");
@@ -342,6 +547,7 @@ public final class NamespacePass {
                     require(mixin == null && unit.getTypeDecls().size() == 1 &&
                             ((ClassTree) unit.getTypeDecls().get(0)).getModifiers().getAnnotations().contains(n),
                             "Mixin must own a single top-level class");
+                    mixinClass = binary(source, (TypeElement) symbol(unit.getTypeDecls().get(0))).replace('/', '.');
                     var value = argument(n, "value");
                     var targets = argument(n, "targets");
                     require((value == null) != (targets == null), "Conflicting Mixin targets");

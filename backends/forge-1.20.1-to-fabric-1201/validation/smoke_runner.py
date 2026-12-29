@@ -1,4 +1,4 @@
-"""Standalone component gate. Requires a prepared route-specific private SDK lock."""
+"""Standalone component gate. Use the public ZIP launcher with a cold cache."""
 import argparse
 import base64
 import hashlib
@@ -127,59 +127,43 @@ def verify_icon(archive, descriptor):
     return hashlib.sha256(PNG).hexdigest()
 
 
-def verify_and_unpack_components(archive_path, dest):
-    if dest.exists():
-        raise FileExistsError(dest)
-    archive_sha = digest(archive_path)
-    with zipfile.ZipFile(archive_path) as z:
-        if z.testzip() is not None:
-            raise ValueError("Corrupt components ZIP archive")
-        lock = read_json(z.read("components.lock.json"))
-        if lock.get("format") != 1 or lock.get("api") != 1:
-            raise ValueError("Unsupported components.lock.json format or API")
-        producer_sha = lock.get("producerSha256")
-        if not isinstance(producer_sha, str) or len(producer_sha) != 64 or any(c not in "0123456789abcdef" for c in producer_sha):
-            raise ValueError("Invalid producerSha256 in components.lock.json")
-        files = lock.get("files")
-        if not isinstance(files, dict) or not files:
-            raise ValueError("Missing files map in components.lock.json")
-        if sorted(z.namelist()) != sorted([*files.keys(), "components.lock.json"]):
-            raise ValueError("Unexpected components ZIP contents")
-        for name, expected_sha in files.items():
-            if (not isinstance(name, str) or not name or "\\" in name or ":" in name
-                    or name.startswith("/") or ".." in name.split("/")):
-                raise ValueError(f"Unsafe entry in components.lock.json: {name}")
-            if hashlib.sha256(z.read(name)).hexdigest() != expected_sha:
-                raise ValueError(f"SHA-256 mismatch for {name} in components ZIP")
-        dest.mkdir(parents=True)
-        z.extractall(dest)
-    launcher = dest / ("modporter.cmd" if os.name == "nt" else "modporter")
-    if not launcher.is_file():
-        raise ValueError("Missing modporter CLI launcher in components ZIP")
-    if os.name != "nt":
-        launcher.chmod(0o755)
-    return launcher, producer_sha, archive_sha
+def distribution_args():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("distribution", "work", "result"):
+        parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--route", required=True, choices=[ROUTE])
+    args = parser.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    archive = args.distribution.resolve(strict=True)
+    work = args.work.resolve(strict=True)
+    if args.result.resolve().parent != work or args.result.exists():
+        raise ValueError("Expected a fresh receipt inside the gate workspace")
+    producer = zip_consumer.digest(archive)
+    dist = work / "dist"
+    cli = zip_consumer.extract(archive, dist, producer)
+    zip_consumer.backend(dist, ROUTE)
+    cache = Path(os.environ["MODPORTER_SDK_CACHE"]).resolve()
+    key = zip_consumer.digest(dist / "components.lock.json")[:16]
+    lock = cache / (ROUTE + "-" + key) / "sdk.json"
+    if lock.parent.exists() or lock.parent.is_symlink():
+        raise ValueError("Expected a cold route SDK cache")
+    start, end = (part.replace("-", "@", 1) for part in ROUTE.split("-to-"))
+    command = [cli, "port", "--experimental", "--from", start, "--to", end]
+    return args, archive, producer, work, command, lock
+
+
+def offline(command, lock, work):
+    import zip_consumer
+    checksum = zip_consumer.digest(lock)
+    subprocess.run([command[0], "sdk", *command[3:], "--offline"], cwd=work, check=True)
+    if zip_consumer.digest(lock) != checksum:
+        raise ValueError("Offline reuse changed the prepared SDK")
+    return checksum
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--route", required=True, choices=[ROUTE])
-    cli_group = parser.add_mutually_exclusive_group(required=True)
-    cli_group.add_argument("--jar", type=Path)
-    cli_group.add_argument("--components-zip", type=Path)
-    parser.add_argument("--work", required=True, type=Path)
-    parser.add_argument("--result", required=True, type=Path)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FORGE1201_FABRIC1201_SDK_LOCK"))
-    parser.add_argument("--dependencies", type=Path, help="Pinned modporter_dependencies.py for wrapper preparation")
-    parser.add_argument("--pipeline", help="Dependency pipeline for the generated Fabric project")
-    args = parser.parse_args()
-    if bool(args.dependencies) != bool(args.pipeline):
-        parser.error("Provide --dependencies and --pipeline together")
-    if not args.sdk_lock:
-        parser.error("Provide --sdk-lock or FORGE1201_FABRIC1201_SDK_LOCK for the paired 1.20.1 SDKs")
-    lock = args.sdk_lock.resolve(strict=True)
-    lock_hash = digest(lock)
-    work = args.work.resolve(strict=True)
+    args, archive_path, producer, work, command, lock = distribution_args()
     jdk = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
     java = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
@@ -189,25 +173,6 @@ def main():
     rules = work / "rules.json"
     if any(p.exists() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
-    extra_roots = []
-    if args.components_zip is not None:
-        comp_zip = args.components_zip.resolve(strict=True)
-        dist_dir = work / "dist"
-        launcher, producer_hash, comp_zip_hash = verify_and_unpack_components(comp_zip, dist_dir)
-        command = [str(launcher), "port", "--experimental", "--from", "forge@1.20.1",
-                   "--to", "fabric@1.20.1", "--offline", "--sdk-lock", lock]
-        extra_roots.extend([comp_zip.parent, dist_dir])
-        cli_mode = "component-launcher"
-        producer = None
-    else:
-        producer = args.jar.resolve(strict=True)
-        producer_hash = digest(producer)
-        comp_zip = None
-        comp_zip_hash = None
-        command = [java, "-jar", producer, "port", "--experimental", "--from", "forge@1.20.1",
-                   "--to", "fabric@1.20.1", "--offline", "--sdk-lock", lock]
-        extra_roots.append(producer.parent)
-        cli_mode = "producer-jar"
     shutil.copytree(BACKEND / "src/test/resources/forge1201", src)
     resources = src / "src/main/resources"
     toml = resources / "META-INF/mods.toml"
@@ -215,21 +180,18 @@ def main():
     (resources / ICON).write_bytes(PNG)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
     shutil.copy2(BACKEND.parents[1] / wrapper, src / wrapper)
-    refusal = verify_refusal(command, src, work, env)
     original = snapshot(src)
     subprocess.run([*command, "--src", src, "--out", out, "--report", report, "--rule-report", rules],
-                   env=env, cwd=work, check=True)
+                   cwd=work, check=True)
+    lock_hash = offline(command, lock, work)
+    refusal = verify_refusal([*command, "--offline"], src, work, os.environ)
     if snapshot(src) != original:
         raise RuntimeError("Port modified its source")
     if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
         raise RuntimeError("Incomplete migration or empty report")
     applied = verify_report(rules.read_bytes())
     for path in (rules, report):
-        check_paths(path, work, home, jdk, lock.parent, *extra_roots, Path.home())
-    if args.dependencies:
-        subprocess.run([sys.executable, "-B", args.dependencies.resolve(strict=True), "prepare",
-                        "--pipeline", args.pipeline, "--wrapper", out / "gradle/wrapper/gradle-wrapper.properties",
-                        "--gradle-home", home], env=env, cwd=work, check=True)
+        check_paths(path, work, home, jdk, lock.parent, archive_path.parent, Path.home())
     subprocess.run([java, "-cp", out / wrapper, "org.gradle.wrapper.GradleWrapperMain",
                     "remapJar", "--no-daemon", "--console=plain", "--max-workers=2"],
                    cwd=out, env=env, check=True)
@@ -243,15 +205,12 @@ def main():
                 or any(name.replace(".", "/") + ".class" not in archive.namelist()
                        for name in entries["main"] + entries["client"])):
             raise RuntimeError("Missing or conflicting packaged entrypoints")
-    if (producer is not None and digest(producer) != producer_hash) or (
-            comp_zip is not None and digest(comp_zip) != comp_zip_hash) or digest(lock) != lock_hash:
-        raise RuntimeError("Producer, components ZIP or SDK lock changed during smoke")
-    receipt = dict(passed=True, cliMode=cli_mode, producer=producer_hash, sdkLock=lock_hash, project="ported",
+    if digest(archive_path) != producer or digest(lock) != lock_hash:
+        raise RuntimeError("Distribution ZIP or SDK lock changed during smoke")
+    receipt = dict(passed=True, cliMode="component-launcher", producer=producer, sdkLock=lock_hash, project="ported",
                    report="report.md", built=[jar.relative_to(work).as_posix()], builtSha256=digest(jar),
                    ruleReport="rules.json", ruleReportSha256=digest(rules), rules=applied["rules"],
                    atomicRefusal=refusal, iconSha256=icon_hash)
-    if comp_zip_hash is not None:
-        receipt["componentZipSha256"] = comp_zip_hash
     with args.result.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")

@@ -24,7 +24,10 @@ final class RegistryPass {
     private Element registry;
     private String sourceType, targetType, kind;
 
-    RegistryPass(Unit unit, String id) {
+    private final Set<Element> handles;
+
+    RegistryPass(Unit unit, String id, Set<Element> handles) {
+        this.handles = handles;
         this.unit = unit;
         this.id = id;
     }
@@ -134,6 +137,7 @@ final class RegistryPass {
                     arg, "Unproven block settings");
             expression = "new net.minecraft.block.Block(net.minecraft.block.AbstractBlock.Settings.create())";
         }
+        require(handles.add(unit.symbol(field)), field, "Duplicate registry handle");
         var flags = field.getModifiers().getFlags();
         require(flags.stream().allMatch(f -> Set.of(Modifier.STATIC, Modifier.FINAL, Modifier.PUBLIC, Modifier.PRIVATE)
                 .contains(f)), field, "Unsupported handle visibility or modifiers");

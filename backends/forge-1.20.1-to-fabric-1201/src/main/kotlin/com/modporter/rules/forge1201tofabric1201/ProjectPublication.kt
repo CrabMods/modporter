@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1201tofabric1201
 
+import com.modporter.core.pipeline.ReportNote
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -132,7 +133,7 @@ internal class ProjectPublication(
     private val journalStamp = stamp(journal)
 
     private fun checkedPath(key: String): Path {
-        check(stamp(journal) == journalStamp) { "Publication journal changed" }
+        checkJournal()
         require(key.split('/').none { it.isBlank() || it == "." || it == ".." } &&
             '\\' !in key && ':' !in key && !Path.of(key).isAbsolute)
         val path = root.resolve(key)
@@ -150,7 +151,18 @@ internal class ProjectPublication(
         check(stamp(backup) == expected) { "Original changed during publication" }
     }
 
-    fun publish(writes: Map<String, String>) {
+    private fun checkJournal() {
+        check(stamp(journal) == journalStamp) { "Publication journal changed" }
+    }
+
+    private fun verifyOriginal(key: String, backup: Path) {
+        checkJournal()
+        check(backup.parent == journal && stamp(backup) == before.entries.getValue(key)) {
+            "Original identity or contents changed"
+        }
+    }
+
+    fun publish(writes: Map<String, String>, beforeCleanup: (Path) -> Unit): List<ReportNote> {
         try {
             check(ProjectInventory.inspect(root, journal) == before) { "Inventory changed before staging" }
             for ((key, text) in writes) {
@@ -174,7 +186,7 @@ internal class ProjectPublication(
             check(ProjectInventory.inspect(root, journal, retired = true).entries == before.entries + installed - TOML &&
                 backups.all { (key, path) -> stamp(path) == before.entries[key] }) { "Project changed at retirement" }
         } catch (failure: Exception) {
-            val error = IOException("Could not publish Forge to Fabric plan", failure)
+            val error = IOException("Could not publish Forge to Fabric plan. Check ${journal.fileName} for retained originals.", failure)
             for (key in (backups.keys + installed.keys).reversed()) {
                 try {
                     rollback(key)
@@ -183,34 +195,57 @@ internal class ProjectPublication(
                 }
             }
             try {
+                checkJournal()
                 Files.delete(journal)
             } catch (problem: Exception) {
                 error.addSuppressed(problem)
             }
             throw error
         }
-        for ((key, backup) in backups) {
-            check(stamp(backup) == before.entries.getValue(key)) { "Retired original changed" }
-            Files.delete(backup)
+        try {
+            for ((key, backup) in backups) {
+                beforeCleanup(backup)
+                verifyOriginal(key, backup)
+                Files.delete(backup)
+            }
+            checkJournal()
+            Files.delete(journal)
+        } catch (failure: Exception) {
+            return listOf(ReportNote("Cleanup warning",
+                "Migration committed. Inspect retained files in ${journal.fileName} (${failure.javaClass.simpleName})."))
         }
-        Files.delete(journal)
+        return emptyList()
     }
 
     private fun rollback(key: String) {
         val path = checkedPath(key)
+        val original = backups[key]
+        if (original != null) verifyOriginal(key, original)
         val owned = installed[key]
         if (owned != null && Files.isRegularFile(path, NOFOLLOW_LINKS) && stamp(path) == owned) {
-            val withdrawn = journal.resolve("withdrawn")
+            val withdrawn = journal.resolve("withdrawn-${installed.keys.indexOf(key)}")
+            checkJournal()
+            check(Files.notExists(withdrawn, NOFOLLOW_LINKS))
             Files.move(path, withdrawn, ATOMIC_MOVE)
-            // A foreign replacement racing the rename must itself be put back without clobbering.
-            if (stamp(withdrawn) != owned) Files.createLink(path, withdrawn)
+            val displaced = stamp(withdrawn)
+            if (displaced != owned) {
+                checkedPath(key)
+                check(stamp(withdrawn) == displaced)
+                Files.createLink(path, withdrawn)
+                check(stamp(path) == displaced)
+            }
+            checkJournal()
+            check(stamp(withdrawn) == displaced)
             Files.delete(withdrawn)
         }
-        val original = backups[key] ?: return
-        if (Files.notExists(path, NOFOLLOW_LINKS)) {
-            Files.createLink(path, original)
-        } else {
-            check(stamp(original) == before.entries.getValue(key)) { "Retain conflicting backup for recovery" }
+        if (original == null) return
+        checkedPath(key)
+        verifyOriginal(key, original)
+        if (Files.notExists(path, NOFOLLOW_LINKS)) Files.createLink(path, original)
+        checkedPath(key)
+        verifyOriginal(key, original)
+        check(stamp(path) == before.entries.getValue(key) && Files.isSameFile(path, original)) {
+            "Destination occupied. Retain ${journal.fileName}/${original.fileName} for recovery"
         }
         Files.delete(original)
     }

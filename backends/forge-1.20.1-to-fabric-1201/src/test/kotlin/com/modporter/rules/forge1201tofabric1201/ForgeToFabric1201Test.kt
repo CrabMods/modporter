@@ -816,10 +816,84 @@ class ForgeToFabric1201Test {
                     throw IOException("injected late failure")
                 }
             }
-            assertFailsWith<IOException> { pipeline.apply(path) }
+            val failure = assertFailsWith<IOException> { pipeline.apply(path) }
+            if (key == hooks) {
+                val journal = journal(path)
+                val backup = Files.list(journal).use { it.toList().single() }
+                assertTrue(journal.fileName.toString() in failure.message.orEmpty())
+                assertTrue(failure.suppressed.isNotEmpty())
+                expected[path.relativize(journal)] = null
+                expected[path.relativize(backup)] = expected.getValue(Path.of(key))
+            }
             expected[Path.of(key)] = Base64.getEncoder().encodeToString("editor saved".toByteArray())
             assertEquals(expected, snapshot(path))
         }
+    }
+
+    private fun journal(path: Path) = Files.list(path).use { files ->
+        files.toList().single { it.fileName.toString().startsWith(".modporter-") }
+    }
+
+    @Test fun rollbackRejectsModifiedAndSameByteReplacedBackups(@TempDir root: Path) {
+        for (swap in listOf(false, true)) {
+            val path = project(root)
+            val original = Files.readString(path.resolve(hooks))
+            lateinit var backup: Path
+            val pipeline = ForgeToFabricPass(context, sdk) {
+                if (it == TOML) {
+                    backup = Files.list(journal(path)).use { files -> files.toList().single { p -> Files.readString(p) == original } }
+                    if (swap) Files.move(backup, root.resolve("displaced"))
+                    Files.writeString(backup, if (swap) original else "modified recovery")
+                    throw IOException("abort")
+                }
+            }
+            val failure = assertFailsWith<IOException> { pipeline.apply(path) }
+            assertTrue(failure.suppressed.isNotEmpty())
+            assertTrue(Files.exists(backup))
+            assertTrue("onInitialize" in Files.readString(path.resolve(hooks)))
+        }
+    }
+
+    @Test fun replacementJournalIsNeverUsedOrRemoved(@TempDir root: Path) {
+        val path = project(root)
+        val saved = root.resolve("saved")
+        val pipeline = ForgeToFabricPass(context, sdk) {
+            if (it == TOML) {
+                val dir = journal(path)
+                Files.move(dir, saved)
+                Files.createDirectory(dir)
+                throw IOException("abort")
+            }
+        }
+        assertTrue(assertFailsWith<IOException> { pipeline.apply(path) }.suppressed.isNotEmpty())
+        assertTrue(Files.isDirectory(journal(path)))
+        assertTrue(Files.list(saved).use { it.findAny().isPresent })
+    }
+
+    @Test fun cleanupFailureIsACommittedWarning(@TempDir root: Path) {
+        val path = project(root)
+        val migration = ForgeToFabricPass(context, sdk, beforeCleanup = { throw IOException("busy") })
+        val preview = migration.analyze(path)
+        val result = migration.apply(path)
+        assertEquals(0, result.errorCount)
+        assertEquals(preview.changes, result.changes)
+        assertTrue(journal(path).fileName.toString() in result.notes.single().text)
+        assertTrue(Files.exists(path.resolve(JSON)) && Files.notExists(path.resolve(TOML)))
+    }
+
+    @Test fun onlyDirectHandleReadsSurviveAcrossFiles(@TempDir root: Path) {
+        for (value in listOf("Lamp.LAMP", "java.util.List.of(Lamp.LAMP)", "Lamp.LAMP == null",
+                "(java.util.function.Supplier<Object>) Lamp.LAMP::get", "Lamp.LAMP.get()")) {
+            val path = project(root)
+            Files.writeString(path.resolve(java + "Helper.java"),
+                "package org.example; class Helper { Object expose() { return $value; } }")
+            if (value.endsWith(".get()")) assertEquals(0, pass().apply(path).errorCount)
+            else refused(path, JavaMigration.REGISTRY)
+        }
+        val path = project(root)
+        path.edit(lamp, "Item item()", "Object item()")
+        path.edit(lamp, "return LAMP.get()", "return LAMP")
+        refused(path, JavaMigration.REGISTRY)
     }
 
     @Test fun rechecksEntireInventoryBeforeRetiringToml(@TempDir root: Path) {
