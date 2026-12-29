@@ -130,13 +130,14 @@ class MultiHopComposerTest {
     private fun syntheticTransformingRunner(
         invokedEdges: MutableList<String> = mutableListOf(),
         failOnEdge: String? = null,
-        failureMode: String = "refusal"
+        failureMode: String = "refusal",
+        resolveSdk: (Path?, MigrationContext) -> SdkPair? = SdkPair::resolve
     ): MultiHopRunner {
         return MultiHopRunner(
             registeredRoutes = MigrationRoutes.all,
             profileLookup = PlatformProfiles::get,
             rulePackLookup = RulePacks::descriptor,
-            sdkResolver = SdkPair::resolve,
+            sdkResolver = resolveSdk,
             hopExecutor = { projectDir, context, options ->
                 invokedEdges += context.route.id
                 val requiresSdk = context.route.rulePacks.any { RulePacks.descriptor(it).requiresSdkPair }
@@ -213,6 +214,76 @@ class MultiHopComposerTest {
                 )
             }
         )
+    }
+
+    @Test
+    fun `receipt binds the lock bytes decoded before the resolver returns`() {
+        val src = createSampleMod("source", "1.18.2", "forge@1.18.2")
+        val (producer, sha) = createProducerJar()
+        val runner = syntheticTransformingRunner(resolveSdk = { path, ctx ->
+            val pair = SdkPair.resolve(path, ctx)
+            if (path != null) path.writeText(path.readText() + "\n")
+            pair
+        })
+        val plan = runner.planShortest(f1182, f1201, allowExperimental = true)
+        val locks = plan.steps.associate { it.id to createSdkLock(it.id, it.id) }
+        val initial = locks.mapValues { MultiHopComposer.sha256File(it.value) }
+        val result = runner.execute(MultiHopExecutionRequest(
+            src, tempDir.resolve("work"), plan, producerJar = producer,
+            sdkLockMapFile = writeSdkLockMap("locks.json", locks)
+        ))
+        for (hop in result.receipt.hops) {
+            assertEquals(initial.getValue(hop.edgeId), hop.sdkLockSha256)
+            assertNotEquals(MultiHopComposer.sha256File(locks.getValue(hop.edgeId)), hop.sdkLockSha256)
+        }
+        val changed = assertFailsWith<MultiHopVerificationException> { runner.verifyReceipt(result.receiptPath, sha) }
+        assertEquals(MultiHopVerificationErrorCode.SDK_LOCK_MISMATCH, changed.code)
+        locks.values.forEach { it.writeText(it.readText().removeSuffix("\n")) }
+        assertEquals(2, runner.verifyReceipt(result.receiptPath, sha).verifiedHops)
+    }
+
+    @Test
+    fun `all compose destinations refuse raw traversal and linked prefixes before any write`() {
+        val src = createSampleMod("source", "1.20.1", "forge@1.20.1")
+        val runner = syntheticTransformingRunner()
+        val request = MultiHopExecutionRequest(
+            src, tempDir.resolve("work"), runner.planShortest(f1201, neo2612, allowExperimental = true),
+            producerJar = createProducerJar().first
+        )
+        fun reject(path: Path, reason: String) {
+            for (bad in listOf(request.copy(intermediateRoot = path), request.copy(finalOutputDir = path),
+                request.copy(receiptPath = path))) {
+                val error = assertFailsWith<IllegalArgumentException> { runner.execute(bad) }
+                assertTrue(error.message.orEmpty().contains(reason), error.message)
+                assertFalse(request.intermediateRoot.exists())
+                assertFalse(path.normalize().exists())
+            }
+        }
+        reject(tempDir.resolve("missing/../escaped"), "must not contain '..'")
+        if (tempDir.fileSystem.separator == "/") {
+            val alias = Files.createSymbolicLink(tempDir.resolve("alias"), tempDir)
+            reject(alias.resolve("nested/out"), "unlinked")
+        }
+    }
+
+    @Test
+    fun `POSIX literal backslash cannot alias a nested inventory or receipt path`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(tempDir.fileSystem.separator == "/")
+        val src = createSampleMod("source", "1.20.1", "forge@1.20.1")
+        src.resolve("a").createDirectories().resolve("b.java").writeText("nested")
+        MultiHopComposer.hashDirectoryInventory(src)
+        src.resolve("a\\b.java").writeText("literal")
+        val error = assertFailsWith<MultiHopVerificationException> { MultiHopComposer.hashDirectoryInventory(src) }
+        assertEquals(MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, error.code)
+        src.resolve("a\\b.java").deleteExisting()
+        val runner = syntheticTransformingRunner()
+        val work = tempDir.resolve("work")
+        val bad = MultiHopExecutionRequest(
+            src, work, runner.planShortest(f1201, neo2612, allowExperimental = true),
+            receiptPath = tempDir.resolve("a\\b.json"), producerJar = createProducerJar().first
+        )
+        assertFailsWith<MultiHopVerificationException> { runner.execute(bad) }
+        assertFalse(work.exists())
     }
 
     @Test

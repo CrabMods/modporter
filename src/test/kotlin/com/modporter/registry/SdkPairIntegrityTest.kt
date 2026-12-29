@@ -3,9 +3,12 @@ package com.modporter.registry
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.attribute.BasicFileAttributeView
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.jar.JarEntry
@@ -17,6 +20,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -98,12 +102,111 @@ class SdkPairIntegrityTest {
         }
     }
 
-    @Test fun `replacement with identical bytes still changes physical identity`() {
+    @Test fun `identical replacement preserving timestamps is detected only with a file key or changed metadata`() {
         val pair = resolve()
+        val before = Files.readAttributes(pair.source, BasicFileAttributes::class.java)
         val copy = Files.copy(pair.source, temp.resolve("duplicate.jar"))
-        Files.setLastModifiedTime(copy, Files.getLastModifiedTime(pair.source))
         Files.move(copy, pair.source, REPLACE_EXISTING)
-        assertFailsWith<IllegalArgumentException> { pair.verifyUnchanged() }
+        Files.getFileAttributeView(pair.source, BasicFileAttributeView::class.java)
+            .setTimes(before.lastModifiedTime(), before.lastAccessTime(), before.creationTime())
+        val after = Files.readAttributes(pair.source, BasicFileAttributes::class.java)
+        assertEquals(before.lastModifiedTime(), after.lastModifiedTime())
+        assertEquals(before.size(), after.size())
+        if (before.fileKey() == null && after.fileKey() == null) {
+            assertEquals(before.creationTime(), after.creationTime(), "Fixture must preserve both timestamps")
+            // Windows JDK 21: no stable key. Identical content and metadata are indistinguishable.
+            pair.verifyUnchanged()
+        } else {
+            // Unix may not allow setting birth time. A distinct key independently proves replacement.
+            if (before.fileKey() != null) assertNotEquals(before.fileKey(), after.fileKey())
+            assertFailsWith<IllegalArgumentException> { pair.verifyUnchanged() }
+        }
+    }
+
+    @Test fun `callback failure cleans snapshot and retains original exception`() {
+        val pair = resolve()
+        lateinit var snapshot: Path
+        val primary = IllegalStateException("provider")
+        assertSame(primary, assertFailsWith<IllegalStateException> {
+            pair.withVerifiedSnapshot {
+                snapshot = it.source.parent.parent
+                throw primary
+            }
+        })
+        assertTrue(Files.notExists(snapshot))
+    }
+
+    @Test fun `partial snapshot attempts all deletions and suppresses cleanup failures on primary`() {
+        val scratch = Files.createDirectory(temp.resolve("partial"))
+        val dir = Files.createDirectory(scratch.resolve("0"))
+        val copy = Files.createFile(dir.resolve("source.jar"))
+        val attempted = mutableListOf<Path>()
+        val primary = IllegalArgumentException("verification")
+        val failure = assertFailsWith<IllegalArgumentException> {
+            SdkPair.withSnapshotDirectory(scratch, delete = {
+                attempted.add(it)
+                throw IOException(it.toString())
+            }) { throw primary }
+        }
+        assertSame(primary, failure)
+        assertEquals(listOf(copy, dir, scratch), attempted)
+        assertEquals(attempted.map { it.toString() }, failure.suppressed.map { it.message })
+        val cleanup = assertFailsWith<IOException> {
+            SdkPair.withSnapshotDirectory(scratch, delete = { throw IOException(it.toString()) }) { Unit }
+        }
+        assertEquals(copy.toString(), cleanup.message)
+        assertEquals(2, cleanup.suppressed.size)
+    }
+
+    @Test fun `both Fabric joins require unique exact pinned text and hold immutable mapping bytes`() {
+        val name = "mojang-client-mappings-1.21.1.txt"
+        val text = "net.minecraft.client.Minecraft -> fgo:\n"
+        fun sha(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        val pin = sha(text.toByteArray())
+        for (target in listOf("fabric@26.1.2", "neoforge@1.21.1")) {
+            val ctx = MigrationEngine.context(MigrationRoutes.planner.plan(
+                PlatformCoordinate.parse("fabric@1.21.1"), PlatformCoordinate.parse(target)
+            ), allowExperimental = true)
+            val base = Files.createDirectory(temp.resolve(ctx.route.id))
+            fun artifact(path: String): String {
+                val jar = base.resolve(path)
+                writeJar(jar, path)
+                return """{"path":"$path","sha256":"${sha(Files.readAllBytes(jar))}"}"""
+            }
+            val lock = Files.writeString(base.resolve("sdk.json"), """{
+                "schema":"modporter.sdk-pair.v1","route":"${ctx.route.id}",
+                "source":${artifact("source.jar")},"target":${artifact("target.jar")},
+                "sourceClasspath":[${artifact("jars/intermediary-1.21.1-v2.jar")},
+                    ${artifact("jars/yarn-1.21.1+build.3-v2.jar")}],"targetClasspath":[]
+            }""")
+            fun load() = requireNotNull(SdkPair.resolveWithMappingPin(lock, ctx, pin))
+            val mapping = base.resolve("jars").resolve(name)
+            val decoy = Files.writeString(mapping.resolveSibling("mojang-client-mappings-1.21.1-old.txt"), text)
+            assertFailsWith<IllegalArgumentException> { load() }
+            Files.writeString(mapping, text)
+            assertFailsWith<IllegalArgumentException> { SdkPair.resolve(lock, ctx) }
+            val pair = load()
+            val duplicate = Files.writeString(base.resolve(name), text)
+            assertFailsWith<IllegalArgumentException> { load() }
+            Files.delete(duplicate)
+            Files.writeString(mapping, "changed before snapshot")
+            assertFailsWith<IllegalArgumentException> { load() }
+            pair.withVerifiedSnapshot { snapshot ->
+                Files.writeString(mapping, "changed during snapshot")
+                val inputs = requireNotNull(snapshot.sourceMappings)
+                assertEquals(text, inputs.mojang)
+                assertEquals(snapshot.sourceClasspath, listOf(inputs.intermediary, inputs.yarn))
+                assertEquals(pair.lockSha256, snapshot.lockSha256)
+            }
+            if (base.fileSystem.separator == "/") {
+                Files.delete(mapping)
+                Files.createSymbolicLink(mapping, decoy)
+                assertFailsWith<IllegalArgumentException> { load() }
+                Files.delete(mapping)
+                Files.createLink(mapping, decoy)
+                assertFailsWith<IllegalArgumentException> { load() }
+            }
+        }
     }
 
     @Test fun `snapshot isolates later writes and preserves classpath order names and sidecar locations`() {

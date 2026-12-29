@@ -24,19 +24,28 @@ class SdkPair private constructor(
     val target: Path,
     sourceClasspath: List<Path>,
     targetClasspath: List<Path>,
-    private val verified: Map<Path, VerifiedArtifact>
+    private val verified: Map<Path, VerifiedArtifact>,
+    val lockSha256: String,
+    val sourceMappings: SourceMappings?
 ) {
     val sourceClasspath: List<Path> = Collections.unmodifiableList(sourceClasspath)
     val targetClasspath: List<Path> = Collections.unmodifiableList(targetClasspath)
 
+    /** The text is an immutable snapshot of the exact bytes checked against the recipe pin. */
+    data class SourceMappings(val intermediary: Path, val yarn: Path, val mojang: String)
+
+    // Windows JDK 21 returns null from fileKey(). Timestamps and size then detect metadata
+    // changes only. Identical bytes and preserved timestamps do not prove physical identity.
+    // SHA-256 remains mandatory, and concurrent aliases are compared with Files.isSameFile.
     private data class Identity(val key: Any?, val created: FileTime, val modified: FileTime, val size: Long)
     private data class VerifiedArtifact(val sha256: String, val identity: Identity, val originalDirectory: Path)
 
-    /** Directory for adjacent non-JAR inputs, e.g. mapping text, even during a scoped snapshot. */
+    /** Original location for diagnostics only. Providers consume the immutable sourceMappings. */
     fun originalDirectory(artifact: Path): Path = verified.getValue(artifact).originalDirectory
 
     /** Recheck all distinct SDK and classpath files against the original lock, never a reread lock. */
     fun verifyUnchanged() {
+        rejectPhysicalAliases(verified)
         for ((path, expected) in verified) verifyUnchanged(path, expected, null)
     }
 
@@ -48,7 +57,8 @@ class SdkPair private constructor(
     fun <T> withVerifiedSnapshot(run: (SdkPair) -> T): T {
         val temp = Path.of(System.getProperty("java.io.tmpdir")).toRealPath()
         val scratch = Files.createTempDirectory(temp, "modporter-sdk-")
-        try {
+        return withSnapshotDirectory(scratch) {
+            rejectPhysicalAliases(verified)
             val copies = mutableMapOf<Path, Path>()
             val artifacts = mutableMapOf<Path, VerifiedArtifact>()
             for ((path, expected) in verified) {
@@ -58,12 +68,12 @@ class SdkPair private constructor(
                 copies[path] = copy
                 artifacts[copy] = expected.copy(identity = identity(copy))
             }
-            return run(SdkPair(copies.getValue(source), copies.getValue(target),
-                sourceClasspath.map(copies::getValue), targetClasspath.map(copies::getValue), artifacts))
-        } finally {
-            Files.walk(scratch).use { paths ->
-                paths.sorted(Comparator.reverseOrder()).forEach { Files.deleteIfExists(it) }
+            val mappings = sourceMappings?.let {
+                it.copy(intermediary = copies.getValue(it.intermediary), yarn = copies.getValue(it.yarn))
             }
+            run(SdkPair(copies.getValue(source), copies.getValue(target),
+                sourceClasspath.map(copies::getValue), targetClasspath.map(copies::getValue),
+                artifacts, lockSha256, mappings))
         }
     }
 
@@ -84,6 +94,62 @@ class SdkPair private constructor(
     )
 
     companion object {
+        internal fun <T> withSnapshotDirectory(
+            scratch: Path,
+            delete: (Path) -> Unit = { Files.deleteIfExists(it) },
+            run: () -> T
+        ): T {
+            var primary: Throwable? = null
+            try {
+                return run()
+            } catch (failure: Throwable) {
+                primary = failure
+                throw failure
+            } finally {
+                var cleanup: Throwable? = null
+                fun record(failure: Throwable) {
+                    val previous = primary ?: cleanup
+                    if (previous == null) cleanup = failure
+                    else if (previous !== failure) previous.addSuppressed(failure)
+                }
+                try {
+                    Files.walk(scratch).use { paths ->
+                        paths.sorted(Comparator.reverseOrder()).forEach {
+                            try {
+                                delete(it)
+                            } catch (failure: Throwable) {
+                                record(failure)
+                            }
+                        }
+                    }
+                } catch (failure: Throwable) {
+                    record(failure)
+                }
+                cleanup?.let { throw it }
+            }
+        }
+
+        // Equal content alone is legal. Compare same-digest paths before copying breaks
+        // hard links, including on file systems that do not expose a file key.
+        private fun rejectPhysicalAliases(artifacts: Map<Path, VerifiedArtifact>) {
+            val byDigest = mutableMapOf<String, MutableList<Path>>()
+            for ((path, artifact) in artifacts) {
+                val peers = byDigest.getOrPut(artifact.sha256) { mutableListOf() }
+                for (peer in peers) {
+                    val same = try {
+                        Files.isSameFile(path, peer)
+                    } catch (e: IOException) {
+                        throw IllegalArgumentException("Cannot compare SDK artifacts: $path and $peer", e)
+                    }
+                    require(!same) { "SDK physical alias refused: $path and $peer" }
+                }
+                peers.add(path)
+            }
+        }
+
+        private fun sha256(bytes: ByteArray): String =
+            HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+
         private fun identity(path: Path): Identity {
             val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(attrs.isRegularFile && path.toRealPath() == path) { "Expected a canonical SDK file: $path" }
@@ -99,7 +165,41 @@ class SdkPair private constructor(
             return HexFormat.of().formatHex(hash.digest())
         }
 
-        fun resolve(file: Path?, context: MigrationContext): SdkPair? {
+        private const val MOJANG_1211 = "mojang-client-mappings-1.21.1.txt"
+        private const val MOJANG_1211_SHA256 = "140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec"
+
+        private fun mappings(source: Path, libraries: List<Path>, pin: String): SourceMappings? {
+            val jars = libraries + listOf(source)
+            fun mappingJar(prefix: String, exact: String): Path? {
+                val candidates = jars.filter { it.fileName.toString().startsWith(prefix) }
+                if (candidates.isEmpty()) return null
+                val jar = candidates.singleOrNull()
+                require(jar != null && jar.fileName.toString() == exact) { "Expected exactly one locked $exact" }
+                return jar
+            }
+            val inter = mappingJar("intermediary-1.21.1", "intermediary-1.21.1-v2.jar")
+            val yarn = mappingJar("yarn-1.21.1", "yarn-1.21.1+build.3-v2.jar")
+            // An SDK with no Tiny inputs has no mapping join. Never accept a partial join.
+            if (inter == null && yarn == null) return null
+            require(inter != null && yarn != null) { "Incomplete locked Fabric mapping JAR pair" }
+            val candidates = jars.map { it.parent }.distinct().map { it.resolve(MOJANG_1211) }
+                .filterNot { Files.notExists(it, NOFOLLOW_LINKS) }
+            val path = requireNotNull(candidates.singleOrNull()) { "Expected exactly one $MOJANG_1211" }
+            val before = identity(path)
+            require(path.toRealPath().fileName.toString() == MOJANG_1211) { "Incorrect mapping filename: $path" }
+            if ("unix" in path.fileSystem.supportedFileAttributeViews()) {
+                require(Files.getAttribute(path, "unix:nlink", NOFOLLOW_LINKS) == 1) { "Linked SDK mapping: $path" }
+            }
+            val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
+            require(identity(path) == before && sha256(bytes) == pin) { "SDK mapping SHA-256 or identity mismatch: $path" }
+            return SourceMappings(inter, yarn, bytes.decodeToString(throwOnInvalidSequence = true))
+        }
+
+        fun resolve(file: Path?, context: MigrationContext): SdkPair? =
+            resolveWithMappingPin(file, context, MOJANG_1211_SHA256)
+
+        /** Embedded callers supply their trusted recipe digest independently of the lock and SDK files. */
+        fun resolveWithMappingPin(file: Path?, context: MigrationContext, mappingSha256: String): SdkPair? {
             val route = context.route.id
             if (context.route.rulePacks.none { RulePacks.descriptor(it).requiresSdkPair }) {
                 require(file == null) { "Route $route does not consume --sdk-lock" }
@@ -109,7 +209,8 @@ class SdkPair private constructor(
                 "Route $route requires --sdk-lock. See README.md for the route's SDK preparation guide."
             }
             try {
-                val lock = Json.decodeFromString<Lock>(Files.readString(file))
+                val lockBytes = Files.readAllBytes(file)
+                val lock = Json.decodeFromString<Lock>(lockBytes.decodeToString(throwOnInvalidSequence = true))
                 require(lock.schema == "modporter.sdk-pair.v1" && lock.route == route) {
                     "SDK lock schema or route mismatch"
                 }
@@ -118,7 +219,7 @@ class SdkPair private constructor(
                 fun verify(entry: Artifact): Path {
                     val name = entry.path
                     val relative = Path.of(name)
-                    require(!relative.isAbsolute && name.endsWith(".jar") &&
+                    require(relative.root == null && name.endsWith(".jar") &&
                         relative.none { it.toString() == ".." } && entry.sha256.matches(Regex("[a-f0-9]{64}"))) {
                         "Expected a relative JAR path and lower-case SHA-256: $name"
                     }
@@ -143,7 +244,11 @@ class SdkPair private constructor(
                 require(listOf(old, new).all { it.distinct().size == it.size && source !in it && target !in it }) {
                     "SDK classpath contains duplicate libraries or an SDK"
                 }
-                return SdkPair(source, target, old, new, verified)
+                rejectPhysicalAliases(verified)
+                val sourceMappings = if (context.source.platform == "fabric@1.21.1") {
+                    mappings(source, old, mappingSha256)
+                } else null
+                return SdkPair(source, target, old, new, verified, sha256(lockBytes), sourceMappings)
             } catch (e: java.io.IOException) {
                 throw IllegalArgumentException("Cannot verify SDK lock: " + e.message, e)
             }

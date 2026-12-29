@@ -371,7 +371,10 @@ class FabricToNeoForge1211MigrationTest {
             source = com.modporter.platforms.PlatformProfiles.get(route.source),
             target = com.modporter.platforms.PlatformProfiles.get(route.target),
         )
-        return SdkPair.resolve(lockFile, migCtx)!!
+        val fixturePin = java.util.HexFormat.of().formatHex(
+            java.security.MessageDigest.getInstance("SHA-256").digest(draw(mojangTxt).toByteArray(UTF_8))
+        )
+        return SdkPair.resolveWithMappingPin(lockFile, migCtx, fixturePin)!!
     }
 
     private fun hudClasses(mojang: Boolean, overloaded: Boolean, inheritedDraw: Boolean, wrongField: Boolean): Map<String, ByteArray> {

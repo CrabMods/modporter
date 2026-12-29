@@ -24,8 +24,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Path
 import java.util.jar.JarFile
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 import kotlin.io.path.writeText
 
 /**
@@ -74,15 +72,9 @@ internal class Fabric2612YarnToOfficialPass(
     private val classTable: ClassTable by lazy { loadTable() }
 
     private fun loadTable(): ClassTable {
-        val pair = sdk.sdkPair ?: return ClassTable(emptyMap())
-        val interJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
-        val yarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-        val mojangTxt = pair.sourceClasspath.map(pair::originalDirectory).distinct()
-            .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
-            .firstOrNull { it.isRegularFile() }
-        if (interJar == null || yarnJar == null || mojangTxt == null) {
-            return ClassTable(emptyMap())
-        }
+        val mappings = sdk.sdkPair?.sourceMappings ?: return ClassTable(emptyMap())
+        val interJar = mappings.intermediary
+        val yarnJar = mappings.yarn
         val interToObf = mutableMapOf<String, String>()
         JarFile(interJar.toFile()).use { jf ->
             val text = jf.getInputStream(jf.getJarEntry("mappings/mappings.tiny")).bufferedReader(UTF_8).use { it.readText() }
@@ -94,7 +86,7 @@ internal class Fabric2612YarnToOfficialPass(
             }
         }
         val obfToMoj = mutableMapOf<String, String>()
-        for (line in mojangTxt.readText().lineSequence()) {
+        for (line in mappings.mojang.lineSequence()) {
             if (line.isEmpty() || line.startsWith("#") || line[0].isWhitespace()) continue
             val parts = line.split(" -> ")
             if (parts.size == 2) {

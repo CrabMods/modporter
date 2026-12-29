@@ -113,7 +113,7 @@ class PortCommand : CliktCommand(
             migrationUsage { MigrationEngine.requireOptInStage(context, id) }
             if (portCatalog != null) throw UsageError("--stage cannot be combined with --port-catalog.")
             listOfNotNull(report, ruleReport).forEach { reportPath ->
-                val destination = reportPath.toAbsolutePath().normalize()
+                val destination = migrationUsage { ProjectRoot.fileDestination(reportPath) }
                 val parent = runCatching { destination.parent.toRealPath() }.getOrNull()
                 if (parent == null || parent != destination.parent || parent.startsWith(sourceRoot.toRealPath()) ||
                     java.nio.file.Files.exists(destination, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
@@ -121,7 +121,8 @@ class PortCommand : CliktCommand(
                 }
             }
             val input = stageInput?.toAbsolutePath() ?: throw UsageError("--stage requires --stage-input.")
-            val destination = out?.toAbsolutePath()?.normalize() ?: throw UsageError("--stage requires --out.")
+            val destination = out?.let { migrationUsage { ProjectRoot.destination(it) } }
+                ?: throw UsageError("--stage requires --out.")
             echo("Opt-in stage $id: original project sources will not be copied.")
             OptInPortStage(id,input,destination)
         }

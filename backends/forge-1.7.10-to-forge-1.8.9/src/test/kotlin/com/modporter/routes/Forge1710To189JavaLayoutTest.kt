@@ -1,5 +1,7 @@
 package com.modporter.routes
 
+import com.modporter.platforms.PlatformCoordinate
+import com.modporter.registry.SdkPair
 import com.modporter.rules.legacy.Forge1710To189FmlPass
 import com.modporter.rules.legacy.Forge1710To189JavaLayoutPass
 import com.modporter.rules.legacy.LegacyGradleLibraries
@@ -8,6 +10,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
 import kotlin.io.path.createDirectories
@@ -22,6 +26,46 @@ import kotlin.test.assertTrue
 class Forge1710To189JavaLayoutTest {
     @TempDir
     lateinit var project: Path
+
+    @Test fun hardLinkedDeveloperLibrariesCannotBecomeDistinctBySnapshotting() {
+        fun jar(name: String): Path {
+            val path = project.resolve(name)
+            JarOutputStream(Files.newOutputStream(path)).use {
+                it.putNextEntry(JarEntry("org/example/Widget.class"))
+                it.write(name.toByteArray())
+                it.closeEntry()
+            }
+            return path
+        }
+        fun artifact(path: Path): String {
+            val sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
+            return """{"path":"${path.fileName}","sha256":"$sha"}"""
+        }
+        val old = jar("Widgets-1.0-dev.jar")
+        val target = Files.createLink(project.resolve("Widgets-2.0.jar"), old)
+        val build = "compile 'org.example:Widgets:1.0:dev'"
+        assertTrue(Files.isSameFile(old, target))
+        assertFailsWith<IllegalArgumentException> { LegacyGradleLibraries.plan(build, listOf(old), listOf(target)) }
+        val ctx = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate("forge", "1.7.10"), PlatformCoordinate("forge", "1.8.9")
+        ), allowExperimental = true)
+        val lock = Files.writeString(project.resolve("sdk.json"), """{
+            "schema":"modporter.sdk-pair.v1","route":"${ctx.route.id}",
+            "source":${artifact(jar("source.jar"))},"target":${artifact(jar("target.jar"))},
+            "sourceClasspath":[${artifact(old)}],"targetClasspath":[${artifact(target)}]
+        }""")
+        val failure = assertFailsWith<IllegalArgumentException> { SdkPair.resolve(lock, ctx) }
+        assertTrue(failure.message.orEmpty().contains("physical alias"))
+        Files.delete(target)
+        Files.copy(old, target)
+        val pair = requireNotNull(SdkPair.resolve(lock, ctx))
+        pair.withVerifiedSnapshot {
+            assertEquals(1, LegacyGradleLibraries.plan(build, it.sourceClasspath, it.targetClasspath).size)
+        }
+        Files.delete(target)
+        Files.createLink(target, old)
+        assertFailsWith<IllegalArgumentException> { pair.withVerifiedSnapshot { error("alias reached provider") } }
+    }
 
     @Test fun stagesOnlyVerifiedLibraryPairsAndPreservesTheInput() {
         fun jar(filename: String, member: String): Path {

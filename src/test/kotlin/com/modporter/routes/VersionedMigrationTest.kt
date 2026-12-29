@@ -69,6 +69,42 @@ class VersionedMigrationTest {
         assertFalse(output.exists())
     }
 
+    @Test fun `opt-in stage validates the original output spelling in CLI and engine`() {
+        val source = mod("stage")
+        source.resolve("gradle.properties").writeText("minecraft_version=1.12.2\n")
+        val input = Files.createFile(temp.resolve("input.json"))
+        val output = temp.resolve("absent/../stage-output")
+        val stage = "legacy-lang-resource"
+        val args = listOf("--from", "forge@1.12.2", "--to", "forge@1.16.5", "--experimental",
+            "--src", "$source", "--stage", stage, "--stage-input", "$input", "--out", "$output")
+        val error = assertFailsWith<UsageError> { PortCommand().parse(args) }
+        assertContains(error.message.orEmpty(), "must not contain '..'")
+        val ctx = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate.parse("forge@1.12.2"), PlatformCoordinate.parse("forge@1.16.5")
+        ), allowExperimental = true)
+        val request = com.modporter.rules.OptInPortStage(stage, input, output)
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.runOptInStage(source, ctx, request) }
+        assertFalse(output.normalize().exists())
+    }
+
+    @Test fun `destinations distinguish file leaves from directory prefixes and use native path syntax`() {
+        val file = Files.createFile(temp.resolve("receipt.json"))
+        assertEquals(file, ProjectRoot.fileDestination(file))
+        assertFailsWith<IllegalArgumentException> { ProjectRoot.destination(file) }
+        assertFailsWith<IllegalArgumentException> { ProjectRoot.fileDestination(temp) }
+        assertFailsWith<IllegalArgumentException> { ProjectRoot.fileDestination(file.resolve("child")) }
+        if (temp.fileSystem.separator == "\\") {
+            for (raw in listOf("C:project", "C:project\\receipt.json", "C:\\root/..\\project")) {
+                assertFailsWith<IllegalArgumentException> { ProjectRoot.destination(Path.of(raw)) }
+                assertFailsWith<IllegalArgumentException> { ProjectRoot.fileDestination(Path.of(raw)) }
+            }
+        } else {
+            val native = temp.resolve("C:project\\..\\literal")
+            assertEquals(native, ProjectRoot.destination(native))
+            assertEquals(native, ProjectRoot.fileDestination(native))
+        }
+    }
+
     @Test fun `pipeline accepts dot segments and refuses traversal and non-directories`() {
         val pipeline = Pipeline(emptyList(), dryRun = true)
         val root = mod("project..name")

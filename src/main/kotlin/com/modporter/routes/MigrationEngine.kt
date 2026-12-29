@@ -111,7 +111,8 @@ object MigrationEngine {
         val root = ProjectRoot.directory(project)
         val capability=OptInPortStages.provider(context,request.id)
         if (capability.acceptsHomogeneousSourceRoot(request.id)) inspectHomogeneousRoot(root,context.source.coordinate)
-        val passes=capability.createOptInPortStage(context,request)
+        val output = ProjectRoot.destination(request.output)
+        val passes = capability.createOptInPortStage(context, request.copy(output = output))
         require(passes.isNotEmpty()) { "Selected opt-in stage produced no execution passes" }
         return Pipeline(passes,confidence,dryRun,"Opt-in stage ${request.id}",context).run(root)
     }

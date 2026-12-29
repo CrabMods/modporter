@@ -137,6 +137,30 @@ A named validation profile describes a separate native gate, not a passing test.
 accepted matches, historical fallback events and unresolved source contracts.
 Strict acceptance still checks unresolved contracts and the resulting artifact.
 
+### SDK identity and execution paths
+
+The resolver hashes the bytes it decodes for each SDK lock. Composition records
+that digest and checks the current lock again when reopening the receipt.
+Distinct locked paths to one physical JAR are rejected before copying. Independent
+files with identical bytes remain valid. On Windows JDK 21, `fileKey()` returns
+`null`. SHA-256 protects content, but a replacement preserving bytes, size,
+creation time and modification time can be indistinguishable from the original.
+The verifier makes no general claim of physical continuity in that case.
+
+Both Fabric 1.21.1 mapping joins require a unique pair of locked Tiny JARs and
+one exact `mojang-client-mappings-1.21.1.txt` beside the source artifacts.
+The CLI pins the text to the SDK recipe digest. Each provider receives the
+verified text in memory and reads the Tiny JARs from its invocation snapshot.
+Symbolic links are refused. File systems exposing `unix:nlink` also allow the
+resolver to reject multiply linked mapping text.
+
+Project roots and execution destinations reject native parent traversal and
+linked prefixes before use. Use absolute or ordinary relative paths with
+canonical spelling. Windows drive-relative paths and short-name aliases that
+expand during canonicalization are unsupported. A literal backslash is valid
+in a POSIX project path, but multi-hop inventories and receipts reject it
+because it cannot represent a portable path component.
+
 ## Rule ownership across directions
 
 Use the [rule inventory](rules/README.md) to find the owner, source location,

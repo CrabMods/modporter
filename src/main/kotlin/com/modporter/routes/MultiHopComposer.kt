@@ -1035,6 +1035,19 @@ object MultiHopComposer {
     fun sha256Bytes(bytes: ByteArray): String =
         HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
 
+    /** Only the native separator may be translated into a receipt separator. */
+    internal fun portablePath(path: Path): String {
+        val text = path.toString()
+        if (text.any { it.code < 0x20 } || (path.fileSystem.separator != "\\" && '\\' in text) ||
+            path.fileSystem.getPath(text) != path) {
+            throw MultiHopVerificationException(
+                MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
+                "Unrepresentable multi-hop path: $path"
+            )
+        }
+        return text.replace(path.fileSystem.separator, "/")
+    }
+
     /**
      * Deterministic SHA-256 inventory of a project directory.
      * Uses compact UTF-8 JSON with codepoint-sorted POSIX relative paths (`{"rel":"sha256",...}`),
@@ -1097,11 +1110,11 @@ object MultiHopComposer {
                         "Non-regular file refused in inventory: $file"
                     )
                 }
-                val rel = canonicalRoot.relativize(file).toString().replace('\\', '/')
-                if (rel.any { it.code < 0x20 }) {
+                val rel = portablePath(canonicalRoot.relativize(file))
+                if (entries.containsKey(rel)) {
                     throw MultiHopVerificationException(
                         MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE,
-                        "Control character in path refused: $rel"
+                        "Duplicate inventory key refused: $rel"
                     )
                 }
                 entries[rel] = sha256File(file)
@@ -1575,7 +1588,7 @@ internal class MultiHopRunner(
             resolvedFrom = resolvedFrom?.toString(),
             resolvedTo = resolvedTo?.toString(),
             allowExperimental = request.allowExperimental,
-            sourceDir = request.sourceDir?.toAbsolutePath()?.normalize()?.toString()?.replace('\\', '/'),
+            sourceDir = request.sourceDir?.toAbsolutePath()?.normalize()?.toString()?.replace(java.io.File.separatorChar, '/'),
             sourceEvidence = request.sourceEvidence,
             hops = planHops,
             requiredSdkLockKeys = requiredSdkLockKeys,
@@ -1597,13 +1610,13 @@ internal class MultiHopRunner(
         verifyRequire(sourceRoot == supplied, MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
             "Linked source project directory refused: $supplied"
         }
-        val intermediateRoot = resolveTargetPath(request.intermediateRoot)
+        val intermediateRoot = ProjectRoot.destination(request.intermediateRoot)
         require(!intermediateRoot.startsWith(sourceRoot) && !sourceRoot.startsWith(intermediateRoot)) {
             "Intermediate root ($intermediateRoot) and source project ($sourceRoot) must not overlap"
         }
         requireNonExistentOrEmptyDir(intermediateRoot, "Intermediate root")
 
-        val finalOutputDir = request.finalOutputDir?.let { resolveTargetPath(it) }
+        val finalOutputDir = request.finalOutputDir?.let(ProjectRoot::destination)
         if (finalOutputDir != null) {
             require(!finalOutputDir.startsWith(sourceRoot) && !sourceRoot.startsWith(finalOutputDir)) {
                 "Final output ($finalOutputDir) and source project ($sourceRoot) must not overlap"
@@ -1614,7 +1627,7 @@ internal class MultiHopRunner(
             requireNonExistentOrEmptyDir(finalOutputDir, "Final output directory")
         }
 
-        val receiptPath = resolveTargetPath(request.receiptPath ?: intermediateRoot.resolve("multihop-receipt.json"))
+        val receiptPath = ProjectRoot.fileDestination(request.receiptPath ?: intermediateRoot.resolve("multihop-receipt.json"))
         require(!receiptPath.startsWith(sourceRoot)) {
             "Multi-hop receipt path must not be inside the source project: $receiptPath"
         }
@@ -1628,6 +1641,11 @@ internal class MultiHopRunner(
         for (edge in plan.steps) {
             request.portCandidates.verifyFor(edge.target)
         }
+
+        // Fail before creating outputs if any path cannot be represented by a portable receipt.
+        listOfNotNull(sourceRoot, intermediateRoot, finalOutputDir, receiptPath, producerJarPath)
+            .forEach { MultiHopComposer.portablePath(it) }
+        resolvedSdks.values.forEach { (_, _, lock) -> lock?.let(MultiHopComposer::portablePath) }
 
         // 3. Snapshot immutable source inventory before Hop 1 runs.
         val sourceInventorySha256 = MultiHopComposer.hashDirectoryInventory(sourceRoot, excludeProjectCopyIgnored = true)
@@ -2679,10 +2697,10 @@ internal class MultiHopRunner(
             requireExistingCanonicalDirectory(resolveReceiptPath(receiptBase, it), "finalOutputDir")
         }
 
-        val resolvedBundleOut = resolveTargetPath(bundleOut)
         verifyRequire(!Files.isSymbolicLink(bundleOut), MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
             "Refusing to export receipt bundle to symbolic link: $bundleOut"
         }
+        val resolvedBundleOut = ProjectRoot.fileDestination(bundleOut)
         verifyRequire(!Files.exists(resolvedBundleOut, LinkOption.NOFOLLOW_LINKS), MultiHopVerificationErrorCode.TAMPERED_ARTIFACT) {
             "Receipt bundle output already exists; refusing to overwrite: $resolvedBundleOut"
         }
@@ -2759,8 +2777,8 @@ internal class MultiHopRunner(
         expectedSdkLockSha256ByEdge: Map<String, String> = emptyMap(),
         expectedSdkLockMapFile: Path? = null
     ): MultiHopVerificationReport {
-        val displayBundlePath = bundlePath.toAbsolutePath().normalize().toString().replace('\\', '/')
-        val displayReceiptPath = expectedReceiptPath?.toAbsolutePath()?.normalize()?.toString()?.replace('\\', '/')
+        val displayBundlePath = bundlePath.toAbsolutePath().normalize().toString().replace(java.io.File.separatorChar, '/')
+        val displayReceiptPath = expectedReceiptPath?.toAbsolutePath()?.normalize()?.toString()?.replace(java.io.File.separatorChar, '/')
             ?: displayBundlePath
         val reopenRequested = expectedProducerSha256 != null ||
             expectedSdkLockSha256ByEdge.isNotEmpty() ||
@@ -2900,7 +2918,7 @@ internal class MultiHopRunner(
                 schema = MultiHopComposer.VERIFICATION_SCHEMA,
                 dryRun = true,
                 verified = true,
-                receiptPath = canonicalReceipt.toString().replace('\\', '/'),
+                receiptPath = canonicalReceipt.toString().replace(java.io.File.separatorChar, '/'),
                 receiptSchema = rec.schema,
                 from = rec.from,
                 to = rec.to,
@@ -2916,7 +2934,7 @@ internal class MultiHopRunner(
                 distinctHopTreesVerified = true,
                 distinctHopReportsVerified = true,
                 bundleVerified = true,
-                bundlePath = canonicalBundlePath.toString().replace('\\', '/'),
+                bundlePath = canonicalBundlePath.toString().replace(java.io.File.separatorChar, '/'),
                 bundleDigestSha256 = recordedDigest,
                 diagnostics = emptyList()
             )
@@ -2968,7 +2986,7 @@ internal class MultiHopRunner(
         expectedSdkLockMapFile: Path? = null,
         strictReplayCheck: Boolean = false
     ): MultiHopVerificationReport {
-        val displayReceiptPath = receiptPath.toAbsolutePath().normalize().toString().replace('\\', '/')
+        val displayReceiptPath = receiptPath.toAbsolutePath().normalize().toString().replace(java.io.File.separatorChar, '/')
         var expectedSdkCount = expectedSdkLockSha256ByEdge.size
         val reopenRequested = expectedProducerSha256 != null ||
             expectedSdkLockSha256ByEdge.isNotEmpty() ||
@@ -2992,7 +3010,7 @@ internal class MultiHopRunner(
                 schema = MultiHopComposer.VERIFICATION_SCHEMA,
                 dryRun = true,
                 verified = true,
-                receiptPath = verified.receiptPath.toString().replace('\\', '/'),
+                receiptPath = verified.receiptPath.toString().replace(java.io.File.separatorChar, '/'),
                 receiptSchema = rec.schema,
                 from = rec.from,
                 to = rec.to,
@@ -3077,7 +3095,7 @@ internal class MultiHopRunner(
             }
             val context = hopContextFactory(edge, emptyList(), plan.allowExperimental)
             val sdkPair = sdkResolver(lockPath, context)
-            val lockSha = lockPath?.let(MultiHopComposer::sha256File)
+            val lockSha = sdkPair?.lockSha256
             if (requiresSdk) {
                 requireNotNull(sdkPair) { "SDK lock verification returned null for SDK-locked edge '${edge.id}'" }
                 requireNotNull(lockSha) { "Missing SDK lock SHA-256 for edge '${edge.id}'" }
@@ -3268,15 +3286,6 @@ internal class MultiHopRunner(
         require(empty) { "$label must be empty to avoid overwriting earlier artifacts: $path" }
     }
 
-    private fun resolveTargetPath(path: Path): Path {
-        val absolute = path.toAbsolutePath().normalize()
-        var existing = absolute
-        while (!Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
-            existing = requireNotNull(existing.parent) { "Cannot resolve path: $absolute" }
-        }
-        return existing.toRealPath().resolve(existing.relativize(absolute))
-    }
-
     private fun resolveReceiptPath(
         receiptBase: Path,
         raw: String,
@@ -3300,6 +3309,10 @@ internal class MultiHopRunner(
                 cause = error
             )
         }
+        MultiHopComposer.portablePath(parsed)
+        verifyRequire(parsed.isAbsolute || parsed.root == null, MultiHopVerificationErrorCode.PATH_TRAVERSAL_OR_ESCAPE, hopIndex, edgeId) {
+            "Drive-relative receipt path refused: $raw"
+        }
         return (if (parsed.isAbsolute) parsed else receiptBase.resolve(parsed)).normalize()
     }
 
@@ -3307,9 +3320,9 @@ internal class MultiHopRunner(
         val canonicalBase = base.toRealPath()
         val canonicalTarget = target.toRealPath()
         return if (canonicalBase.root == canonicalTarget.root) {
-            canonicalBase.relativize(canonicalTarget).toString().replace('\\', '/').ifEmpty { "." }
+            MultiHopComposer.portablePath(canonicalBase.relativize(canonicalTarget)).ifEmpty { "." }
         } else {
-            canonicalTarget.toString().replace('\\', '/')
+            MultiHopComposer.portablePath(canonicalTarget)
         }
     }
 }

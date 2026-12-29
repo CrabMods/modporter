@@ -19,7 +19,6 @@ import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * Paired SDK context for Fabric 1.21.1 (Yarn or Official) -> NeoForge 1.21.1 (Mojang).
@@ -586,39 +585,17 @@ internal class FabricToNeoForge1211SdkContext(
         }
     }
 
-    private fun findMappingFile(prefix: String, extension: String): Path? {
-        val pair = sdkPair ?: return null
-        val jars = pair.sourceClasspath + listOf(pair.source)
-        // Only locked JARs participate in attribution. Text mappings live beside the originals.
-        val candidates = if (extension == ".jar") jars else jars.map(pair::originalDirectory).distinct()
-        for (c in candidates) {
-            if (c.isRegularFile() && c.fileName.toString().startsWith(prefix) && c.fileName.toString().endsWith(extension)) {
-                return c
-            }
-            if (c.isDirectory()) {
-                Files.list(c).use { stream ->
-                    val hit = stream.filter {
-                        it.isRegularFile() && it.fileName.toString().startsWith(prefix) && it.fileName.toString().endsWith(extension)
-                    }.findFirst().orElse(null)
-                    if (hit != null) return hit
-                }
-            }
-        }
-        return null
-    }
-
     private fun loadMappings(): MappingTables {
-        val interJar = findMappingFile("intermediary-1.21.1", ".jar") ?: return MappingTables.EMPTY
-        val yarnJar = findMappingFile("yarn-1.21.1", ".jar") ?: return MappingTables.EMPTY
-        val mojangTxt = findMappingFile("mojang-client-mappings-1.21.1", ".txt") ?: return MappingTables.EMPTY
+        val pair = sdkPair ?: return MappingTables.EMPTY
+        val inputs = pair.sourceMappings ?: return MappingTables.EMPTY
         val jarsToScan = buildList {
-            sdkPair?.source?.takeIf { it.isRegularFile() }?.let { add(it) }
-            sdkPair?.sourceClasspath?.filter {
+            add(pair.source)
+            pair.sourceClasspath.filter {
                 it.isRegularFile() && it.fileName.toString().startsWith("fabric-api-") && it.fileName.toString().endsWith(".jar")
-            }?.forEach { add(it) }
+            }.forEach { add(it) }
         }
-        val meta = if (jarsToScan.isNotEmpty()) readClassMetadataFromJars(jarsToScan) else ClassMetadata.EMPTY
-        return parseMappingJoin(interJar, yarnJar, mojangTxt.readText(UTF_8), meta)
+        val meta = readClassMetadataFromJars(jarsToScan)
+        return parseMappingJoin(inputs.intermediary, inputs.yarn, inputs.mojang, meta)
     }
 
     fun createSourceSolver(info: FabricToNeoForge1211ProjectLayout.ProjectInfo): CombinedTypeSolver? {
