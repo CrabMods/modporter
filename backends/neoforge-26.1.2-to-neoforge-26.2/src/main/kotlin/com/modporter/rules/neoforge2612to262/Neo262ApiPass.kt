@@ -24,7 +24,6 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
-import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
@@ -156,7 +155,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     internal val catalog: Neo262ApiCatalog = loadCatalog()
 
     private val typeRenamesByFqn: Map<String, Neo262TypeDelta> =
-        catalog.types.associateBy { it.from.replace('$', '.') }
+        uniqueOwners(catalog.types) { it.from }
     private val refusedByFqn: Map<String, Neo262BreakingSymbol> =
         catalog.refusedTypes.associateBy { it.fqn.replace('$', '.') }
     private val entityTypeFields: Set<String> = catalog.fields
@@ -347,8 +346,6 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val hasEntitySubPredicateImport = imports["EntitySubPredicate"]?.nameAsString in ENTITY_SUB_PREDICATE_FQNS ||
             packageName == "net.minecraft.advancements.predicates.entity" ||
             packageName == "net.minecraft.advancements.criterion"
-        val hasMixinImport = imports["Mixin"]?.nameAsString == MIXIN_FQN ||
-            cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == "org.spongepowered.asm.mixin" }
 
         val importsToAdd = linkedSetOf<String>()
         var changed = false
@@ -450,7 +447,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
 
         // 2d. Paired-SDK bytecode Mixin target verifier (@Mixin / @Shadow / injector targets)
-        verifyMixins(file, cu, imports, packageName, hasMixinImport, locallyDeclared, refusals)
+        verifyMixins(file, cu, imports, packageName, locallyDeclared, refusals)
 
         // Handle static imports of moved EntityType/BlockEntityType fields.
         for (imp in cu.findAll(ImportDeclaration::class.java)) {
@@ -1213,13 +1210,15 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 isBlockTagKeyExpr(ctor.getArgument(idx), ctor, fieldTypes, hasBlockTagsImport, imports, locallyDeclared)
             }
             if (tagIndices.isEmpty()) continue
-            val lookupExpr = findBlockHolderGetterExpr(ctor, hasBootstrapContextImport, hasHolderGetterImport, locallyDeclared)
+            val lookupExpr = findBlockHolderGetterExpr(
+                ctor, hasBootstrapContextImport, hasHolderGetterImport, locallyDeclared, imports, packageName, fieldTypes,
+            )
             if (lookupExpr == null) {
                 refusals += RuleRefusal(
                     RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG,
                     file,
                     ctor.begin.map { it.line }.orElse(1),
-                    "[NON_LOSSLESS_FEATURE] GeodeBlockSettings now requires HolderSet<Block> instead of TagKey<Block>, and no BootstrapContext or HolderGetter<Block> is in scope.",
+                    "[NON_LOSSLESS_FEATURE] GeodeBlockSettings now requires HolderSet<Block> instead of TagKey<Block>, and a unique visible BootstrapContext or HolderGetter<Block> could not be established.",
                 )
                 continue
             }
@@ -1287,55 +1286,80 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return fieldTypes[owner]?.get(varName)
     }
 
-    // An inferred parameter or flow-dependent binding still hides a same-named field.
-    private data class Binding(val type: String, val proven: Boolean = true)
+    // Walk from the use outwards. The nearest declaration wins, even when
+    // its type or definite assignment cannot be proved.
+    private data class Binding(val type: String, val proven: Boolean = true, val readable: Boolean = true)
 
-    private fun lexicalBinding(name: String, site: Node): Binding? {
-        fun parameter(p: Parameter): Binding? = if (p.nameAsString != name) null
-            else Binding(if (p.isVarArgs) p.type.asString() + "[]" else p.type.asString())
-        fun declaration(expr: Expression): Binding? =
-            (expr as? VariableDeclarationExpr)?.variables?.firstOrNull { it.nameAsString == name }
-                ?.let { Binding(it.type.asString()) }
+    private fun lexicalBinding(name: String, site: Node): Binding? = lexicalBindings(site, name)[name]
+
+    private fun lexicalBindings(site: Node, wanted: String? = null): Map<String, Binding> {
+        val visible = linkedMapOf<String, Binding>()
+        fun bind(name: String, binding: Binding) {
+            if (wanted == null || name == wanted) visible.putIfAbsent(name, binding)
+        }
+        fun parameter(p: Parameter) {
+            bind(p.nameAsString, Binding(if (p.isVarArgs) p.type.asString() + "[]" else p.type.asString()))
+        }
+        fun declare(expr: Expression, assigned: Boolean = false) {
+            if (expr is VariableDeclarationExpr) for (v in expr.variables) {
+                bind(v.nameAsString, Binding(v.type.asString(), readable = assigned || v.initializer.isPresent))
+            }
+        }
+        fun patterns(scope: Node) {
+            for (p in scope.findAll(TypePatternExpr::class.java)) bind(p.nameAsString, Binding("", false))
+        }
         var child = site
         while (true) {
-            val parent = child.parentNode.orElse(null) ?: return null
+            val parent = child.parentNode.orElse(null) ?: break
             when (parent) {
-                is TypeDeclaration<*>, is EnumConstantDeclaration -> return null
-                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) return null
-                is LambdaExpr -> parent.parameters.firstNotNullOfOrNull(::parameter)?.let { return it }
-                is CatchClause -> parameter(parent.parameter)?.let { return it }
+                is TypeDeclaration<*>, is EnumConstantDeclaration -> {
+                    // Field and instance/static initializers have no enclosing callable.
+                    patterns(child)
+                    break
+                }
+                is ObjectCreationExpr -> if (parent.anonymousClassBody.isPresent) {
+                    patterns(child)
+                    break
+                }
+                is LambdaExpr -> parent.parameters.forEach(::parameter)
+                is CatchClause -> parameter(parent.parameter)
                 is CallableDeclaration<*> -> {
-                    parent.parameters.firstNotNullOfOrNull(::parameter)?.let { return it }
-                    // Without flow analysis a pattern cannot establish a field receiver.
-                    if (parent.findAll(TypePatternExpr::class.java).any { it.nameAsString == name })
-                        return Binding("", false)
-                    return null
+                    parent.parameters.forEach(::parameter)
+                    patterns(parent)
+                    break
                 }
                 is VariableDeclarationExpr -> for (v in parent.variables) {
-                    if (v.nameAsString == name) return Binding(v.type.asString())
-                    if (v === child) break
+                    if (v === child) {
+                        bind(v.nameAsString, Binding("", false))
+                        break
+                    }
+                    bind(v.nameAsString, Binding(v.type.asString(), readable = v.initializer.isPresent))
                 }
                 is BlockStmt, is SwitchEntry -> {
                     val statements = if (parent is BlockStmt) parent.statements else (parent as SwitchEntry).statements
                     for (stmt in statements.takeWhile { it !== child }.asReversed()) {
-                        if (stmt is ExpressionStmt) declaration(stmt.expression)?.let { return it }
+                        if (stmt is ExpressionStmt) declare(stmt.expression)
                     }
                 }
-                is SwitchStmt -> if (parent.entries.any { entry ->
-                    entry.statements.any { it is ExpressionStmt && declaration(it.expression) != null }
-                }) return Binding("", false)
-                is ForEachStmt -> if (child === parent.body) declaration(parent.variable)?.let { return it }
+                is SwitchStmt -> for (entry in parent.entries) for (stmt in entry.statements) {
+                    if (stmt !is ExpressionStmt) continue
+                    val decl = stmt.expression as? VariableDeclarationExpr ?: continue
+                    for (v in decl.variables) bind(v.nameAsString, Binding("", false))
+                }
+                is ForEachStmt -> if (child === parent.body) declare(parent.variable, assigned = true)
                 is ForStmt -> for (init in parent.initialization) {
                     if (init === child) break
-                    declaration(init)?.let { return it }
+                    declare(init)
                 }
                 is TryStmt -> for (resource in parent.resources) {
                     if (resource === child || child === parent.finallyBlock.orElse(null) || child is CatchClause) break
-                    declaration(resource)?.let { return it }
+                    declare(resource)
                 }
             }
+            if (wanted != null && wanted in visible) break
             child = parent
         }
+        return visible
     }
 
     private fun matchesType(typeName: String?, simple: String, fqn: String, hasImport: Boolean, locallyDeclared: Set<String>): Boolean =
@@ -1676,16 +1700,24 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         cu: CompilationUnit,
         imports: Map<String, ImportDeclaration>,
         packageName: String,
-        hasMixinImport: Boolean,
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
     ) {
         val mixinIndex = cachedMixinIndex
+        fun owns(ann: AnnotationExpr, fqn: String): Boolean {
+            val name = ann.nameAsString
+            if (name == fqn) return true
+            if (name != fqn.substringAfterLast('.') || name in locallyDeclared) return false
+            imports[name]?.let { return it.nameAsString == fqn }
+            val pkg = fqn.substringBeforeLast('.')
+            return packageName == pkg || cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == pkg }
+        }
+        fun targetOwner(raw: String): String {
+            val key = ownerKey(raw)
+            return typeRenamesByFqn[key]?.let { ownerKey(it.to) } ?: key
+        }
         for (cls in cu.findAll(ClassOrInterfaceDeclaration::class.java)) {
-            val mixinAnn = cls.annotations.firstOrNull { ann ->
-                val n = ann.nameAsString
-                n == MIXIN_FQN || (n == "Mixin" && hasMixinImport)
-            } ?: continue
+            val mixinAnn = cls.annotations.firstOrNull { owns(it, MIXIN_FQN) } ?: continue
             fun unresolved(expr: Expression) {
                 refusals += RuleRefusal(
                     RULE_REFUSE_MIXIN_MISSING_TARGET, file, expr.begin.map { it.line }.orElse(1),
@@ -1693,13 +1725,13 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 )
             }
             val targetFqns = extractMixinTargets(mixinAnn, imports, packageName, locallyDeclared, ::unresolved)
-                .map { fqn -> typeRenamesByFqn[fqn]?.to?.replace('$', '.') ?: fqn }
+                .map(::targetOwner)
                 .distinct()
             val targetEntries = targetFqns.mapNotNull { t -> mixinIndex.targets[t]?.let { t to it } }
             if (targetFqns.isEmpty()) unresolved(mixinAnn)
 
             for (method in cls.methods) {
-                val hasShadow = method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                val hasShadow = method.annotations.any { owns(it, SHADOW_FQN) }
                 if (hasShadow) {
                     val mName = method.nameAsString
                     for ((targetFqn, entry) in targetEntries) {
@@ -1719,7 +1751,8 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 }
                 for (ann in method.annotations) {
                     val annSimple = ann.nameAsString.substringAfterLast('.')
-                    val targetedSpecs = if (annSimple in MIXIN_METHOD_INJECTORS)
+                    val injector = MIXIN_METHOD_INJECTORS[annSimple]
+                    val targetedSpecs = if (injector != null && owns(ann, injector))
                         extractMixinMethodSpecs(ann, ::unresolved) else emptyList()
                     for ((rawName, fullDesc) in targetedSpecs) {
                         for ((targetFqn, entry) in targetEntries) {
@@ -1748,7 +1781,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     }
                     // Verify nested @At(target = "Lowner;member(desc)ret" / "Lowner;field:desc") references against paired-SDK bytecode index
                     for (atAnn in ann.findAll(NormalAnnotationExpr::class.java)) {
-                        if (atAnn.nameAsString.substringAfterLast('.') != "At") continue
+                        if (!owns(atAnn, "$INJECTION_PACKAGE.At")) continue
                         for (pair in atAnn.pairs) {
                             if (pair.nameAsString != "target") continue
                             val targetSpec = (pair.value as? StringLiteralExpr)?.asString()?.trim()
@@ -1757,8 +1790,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                                 unresolved(pair.value)
                                 continue
                             }
-                            val ownerRaw = m.groupValues[1].replace('/', '.').replace('$', '.')
-                            val owner262 = typeRenamesByFqn[ownerRaw]?.to?.replace('$', '.') ?: ownerRaw
+                            val owner262 = targetOwner(m.groupValues[1])
                             val entry = mixinIndex.targets[owner262] ?: continue
                             val memberName = m.groupValues[2]
                             val desc = m.groupValues[3]
@@ -1793,7 +1825,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 }
             }
             for (field in cls.fields) {
-                val hasShadow = field.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == SHADOW_FQN }
+                val hasShadow = field.annotations.any { owns(it, SHADOW_FQN) }
                 if (!hasShadow) continue
                 for (v in field.variables) {
                     val fName = v.nameAsString
@@ -1839,7 +1871,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     out += resolved
                 }
                 is StringLiteralExpr -> {
-                    out += expr.asString().replace('/', '.').replace('$', '.')
+                    out += expr.asString()
                 }
                 is ArrayInitializerExpr -> expr.values.forEach(::collectExpr)
                 else -> unresolved(expr)
@@ -1915,36 +1947,34 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
     }
 
     private fun findBlockHolderGetterExpr(
-        site: com.github.javaparser.ast.Node,
+        site: Node,
         hasBootstrapContextImport: Boolean,
         hasHolderGetterImport: Boolean,
         locallyDeclared: Set<String>,
+        imports: Map<String, ImportDeclaration>,
+        packageName: String,
+        fieldTypes: FieldTypes,
     ): Pair<String, Boolean>? {
-        val callable = generateSequence(site.parentNode.orElse(null)) { it.parentNode.orElse(null) }
-            .firstOrNull { it is com.github.javaparser.ast.body.CallableDeclaration<*> } as? com.github.javaparser.ast.body.CallableDeclaration<*>
-            ?: return null
-        for (p in callable.parameters) {
-            val raw = p.type.asString()
+        val block = "net.minecraft.world.level.block.Block"
+        val hasBlock = imports["Block"]?.nameAsString == block || packageName == block.substringBeforeLast('.')
+        val visible = lexicalBindings(site)
+        val registriesAvailable = "Registries" !in locallyDeclared &&
+            (imports["Registries"] == null || imports["Registries"]?.nameAsString == REGISTRIES_FQN) &&
+            resolveScopedVarType("Registries", site, fieldTypes) == null
+        return visible.mapNotNull { (name, binding) ->
+            if (!binding.proven || !binding.readable) return@mapNotNull null
+            val raw = binding.type
             val base = raw.substringBefore('<').trim()
-            if (base == BOOTSTRAP_CONTEXT_FQN || (base == "BootstrapContext" && hasBootstrapContextImport && "BootstrapContext" !in locallyDeclared)) {
-                return "${p.nameAsString}.lookup(Registries.BLOCK)" to true
+            when {
+                registriesAvailable && !raw.endsWith("[]") &&
+                    matchesType(base, "BootstrapContext", BOOTSTRAP_CONTEXT_FQN, hasBootstrapContextImport, locallyDeclared) ->
+                    "$name.lookup(Registries.BLOCK)" to true
+                matchesType(base, "HolderGetter", HOLDER_GETTER_FQN, hasHolderGetterImport, locallyDeclared) &&
+                    raw.endsWith('>') && matchesType(raw.substringAfter('<').dropLast(1).trim(), "Block", block, hasBlock, locallyDeclared) ->
+                    name to false
+                else -> null
             }
-            if ((base == HOLDER_GETTER_FQN || (base == "HolderGetter" && hasHolderGetterImport && "HolderGetter" !in locallyDeclared)) &&
-                raw.contains("Block") && !raw.contains("BlockEntity")
-            ) {
-                return p.nameAsString to false
-            }
-        }
-        for (v in callable.findAll(VariableDeclarator::class.java)) {
-            val raw = v.type.asString()
-            val base = raw.substringBefore('<').trim()
-            if ((base == HOLDER_GETTER_FQN || (base == "HolderGetter" && hasHolderGetterImport && "HolderGetter" !in locallyDeclared)) &&
-                raw.contains("Block") && !raw.contains("BlockEntity")
-            ) {
-                return v.nameAsString to false
-            }
-        }
-        return null
+        }.singleOrNull()
     }
 
     private fun migrateEntitySubPredicates(
@@ -2096,6 +2126,19 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         private const val MIXIN_RESOURCE = "/rules/neoforge2612to262/mixin-target-diff.json.gz"
         private val cachedMixinIndex by lazy { loadMixinIndex() }
 
+        // The pinned resource stores JVM binary names. Class literals, string
+        // targets, renames and descriptors all use the same source-name key.
+        private fun ownerKey(name: String) = name.replace('/', '.').replace('$', '.')
+
+        internal fun <T> uniqueOwners(items: Collection<T>, owner: (T) -> String): Map<String, T> =
+            buildMap {
+                for (entry in items) {
+                    val key = ownerKey(owner(entry))
+                    require(key !in this) { "Ambiguous normalized owner: $key" }
+                    put(key, entry)
+                }
+            }
+
         internal fun loadMixinIndex(
             open: (String) -> java.io.InputStream? = { Neo262ApiPass::class.java.getResourceAsStream(it) },
         ): Neo262MixinTargetIndex {
@@ -2106,7 +2149,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 "Unexpected $MIXIN_RESOURCE digest"
             }
             val raw = GZIPInputStream(bytes.inputStream()).bufferedReader().use { it.readText() }
-            return Json.decodeFromString<Neo262MixinTargetIndex>(raw)
+            val index = Json.decodeFromString<Neo262MixinTargetIndex>(raw)
+            require(index.targetClassCount == index.targets.size) { "Mixin target count mismatch" }
+            return index.copy(targets = uniqueOwners(index.targets.entries) { it.key }.mapValues { it.value.value })
         }
 
         internal fun loadCatalog(): Neo262ApiCatalog =
@@ -2153,11 +2198,14 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             "net.minecraft.advancements.criterion.EntitySubPredicate",
             "net.minecraft.advancements.predicates.entity.EntitySubPredicate",
         )
-        private val MIXIN_METHOD_INJECTORS = setOf(
-            "Inject", "Redirect", "ModifyArg", "ModifyArgs", "ModifyConstant",
-            "ModifyVariable", "ModifyExpressionValue", "ModifyReturnValue",
-            "WrapOperation", "WrapMethod",
-        )
+        private const val INJECTION_PACKAGE = "org.spongepowered.asm.mixin.injection"
+        private const val EXTRAS_PACKAGE = "com.llamalad7.mixinextras.injector"
+        private val MIXIN_METHOD_INJECTORS = listOf(
+            "$INJECTION_PACKAGE.Inject", "$INJECTION_PACKAGE.Redirect", "$INJECTION_PACKAGE.ModifyArg",
+            "$INJECTION_PACKAGE.ModifyArgs", "$INJECTION_PACKAGE.ModifyConstant", "$INJECTION_PACKAGE.ModifyVariable",
+            "$EXTRAS_PACKAGE.ModifyExpressionValue", "$EXTRAS_PACKAGE.ModifyReturnValue",
+            "$EXTRAS_PACKAGE.wrapoperation.WrapOperation", "$EXTRAS_PACKAGE.wrapmethod.WrapMethod",
+        ).associateBy { it.substringAfterLast('.') }
         private const val JVM_TYPE = """\[*+(?:[BCDFIJSZ]|L[A-Za-z0-9_$/]+;)"""
         private const val JVM_METHOD = """\((?:$JVM_TYPE)*\)(?:V|$JVM_TYPE)"""
         private val MIXIN_METHOD_SPEC = Regex("""(?:[A-Za-z0-9_$]+|<init>|<clinit>)(?:$JVM_METHOD)?""")

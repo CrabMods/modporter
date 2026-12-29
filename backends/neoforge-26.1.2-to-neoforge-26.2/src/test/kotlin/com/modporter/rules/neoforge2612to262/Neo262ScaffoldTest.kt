@@ -47,6 +47,123 @@ class Neo262ScaffoldTest {
     }
 
     @Test
+    fun nestedBinaryAndSourceOwnersResolveThePinnedDescriptor(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Hooks.java")
+        val owner = "com.mojang.blaze3d.opengl.DirectStateAccess"
+        val binary = "$owner\$Core"
+        val descriptor = "bindFrameBufferTextures(IIIII)V"
+        val index = Neo262ApiPass.loadMixinIndex()
+        assertTrue(descriptor in index.targets.getValue("$owner.Core").removedMethodDescs)
+        assertFailsWith<IllegalArgumentException> {
+            Neo262ApiPass.uniqueOwners(listOf(binary, "$owner.Core")) { it }
+        }
+        val source = """
+            package example;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            import com.mojang.blaze3d.opengl.DirectStateAccess;
+            @Mixin(targets = "example.Unchanged")
+            class Hooks {
+                @Inject(method = "run", at = @At(value = "INVOKE", target = "L${binary.replace('.', '/')};$descriptor"))
+                void nested() {}
+            }
+            @Mixin(targets = "$binary")
+            class Binary {
+                @Inject(method = "$descriptor", at = @At("HEAD")) void hit() {}
+            }
+            @Mixin(DirectStateAccess.Core.class)
+            class Literal {
+                @Inject(method = "$descriptor", at = @At("HEAD")) void hit() {}
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val refusals = Neo262ApiPass(context()).apply(dir).refusals
+        assertEquals(3, refusals.count { descriptor in it.reason && "$owner.Core" in it.reason }, refusals.toString())
+        assertEquals(source, file.readText())
+    }
+
+    @Test
+    fun foreignAtAndInjectorAnnotationsDoNotOwnMixinTargets(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("AuditHooks.java")
+        val source = """
+            package example;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            import audit.At;
+            @Mixin(targets = "example.Unchanged")
+            class AuditHooks {
+                @Audit(where = @example.At(target = "ordinary-label")) void first() {}
+                @Audit(where = @At(target = "ordinary-label")) void second() {}
+                @audit.Inject(method = Specs.NAME, at = @audit.At(target = Specs.TARGET)) void third() {}
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertEquals(source, file.readText())
+        file.writeText(source.replace("@example.At", "@org.spongepowered.asm.mixin.injection.At"))
+        val refusals = Neo262ApiPass(context()).apply(dir).refusals
+        assertTrue("ordinary-label" in refusals.single().reason)
+    }
+
+    @Test
+    fun patternBindingsInFieldAndInitializerHideTheMinecraftField(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Patterns.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Patterns {
+                Minecraft game;
+                Object candidate;
+                boolean visible = candidate instanceof Other game && game.screen != null;
+                { if (candidate instanceof Other game) { Object seen = game.screen; } }
+                Object own = game.screen;
+            }
+        """.trimIndent())
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val output = file.readText()
+        assertTrue("&& game.screen != null" in output, output)
+        assertTrue("seen = game.screen;" in output, output)
+        assertTrue("own = game.gui.screen()" in output, output)
+    }
+
+    @Test
+    fun geodeUsesOnlyAnAssignedVisibleBlockGetter(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Geode.java")
+        val make = "Object value = new GeodeBlockSettings(null, null, null, null, null, null, " +
+            "BlockTags.FEATURES_CANNOT_REPLACE, BlockTags.GEODE_INVALID_BLOCKS);"
+        val getter = "HolderGetter<Block> blocks = source();"
+        fun source(body: String) = """
+            package example;
+            import net.minecraft.core.HolderGetter;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.world.level.levelgen.GeodeBlockSettings;
+            abstract class Geode {
+                abstract HolderGetter<Block> source();
+                void make() { $body }
+            }
+        """.trimIndent()
+        for (body in listOf(
+            "$make $getter", "{ $getter } $make", "HolderGetter<Block> blocks; $make",
+            "HolderGetter<OtherBlock> blocks = null; $make", "$getter HolderGetter<Block> other = source(); $make",
+            "class Local { HolderGetter<Block> blocks = source(); } $make",
+        )) {
+            val input = source(body)
+            file.writeText(input)
+            val result = Neo262ApiPass(context()).apply(dir)
+            assertTrue(result.refusals.any { it.ruleId == Neo262ApiPass.RULE_REFUSE_GEODE_BLOCK_SETTINGS_TAG }, body)
+            assertEquals(input, file.readText())
+        }
+        file.writeText(source("$getter { $make }"))
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("blocks.getOrThrow(BlockTags.FEATURES_CANNOT_REPLACE)" in file.readText())
+    }
+
+    @Test
     fun receiverUsesOnlyVisibleDeclarationsAndOwnFields(@TempDir dir: Path) {
         val file = dir.resolve("src/main/java/example").createDirectories().resolve("Scopes.java")
         file.writeText("""

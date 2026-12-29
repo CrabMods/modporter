@@ -126,6 +126,50 @@ class Neo262ProjectTest {
     }
 
     @Test
+    fun rollbackKeepsEditedAndSameContentReplacedOutputs(@TempDir dir: Path) {
+        for (sameBytes in listOf(false, true)) {
+            val root = dir.resolve("case-$sameBytes").createDirectories()
+            fixture(root)
+            val first = root.resolve("gradle.properties")
+            val original = first.readBytes()
+            var foreign: Path? = null
+            val passes = Neo262Rules.coordinated(context) { step, file ->
+                if (step == Neo262Project.Step.INSTALL && file == root.resolve("build.gradle")) {
+                    if (sameBytes) {
+                        val copy = Files.copy(first, dir.resolve("other"))
+                        Files.move(copy, first, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    } else first.writeText("concurrent edit")
+                    foreign = Files.createLink(dir.resolve("witness-$sameBytes"), first)
+                    throw IOException("second install failed")
+                }
+            }
+            val result = Pipeline(passes).run(root)
+            assertEquals(0, result.totalChanges)
+            assertTrue(result.passResults.flatMap { it.errors }.single().contains("rollback incomplete"))
+            assertTrue(Files.isSameFile(first, requireNotNull(foreign)))
+            if (!sameBytes) assertEquals("concurrent edit", first.readText())
+            assertContentEquals(original, root.listDirectoryEntries(".neo262-*.bak").single().readBytes())
+        }
+    }
+
+    @Test
+    fun rollbackNeverReplacesARecreatedDeletion(@TempDir root: Path) {
+        fixture(root)
+        val removed = root.resolve("src/main/resources/data/neoforge/loot_modifiers/global_loot_modifiers.json")
+        val original = removed.readBytes()
+        val result = Pipeline(Neo262Rules.coordinated(context) { step, file ->
+            if (step == Neo262Project.Step.INSTALLED && file == removed) {
+                removed.writeText("new occupant")
+                throw IOException("after deletion")
+            }
+        }).run(root)
+        assertEquals(0, result.totalChanges)
+        assertTrue(result.passResults.flatMap { it.errors }.single().contains("rollback incomplete"))
+        assertEquals("new occupant", removed.readText())
+        assertContentEquals(original, removed.parent.listDirectoryEntries(".neo262-*.bak").single().readBytes())
+    }
+
+    @Test
     fun changedInputBetweenInstallsIsNotOverwritten(@TempDir root: Path) {
         fixture(root)
         val build = root.resolve("build.gradle")

@@ -5,6 +5,8 @@ import com.modporter.core.pipeline.ReportNote
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.StandardCopyOption.*
 import kotlin.io.path.*
 
@@ -15,16 +17,12 @@ internal class Neo262Project(
 ) {
     enum class Step { PREPARE, INSTALL, INSTALLED, RESTORE }
 
-    private val original = linkedMapOf<Path, ByteArray>()
+    private val original = linkedMapOf<Path, Snapshot>()
     private val pending = linkedMapOf<Path, String?>()
 
     fun read(file: Path): String {
         if (file in pending) return checkNotNull(pending[file])
-        val bytes = original.getOrPut(file) {
-            verifyPath(file)
-            file.readBytes()
-        }
-        return bytes.decodeToString(throwOnInvalidSequence = true)
+        return original.getOrPut(file) { capture(file) }.bytes.decodeToString(throwOnInvalidSequence = true)
     }
 
     fun stage(edits: Map<Path, String>, deletions: Set<Path> = emptySet()) {
@@ -36,61 +34,89 @@ internal class Neo262Project(
         deletions.forEach { put(it, null) }
     }
 
-    private fun verifyPath(file: Path) {
+    private class Snapshot(val key: Any, val bytes: ByteArray)
+
+    private fun identity(file: Path): Any {
         val path = file.toAbsolutePath().normalize()
-        if (!path.startsWith(root.toAbsolutePath().normalize()) || path.toRealPath() != path || !path.isRegularFile()) {
+        val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (!path.startsWith(root.toAbsolutePath().normalize()) || path.toRealPath() != path || !attrs.isRegularFile) {
             throw IOException("Unsafe NeoForge 26.2 input")
         }
+        return attrs.fileKey() ?: throw IOException("Cannot verify NeoForge 26.2 file identity")
     }
 
-    private fun verifySource(path: Path) {
-        verifyPath(path)
-        if (!path.readBytes().contentEquals(original.getValue(path))) throw IOException("Changed input")
+    private fun capture(path: Path): Snapshot {
+        val key = identity(path)
+        val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
+        if (identity(path) != key) throw IOException("Changed input")
+        return Snapshot(key, bytes)
     }
 
-    private data class Entry(val file: Path, val backup: Path, val replacement: Path?)
+    private fun verify(path: Path, expected: Snapshot) {
+        val actual = capture(path)
+        if (actual.key != expected.key || !actual.bytes.contentEquals(expected.bytes)) throw IOException("Changed input")
+    }
+
+    private class Entry(val file: Path, val backup: Path, val replacement: Path?, val output: Snapshot?)
+
+    private fun verifyOutput(entry: Entry) {
+        if (entry.output != null) verify(entry.file, entry.output)
+        else if (!Files.notExists(entry.file, NOFOLLOW_LINKS)) throw IOException("Deleted path occupied")
+    }
 
     /** Prepare and verify every sibling first. Keep the backup if restoring it fails. */
     private fun publish(): List<ReportNote> {
-        val temporary = mutableSetOf<Path>()
+        val temporary = linkedMapOf<Path, Snapshot>()
         val installed = mutableListOf<Entry>()
         var cleanupFailed = false
         fun sibling(file: Path, suffix: String): Path {
             val tmp = Files.createTempFile(file.parent, ".neo262-", suffix)
-            temporary.add(tmp)
+            temporary[tmp] = capture(tmp)
             Files.copy(file, tmp, REPLACE_EXISTING, COPY_ATTRIBUTES)
+            val copy = capture(tmp)
+            if (!copy.bytes.contentEquals(original.getValue(file).bytes)) throw IOException("Backup mismatch")
+            temporary[tmp] = copy
             return tmp
         }
         try {
             val prepared = pending.map { (file, content) ->
                 checkpoint(Step.PREPARE, file)
-                verifySource(file)
+                verify(file, original.getValue(file))
                 val backup = sibling(file, ".bak")
-                if (!backup.readBytes().contentEquals(original.getValue(file))) throw IOException("Backup mismatch")
                 val replacement = content?.let {
                     val tmp = sibling(file, ".new")
+                    val key = temporary.getValue(tmp).key
                     tmp.writeText(it)
-                    if (tmp.readText() != it) throw IOException("Replacement mismatch")
+                    val output = capture(tmp)
+                    if (output.key != key || !output.bytes.contentEquals(it.toByteArray())) throw IOException("Replacement mismatch")
+                    temporary[tmp] = output
                     tmp
                 }
-                Entry(file, backup, replacement)
+                Entry(file, backup, replacement, replacement?.let { temporary.getValue(it) })
             }
-            original.keys.forEach(::verifySource)
+            original.forEach { (file, snapshot) -> verify(file, snapshot) }
             for (entry in prepared) {
                 val file = entry.file
                 checkpoint(Step.INSTALL, file)
-                verifySource(file)
+                verify(entry.backup, temporary.getValue(entry.backup))
+                entry.replacement?.let { verify(it, temporary.getValue(it)) }
+                verify(file, original.getValue(file))
                 if (entry.replacement == null) Files.delete(file)
-                else Files.move(entry.replacement, file, ATOMIC_MOVE, REPLACE_EXISTING)
+                else {
+                    Files.move(entry.replacement, file, ATOMIC_MOVE, REPLACE_EXISTING)
+                    temporary.remove(entry.replacement)
+                }
                 installed.add(entry)
                 checkpoint(Step.INSTALLED, file)
             }
+            installed.forEach(::verifyOutput)
         } catch (failure: Exception) {
             throw rollback(installed, temporary, failure)
         } finally {
-            for (tmp in temporary) {
+            for ((tmp, snapshot) in temporary) {
                 try {
-                    Files.deleteIfExists(tmp)
+                    verify(tmp, snapshot)
+                    Files.delete(tmp)
                 } catch (_: IOException) {
                     cleanupFailed = true
                 }
@@ -99,19 +125,37 @@ internal class Neo262Project(
         return if (cleanupFailed) listOf(ReportNote("Cleanup", "A temporary NeoForge 26.2 sibling remains.")) else emptyList()
     }
 
-    private fun rollback(installed: List<Entry>, temporary: MutableSet<Path>, failure: Exception): Exception {
+    private fun rollback(installed: List<Entry>, temporary: MutableMap<Path, Snapshot>, failure: Exception): IOException {
         var incomplete = false
         for (entry in installed.asReversed()) {
             try {
                 checkpoint(Step.RESTORE, entry.file)
-                Files.move(entry.backup, entry.file, ATOMIC_MOVE, REPLACE_EXISTING)
+                val originalCopy = temporary.getValue(entry.backup)
+                verify(entry.backup, originalCopy)
+                verifyOutput(entry)
+                if (entry.output != null) {
+                    // Capture the actual occupant before restoring. A changed occupant
+                    // stays recoverable and a concurrent creation cannot be overwritten.
+                    val slot = Files.createTempFile(entry.file.parent, ".neo262-", ".withdrawn")
+                    val empty = capture(slot)
+                    temporary[slot] = empty
+                    verifyOutput(entry)
+                    verify(slot, empty)
+                    Files.move(entry.file, slot, ATOMIC_MOVE)
+                    temporary.remove(slot)
+                    verify(slot, entry.output)
+                    temporary[slot] = entry.output
+                }
+                verify(entry.backup, originalCopy)
+                Files.createLink(entry.file, entry.backup)
+                verify(entry.file, originalCopy)
             } catch (restore: Exception) {
                 incomplete = true
                 temporary.remove(entry.backup)
                 failure.addSuppressed(restore)
             }
         }
-        return if (incomplete) RecoveryFailure(failure) else failure
+        return if (incomplete) RecoveryFailure(failure) else failure as? IOException ?: IOException(failure)
     }
 
     private class RecoveryFailure(cause: Exception) : IOException(cause)
@@ -126,7 +170,7 @@ internal class Neo262Project(
             results.dropLast(1) + results.last().let { it.copy(notes = it.notes + notes) }
         } catch (failure: IOException) {
             val error = if (failure is RecoveryFailure) {
-                "NeoForge 26.2 rollback incomplete. Inspect retained .neo262-*.bak siblings before retrying."
+                "NeoForge 26.2 rollback incomplete. Inspect retained .neo262-*.bak and .withdrawn siblings before retrying."
             } else {
                 "NeoForge 26.2 publication failed. No edits committed."
             }
