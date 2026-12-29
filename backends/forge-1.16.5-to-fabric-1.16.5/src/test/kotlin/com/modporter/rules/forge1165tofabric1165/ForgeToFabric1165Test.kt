@@ -575,11 +575,81 @@ class ForgeToFabric1165Test {
             val backup = journalDir(root).resolve("original-0")
             assertEquals(foreign, fileKey(backup))
             assertEquals(if (attack == "same-bytes") original else "foreign", Files.readString(backup))
-            if (attack != "edit") {
+            if (attack == "edit") {
+                val preimage = backup.resolveSibling("preimage-original-0")
+                assertTrue(fileKey(preimage) != fileKey(backup))
+                assertTrue(Files.readAllBytes(preimage).contentEquals(original.toByteArray()))
+            } else {
                 val saved = root.resolve(if (attack == "directory") "saved-journal/original-0" else "saved-original")
                 assertEquals(owner, fileKey(saved))
                 assertEquals(original, Files.readString(saved))
             }
+        }
+    }
+
+    @Test fun cleanupDetachesAndRechecksTheWholeJournal(@TempDir temp: Path) {
+        for (directory in listOf(false, true)) {
+            val journal = PublicationJournal(temp)
+            val staged = journal.stage(0, "same bytes")
+            var foreign: Any? = null
+            assertFailsWith<Exception> {
+                journal.cleanup {
+                    if (directory) {
+                        Files.move(journal.dir, temp.resolve("saved-dir"))
+                        Files.createDirectory(journal.dir)
+                    } else {
+                        Files.move(staged, temp.resolve("saved-stage"))
+                    }
+                    Files.writeString(staged, "same bytes")
+                    foreign = fileKey(staged)
+                }
+            }
+            assertEquals(foreign, fileKey(staged))
+            assertEquals("same bytes", Files.readString(staged))
+        }
+    }
+
+    @Test fun occupiedPreimageCannotBeClaimedOrClobbered(@TempDir temp: Path) {
+        val root = publicationProject(temp)
+        val first = root.resolve("build.gradle")
+        val owner = fileKey(first)
+        val failure = assertFailsWith<IOException> {
+            runPublication(root) {
+                Files.writeString(journalDir(root).resolve("preimage-original-0"), "other writer")
+            }
+        }
+        assertTrue(failure.cause is java.nio.file.FileAlreadyExistsException)
+        assertEquals(owner, fileKey(first))
+        assertEquals("other writer", Files.readString(journalDir(root).resolve("preimage-original-0")))
+    }
+
+    @Test fun cleanupErrorsAreVisibleWithoutMaskingPublication(@TempDir temp: Path) {
+        for (abort in listOf(false, true)) {
+            val root = publicationProject(temp)
+            val error = assertFailsWith<IOException> {
+                runPublication(root) {
+                    Files.writeString(journalDir(root).resolve("unowned"), "external")
+                    if (abort) throw IOException("primary failure")
+                }
+            }
+            if (abort) {
+                assertEquals("primary failure", error.cause?.message)
+                assertTrue(error.suppressed.any { "clean journal" in it.message.orEmpty() })
+            } else {
+                assertTrue("Published but could not clean journal" in error.message.orEmpty())
+                assertEquals("changed", Files.readString(root.resolve("build.gradle")))
+            }
+            assertEquals("external", Files.readString(journalDir(root).resolve("unowned")))
+        }
+    }
+
+    @Test fun sharedSpansDistinguishEscapesAdjacentPropertiesAndComputedExpressions() {
+        val props = mapOf("a" to "first", "b" to "second")
+        fun expand(text: String) = ForgeGradlePass.expandDoubleQuoted("\"$text\"", props)
+        assertEquals("firstsecond", expand("\${a}\${project.b}"))
+        assertEquals("\${a}-second", expand("\\\${a}-\${b}"))
+        for (bad in listOf("\$a", "\${a", "\${a + { b }}", "\${missing}", "\${project.a.b}", "\${a}\$")) {
+            kotlin.test.assertFails(bad) { expand(bad) }
         }
     }
 

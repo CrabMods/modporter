@@ -99,7 +99,7 @@ internal object ForgeGradlePass {
             val raw = tokens.single()
             unquote(raw)?.let { lit ->
                 if (!raw.startsWith('"') || '$' !in lit) return lit
-                return expandDoubleQuoted(lit, props)
+                return expandDoubleQuoted(raw, props)
             }
             return requireNotNull(props[raw]) { "Unresolved Gradle property $raw" }
         }
@@ -109,25 +109,33 @@ internal object ForgeGradlePass {
         error("Unsupported Gradle string expression")
     }
 
-    private fun expandDoubleQuoted(template: String, props: Map<String, String>): String {
-        val sb = StringBuilder()
-        var i = 0
-        while (i < template.length) {
-            if (template[i] == '$') {
-                require(i + 1 < template.length && template[i + 1] == '{') { "Unsupported Groovy string interpolation" }
-                val close = template.indexOf('}', i + 2)
-                require(close > i + 2) { "Unclosed Groovy interpolation" }
-                val expr = template.substring(i + 2, close)
-                val key = expr.removePrefix("project.")
-                require(key.matches(Regex("""[a-zA-Z_][a-zA-Z0-9_]*"""))) { "Computed Groovy interpolation $expr" }
-                sb.append(requireNotNull(props[key]) { "Unresolved interpolation property $key" })
-                i = close + 1
-            } else {
-                sb.append(template[i])
-                i++
+    internal fun expandDoubleQuoted(raw: String, props: Map<String, String>): String {
+        val token = GradleDslParser.parse(raw, GradleDslDialect.GROOVY).requireBalanced().tokens.single()
+        require(token.kind == GradleDslTokenKind.STRING && token.text == raw &&
+            token.quoteStyle == com.modporter.core.pipeline.GradleStringQuoteStyle.DOUBLE)
+        val result = StringBuilder()
+        var cursor = 1
+        fun literal(end: Int) {
+            val part = raw.substring(cursor, end)
+            // Only escaped dollars are supported in literal fragments. Leave
+            // escape decoding and all interpolation boundaries to the shared DSL.
+            require(part.replace("\\$", "").none { it == '$' || it == '\\' }) {
+                "Unsupported Groovy string escape or unbound dollar"
             }
+            val fragment = token.copy(text = "\"" + part + "\"", interpolations = emptyList())
+            result.append(requireNotNull(fragment.unquotedLiteralOrNull(GradleDslDialect.GROOVY)))
         }
-        return sb.toString()
+        for (span in token.interpolations) {
+            literal(span.startOffset)
+            val expression = span.slice(raw)
+            require(expression.startsWith("\${") && expression.endsWith('}')) { "Expected braced Groovy property" }
+            val key = expression.substring(2, expression.lastIndex).removePrefix("project.")
+            require(key.matches(Regex("""[a-zA-Z_][a-zA-Z0-9_]*"""))) { "Computed Groovy interpolation" }
+            result.append(requireNotNull(props[key]) { "Unresolved interpolation property $key" })
+            cursor = span.endOffset
+        }
+        literal(raw.lastIndex)
+        return result.toString()
     }
 
     private fun parseSettings(text: String): Pair<String?, List<String>> {
