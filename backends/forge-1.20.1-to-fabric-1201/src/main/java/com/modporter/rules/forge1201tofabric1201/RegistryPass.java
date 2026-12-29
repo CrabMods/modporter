@@ -127,19 +127,22 @@ final class RegistryPass {
                 factory, "Expected a direct vanilla constructor factory");
         var creation = (NewClassTree) factory.getBody();
         var arg = creation.getArguments().get(0);
-        String expression;
         if (kind.equals("ITEM")) {
             require(arg instanceof NewClassTree settings && settings.getArguments().isEmpty() &&
                     unit.typeName(settings.getIdentifier()).equals("net.minecraft.world.item.Item.Properties"),
                     arg, "Unproven item settings");
-            expression = unit.render(creation);
         } else {
             require(arg instanceof MethodInvocationTree settings && settings.getArguments().isEmpty() &&
                     settings.getMethodSelect() instanceof MemberSelectTree sel && sel.getIdentifier().contentEquals("of") &&
                     unit.typeName(sel.getExpression()).equals("net.minecraft.world.level.block.state.BlockBehaviour.Properties"),
                     arg, "Unproven block settings");
-            expression = "new net.minecraft.block.Block(net.minecraft.block.AbstractBlock.Settings.create())";
+            // Retain the exact block target while carrying the mapped subtree verbatim.
+            var method = ((MethodInvocationTree) arg).getMethodSelect();
+            require(unit.render(creation.getIdentifier()).equals(targetType) &&
+                    unit.render(method).replaceAll("\\s+", "").equals("net.minecraft.block.AbstractBlock.Settings.create"),
+                    creation, "Unexpected mapped block factory");
         }
+        String expression = unit.render(creation);
         unit.retireField(((MemberSelectTree) call.getMethodSelect()).getExpression());
         require(handles.add(unit.symbol(field)), field, "Duplicate registry handle");
         var flags = field.getModifiers().getFlags();
@@ -151,9 +154,10 @@ final class RegistryPass {
         unit.replace(field, "private static " + targetType + " " + slot + ";\n    " + visibility +
                 "static final java.util.function.Supplier<" + targetType + "> " + field.getName() +
                 " = () -> java.util.Objects.requireNonNull(" + slot + ");", REGISTRY);
-        registrations.add(new Initializer(REGISTRY, slot + " = net.minecraft.registry.Registry.register(" +
+        String prefix = slot + " = net.minecraft.registry.Registry.register(" +
                 "net.minecraft.registry.Registries." + kind + ", new net.minecraft.util.Identifier(\"" +
-                id + "\", \"" + value + "\"), " + expression + ");"));
+                id + "\", \"" + value + "\"), ";
+        registrations.add(new Initializer(REGISTRY, prefix + expression + ");", creation, prefix.length()));
     }
 
     private void require(boolean ok, Tree node, String reason) {

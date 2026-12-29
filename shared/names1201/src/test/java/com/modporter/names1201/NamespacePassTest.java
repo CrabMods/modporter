@@ -65,6 +65,8 @@ class NamespacePassTest {
         files.put(name, "package " + pkg + "; public class " + name + " { public int " + field +
                 "; public static int " + (name.equals("Base") ? "FLAG" : "MARK") + "; public int " + a + "(int x){return x;} public int " + b + "(String s){return 1;} public " +
                 name + " " + c + "(" + name + "[] xs){return xs[0];} }");
+        if (name.equals("Base")) files.put("Text", "package net.minecraft.text; public class Text {}");
+        else files.put("Component", "package net.minecraft.network.chat; public class Component {}");
         files.put("Mixin", "package org.spongepowered.asm.mixin; public @interface Mixin { " +
                 "Class<?>[] value() default {}; String[] targets() default {}; }");
         files.put("At", "package org.spongepowered.asm.mixin.injection; public @interface At { " +
@@ -213,6 +215,75 @@ class NamespacePassTest {
             assertTrue(error.getMessage().contains("member binding"));
             assertTrue(convert(code.formatted("Outer.this." + name), forward).contains("Outer.this." + name));
         }
+    }
+
+    @Test void mappedImportCannotCaptureSamePackageProjectType() throws Exception {
+        names(TABLE + "c\tnet/minecraft/text/Text\tnet/minecraft/network/chat/Component\n", false);
+        String component = "src/main/java/demo/Component.java";
+        String helper = "src/main/java/demo/Helper.java";
+        String declaration = "package demo; class Component {}";
+        String code = """
+                package demo;
+                import net.minecraft.text.Text;
+                class Helper {
+                    Text message;
+                    Class<?> projectType() { return %s.class; }
+                }
+                """;
+        var target = List.of(mojang, table);
+        for (String spelling : List.of("Component", "demo.Component")) {
+            var plan = NamespacePass.plan(Map.of(component, declaration, helper, code.formatted(spelling)),
+                    List.of(yarn, table), target, true);
+            String output = plan.get(helper).text();
+            assertTrue(output.contains("import net.minecraft.network.chat.Component;"));
+            assertTrue(output.contains("Component message;"));
+            for (String text : List.of(output, "\n" + output)) {
+                var files = Map.of(component, declaration, helper, text);
+                if (spelling.equals("demo.Component")) {
+                    NamespacePass.verify(files, target, plan);
+                } else {
+                    var error = assertThrows(NamespacePass.Problem.class, () -> NamespacePass.verify(files, target, plan));
+                    assertEquals(helper, error.path);
+                    assertTrue(error.getMessage().contains("type binding"), error.getMessage());
+                }
+            }
+        }
+    }
+
+    @Test void provenRelocationStillRejectsSwappedUnrelocatedBindingsAndOverloadCapture() throws Exception {
+        String expression = "new Base().read(pick(x))";
+        String code = """
+                package demo;
+                import net.minecraft.test.Base;
+                class Child {
+                    int left, right;
+                    int pick(int x) { return 1; }
+                    int pick(long x) { return 2; }
+                    int factory(int x) { return %s; }
+                    int fields() { return left + right; }
+                }
+                """.formatted(expression);
+        var target = List.of(mojang, table);
+        var plan = NamespacePass.plan(Map.of(PATH, code), List.of(yarn, table), target, true).get(PATH);
+        String mapped = "new Parent().count(pick(x))";
+        String method = "int factory(int x) { return " + mapped + "; }";
+        String output = plan.text().replace(method, "");
+        output = output.substring(0, output.lastIndexOf('}')) + method + "\n}";
+        int start = code.indexOf(expression);
+        int destination = output.indexOf(mapped);
+        assertTrue(start >= 0 && destination > output.indexOf("left + right"));
+        var move = new NamespacePass.Relocation(start, start + expression.length(), destination);
+        var moved = Map.of(PATH, plan.withRelocations(List.of(move)));
+        var files = Map.of(PATH, output);
+        assertThrows(NamespacePass.Problem.class, () -> NamespacePass.verify(files, target, Map.of(PATH, plan)));
+        NamespacePass.verify(files, target, moved);
+        var swapped = Map.of(PATH, output.replace("left + right", "right + left"));
+        var error = assertThrows(NamespacePass.Problem.class, () -> NamespacePass.verify(swapped, target, moved));
+        assertTrue(error.getMessage().contains("member binding"), error.getMessage());
+        // Same expression at the same offset, but a different overload under target attribution.
+        var captured = Map.of(PATH, output.replace("factory(int x) {", "factory(long x){"));
+        var rebound = assertThrows(NamespacePass.Problem.class, () -> NamespacePass.verify(captured, target, moved));
+        assertTrue(rebound.getMessage().contains("Relocated member binding"), rebound.getMessage());
     }
 
     @Test void nestedTypeCannotCaptureConstructorArgumentOrReferenceTarget() throws Exception {

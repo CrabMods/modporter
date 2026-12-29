@@ -43,7 +43,9 @@ final class JavaMigration {
     record SourceEdit(String path, int line, int start, int end, String before, String after, String rule) {}
     record Result(Map<String, String> sources, List<String> main, List<String> client,
                   List<String> matches, List<SourceEdit> edits, Set<String> mixins) {}
-    record Initializer(String rule, String code) {}
+    record Initializer(String rule, String code, NewClassTree factory, int factoryOffset) {
+        Initializer(String rule, String code) { this(rule, code, null, -1); }
+    }
 
     private final String id;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
@@ -125,7 +127,8 @@ final class JavaMigration {
             }
             if (!target) for (var unit : attributed) {
                 checkHandles(unit);
-                mapped.put(unit.path, mapped.get(unit.path).adaptStaticFields(unit.retiredFields, unit.fieldTypes));
+                mapped.put(unit.path, mapped.get(unit.path).adaptStaticFields(unit.retiredFields, unit.fieldTypes)
+                        .withRelocations(unit.relocations));
             }
         }
         return output;
@@ -248,8 +251,17 @@ final class JavaMigration {
         String method = isClient ? "onInitializeClient" : "onInitialize";
         unit.edit(close, close, "\n    @Override public void " + method + "() {\n", API);
         matches.add(API);
+        // The header is already inserted at close. Stable edit order fixes the start of each copy.
+        int offset = unit.render(0, close).length();
+        String indent = "        ";
         for (var part : body) {
-            unit.edit(close, close, "        " + part.code() + "\n", part.rule());
+            if (part.factory() != null) {
+                unit.relocations.add(new NamespacePass.Relocation(unit.start(part.factory()), unit.end(part.factory()),
+                        offset + indent.length() + part.factoryOffset()));
+            }
+            String line = indent + part.code() + "\n";
+            unit.edit(close, close, line, part.rule());
+            offset += line.length();
             matches.add(part.rule());
         }
         unit.edit(close, close, "    }\n", API);
@@ -260,6 +272,7 @@ final class JavaMigration {
         final Trees trees;
         final String path, text;
         final ClassTree type;
+        private final List<NamespacePass.Relocation> relocations = new ArrayList<>();
         private final Set<Integer> retiredFields = new HashSet<>();
         private final Map<Integer, String> fieldTypes = new HashMap<>();
         private record Edit(int start, int end, String value, String rule) {}
