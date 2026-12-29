@@ -1,0 +1,234 @@
+package com.modporter.rules.fabric1192toforge1192
+
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationContext
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import javax.tools.StandardLocation
+import javax.tools.ToolProvider
+
+/** Synthetic Fabric and Forge classpaths for JUnit. These are not platform compatibility evidence. */
+internal object FixtureSdks {
+    private val game = mapOf(
+        "unbound.external.Transitive" to "public class Transitive {}",
+        "net.minecraft.resources.ResourceLocation" to "public record ResourceLocation(String namespace, String path) {}",
+        "net.minecraft.core.Registry" to """
+            public class Registry {
+                public static Object ITEM;
+                public static void register(Object key, net.minecraft.resources.ResourceLocation id, net.minecraft.world.item.Item item) {}
+            }
+        """,
+        "net.minecraft.world.item.Item" to """
+            public class Item {
+                public Item(Properties p) {}
+                public static class Properties { public Properties tab(CreativeModeTab tab) { return this; } }
+            }
+        """,
+        "net.minecraft.world.item.ItemStack" to "public record ItemStack(Item item) {}",
+        "net.minecraft.world.item.Items" to "public class Items { public static Item STICK, DIAMOND; }",
+        "net.minecraft.world.item.CreativeModeTab" to """
+            public abstract class CreativeModeTab {
+                public static CreativeModeTab TAB_TOOLS;
+                public CreativeModeTab(String label) {}
+                public abstract ItemStack makeIcon();
+            }
+        """,
+        "net.minecraft.client.KeyMapping" to "public record KeyMapping(String key, int code, String category) {}",
+        "net.minecraft.server.MinecraftServer" to "public class MinecraftServer { public int getPort() { return 0; } }",
+        "net.minecraft.network.chat.Component" to "public interface Component { static Component literal(String s) { return null; } }",
+        "net.minecraft.network.chat.TextComponent" to "public record TextComponent(String text) implements Component {}",
+        "net.minecraft.network.FriendlyByteBuf" to "public record FriendlyByteBuf(Object buf) {}",
+        "net.minecraft.network.Connection" to "public class Connection { public void send(Object packet) {} }",
+        "net.minecraft.server.level.ServerPlayer" to "public class ServerPlayer { public net.minecraft.network.Connection connection; }",
+        "net.minecraft.client.Minecraft" to """
+            public class Minecraft {
+                public static Minecraft getInstance() { return null; }
+                public net.minecraft.network.Connection getConnection() { return null; }
+            }
+        """,
+    )
+
+    private val fabric = game + mapOf(
+        "net.fabricmc.api.ModInitializer" to "public interface ModInitializer { void onInitialize(); }",
+        "net.fabricmc.api.ClientModInitializer" to "public interface ClientModInitializer { void onInitializeClient(); }",
+        "net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents" to """
+            public class ServerLifecycleEvents {
+                public static ServerLifecycleEvents SERVER_STARTING, SERVER_STARTED, SERVER_STOPPING, SERVER_STOPPED;
+                public void register(java.util.function.Consumer<net.minecraft.server.MinecraftServer> callback) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents" to """
+            public class ServerTickEvents {
+                public static ServerTickEvents START_SERVER_TICK, END_SERVER_TICK;
+                public void register(java.util.function.Consumer<net.minecraft.server.MinecraftServer> callback) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents" to """
+            public class ClientTickEvents {
+                public static ClientTickEvents START_CLIENT_TICK, END_CLIENT_TICK;
+                public void register(java.util.function.Consumer<net.minecraft.client.Minecraft> callback) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback" to """
+            public interface ItemTooltipCallback {
+                ItemTooltipCallback EVENT = null;
+                void onTooltip(Object stack, Object flags, java.util.List<Object> lines);
+                default void register(ItemTooltipCallback callback) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder" to """
+            public class FabricItemGroupBuilder {
+                public static net.minecraft.world.item.CreativeModeTab build(net.minecraft.resources.ResourceLocation id,
+                    java.util.function.Supplier<net.minecraft.world.item.ItemStack> icon) { return null; }
+                public static net.minecraft.item.ItemGroup build(net.minecraft.util.Identifier id,
+                    java.util.function.Supplier<net.minecraft.item.ItemStack> icon) { return null; }
+            }
+        """,
+        "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to """
+            public class KeyBindingHelper { public static void registerKeyBinding(net.minecraft.client.KeyMapping key) {} }
+        """,
+        "net.fabricmc.fabric.api.networking.v1.PacketByteBufs" to """
+            public class PacketByteBufs { public static net.minecraft.network.FriendlyByteBuf create() { return null; } }
+        """,
+        "net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking" to """
+            public class ServerPlayNetworking {
+                public static void send(net.minecraft.server.level.ServerPlayer player,
+                    net.minecraft.resources.ResourceLocation key, net.minecraft.network.FriendlyByteBuf data) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" to """
+            public class ClientPlayNetworking {
+                public static void send(net.minecraft.resources.ResourceLocation key, net.minecraft.network.FriendlyByteBuf data) {}
+            }
+        """,
+        "net.minecraft.util.Identifier" to "public record Identifier(String namespace, String path) {}",
+        "net.minecraft.util.registry.Registry" to """
+            public class Registry {
+                public static Object ITEM;
+                public static void register(Object key, net.minecraft.util.Identifier id, net.minecraft.item.Item item) {}
+            }
+        """,
+        "net.minecraft.item.ItemGroup" to "public class ItemGroup { public static ItemGroup TOOLS; }",
+        "net.minecraft.item.Item" to """
+            public class Item {
+                public Item(Settings s) {}
+                public static class Settings { public Settings group(ItemGroup group) { return this; } }
+            }
+        """,
+        "net.fabricmc.fabric.api.item.v1.FabricItemSettings" to "public class FabricItemSettings extends net.minecraft.item.Item.Settings {}",
+        "net.minecraft.item.Items" to "public class Items { public static Item DIAMOND; }",
+        "net.minecraft.item.ItemStack" to "public record ItemStack(Item item) {}",
+        "net.minecraft.text.LiteralText" to "public record LiteralText(String text) {}",
+        "net.minecraft.text.Text" to "public interface Text { static Text literal(String s) { return null; } }",
+    )
+
+    private val forge = game + mapOf(
+        "net.minecraftforge.fml.common.Mod" to """
+            public @interface Mod {
+                String value();
+                @interface EventBusSubscriber {
+                    String modid();
+                    Bus bus();
+                    net.minecraftforge.api.distmarker.Dist[] value();
+                    enum Bus { MOD }
+                }
+            }
+        """,
+        "net.minecraftforge.api.distmarker.Dist" to "public enum Dist { CLIENT }",
+        "net.minecraftforge.eventbus.api.SubscribeEvent" to "public @interface SubscribeEvent {}",
+        "net.minecraftforge.fml.event.lifecycle.FMLClientSetupEvent" to """
+            public class FMLClientSetupEvent { public void enqueueWork(Runnable work) {} }
+        """,
+        "net.minecraftforge.eventbus.api.IEventBus" to """
+            public interface IEventBus {
+                <T> void addListener(java.util.function.Consumer<T> listener);
+                <T> void addGenericListener(Class<?> owner, java.util.function.Consumer<T> listener);
+            }
+        """,
+        "net.minecraftforge.common.MinecraftForge" to """
+            public class MinecraftForge { public static net.minecraftforge.eventbus.api.IEventBus EVENT_BUS; }
+        """,
+        "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext" to """
+            public class FMLJavaModLoadingContext {
+                public static FMLJavaModLoadingContext get() { return null; }
+                public net.minecraftforge.eventbus.api.IEventBus getModEventBus() { return null; }
+            }
+        """,
+        "net.minecraftforge.event.TickEvent" to """
+            public class TickEvent {
+                public enum Phase { START, END }
+                public Phase phase;
+                public static class ClientTickEvent extends TickEvent {}
+                public static class ServerTickEvent extends TickEvent {
+                    public net.minecraft.server.MinecraftServer getServer() { return null; }
+                }
+            }
+        """,
+        "net.minecraftforge.event.entity.player.ItemTooltipEvent" to """
+            public class ItemTooltipEvent {
+                public Object getItemStack() { return null; }
+                public Object getFlags() { return null; }
+                public java.util.List<Object> getToolTip() { return null; }
+            }
+        """,
+        "io.netty.buffer.Unpooled" to "public class Unpooled { public static Object buffer() { return null; } }",
+        "net.minecraftforge.registries.RegisterEvent" to """
+            public class RegisterEvent {
+                public void register(Object key, net.minecraft.resources.ResourceLocation id,
+                    java.util.function.Supplier<net.minecraft.world.item.Item> item) {}
+            }
+        """,
+        "net.minecraftforge.registries.ForgeRegistries" to """
+            public class ForgeRegistries { public static class Keys { public static Object ITEMS; } }
+        """,
+        "net.minecraftforge.client.event.RegisterKeyMappingsEvent" to """
+            public class RegisterKeyMappingsEvent { public void register(net.minecraft.client.KeyMapping key) {} }
+        """,
+    ) + listOf("Starting", "Started", "Stopping", "Stopped").associate { phase ->
+        "net.minecraftforge.event.server.Server${phase}Event" to
+            "public class Server${phase}Event { public net.minecraft.server.MinecraftServer getServer() { return null; } }"
+    } + listOf("Clientbound", "Serverbound").associate { side ->
+        "net.minecraft.network.protocol.game.${side}CustomPayloadPacket" to
+            "public record ${side}CustomPayloadPacket(net.minecraft.resources.ResourceLocation id, net.minecraft.network.FriendlyByteBuf buf) {}"
+    }
+
+    fun create(root: Path, context: MigrationContext, omit: String? = null): SdkPair {
+        fun jar(name: String, entries: Map<String, String>): String {
+            val classes = Files.createDirectories(root.resolve("$name-classes"))
+            val sources = entries.map { (fqcn, text) ->
+                val file = root.resolve(name).resolve(fqcn.replace('.', '/') + ".java")
+                Files.createDirectories(file.parent)
+                Files.writeString(file, "package ${fqcn.substringBeforeLast('.')};\n$text")
+            }
+            val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+            compiler.getStandardFileManager(null, null, Charsets.UTF_8).use { manager ->
+                manager.setLocationFromPaths(StandardLocation.CLASS_PATH, emptyList<Path>())
+                manager.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList<Path>())
+                val options = listOf("-proc:none", "--release", "17", "-d", classes.toString())
+                check(compiler.getTask(null, manager, null, options, null, manager.getJavaFileObjectsFromPaths(sources)).call())
+            }
+            val path = root.resolve("$name.jar")
+            JarOutputStream(Files.newOutputStream(path)).use { out ->
+                Files.walk(classes).use { files ->
+                    files.filter { Files.isRegularFile(it) }.sorted().forEach {
+                        out.putNextEntry(JarEntry(classes.relativize(it).joinToString("/")))
+                        Files.copy(it, out)
+                        out.closeEntry()
+                    }
+                }
+            }
+            val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
+            return """{"path":"$name.jar","sha256":"$hash"}"""
+        }
+        val lock = Files.writeString(root.resolve("sdk.json"), """
+            {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
+             "source":${jar("fabric", fabric)},"target":${jar("forge", forge.filterKeys { it != omit })},
+             "sourceClasspath":[],"targetClasspath":[]}
+        """.trimIndent())
+        return requireNotNull(SdkPair.resolve(lock, context))
+    }
+}

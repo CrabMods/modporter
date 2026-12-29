@@ -76,7 +76,7 @@ internal data class FabricMetadata(val id: String, val main: String, val client:
             }
             require(schema) { "Missing schemaVersion" }
             val main = requireNotNull(entries["main"]) { "Missing main class" }
-            require(main != entries["client"]) { "Shared client and common class" }
+            require(!main.equals(entries["client"], ignoreCase = true)) { "Shared client and common class" }
             val id = requireNotNull(fields["id"]) { "Missing id" }
             val props = build.properties
             require(id !in setOf("minecraft", "forge", "fabric", "fabricloader", "java")) {

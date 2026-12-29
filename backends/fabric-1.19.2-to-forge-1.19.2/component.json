@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.19.2-fabric-port",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental for pinned Java 17 Loom projects. Linux JVM compilation and runtime matrix pending."
+      "note": "Experimental single-project Java 17 route. Use --experimental with verified source and target SDKs. Linux JVM and native verification pending."
     }
   ],
   "packs": [
@@ -22,7 +22,8 @@
       "revision": 1,
       "from": "fabric@1.19.2",
       "to": "forge@1.19.2",
-      "previewOnProjectCopy": true,
+      "requiresSdkPair": true,
+      "previewOnProjectCopy": false,
       "validationPatterns": [
         "net.fabricmc.api.",
         "net.fabricmc.fabric.api.",

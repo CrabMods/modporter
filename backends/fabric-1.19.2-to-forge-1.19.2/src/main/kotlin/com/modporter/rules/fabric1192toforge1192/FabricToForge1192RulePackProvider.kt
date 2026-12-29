@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
+import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
 import com.modporter.rules.RulePackProvider
 import java.io.IOException
@@ -16,11 +17,11 @@ class FabricToForge1192RulePackProvider : RulePackProvider {
     override val id = "fabric1192-forge1192"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        require(context.route.id == "fabric-1.19.2-to-forge-1.19.2" &&
+        require(context.allowExperimental && context.route.id == "fabric-1.19.2-to-forge-1.19.2" &&
             context.source.platform == "fabric@1.19.2" && context.target.platform == "forge@1.19.2" &&
             context.source == PlatformProfiles.get(context.route.source) &&
             context.target == PlatformProfiles.get(context.route.target))
-        return listOf(FabricToForgeProject(context))
+        return listOf(FabricToForgeProject(context, options.sdkPair))
     }
 }
 
@@ -28,6 +29,7 @@ class FabricToForge1192RulePackProvider : RulePackProvider {
 // plan so even the last Java file can veto the build and metadata conversions.
 internal class FabricToForgeProject(
     private val context: MigrationContext,
+    private val sdk: SdkPair?,
     private val transaction: ProjectTransaction = ProjectTransaction(),
 ) : ProjectScopedPass {
     override val name = "Fabric 1.19.2 to Forge 1.19.2"
@@ -57,6 +59,7 @@ internal class FabricToForgeProject(
                 registeredRuleIds = registeredRuleIds)
         }
         try {
+            require(dir.none { it.toString() == ".." }) { "Project root contains traversal" }
             plan.inspect()
             val build = LoomBuild.plan(plan, context)
             val meta = FabricMetadata.plan(plan, build, context.target)
@@ -81,9 +84,13 @@ internal class FabricToForgeProject(
             require(projectTypes.none { it.equals(bridge, ignoreCase = true) || it.startsWith("$bridge.") }) {
                 "Generated Forge entry class conflicts with a project type or package"
             }
+            if (sdk == null) return refused("Missing paired Fabric and Forge SDKs", "scope")
+            plan.attribute(sdk)
             plan.verify()
         } catch (e: Entrypoints.Refusal) {
             return refused(requireNotNull(e.message), e.rule, e.line)
+        } catch (e: IllegalStateException) {
+            return refused("Invalid project structure")
         } catch (e: IllegalArgumentException) {
             return refused(e.message ?: "Invalid project input")
         } catch (e: IOException) {

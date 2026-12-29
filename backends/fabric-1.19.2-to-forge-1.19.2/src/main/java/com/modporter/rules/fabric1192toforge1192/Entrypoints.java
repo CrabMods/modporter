@@ -76,7 +76,8 @@ final class Entrypoints {
         boolean client = entry != null && entry.equals(clientEntry);
         String rule = client ? "client" : "entrypoint";
         String pkg = cu.getPackageDeclaration().map(p -> p.getNameAsString()).orElse("");
-        require(!platformName(pkg + ".") && !pkg.startsWith("java.") && cu.getModule().isEmpty() &&
+        require(!platformName(pkg + ".") && !pkg.startsWith("java.") && !pkg.startsWith("io.netty.") &&
+                !pkg.startsWith("com.mojang.") && !pkg.startsWith("cpw.mods.") && cu.getModule().isEmpty() &&
                 cu.getPackageDeclaration().stream().allMatch(p -> p.getAnnotations().isEmpty()),
                 cu, "scope", "Unsupported package, package annotation or module");
         for (var type : cu.getTypes()) {
@@ -91,7 +92,7 @@ final class Entrypoints {
             require(!imp.isAsterisk() && !imp.isStatic() && imports.put(simple, name) == null,
                     imp, "scope", "Wildcard, static or competing import " + name);
             require(!name.startsWith("org.spongepowered.") && !name.startsWith("com.llamalad7.mixinextras.") &&
-                    !name.startsWith("net.minecraftforge.") && !name.startsWith("net.neoforged."),
+                    !name.startsWith("cpw.mods.") && !name.startsWith("net.minecraftforge.") && !name.startsWith("net.neoforged."),
                     imp, "scope", "Mixin or mixed-loader import " + name);
         }
         // A qualified use must never slip past an import-based rule. Inspect tokens in the

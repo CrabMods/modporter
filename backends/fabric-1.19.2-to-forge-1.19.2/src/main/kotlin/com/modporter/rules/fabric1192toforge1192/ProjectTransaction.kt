@@ -15,7 +15,7 @@ internal class ReviewedFile private constructor(private val identity: Any, priva
     val text: String get() = bytes.decodeToString(throwOnInvalidSequence = true)
 
     fun verify(path: Path) {
-        if (key(path) != identity || !Files.readAllBytes(path).contentEquals(bytes) || key(path) != identity) {
+        if (key(path) != identity || !Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }.contentEquals(bytes) || key(path) != identity) {
             throw InputDrift(path)
         }
     }
@@ -29,7 +29,7 @@ internal class ReviewedFile private constructor(private val identity: Any, priva
 
         fun capture(path: Path): ReviewedFile {
             val identity = key(path)
-            val bytes = Files.readAllBytes(path)
+            val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
             require(key(path) == identity) { "File replaced while reading" }
             return ReviewedFile(identity, bytes)
         }
@@ -56,6 +56,8 @@ internal class ProjectTransaction(
         val published = linkedMapOf<Path, ReviewedFile>()
         fun relative(path: Path) = root.relativize(path).joinToString("/")
         try {
+            for (path in inputs.keys + outputs.keys) checkProjectPath(root, path)
+            require(outputs.all { (path, text) -> text != null || path in inputs }) { "Unreviewed retirement" }
             require(root.toRealPath() == root)
             Files.createDirectory(work)
         } catch (failure: Exception) {
@@ -71,9 +73,10 @@ internal class ProjectTransaction(
                     continue
                 }
                 val tmp = work.resolve("${staged.size}.tmp")
-                Files.createFile(tmp)
-                staged[path] = tmp
-                Files.writeString(tmp, text)
+                Files.newOutputStream(tmp, java.nio.file.StandardOpenOption.CREATE_NEW).use { stream ->
+                    staged[path] = tmp
+                    stream.write(text.toByteArray())
+                }
             }
             // Both publication and non-overwriting recovery require hard links.
             // Prove support before moving the first original out of the tree.
@@ -86,6 +89,7 @@ internal class ProjectTransaction(
             for (path in outputs.keys.sortedBy { outputs[it] == null }) {
                 current = path
                 beforePublish(path)
+                checkProjectPath(root, path)
                 // Retirement is the last destructive step. Include edits and
                 // additions made while the earlier outputs were being linked.
                 if (outputs.getValue(path) == null) verifyPlan(published, created)
@@ -141,6 +145,7 @@ internal class ProjectTransaction(
                     replacement.verify(path)
                     require(Files.notExists(undo, NOFOLLOW_LINKS))
                     beforeUndo(path)
+                    checkProjectPath(root, path)
                     Files.move(path, undo, ATOMIC_MOVE)
                     // A save can win between the live check and the move.
                     // Only unlink a verified publication in private storage.
@@ -159,6 +164,7 @@ internal class ProjectTransaction(
             for ((path, backup) in backups.entries.reversed()) recover(backup) {
                 // Restore the actual moved file, including any intervening edit.
                 // On a collision keep the backup for recovery, never overwrite.
+                checkProjectPath(root, path)
                 Files.createLink(path, backup)
                 Files.delete(backup)
             }

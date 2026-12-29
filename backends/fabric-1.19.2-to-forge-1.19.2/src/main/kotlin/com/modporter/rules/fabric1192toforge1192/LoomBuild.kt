@@ -37,10 +37,18 @@ internal data class LoomBuild(
         // Both inputs and generated scripts are Groovy. Comments, statement
         // separators and closure parameters must never disappear during parsing.
         private fun script(text: String): List<GradleDslStatement> {
+            require(text.all { it == '\n' || it == '\r' || it == '\t' || it in ' '..'~' } && '\\' !in text) {
+                "Unsupported Gradle escape or control character"
+            }
             val document = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
             require(document.tokens.none { it.isTrivia || it.kind == GradleDslTokenKind.SEMICOLON ||
                 it.kind == GradleDslTokenKind.ARROW || it.kind == GradleDslTokenKind.UNKNOWN }) {
                 "Unsupported Gradle syntax"
+            }
+            for (scope in listOf(document.topLevelStatements) + document.allBlocks.map { it.statements }) {
+                for ((left, right) in scope.zipWithNext()) {
+                    require('\n' in text.substring(left.endOffset, right.startOffset)) { "Missing Gradle statement boundary" }
+                }
             }
             return document.topLevelStatements
         }
@@ -64,7 +72,8 @@ internal data class LoomBuild(
 
         private fun GradleDslStatement.literalAssignment(key: String): String {
             val value = requireNotNull(tokens.lastOrNull())
-            require(assignmentTarget == key && trailingBlock == null && assignmentValueSpan == value.span) {
+            require(tokens.count { it.kind == GradleDslTokenKind.ASSIGN } == 1 &&
+                assignmentTarget == key && trailingBlock == null && assignmentValueSpan == value.span) {
                 "Expected a literal assignment to $key"
             }
             return value.literal()
@@ -111,7 +120,8 @@ internal data class LoomBuild(
         }
 
         private fun GradleDslStatement.binding(key: String, expression: String, text: String) {
-            require(assignmentTarget == key && assignmentTargetSpan?.slice(text) == key &&
+            require(tokens.count { it.kind == GradleDslTokenKind.ASSIGN } == 1 &&
+                assignmentTarget == key && assignmentTargetSpan?.slice(text) == key &&
                 trailingBlock == null && assignmentValueSpan?.slice(text) == expression) {
                 "Unproven Gradle binding for $key"
             }
