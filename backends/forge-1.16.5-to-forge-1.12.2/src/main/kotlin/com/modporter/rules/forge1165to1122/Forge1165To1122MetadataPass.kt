@@ -41,7 +41,14 @@ internal class Forge1165To1122MetadataPass(
         const val RULE_MCMOD_INFO = "forge1165-1122.mcmod-info"
         private val prettyJson = Json { prettyPrint = true }
 
-        internal fun parseModsToml(workspace: Forge1165To1122StagedWorkspace, text: String): Forge1165ModInfo {
+        internal fun parseModsToml(
+            workspace: Forge1165To1122StagedWorkspace,
+            text: String,
+            source: SourceForgeCoordinate = ForgeBuildModel(
+                requireNotNull(workspace.readInput(workspace.resolve("build.gradle"))) { "Missing Forge build coordinate" },
+                workspace.properties(),
+            ).validate(),
+        ): Forge1165ModInfo {
             val props = workspace.properties()
             val header = linkedMapOf<String, String>()
             val fields = linkedMapOf<String, String>()
@@ -105,7 +112,8 @@ internal class Forge1165To1122MetadataPass(
                 require(value.none { it.code < 32 && it != '\n' && it != '\t' }) { "Control character in $key" }
                 section[key] = value.toString()
             }
-            require(header["modLoader"] == "javafml" && header["loaderVersion"] == "[36,)") {
+            val major = source.forge.substringBefore('.')
+            require(header["modLoader"] == "javafml" && header["loaderVersion"] == "[$major,)") {
                 "Unreviewed Forge loader declaration"
             }
             val license = requireNotNull(header["license"]) { "Missing license" }
@@ -133,8 +141,8 @@ internal class Forge1165To1122MetadataPass(
                     "Unsupported optional, ordered or sided dependency: $id"
                 }
                 val ranges = when (id) {
-                    "forge" -> setOf("[36,)", "[36.2.42,)", "[36.2.42]")
-                    "minecraft" -> setOf("[1.16.5,1.17)", "[1.16.5]")
+                    "forge" -> setOf("[$major,)", "[${source.forge},)", "[${source.forge}]")
+                    "minecraft" -> setOf("[${source.game},1.17)", "[${source.game}]")
                     else -> throw IllegalArgumentException("Unmapped third-party dependency: $id")
                 }
                 require(dep["versionRange"] in ranges) { "Unreviewed dependency range: $id" }
@@ -157,7 +165,7 @@ internal class Forge1165To1122MetadataPass(
                 authors = authors,
                 credits = credits,
                 url = url,
-                license = resolve(license).trim(),
+                license = resolve(license).trim().also { require(it.isNotEmpty()) { "Empty license" } },
             )
         }
 
@@ -171,6 +179,7 @@ internal class Forge1165To1122MetadataPass(
                 put("url", info.url)
                 put("authorList", JsonArray(info.authors.map { JsonPrimitive(it) }))
                 put("credits", info.credits)
+                put("license", info.license)
             }
             return prettyJson.encodeToString(JsonArray.serializer(), JsonArray(listOf(obj))) + "\n"
         }
@@ -226,6 +235,6 @@ internal class Forge1165To1122MetadataPass(
             workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
-        return PassResult(name, changes, errors)
+        return PassResult(name, if (apply && staging != null) workspace.defer(changes) else changes, errors)
     }
 }

@@ -505,7 +505,7 @@ internal class Forge1165To1122TypedApiPass(
             if (staging == null) workspace.commitIfClean()
         }
 
-        return PassResult(name, changes, errors)
+        return PassResult(name, if (apply && staging != null) workspace.defer(changes) else changes, errors)
     }
 
     private fun loadProvenModInfo(): Forge1165ModInfo? {

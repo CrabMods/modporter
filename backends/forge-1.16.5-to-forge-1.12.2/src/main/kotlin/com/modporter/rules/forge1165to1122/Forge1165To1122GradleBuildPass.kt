@@ -164,11 +164,11 @@ internal class Forge1165To1122GradleBuildPass(
             val groupVal = model.required("group")
             val versionVal = model.required("version")
             val archivesName = model.required("archivesBaseName")
-            model.validate()
+            val source = model.validate()
             val toml = workspace.readInput(workspace.resolve("src/main/resources/META-INF/mods.toml"))
             val modId = Forge1165To1122MetadataPass.parseModsToml(workspace, requireNotNull(toml) {
                 "Cannot prove mod_id without META-INF/mods.toml"
-            }).modId
+            }, source).modId
             require(listOfNotNull(props["mod_id"], props["modid"]).all { it == modId }) { "Conflicting mod IDs" }
             validatePackagedRecipes(project)
 
@@ -211,6 +211,7 @@ internal class Forge1165To1122GradleBuildPass(
             // 3. settings.gradle (strip Gradle 6+ pluginManagement ForgeGradle blocks incompatible with Gradle 4.9)
             if (settingsBefore != null && projectName != null) {
                 val settingsAfter = "rootProject.name = '$projectName'\n"
+                verifyRenderedScript(settingsAfter)
                 if (settingsBefore != settingsAfter) {
                     localWrites += settingsFile to settingsAfter
                     changes += Change(
@@ -231,9 +232,11 @@ internal class Forge1165To1122GradleBuildPass(
                 versionVal = versionVal,
                 archivesName = archivesName,
                 modId = modId,
-                preserveMavenLocal = model.mavenLocal,
+                projectRepositories = model.projectRepositories,
+                buildRepositories = model.buildRepositories,
                 testDeps = model.testDependencies,
             )
+            verifyRenderedScript(bgAfter)
             if (bgAfter != bgBefore) {
                 localWrites += buildFile to bgAfter
                 changes += Change(
@@ -260,7 +263,7 @@ internal class Forge1165To1122GradleBuildPass(
             workspace.markFailed()
             return PassResult(name, emptyList(), errors)
         }
-        return PassResult(name, changes, errors)
+        return PassResult(name, if (apply && staging != null) workspace.defer(changes) else changes, errors)
     }
 
     // The target build packages relocated recipes verbatim. A flattened dye needs
@@ -322,20 +325,26 @@ internal class Forge1165To1122GradleBuildPass(
         return out.joinToString(nl)
     }
 
+    private fun verifyRenderedScript(script: String) {
+        val document = GradleDslParser.parse(script, GradleDslDialect.GROOVY)
+        require(document.diagnostics.isEmpty() && document.topLevelStatements.isNotEmpty()) {
+            "Invalid generated Gradle script: ${document.diagnostics}"
+        }
+    }
+
     private fun renderBuildGradle(
         groupVal: String,
         versionVal: String,
         archivesName: String,
         modId: String,
-        preserveMavenLocal: Boolean,
+        projectRepositories: List<String>,
+        buildRepositories: List<String>,
         testDeps: List<String>,
     ): String {
-        val mavenLocalLine = if (preserveMavenLocal) "\n    mavenLocal()" else ""
         val extraTestLines = if (testDeps.isNotEmpty()) "\n" + testDeps.joinToString("\n") else ""
         return """buildscript {
     repositories {
-        maven { url = 'https://maven.minecraftforge.net/' }
-        mavenCentral()
+        ${buildRepositories.joinToString("\n        ")}
     }
     dependencies {
         classpath 'net.minecraftforge.gradle:ForgeGradle:$TARGET_FG_VERSION'
@@ -355,7 +364,7 @@ tasks.withType(JavaCompile) {
 }
 
 repositories {
-    mavenCentral()$mavenLocalLine
+    ${projectRepositories.joinToString("\n    ")}
 }
 
 minecraft {
@@ -442,13 +451,25 @@ private fun validateWrapper(text: String) {
     } && "distributionUrl" in entries) { "Unrecognized or customized Gradle wrapper configuration" }
 }
 
+internal class SourceForgeCoordinate private constructor(val game: String, val forge: String) {
+    companion object {
+        fun parse(coordinate: String): SourceForgeCoordinate {
+            require(coordinate == "net.minecraftforge:forge:1.16.5-36.2.42") {
+                "Unmapped third-party dependency or unsupported Forge source profile: $coordinate"
+            }
+            val versions = coordinate.substringAfterLast(':')
+            return SourceForgeCoordinate(versions.substringBefore('-'), versions.substringAfter('-'))
+        }
+    }
+}
+
 /** Only consume complete statements under their actual DSL owners. Unknown behavior blocks regeneration. */
 internal class ForgeBuildModel(text: String, private val props: Map<String, String>) {
     private val root = statements(text)
-    var mavenLocal = false
-        private set
+    val projectRepositories = mutableListOf<String>()
+    val buildRepositories = mutableListOf<String>()
     val testDependencies = mutableListOf<String>()
-    private var minecraft = 0
+    private var minecraft: SourceForgeCoordinate? = null
     private var plugin = 0
     private var classpath = 0
     private var applied = 0
@@ -472,11 +493,10 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
         val words = tokens.map { it.text }
         val only = tokens.singleOrNull()
         val value = when {
-            only?.kind == com.modporter.core.pipeline.GradleDslTokenKind.IDENTIFIER -> props[only.text]
             only != null -> only.literal()
-            words.size == 3 && words[0] == "project" && words[1] == "." -> props[words[2]]
             words.size == 6 && words.take(4) == listOf("project", ".", "property", "(") && words.last() == ")" ->
-                tokens[4].literal()?.let { props[it] }
+                tokens[4].literal()?.takeIf { it in setOf("forge_version", "mod_version", "mod_group", "mod_id") }
+                    ?.let { props[it] }
             else -> null
         }
         return requireNotNull(value) { "Unproven Gradle scalar: $words" }
@@ -507,6 +527,9 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
             repositories(repos, "settings")
         }
         require(entries.size <= 2) { "Duplicate pluginManagement" }
+        require(name.tokens.dropWhile { it.text != "=" }.drop(1).singleOrNull()?.literal() != null) {
+            "Settings project name requires a literal"
+        }
         return assignment(name)
     }
 
@@ -516,10 +539,7 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
             val valid = when {
                 repo.trailingBlock == null && words == listOf("mavenCentral", "(", ")") -> true
                 repo.trailingBlock == null && words == listOf("gradlePluginPortal", "(", ")") -> owner == "settings"
-                repo.trailingBlock == null && words == listOf("mavenLocal", "(", ")") && owner == "project" -> {
-                    mavenLocal = true
-                    true
-                }
+                repo.trailingBlock == null && words == listOf("mavenLocal", "(", ")") -> owner == "project"
                 words == listOf("maven") && repo.trailingBlock != null -> {
                     val url = repo.block("maven").singleOrNull()
                     url != null && url.trailingBlock == null &&
@@ -529,23 +549,31 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
                 else -> false
             }
             require(valid) { "Unmapped third-party repository: ${repo.rawText}" }
+            val rendered = when (words.first()) {
+                "maven" -> "maven { url = 'https://maven.minecraftforge.net/' }"
+                else -> "${words.first()}()"
+            }
+            when (owner) {
+                "project" -> projectRepositories += rendered
+                "buildscript" -> buildRepositories += rendered
+            }
         }
     }
 
     private fun dependency(stmt: GradleDslStatement) {
         val failure = "Unmapped third-party dependency: ${stmt.rawText}"
         val config = stmt.tokens.first().text
-        require(stmt.trailingBlock == null && config in setOf("minecraft", "testImplementation", "testCompile", "shade")) { failure }
+        require(stmt.trailingBlock == null && config in setOf("minecraft", "testImplementation", "testCompile")) { failure }
         val args = stmt.tokens.drop(1)
         val expr = if (args.firstOrNull()?.text == "(" && args.lastOrNull()?.text == ")") args.drop(1).dropLast(1) else args
         val coord = if (expr.size > 2 && expr[1].text == "+") {
             requireNotNull(expr.first().literal()) { failure } + scalar(expr.drop(2))
         } else requireNotNull(expr.singleOrNull()?.literal()) { failure }
         when (config) {
-            "minecraft" -> require(coord.matches(Regex("""net\.minecraftforge:forge:1\.16\.5-36\.\d+\.\d+""")) && ++minecraft == 1) {
-                "Unmapped third-party dependency or duplicate Minecraft coordinate: $coord"
+            "minecraft" -> {
+                require(minecraft == null) { "Unmapped third-party dependency or duplicate Minecraft coordinate: $coord" }
+                minecraft = SourceForgeCoordinate.parse(coord)
             }
-            "shade" -> require(coord == "javax.vecmath:vecmath:1.5.2") { failure }
             else -> {
                 require(coord.matches(Regex("""junit:junit:4\.\d+(?:\.\d+)?"""))) { failure }
                 testDependencies += "    testCompile '$coord'"
@@ -573,7 +601,7 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
         }
     }
 
-    fun validate() {
+    fun validate(): SourceForgeCoordinate {
         val blocks = mutableSetOf<String>()
         for (stmt in root) {
             val tokens = stmt.tokens
@@ -612,6 +640,13 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
                 else -> throw IllegalArgumentException("Unclassified executable block: $name")
             }
         }
-        require(minecraft == 1 && plugin + applied == 1 && classpath == applied) { "Unproven Forge plugin or Minecraft dependency" }
+        require(plugin + applied == 1 && classpath == applied && (applied == 0 || buildRepositories.isNotEmpty())) { "Unproven Forge plugin or Minecraft dependency" }
+        if (plugin == 1) {
+            // Explicit plugins DSL -> ForgeGradle 3 buildscript conversion.
+            require("buildscript" !in blocks) { "Conflicting Gradle plugin owners" }
+            buildRepositories += "maven { url = 'https://maven.minecraftforge.net/' }"
+            buildRepositories += "mavenCentral()"
+        }
+        return requireNotNull(minecraft) { "Missing Minecraft dependency" }
     }
 }

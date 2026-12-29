@@ -76,8 +76,7 @@ internal class Forge1165To1122ResourcePass(
         if (!project.isDirectory(NOFOLLOW_LINKS)) return PassResult(name, emptyList())
         val resourcesRoot = workspace.resolve("src/main/resources")
         if (!resourcesRoot.isDirectory(NOFOLLOW_LINKS)) {
-            if (apply) workspace.commitIfClean()
-            return PassResult(name, emptyList())
+            return PassResult(name, if (apply) workspace.commitIfClean() else emptyList())
         }
 
         val changes = mutableListOf<Change>()
@@ -251,7 +250,7 @@ internal class Forge1165To1122ResourcePass(
             for ((dst, content) in pendingWrites) workspace.stageWrite(dst, content)
             for (src in pendingDeletes) workspace.stageDelete(src)
             if (dataDir.isDirectory(NOFOLLOW_LINKS)) workspace.stagePruneEmptyDir(dataDir)
-            workspace.commitIfClean()
+            return PassResult(name, workspace.commitIfClean(changes), errors)
         }
 
         return PassResult(name, changes, errors)

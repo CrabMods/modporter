@@ -884,6 +884,7 @@ class Forge1165To1122RulesTest {
             )
         )
         assertTrue(res3.totalErrors > 0)
+        assertEquals(0, res3.totalChanges)
         assertEquals(bgBefore, dir3.resolve("build.gradle").readText())
         assertEquals(propsBefore, dir3.resolve("gradle.properties").readText())
         assertTrue(dir3.resolve("src/main/resources/META-INF/mods.toml").exists())
@@ -906,6 +907,7 @@ class Forge1165To1122RulesTest {
             )
         )
         assertTrue(res4.totalErrors >= 2, res4.passResults.flatMap { it.errors }.joinToString("\n"))
+        assertEquals(0, res4.totalChanges)
         assertEquals(bgBefore, dir4.resolve("build.gradle").readText())
         assertEquals(propsBefore, dir4.resolve("gradle.properties").readText())
         assertTrue(dir4.resolve("src/main/resources/META-INF/mods.toml").exists())
@@ -1306,7 +1308,7 @@ class Forge1165To1122RulesTest {
         //    RenderSystem matrix + FontRenderer.drawString(new MatrixStack(), ...) + getChunkBiome + project.property()
         val (dir, res) = runPipeline(
             mapOf(
-                "gradle.properties" to "forge_version=1.16.5-36.2.39\n",
+                "gradle.properties" to "forge_version=1.16.5-36.2.42\n",
                 "build.gradle" to """
                     plugins { id 'net.minecraftforge.gradle' version '5.1.+' }
                     group = 'org.acme.m6'
@@ -1875,10 +1877,7 @@ class Forge1165To1122RulesTest {
     fun `handles M8 Wave 2 SidedProxy proxy-lifecycle AbstractGui blit EntityAITasks OreDictionary LWJGL MapGen and fails closed on conflicts`() {
         val (dir, res) = runPipeline(
             mapOf(
-                "build.gradle" to baseBuildGradle().replace(
-                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'",
-                    "minecraft 'net.minecraftforge:forge:1.16.5-36.2.42'\n    shade 'javax.vecmath:vecmath:1.5.2'",
-                ),
+                "build.gradle" to baseBuildGradle(),
                 "src/main/resources/META-INF/mods.toml" to baseModsToml(modId = "m8w2", version = "1.0.0"),
                 "src/main/java/org/acme/m8w2/CommonProxy.java" to """
                     package org.acme.m8w2;
@@ -2106,7 +2105,7 @@ class Forge1165To1122RulesTest {
         assertTrue(badConfRes.passResults.flatMap { it.errors }.any { "conflicting Forge lifecycle phases" in it })
         assertFalse(badConfDir.resolve("src/main/resources/mcmod.info").exists())
 
-        // Negative: arbitrary shade coordinate outside exact javax.vecmath:vecmath:1.5.2 must still fail closed atomically
+        // Negative: any shade coordinate must still fail closed atomically
         val (badShadeDir, badShadeRes) = runPipeline(
             mapOf(
                 "build.gradle" to baseBuildGradle().replace(
@@ -2785,5 +2784,66 @@ class Forge1165To1122RulesTest {
             assertFalse(dir.resolve("src/main/resources/mcmod.info").exists())
             assertFalse(dir.resolve("gradle/wrapper/gradle-wrapper.properties").exists())
         }
+    }
+
+    @Test
+    fun unsupportedShadeAndUnprovenPropertiesRejectTheEntirePlan() {
+        val inputs = mapOf("gradle.properties" to "name=unrelated\nversion=unrelated\n",
+            "src/main/resources/META-INF/mods.toml" to baseModsToml())
+        for (build in listOf(
+            baseBuildGradle(extraDeps = "shade 'javax.vecmath:vecmath:1.5.2'"),
+            baseBuildGradle().replace("'samplemod'", "project.name"),
+            baseBuildGradle().replace("'samplemod'", "project.property('name')"),
+            baseBuildGradle().replace("'samplemod'", "name"),
+            baseBuildGradle().replace("'1.2.3'", "project.version"),
+        )) {
+            val files = inputs + ("build.gradle" to build)
+            val (dir, result) = runPipeline(files)
+            assertTrue(result.totalErrors > 0, build)
+            assertEquals(0, result.totalChanges)
+            assertUnchanged(dir, files)
+        }
+    }
+
+    @Test
+    fun projectAndBuildscriptRepositoryPrecedenceRemainIndependent() {
+        val forge = "maven { url = 'https://maven.minecraftforge.net/' }"
+        val build = baseBuildGradle()
+            .replace("maven { url = 'https://maven.minecraftforge.net' }; mavenCentral()", "mavenCentral(); $forge")
+            .replace("mavenCentral()\n", "mavenLocal(); $forge; mavenCentral()\n")
+        val (dir, result) = runPipeline(mapOf("build.gradle" to build,
+            "src/main/resources/META-INF/mods.toml" to baseModsToml()))
+        assertEquals(0, result.totalErrors, result.toString())
+        val rendered = dir.resolve("build.gradle").readText()
+        assertTrue("mavenCentral()\n        $forge" in rendered, rendered)
+        assertTrue("mavenLocal()\n    $forge\n    mavenCentral()" in rendered, rendered)
+        assertTrue(result.totalChanges > 0)
+        assertTrue(result.passResults.dropLast(1).all { it.changes.isEmpty() })
+        assertTrue(result.passResults.last().changes.any { it.ruleId == Forge1165To1122MetadataPass.RULE_MCMOD_INFO })
+    }
+
+    @Test
+    fun pinnedSourceAndMetadataMustAgreeBeforeDiscardingToml() {
+        val path = "src/main/resources/META-INF/mods.toml"
+        val exact = baseModsToml().replace("versionRange=\"[36,)\"", "versionRange=\"[36.2.42]\"")
+        val files = mapOf("build.gradle" to baseBuildGradle(), path to exact)
+        for (case in listOf(
+            "build.gradle" to baseBuildGradle().replace("36.2.42", "36.1.0"),
+            path to exact.replace("[36.2.42]", "[36.2.43]"),
+            path to exact.replace("[36,)", "[37,)"),
+            path to exact.replace("[1.16.5,1.17)", "[1.16.4]"),
+            path to exact.replace("MIT", "  "),
+        )) {
+            val (dir, result) = runPipeline(files + case)
+            assertTrue(result.totalErrors > 0)
+            assertEquals(0, result.totalChanges)
+            assertUnchanged(dir, files + case)
+            assertTrue(Forge1165To1122MetadataPass().apply(dir).errors.isNotEmpty())
+            assertUnchanged(dir, files + case)
+        }
+        val (dir, result) = runPipeline(files)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("\"license\": \"MIT\"" in dir.resolve("src/main/resources/mcmod.info").readText())
+        assertFalse(dir.resolve(path).exists())
     }
 }
