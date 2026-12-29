@@ -2033,7 +2033,24 @@ class Fabric1201To1192MigrationTest {
                 "def sets = container.$method(key)",
                 "def sets = extensions.$method('source' + suffix)",
             )
+        } + listOf("properties", "extensions", "convention").flatMap { container ->
+            listOf(
+                "get('sourceSets')", "get(key)", "get('source' + suffix)", "getOrDefault('sourceSets', null)",
+                "getOrDefault(key, null)", "with { it }", "each { k, v -> capture(v) }", "find { true }",
+                "asMap", "values()", "entries", "entrySet()", "collectEntries { it }", "unknownLookup(key)",
+            ).map { operation -> "def sets = project.$container.$operation" }
         } + listOf(
+            "def sets = project.properties.get('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
+            "def sets = project.getProperties()?.'get'(/sourceSets/)",
+            "def sets = project.'properties'.get \"\$key\"",
+            "def sets = properties.getOrDefault('source' + suffix, null)",
+            "def sets = project.properties.invokeMethod('get', ['sourceSets'])",
+            "def sets = project['properties'].values()",
+            "def p = project.properties; def sets = p.get(key)",
+            "def sets = project.getConvention().plugins.values()",
+            "def sets = \"\${project.properties.get('sourceSets')}\"",
+            "def deps = project.properties.get('dependencies')",
+            "def deps = project.properties.getOrDefault('dependencies', null)",
             "def sets = project.extensions.findByName('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
             "def sets = extensions.findByName 'sourceSets'",
             "def sets = project.getExtensions()['sourceSets']",
@@ -2068,13 +2085,22 @@ class Fabric1201To1192MigrationTest {
             // extensions.findByName('sourceSets')
             def label = 'sourceSets'
             def other = extensions.findByName('other')
+            def labelFromMap = project.properties.get('label')
+            def fallback = project.getProperties().getOrDefault('label', 'default')
+            def providerValue = providers.gradleProperty('label').get()
+            def names = labels.values().find { it }
+            labels.each { println it }
+            archiveName.convention('example')
             def version = project.property('minecraft_version')
             def value = container['other']
             def first = values[0]
         """.trimIndent())
         Fabric1201To1192ProjectLayout.inspect(project)
         val kts = Files.move(build, project.resolve("build.gradle.kts"))
-        for (expr in listOf("extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")")) {
+        for (expr in listOf(
+            "extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")",
+            "project.properties.get(\"sourceSets\")", "properties.getOrDefault(key, null)", "project.properties.entries",
+        )) {
             kts.writeText("val sets = $expr")
             assertFailsWith<Fabric1201To1192ProjectLayout.UnsupportedRoots>(expr) { Fabric1201To1192ProjectLayout.inspect(project) }
         }
