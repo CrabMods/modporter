@@ -146,31 +146,82 @@ internal class Fabric262BuildScript(
         return false
     }
 
+    // verifyDispatch checks delimiter balance. Strings are single tokens, even inside arguments.
+    private fun List<GradleDslToken>.afterGroup(start: Int): Int? {
+        val open = getOrNull(start)?.text ?: return null
+        val close = when (open) {
+            "(" -> ")"
+            "[" -> "]"
+            else -> return null
+        }
+        var depth = 1
+        var at = start + 1
+        while (depth > 0) {
+            when (getOrNull(at++)?.text ?: return null) {
+                open -> depth++
+                close -> depth--
+            }
+        }
+        return at
+    }
+
+    private fun List<GradleDslToken>.startsType(at: Int): Boolean =
+        getOrNull(at)?.kind == GradleDslTokenKind.IDENTIFIER || getOrNull(at)?.text in setOf("@", "(")
+
+    private fun List<GradleDslToken>.afterTypeAnnotation(start: Int): Int? {
+        var at = start + 1
+        if (getOrNull(at)?.text == "[") return afterGroup(at)
+        while (true) {
+            if (getOrNull(at)?.kind != GradleDslTokenKind.IDENTIFIER) return null
+            at++
+            if (getOrNull(at)?.text != ".") break
+            at++
+        }
+        if (getOrNull(at)?.text == "<") at = afterCastArguments(at) ?: return null
+        if (getOrNull(at)?.text == "(") {
+            val end = afterGroup(at) ?: return null
+            // In @Ann (Project) the group itself can be the annotated type.
+            if (startsType(end)) return end
+        }
+        return at
+    }
+
+    private fun List<GradleDslToken>.afterCastArguments(start: Int): Int? {
+        var at = start
+        var depth = 0
+        var parens = 0
+        do {
+            val token = getOrNull(at++) ?: return null
+            when (token.text) {
+                "@" -> at = afterTypeAnnotation(at - 1) ?: return null
+                "(" -> parens++
+                ")" -> if (--parens < 0) return null
+                "*" -> Unit
+                else -> depth += token.typeArgumentDelta() ?: return null
+            }
+        } while (depth > 0)
+        return at.takeIf { depth == 0 && parens == 0 }
+    }
+
     // A cast can wrap the receiver at any grouping level. Only empty brackets belong to the type.
     private fun List<GradleDslToken>.afterCastType(start: Int): Int? {
         var at = start
         var groups = 0
-        while (getOrNull(at)?.text == "(") {
-            groups++
-            at++
+        while (true) {
+            when (getOrNull(at)?.text) {
+                "(" -> {
+                    groups++
+                    at++
+                }
+                "suspend" -> if (startsType(at + 1)) at++ else break
+                "@" -> at = afterTypeAnnotation(at) ?: return null
+                else -> break
+            }
         }
         while (true) {
             if (getOrNull(at)?.kind != GradleDslTokenKind.IDENTIFIER) return null
             at++
-            if (getOrNull(at)?.text == "<") {
-                var depth = 0
-                var parens = 0
-                do {
-                    val token = getOrNull(at++) ?: return null
-                    when (token.text) {
-                        "(" -> parens++
-                        ")" -> if (--parens < 0) return null
-                        "*" -> Unit
-                        else -> depth += token.typeArgumentDelta() ?: return null
-                    }
-                } while (depth > 0)
-                if (depth != 0 || parens != 0) return null
-            }
+            if (getOrNull(at)?.text == "<") at = afterCastArguments(at) ?: return null
             if (getOrNull(at)?.text != ".") break
             at++
         }
@@ -190,6 +241,7 @@ internal class Fabric262BuildScript(
     private fun Fabric262GradleSource.beforeQualifier(dot: Int): Int? {
         var at = dot - 1
         while (true) {
+            while (code.getOrNull(at)?.text == "!" && code.getOrNull(at - 1)?.text == "!") at -= 2
             val token = code.getOrNull(at) ?: return null
             val close = token.text
             val open = when (close) {
@@ -230,6 +282,10 @@ internal class Fabric262BuildScript(
             }
             if (code.getOrNull(after)?.text != ")") break
             while (code.getOrNull(left)?.text in setOf(".", "?.")) {
+                val dot = code[left]
+                val prefix = code.getOrNull(left - 1)
+                if (prefix != null && prefix.endOffset == dot.startOffset &&
+                    (prefix.text == "?" && dot.text == "?." || prefix.text == "*" && dot.text == ".")) left--
                 left = beforeQualifier(left) ?: break
             }
             if (dialect == GradleDslDialect.GROOVY && code.getOrNull(left)?.text == ")") {
@@ -580,11 +636,19 @@ internal class Fabric262BuildScript(
                 when (name) {
                     "properties" -> require(input === script && offset in taskInputs) { message }
                     "getProperties" -> require(next?.text != "(") { message }
-                    "project", "rootProject", "getProject", "getRootProject" -> {
-                        val getter = name == "getProject" || name == "getRootProject"
-                        if (getter && (next?.text != "(" || code.getOrNull(i + 2)?.text != ")" ||
-                                input.callTargetBefore(i + 1) == null)) continue
-                        val after = input.afterReceiver(i, if (getter) i + 3 else i + 1)
+                    "project", "rootProject", "getProject", "getRootProject", "findProject" -> {
+                        val call = next?.text == "(" && input.callTargetBefore(i + 1) != null
+                        val end = when {
+                            name == "getProject" || name == "getRootProject" -> {
+                                if (!call || code.getOrNull(i + 2)?.text != ")") continue
+                                i + 3
+                            }
+                            call && (name == "project" || name == "findProject") ->
+                                requireNotNull(code.afterGroup(i + 1)) { message }
+                            name == "findProject" -> continue
+                            else -> i + 1
+                        }
+                        val after = input.afterReceiver(i, end)
                         val memberIndex = code.memberAfterDot(after)
                         val getAt = memberIndex != null && input.memberName(code, memberIndex) == "getAt"
                         require(!code.isSubscript(after) && !getAt) { message }

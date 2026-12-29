@@ -2121,6 +2121,73 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsProjectIndexingButPreservesIndexingOfTheEnclosingCall() {
+        val groovy = listOf(
+            "(project??.project)",
+            "(project*.project)",
+            "project(':')",
+            "(project(':') as Project)",
+            "findProject(':')",
+            "(rootProject.findProject(pathFor(':')))",
+        )
+        val kotlin = listOf(
+            "(project!!.project)",
+            "(getProject()!!.project)",
+            "(projects[0]!!.project)",
+            "(project as (@JvmSuppressWildcards Project))",
+            "(project as @JvmSuppressWildcards Project)",
+            "(project as @JvmSuppressWildcards org.gradle.api.Project)",
+            "(project as @JvmSuppressWildcards (Project))",
+            "(project as suspend @Ann (Project))",
+            """(project as (@Ann("x") (Project)))""",
+            """(project as @pkg.Ann<String>("x") Project)""",
+            "(project as @[Ann1 Ann2] Project)",
+            """(project as Map<@Ann("x") String, List<@JvmSuppressWildcards Project>>)""",
+            """(findProject(":")!! as @pkg.Ann("x") Project)""",
+        )
+        for ((i, receiver) in (groovy + kotlin).withIndex()) {
+            val case = tempDir.resolve("project-receiver-$i")
+            val root = case.resolve("input")
+            val kotlinDsl = i >= groovy.size
+            writeProject(root, kotlinDsl = kotlinDsl)
+            val build = root.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
+            val original = build.readText()
+            val declaration = if (kotlinDsl) "val v = " else "def v = "
+            val index = if (kotlinDsl) """["loader_version"]""" else "['minecraft_version']"
+            build.writeText(original + declaration + receiver + index + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+            }, "$receiver $result")
+
+            val safe = declaration + "fn($receiver)[0]\n"
+            build.writeText(original + safe)
+            val accepted = migrate(root)
+            assertEquals(0, accepted.totalErrors, "$safe $accepted")
+            assertTrue(build.readText().endsWith(safe))
+        }
+    }
+
+    @Test
+    fun preservesGroovyProjectConfigurationAndUnwrappedSelectorArguments() {
+        val root = tempDir.resolve("project-configuration")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val extra = """
+            project(':sub') { description = 'subproject' }
+            def first = fn(project??.project)[0]
+            def second = fn(project*.project)[0]
+            def third = fn(findProject(':')).getAt(0)
+            def separate = findProject
+            (other)[0]
+        """.trimIndent() + "\n"
+        build.writeText(build.readText() + extra)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(extra))
+    }
+
+    @Test
     fun preservesInertTextAndBalancedSafeGroovyInterpolations() {
         val root = tempDir.resolve("balanced-interpolation")
         writeProject(root)
