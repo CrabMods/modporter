@@ -22,6 +22,36 @@ internal object Fabric262Versions {
 
     private val term = Regex("""(>=|<=|[=<>~^])?([0-9]+(?:\.[0-9]+){0,2})(\.[xX*])?""" +
         """(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?""")
+    private val loaderCoordinate = Regex("""0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)""")
+    private val apiCoordinate = Regex("""0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\+26\.2""")
+
+    private val loaderPin = parseZeroMajorPin(LOADER)
+    private val apiPin = parseZeroMajorPin(API.substringBefore('+'))
+
+    private fun parseZeroMajorPin(version: String): Pair<Int, Int> {
+        val parts = version.split('.')
+        require(parts.size == 3 && parts[0] == "0") { "Expected 0.x.y SDK pin: $version" }
+        return parts[1].toInt() to parts[2].toInt()
+    }
+
+    private fun withinZeroMajorPin(minorRaw: String, patchRaw: String, pin: Pair<Int, Int>): Boolean {
+        val minor = minorRaw.toIntOrNull() ?: return false
+        val patch = patchRaw.toIntOrNull() ?: return false
+        if (minor == 0 && patch == 0) return false
+        return minor < pin.first || (minor == pin.first && patch <= pin.second)
+    }
+
+    /** Direct Gradle coordinate must be a canonical stable 0.x.y release > 0.0.0 and <= pinned LOADER. */
+    fun isSupportedLoaderCoordinate(version: String): Boolean {
+        val match = loaderCoordinate.matchEntire(version) ?: return false
+        return withinZeroMajorPin(match.groupValues[1], match.groupValues[2], loaderPin)
+    }
+
+    /** Direct Gradle coordinate must be a canonical stable 0.x.y+26.2 release > 0.0.0 and <= pinned API. */
+    fun isSupportedApiCoordinate(version: String): Boolean {
+        val match = apiCoordinate.matchEntire(version) ?: return false
+        return withinZeroMajorPin(match.groupValues[1], match.groupValues[2], apiPin)
+    }
 
     fun satisfies(pin: String, constraint: String): Boolean {
         val actual = pin.substringBefore('+').split('.').map { it.toInt() }

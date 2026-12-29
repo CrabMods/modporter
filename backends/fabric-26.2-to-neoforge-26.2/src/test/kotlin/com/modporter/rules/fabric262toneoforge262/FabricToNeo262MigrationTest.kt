@@ -485,15 +485,83 @@ class FabricToNeo262MigrationTest {
 
     @Test
     fun gradleCoordinatesMustMatchThePinnedSdkArtifacts() {
-        for ((i, replacement) in listOf("0.20.1" to "0.19.3", "0.161.2+26.2" to "999.0.0+26.2").withIndex()) {
-            val root = tempDir.resolve("coordinate-$i")
+        for (version in listOf("0.19.3", "0.19.5", "0.20.1")) {
+            assertTrue(Fabric262Versions.isSupportedLoaderCoordinate(version), version)
+        }
+        for (version in listOf("0.153.0+26.2", "0.158.0+26.2", "0.160.0+26.2", "0.161.2+26.2")) {
+            assertTrue(Fabric262Versions.isSupportedApiCoordinate(version), version)
+        }
+        for (version in listOf("0.20.2", "0.21.0", "1.0.0", "0.0.0", "0.19.5-rc.1", "0.19.5-SNAPSHOT",
+            "0.019.5", "0.19.+", "+", "0.20.1+26.2")) {
+            assertFalse(Fabric262Versions.isSupportedLoaderCoordinate(version), version)
+        }
+        for (version in listOf("0.161.3+26.2", "0.162.0+26.2", "999.0.0+26.2", "1.0.0+26.2",
+            "0.158.0+26.1.2", "0.158.0+26.2.1", "0.158.0", "0.160.0-beta.1+26.2", "0.0158.0+26.2",
+            "0.0.0+26.2", "0.160.+")) {
+            assertFalse(Fabric262Versions.isSupportedApiCoordinate(version), version)
+        }
+
+        // Accepted older compatible 26.2 pins + exact pins migrate cleanly when fabric.mod.json is satisfied.
+        for ((i, pair) in listOf(
+            "0.19.3" to "0.153.0+26.2",
+            "0.19.5" to "0.160.0+26.2",
+            "0.19.3" to "0.158.0+26.2",
+            "0.20.1" to "0.161.2+26.2",
+        ).withIndex()) {
+            val root = tempDir.resolve("coordinate-ok-$i")
+            writeFabric262Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
+            val properties = root.resolve("gradle.properties")
+            properties.writeText(
+                properties.readText()
+                    .replace("0.20.1", pair.first)
+                    .replace("0.161.2+26.2", pair.second),
+            )
+            val result = stagedPipeline().run(root)
+            assertEquals(0, result.totalErrors, "$pair: ${result.passResults.flatMap { it.refusals }}")
+        }
+
+        // Newer, wrong-MC, prerelease, zero, leading-zero, and range pins fail closed with zero disk changes.
+        for ((i, replacement) in listOf(
+            "0.20.1" to "0.20.2",
+            "0.20.1" to "0.21.0",
+            "0.20.1" to "1.0.0",
+            "0.20.1" to "0.0.0",
+            "0.20.1" to "0.19.5-rc.1",
+            "0.20.1" to "0.019.5",
+            "0.161.2+26.2" to "0.161.3+26.2",
+            "0.161.2+26.2" to "999.0.0+26.2",
+            "0.161.2+26.2" to "0.158.0+26.1.2",
+            "0.161.2+26.2" to "0.158.0",
+            "0.161.2+26.2" to "0.0.0+26.2",
+        ).withIndex()) {
+            val root = tempDir.resolve("coordinate-bad-$i")
             writeFabric262Project(root, entrypointsJson = "{}", javaFiles = emptyMap())
             val properties = root.resolve("gradle.properties")
             properties.writeText(properties.readText().replace(replacement.first, replacement.second))
             val before = tree(root)
-            assertTrue(stagedPipeline().run(root).totalErrors > 0)
+            val result = stagedPipeline().run(root)
+            assertTrue(result.totalErrors > 0, replacement.toString())
+            assertEquals(0, result.totalChanges, replacement.toString())
             assertEquals(before, tree(root))
         }
+
+        // Combined negative control: older loader_version=0.19.3 with fabric.mod.json "=0.19.3" MUST still fail closed.
+        val combinedRoot = tempDir.resolve("coordinate-combined-neg")
+        writeFabric262Project(
+            combinedRoot,
+            dependsJson = """{"fabricloader":"=0.19.3"}""",
+            entrypointsJson = "{}",
+            javaFiles = emptyMap(),
+        )
+        val combinedProps = combinedRoot.resolve("gradle.properties")
+        combinedProps.writeText(combinedProps.readText().replace("0.20.1", "0.19.3"))
+        val beforeCombined = tree(combinedRoot)
+        val combinedResult = stagedPipeline().run(combinedRoot)
+        assertTrue(combinedResult.passResults.flatMap { it.refusals }.any {
+            it.ruleId == FabricToNeo262RuleIds.METADATA_MODS_TOML && it.reason.startsWith("[MISSING_TARGET_SDK]")
+        })
+        assertEquals(0, combinedResult.totalChanges)
+        assertEquals(beforeCombined, tree(combinedRoot))
     }
 
     @Test

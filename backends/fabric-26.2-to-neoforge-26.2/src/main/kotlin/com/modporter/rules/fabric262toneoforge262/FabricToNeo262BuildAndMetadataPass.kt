@@ -1264,8 +1264,8 @@ tasks.withType(JavaCompile).configureEach {
         val resolved = if (key == null) version else properties[key] ?: return false
         return when (coordinate) {
             "com.mojang:minecraft" -> resolved == TARGET_MC_VERSION
-            "net.fabricmc:fabric-loader" -> resolved == Fabric262Versions.LOADER
-            else -> resolved == Fabric262Versions.API
+            "net.fabricmc:fabric-loader" -> Fabric262Versions.isSupportedLoaderCoordinate(resolved)
+            else -> Fabric262Versions.isSupportedApiCoordinate(resolved)
         }
     }
 

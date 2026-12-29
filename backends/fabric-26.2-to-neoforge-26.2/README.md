@@ -93,18 +93,28 @@ selectors and duplicate registrations retain their multiplicity.
 
 ## SDK classpath and required dependencies
 
-The exporter keeps Gradle resolution order and collapses only byte-identical
-JARs. The v1 lock stores the primary JAR separately, so its relative path
-includes a zero-based `gradle-index-N` directory. Custom locks without this
-directory place the primary JAR first. Regenerate older recipe locks to
-recover Gradle order. Embedded libraries follow direct entries. Unreadable
-archives and conflicting class owners block conversion on either side.
+The exporter keeps Gradle resolution order and collapses byte-identical
+direct JARs. Embedded JiJ libraries are deduplicated against an explicit
+direct Gradle classpath JAR only when every non-manifest entry and every
+manifest header matches (allowing only Fabric Loom's unordered
+`Fabric-Loom-Client-Only-Entries` token list). The v1 lock stores the
+primary JAR separately, so its relative path includes a zero-based
+`gradle-index-N` directory. Custom locks without this directory place the
+primary JAR first. Regenerate older recipe locks to recover Gradle order.
+Embedded libraries follow direct entries. Unreadable archives and
+conflicting class owners block conversion on either side.
 
 The SDK pins Fabric Loader 0.20.1 and Fabric API 0.161.2+26.2. Direct Gradle
-coordinates must match those artifacts. Fabric metadata can instead give
-space-separated comparisons, which must all hold against the corresponding
-pin. Bare versions mean equality. Build metadata does not change SemVer
-precedence. Unsupported or unresolved declarations block publication.
+coordinates must be canonical stable 3-part `0.x.y` releases strictly above
+`0.0.0` and bounded by those pins (`<= 0.20.1` for Fabric Loader with no
+suffix/prerelease; `<= 0.161.2+26.2` with mandatory exact `+26.2` suffix for
+Fabric API), and `minecraft` must be exact `26.2`. Newer versions,
+prereleases, leading zeros, wildcards, ranges, or mismatched Minecraft
+suffixes are rejected. Fabric metadata (`fabric.mod.json` `depends`) is still
+verified strictly against the pinned `0.20.1` and `0.161.2+26.2` SDK versions
+using space-separated SemVer comparisons (bare versions mean equality; build
+metadata does not change SemVer precedence). Unsupported or unresolved
+declarations block publication.
 
 A direct Maven dependency whose artifact explicitly selects a Fabric variant
 such as `widgets-fabric-${minecraft_version}` needs a verified target
