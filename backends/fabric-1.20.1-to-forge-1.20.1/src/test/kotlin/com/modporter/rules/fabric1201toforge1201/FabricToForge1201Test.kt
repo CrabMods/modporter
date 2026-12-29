@@ -735,6 +735,37 @@ class FabricToForge1201Test {
         assertTrue(error.line > 1)
     }
 
+    @Test fun occupiedBackupCannotReplaceTheOriginalOrTheOccupant() {
+        val root = project()
+        val journal = root.resolve(".modporter-fabric-to-forge-1201")
+        val backup = journal.resolve("0-build.gradle.bak")
+        val original = root.read("build.gradle")
+        val result = FabricToForgeProject(context, sdk) { stage, _ ->
+            if (stage == CommitStep.STAGED) Files.writeString(backup, "foreign backup")
+        }.apply(root)
+        assertTrue("Recovery incomplete" in result.errors.single())
+        assertEquals("foreign backup", Files.readString(backup))
+        assertEquals(original, root.read("build.gradle"))
+        assertTrue(Files.exists(root.resolve(json)) && Files.notExists(root.resolve(toml)))
+    }
+
+    @Test fun occupiedQuarantineRetainsOutputAndOriginalForRecovery() {
+        val root = project()
+        val journal = root.resolve(".modporter-fabric-to-forge-1201")
+        val held = journal.resolve("0.new.held")
+        val original = root.read("build.gradle")
+        val result = FabricToForgeProject(context, sdk) { stage, _ ->
+            if (stage == CommitStep.RETIRE) {
+                Files.writeString(held, "foreign quarantine")
+                throw IOException("abort")
+            }
+        }.apply(root)
+        assertTrue("Recovery incomplete" in result.errors.single())
+        assertEquals("foreign quarantine", Files.readString(held))
+        assertEquals(original, Files.readString(journal.resolve("0-build.gradle.bak")))
+        assertTrue("net.minecraftforge.gradle" in root.read("build.gradle"))
+    }
+
     @Test fun rollbackDoesNotTrustModifiedOrReplacedRecoveryCopies() {
         for (swap in listOf(false, true)) {
             val root = project()

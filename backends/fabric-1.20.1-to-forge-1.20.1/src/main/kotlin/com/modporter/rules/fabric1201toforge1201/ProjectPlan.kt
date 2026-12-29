@@ -10,7 +10,6 @@ import java.io.StringReader
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
@@ -352,6 +351,29 @@ internal class ProjectPlan(private val root: Path) {
         }
     }
 
+    // Reserve the recovery name exclusively. Detach to a fresh sibling without
+    // replacement so an editor save racing the claim is inspected before removal.
+    private fun claimEntry(path: Path, entry: Path, expected: Stamp, verifyParent: () -> Unit) {
+        verifyParent()
+        check(stamp(path) == expected) { "File changed before claim" }
+        Files.createLink(entry, path)
+        verifyParent()
+        check(stamp(entry) == expected && Files.isSameFile(entry, path)) { "File changed during claim" }
+        val detached = entry.resolveSibling("detach-${java.util.UUID.randomUUID()}")
+        Files.move(path, detached)
+        verifyParent()
+        val actual = stamp(detached)
+        if (actual != expected || stamp(entry) != expected || !Files.isSameFile(detached, entry)) {
+            // Preserve both names if another save has already taken the destination.
+            Files.createLink(path, detached)
+            verifyParent()
+            check(stamp(path) == actual && stamp(detached) == actual && Files.isSameFile(path, detached))
+            Files.delete(detached)
+            error("File changed while detaching")
+        }
+        Files.delete(detached)
+    }
+
     // CREATE_DIRECTORY excludes other publishers. The private transaction is outside
     // src/ and gradle/ so scans never need a wildcard exception for staging files.
     fun commit(step: (CommitStep, Path) -> Unit): List<ReportNote> {
@@ -372,11 +394,8 @@ internal class ProjectPlan(private val root: Path) {
 
         fun claim(path: Path) {
             step(CommitStep.CLAIM, path)
-            verifyParent(path)
-            require(stamp(path) == original.getValue(path)) { "Original changed before claim" }
             val backup = transaction.resolve("${backups.size}-${path.fileName}.bak")
-            // Check the object actually removed from the namespace, not just a prior stat.
-            Files.move(path, backup, ATOMIC_MOVE)
+            claimEntry(path, backup, original.getValue(path)) { verifyParent(path) }
             backups[path] = backup
             step(CommitStep.CLAIMED, path)
             checkJournal()
@@ -434,14 +453,14 @@ internal class ProjectPlan(private val root: Path) {
                     "Recovery copy identity or contents changed"
                 }
             }
-            // Quarantine before inspecting. A concurrent replacement (even byte-identical)
-            // belongs to the editor. Put it back without overwriting a newer save.
+            // A concurrent replacement (even byte-identical) belongs to the editor.
             for ((path, output) in published.entries.reversed()) recover {
                 verifyParent(path)
                 backups[path]?.let { verifyBackup(path, it) }
                 val held = transaction.resolve(staged.getValue(path).fileName.toString() + ".held")
-                Files.move(path, held, ATOMIC_MOVE)
-                if (stamp(held) != output) Files.createLink(path, held)
+                claimEntry(path, held, output) { verifyParent(path) }
+                checkJournal()
+                require(stamp(held) == output) { "Quarantined output changed" }
                 Files.delete(held)
             }
             for ((path, backup) in backups.entries.reversed()) recover {
@@ -472,9 +491,11 @@ internal class ProjectPlan(private val root: Path) {
                 Files.delete(backup)
             }
             for ((path, tmp) in staged) {
+                checkJournal()
                 require(stamp(tmp) == stagedStamps[path]) { "Staged file changed" }
                 Files.delete(tmp)
             }
+            checkJournal()
             Files.delete(transaction)
         } catch (failure: Exception) {
             return listOf(ReportNote("Cleanup warning",
