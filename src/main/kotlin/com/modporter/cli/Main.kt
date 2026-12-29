@@ -11,6 +11,7 @@ import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.ProjectRoot
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.report.ReportGenerator
@@ -106,7 +107,7 @@ class PortCommand : CliktCommand(
             migrationUsage { MigrationEngine.resolveExplicitRootStage(src,from!!,to!!,stageId!!,experimental) } else null
         val request = if (rootStage == null) resolveMigrationRequest(src, from, to, pipelineId, experimental) else null
         val context = rootStage ?: requireNotNull(request).context
-        val sourceRoot = request?.sourceRoot ?: src.toAbsolutePath().normalize()
+        val sourceRoot = request?.sourceRoot ?: migrationUsage { ProjectRoot.directory(src) }
         if (stageId == null && stageInput != null) throw UsageError("--stage-input requires --stage.")
         val stage = stageId?.let { id ->
             migrationUsage { MigrationEngine.requireOptInStage(context, id) }
@@ -127,7 +128,8 @@ class PortCommand : CliktCommand(
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         val suffix = if (request?.legacy == true) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
-        val projectDir = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
+        val output = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
+        val projectDir = if (!dryRun && stage == null) migrationUsage { ProjectRoot.destination(output) } else output
         if (request?.legacy == true) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 

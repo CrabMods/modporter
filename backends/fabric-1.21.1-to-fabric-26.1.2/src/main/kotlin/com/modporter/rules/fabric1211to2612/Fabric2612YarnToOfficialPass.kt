@@ -77,7 +77,7 @@ internal class Fabric2612YarnToOfficialPass(
         val pair = sdk.sdkPair ?: return ClassTable(emptyMap())
         val interJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("intermediary-1.21.1") }
         val yarnJar = pair.sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.21.1") }
-        val mojangTxt = pair.sourceClasspath.mapNotNull { it.parent }.distinct()
+        val mojangTxt = pair.sourceClasspath.map(pair::originalDirectory).distinct()
             .map { it.resolve("mojang-client-mappings-1.21.1.txt") }
             .firstOrNull { it.isRegularFile() }
         if (interJar == null || yarnJar == null || mojangTxt == null) {

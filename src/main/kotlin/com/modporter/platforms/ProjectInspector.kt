@@ -1,6 +1,7 @@
 package com.modporter.platforms
 
 import com.modporter.core.pipeline.GradleModLayout
+import com.modporter.core.pipeline.ProjectRoot
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Properties
@@ -71,7 +72,7 @@ object ProjectInspector {
 
     /** An explicitly selected loader module still needs its declared Gradle root, siblings, and wrapper. */
     fun inspectMigrationSource(source: Path): ProjectInspection {
-        val leaf = source.toAbsolutePath().normalize()
+        val leaf = ProjectRoot.directory(source)
         if (!leaf.resolve("settings.gradle").isRegularFile() && !leaf.resolve("settings.gradle.kts").isRegularFile()) {
             val parent = generateSequence(leaf.parent) { it.parent }.take(2).firstOrNull { root ->
                 leaf in includedModules(root) && GradleModLayout.modModule(root) == leaf

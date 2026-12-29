@@ -11,7 +11,7 @@ class PipelineResultTest {
 
     @Test
     fun everyPassReceivesTheSameAbsoluteProjectPath() {
-        val input = Path.of(".", "unused", "..")
+        val input = Path.of(".", ".")
         val expected = input.toAbsolutePath().normalize()
         val rule = object : ProjectScopedPass {
             override val name = "Source ownership"

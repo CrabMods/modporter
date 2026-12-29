@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.ProjectCopy
+import com.modporter.core.pipeline.ProjectRoot
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.PlatformProfile
@@ -1591,7 +1592,11 @@ internal class MultiHopRunner(
 
         // 1. Validate producer JAR and paths BEFORE creating any intermediate directories.
         val (producerJarPath, producerSha256) = resolveProducerJar(request.producerJar)
-        val sourceRoot = requireExistingCanonicalDirectory(request.sourceDir, "source project")
+        val supplied = ProjectRoot.absolute(request.sourceDir)
+        val sourceRoot = requireExistingCanonicalDirectory(supplied, "source project")
+        verifyRequire(sourceRoot == supplied, MultiHopVerificationErrorCode.SYMLINK_REFUSED) {
+            "Linked source project directory refused: $supplied"
+        }
         val intermediateRoot = resolveTargetPath(request.intermediateRoot)
         require(!intermediateRoot.startsWith(sourceRoot) && !sourceRoot.startsWith(intermediateRoot)) {
             "Intermediate root ($intermediateRoot) and source project ($sourceRoot) must not overlap"

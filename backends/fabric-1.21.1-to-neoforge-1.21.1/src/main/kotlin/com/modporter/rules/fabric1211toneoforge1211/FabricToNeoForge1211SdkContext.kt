@@ -588,9 +588,9 @@ internal class FabricToNeoForge1211SdkContext(
 
     private fun findMappingFile(prefix: String, extension: String): Path? {
         val pair = sdkPair ?: return null
-        val candidates = (pair.sourceClasspath + listOf(pair.source)).flatMap { path ->
-            listOfNotNull(path, path.parent)
-        }.distinct()
+        val jars = pair.sourceClasspath + listOf(pair.source)
+        // Only locked JARs participate in attribution. Text mappings live beside the originals.
+        val candidates = if (extension == ".jar") jars else jars.map(pair::originalDirectory).distinct()
         for (c in candidates) {
             if (c.isRegularFile() && c.fileName.toString().startsWith(prefix) && c.fileName.toString().endsWith(extension)) {
                 return c

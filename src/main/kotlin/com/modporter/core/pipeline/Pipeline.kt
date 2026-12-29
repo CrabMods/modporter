@@ -1,7 +1,6 @@
 package com.modporter.core.pipeline
 
 import mu.KotlinLogging
-import java.nio.file.Files
 import java.nio.file.Path
 import com.modporter.platforms.ObservedGradleModuleSelection
 import java.util.concurrent.TimeUnit
@@ -34,10 +33,9 @@ class Pipeline(
         upstreamResults: List<PassResult> = emptyList(),
     ): PipelineResult {
         require(dryRun) { "Graph scope analysis must not apply changes" }
-        val root = buildRoot.toRealPath()
-        val moduleDir = root.resolve(scope.module.relativeDirectory).normalize()
-        require(Files.isDirectory(moduleDir) && moduleDir.toRealPath() == moduleDir &&
-                moduleDir.startsWith(root) && scope.directory == moduleDir) {
+        val root = ProjectRoot.directory(buildRoot)
+        val moduleDir = ProjectRoot.directory(root.resolve(scope.module.relativeDirectory))
+        require(moduleDir.startsWith(root) && scope.directory == moduleDir) {
             "Observed Gradle analysis scope no longer belongs to the authenticated build root"
         }
         return recordTiming("pipeline", pipelineName) { runPasses(root, moduleDir, phase, upstreamResults) }
@@ -49,7 +47,7 @@ class Pipeline(
         observedPhase: ObservedPhase? = null,
         upstreamResults: List<PassResult> = emptyList(),
     ): PipelineResult {
-        val project = projectDir.toAbsolutePath().normalize()
+        val project = ProjectRoot.directory(projectDir)
         logger.info { "Starting $pipelineName pipeline on: $project" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }
 
@@ -60,7 +58,7 @@ class Pipeline(
         val unrunPasses = mutableListOf<UnrunPass>()
         var pipelineFailure: Throwable? = null
         try {
-            val modDir = observedModule ?: GradleModLayout.modModule(project)
+            val modDir = ProjectRoot.directory(observedModule ?: GradleModLayout.modModule(project))
             if (modDir != project) logger.info { "Multi-project build: migrating mod module $modDir" }
             for ((index, pass) in sortedPasses.withIndex()) {
                 val passDir = if (pass.migratesBuildRoot) project else modDir

@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.ProjectCopy
+import com.modporter.core.pipeline.ProjectRoot
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.rules.OptInPortStage
@@ -28,14 +29,24 @@ object MigrationEngine {
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         requireRegisteredRoute(context)
+        val root = ProjectRoot.directory(project)
         options.portCandidates.verifyFor(context.target.coordinate)
+        val sdk = options.sdkPair
+        return if (sdk == null) execute(root, context, options, dryRun, confidence)
+        else sdk.withVerifiedSnapshot { snapshot ->
+            execute(root, context, options.copy(sdkPair = snapshot), dryRun, confidence)
+        }
+    }
+
+    private fun execute(root: Path, context: MigrationContext, options: PipelineOptions,
+                        dryRun: Boolean, confidence: Confidence): PipelineResult {
         val rulePacks = context.route.rulePacks
         val passes = rulePacks.flatMap { RulePacks.create(it, context, options) }
         val name = "${context.source.platform} → ${context.target.platform}"
         if (dryRun && rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
-            return previewOnCopy(project, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
+            return previewOnCopy(root, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
         }
-        return Pipeline(passes, confidence, dryRun, name, context).run(project)
+        return Pipeline(passes, confidence, dryRun, name, context).run(root)
     }
 
     private fun previewOnCopy(project: Path, pipeline: Pipeline, confidence: Confidence): PipelineResult {
@@ -76,7 +87,7 @@ object MigrationEngine {
     }
 
     private fun inspectHomogeneousRoot(project: Path, source: com.modporter.platforms.PlatformCoordinate): List<String> {
-        val root = project.toRealPath()
+        val root = ProjectRoot.directory(project)
         val inspection = com.modporter.platforms.ProjectInspector.inspect(root)
         require(inspection.modules.isNotEmpty() && inspection.modules.any { it.directory==root } &&
             inspection.modules.all { it.directory.startsWith(root) && it.directory.toRealPath()==it.directory } &&
@@ -97,11 +108,12 @@ object MigrationEngine {
     fun runOptInStage(project: Path, context: MigrationContext, request: OptInPortStage,
                       dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
         requireRegisteredRoute(context)
+        val root = ProjectRoot.directory(project)
         val capability=OptInPortStages.provider(context,request.id)
-        if (capability.acceptsHomogeneousSourceRoot(request.id)) inspectHomogeneousRoot(project,context.source.coordinate)
+        if (capability.acceptsHomogeneousSourceRoot(request.id)) inspectHomogeneousRoot(root,context.source.coordinate)
         val passes=capability.createOptInPortStage(context,request)
         require(passes.isNotEmpty()) { "Selected opt-in stage produced no execution passes" }
-        return Pipeline(passes,confidence,dryRun,"Opt-in stage ${request.id}",context).run(project)
+        return Pipeline(passes,confidence,dryRun,"Opt-in stage ${request.id}",context).run(root)
     }
 
     private fun requireRegisteredRoute(context: MigrationContext) {

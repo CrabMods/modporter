@@ -34,6 +34,62 @@ class VersionedMigrationTest {
         files.filter { it.isRegularFile() }.toList().associate { root.relativize(it).toString() to it.readText() }
     }
 
+    @Test fun `engine refuses traversal before preview copying or apply`() {
+        val root = mod("project")
+        val alias = root.resolve("src/..")
+        val before = snapshot(root)
+        val direct = MigrationEngine.context(MigrationRoutes.planner.plan(forge, neo))
+        val copied = MigrationEngine.context(MigrationRoutes.planner.plan(
+            PlatformCoordinate.parse("forge@1.7.10"), PlatformCoordinate.parse("forge@1.8.9")
+        ), allowExperimental = true)
+        val options = PipelineOptions(offline = true, resolveDeps = false)
+        for (context in listOf(direct, copied)) {
+            for (preview in listOf(true, false)) {
+                val error = assertFailsWith<IllegalArgumentException> {
+                    MigrationEngine.run(alias, context, options, dryRun = preview)
+                }
+                assertContains(error.message.orEmpty(), "Project root must not contain '..'")
+                assertEquals(before, snapshot(root))
+            }
+        }
+    }
+
+    @Test fun `CLI rejects traversal before inspection and before creating output`() {
+        val root = mod("project")
+        val args = listOf("--from", "$forge", "--to", "$neo")
+        val alias = root.resolve("src/..")
+        val output = temp.resolve("output")
+        assertFailsWith<UsageError> { AnalyzeCommand().parse(args + listOf("--src", "$alias")) }
+        assertFailsWith<UsageError> {
+            PortCommand().parse(args + listOf("--src", "$alias", "--out", "$output"))
+        }
+        assertFailsWith<UsageError> {
+            PortCommand().parse(args + listOf("--src", "$root", "--out", root.resolve("../output").toString()))
+        }
+        assertFalse(output.exists())
+    }
+
+    @Test fun `pipeline accepts dot segments and refuses traversal and non-directories`() {
+        val pipeline = Pipeline(emptyList(), dryRun = true)
+        val root = mod("project..name")
+        assertEquals(0, pipeline.run(root.resolve(".")).totalErrors)
+        for (bad in listOf(root.resolve("src/.."), root.resolve("missing"), root.resolve("src/main/java/example/Example.java"))) {
+            assertFailsWith<IllegalArgumentException> { pipeline.run(bad) }
+        }
+    }
+
+    @Test fun `engine rejects linked roots and linked ancestors before preview`() {
+        val root = mod("project")
+        val link = temp.resolve("link")
+        org.junit.jupiter.api.Assumptions.assumeTrue(runCatching { Files.createSymbolicLink(link, root) }.isSuccess)
+        val context = MigrationEngine.context(MigrationRoutes.planner.plan(forge, neo))
+        for (path in listOf(link, link.resolve("src"))) {
+            assertFailsWith<IllegalArgumentException> {
+                MigrationEngine.run(path, context, PipelineOptions(offline = true), dryRun = true)
+            }
+        }
+    }
+
     @Test fun `calendar versions are exact IDs and aliases retain the old endpoints`() {
         assertNotEquals(PlatformCoordinate("neoforge", "1.21.1"), PlatformCoordinate("neoforge", "1.21.11"))
         assertEquals("neoforge@26.1.2", next.toString())

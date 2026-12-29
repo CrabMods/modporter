@@ -1,13 +1,14 @@
 package com.modporter.core.pipeline
 
 import java.nio.file.Path
+import org.junit.jupiter.api.io.TempDir
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
 
 class ProjectScopedPassTest {
-    private val project = Path.of("owned-project").toAbsolutePath()
+    @TempDir lateinit var project: Path
     private class Scoped(
         override val name: String,
         override val order: Int,
