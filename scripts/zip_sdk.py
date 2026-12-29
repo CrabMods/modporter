@@ -26,6 +26,7 @@ JDKS = {
     "forge-1.19.2-to-forge-1.20.1": (17,),
     "forge-1.20.1-to-forge-1.19.2": (17,),
     "fabric-1.18.2-to-fabric-1.17.1": (17,),
+    "fabric-1.18.2-to-fabric-1.19.2": (17,),
     "fabric-1.19.2-to-fabric-1.20.1": (17,),
     "fabric-1.20.1-to-fabric-1.21.1": (17, 25),
     "fabric-1.21.1-to-fabric-26.1.2": (25,),
