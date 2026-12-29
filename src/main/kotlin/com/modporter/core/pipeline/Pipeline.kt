@@ -2,6 +2,7 @@ package com.modporter.core.pipeline
 
 import mu.KotlinLogging
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import com.modporter.platforms.ObservedGradleModuleSelection
 import java.util.concurrent.TimeUnit
@@ -20,14 +21,22 @@ class Pipeline(
 ) {
     companion object {
         /** Check the caller's spelling before normalization, layout discovery or preview copying. */
-        fun requireProjectRoot(path: Path) {
-            require(path.none { it.toString() == ".." }) { "Project root contains traversal" }
+        fun requireProjectRoot(path: Path) = requireDirectRoot(path, prospective = false)
+
+        /** Only a confirmed missing suffix may be created by the caller. */
+        fun requireOutputRoot(path: Path) = requireDirectRoot(path, prospective = true)
+
+        private fun requireDirectRoot(path: Path, prospective: Boolean) {
+            require(path.none { it.toString() == ".." }) {
+                if (prospective) "Output root contains traversal" else "Project root contains traversal"
+            }
             val absolute = path.toAbsolutePath().normalize()
             var current = requireNotNull(absolute.root)
             for (part in absolute) {
                 current = current.resolve(part)
-                require(!Files.isSymbolicLink(current) && current.toRealPath() == current) {
-                    "Indirect project root"
+                if (prospective && Files.notExists(current, NOFOLLOW_LINKS)) return
+                require(Files.isDirectory(current, NOFOLLOW_LINKS) && current.toRealPath() == current) {
+                    if (prospective) "Indirect output root" else "Indirect project root"
                 }
             }
         }

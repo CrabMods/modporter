@@ -10,6 +10,7 @@ import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.LegacyRoutes as PipelineRegistry
@@ -103,8 +104,8 @@ class PortCommand : CliktCommand(
 
     override fun run() {
         migrationUsage {
-            com.modporter.core.pipeline.Pipeline.requireProjectRoot(src)
-            require(out?.none { it.toString() == ".." } != false) { "Output root contains traversal" }
+            Pipeline.requireProjectRoot(src)
+            out?.let { Pipeline.requireOutputRoot(it) }
         }
         val rootStage = if (stageId != null && from != null && from != "auto" && to != null && pipelineId == null)
             migrationUsage { MigrationEngine.resolveExplicitRootStage(src,from!!,to!!,stageId!!,experimental) } else null
@@ -146,6 +147,7 @@ class PortCommand : CliktCommand(
         val inPlace = projectDir.toAbsolutePath().normalize() == sourceRoot &&
             src.toAbsolutePath().normalize() == sourceRoot
         if (!dryRun && stage == null && !inPlace) {
+            if (out == null) migrationUsage { Pipeline.requireOutputRoot(projectDir) }
             val sourcePath = sourceRoot.toRealPath()
             val outputPath = projectDir.toAbsolutePath().normalize()
             if (outputPath.startsWith(sourcePath)) throw UsageError("Output must not be inside the source project")
@@ -217,7 +219,7 @@ class AnalyzeCommand : CliktCommand(
     private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
-        migrationUsage { com.modporter.core.pipeline.Pipeline.requireProjectRoot(src) }
+        migrationUsage { Pipeline.requireProjectRoot(src) }
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
