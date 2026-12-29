@@ -45,9 +45,15 @@ def validate_markdown(markdown, ledger):
                     "## Changes Requiring Automated Validation"]:
         raise ValueError("Missing, repeated or contradictory migration section")
     total = sum(rule["changes"] for row in ledger["passes"] for rule in row["rules"])
-    # Detect alternate spellings before comparing the original lines exactly.
-    field = re.compile(r"^\s*(?:[-+*]\s*|\d+[.)]\s+)?(?:(?:\*\*|__)\s*)?(?:Mode|Route|Total)(?:\b|__)", re.I)
-    fields = [line for line in lines if field.match(line)]
+    # Normalize only for detection. Compare the original lines with the ledger below.
+    wrappers = str.maketrans("", "", "*_`")  # Also removes '*' list markers.
+    markers = re.compile(r"^(?:(?:[-+]|\d+[.)]) *)+")
+    field = re.compile(r"^(?:Mode|Route|Total)\b|\b(?:Mode|Route|Total ?(?:changes|skipped|errors)) *[:=]", re.I)
+    fields = []
+    for line in lines:
+        candidate = " ".join(line.translate(wrappers).split())
+        if field.search(markers.sub("", candidate)):
+            fields.append(line)
     expected = ["**Mode**: APPLIED", f"**Total changes**: {total}", "**Total skipped**: 0",
                 "**Total errors**: 0", f"- Route: `{ledger['route']}`"]
     if sorted(fields) != sorted(expected):

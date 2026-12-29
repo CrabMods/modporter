@@ -56,6 +56,21 @@ SUMMARY += tables(fixture())
 
 
 class ReceiptTest(unittest.TestCase):
+    def test_rejects_nested_and_inline_summary_duplicates(self):
+        data = fixture()
+        report = SUMMARY
+        total = sum(rule["changes"] for row in data["passes"] for rule in row["rules"])
+        for key, same, other in (("Route", data["route"], "other"), ("Mode", "APPLIED", "DRY RUN"),
+                                 ("Total changes", str(total), "999"), ("Total skipped", "0", "1"),
+                                 ("Total errors", "0", "1")):
+            spaced = key.replace(" ", " \t ")
+            for value in (same, other):
+                for line in (f"- *{key}*: {value}", f"* _{key}_: {value}", f"- - {key}: {value}",
+                             f"1. + 2) * - `**_{spaced}_**`: `{value}`", f"`{key}`: {value}",
+                             f"+ {key[0]}*{key[1:]}*: {value}", f"Note — _{spaced}_: {value}"):
+                    with self.subTest(line=line), self.assertRaises(ValueError):
+                        smoke.validate_reports(report + line, json.dumps(data))
+
     def test_rejects_alternate_summary_keys_and_bullets(self):
         report = SUMMARY
         for key, value in (("Route", "other"), ("Mode", "DRY RUN"), ("Total changes", "999"),
