@@ -7,6 +7,7 @@ import com.sun.source.util.TreePathScanner;
 import com.sun.source.util.Trees;
 import javax.lang.model.element.*;
 import javax.lang.model.type.*;
+import javax.lang.model.util.ElementFilter;
 import javax.lang.model.util.Elements;
 import javax.lang.model.util.Types;
 import javax.tools.*;
@@ -522,6 +523,7 @@ final class TypedMigration {
                 final Set<Element> parameters = new HashSet<>();
                 final Set<Tree> scopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 final Deque<TreePath> work = new ArrayDeque<>();
+                final Set<TypeElement> constructed = new HashSet<>();
                 boolean hasCallback;
                 boolean opaque;
 
@@ -569,23 +571,84 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitClass(ClassTree node, Void p) {
-                    if (trees.getElement(getCurrentPath()) instanceof TypeElement owner) {
-                        for (TypeMirror type : types.directSupertypes(owner.asType())) {
-                            if (functional(type)) hasCallback = true;
-                            TreePath parent = declarations.get(types.asElement(type));
-                            if (parent != null) work.add(parent);
+                    // A local class declaration alone executes none of its members.
+                    return null;
+                }
+
+                private void inspectConstruction(TypeElement owner) {
+                    if (!constructed.add(owner)) return;
+
+                    // A compiled, non-functional interface can itself extend a SAM.
+                    // Visit declarations once even through diamonds and generic substitutions.
+                    Set<TypeElement> seen = new HashSet<>();
+                    Deque<TypeMirror> hierarchy = new ArrayDeque<>();
+                    hierarchy.add(owner.asType());
+                    while (!hierarchy.isEmpty()) {
+                        TypeMirror type = hierarchy.removeFirst();
+                        if (type.getKind() != TypeKind.DECLARED || !(types.asElement(type) instanceof TypeElement base)) {
+                            throw new IllegalArgumentException("Unresolved callback supertype: " + type);
+                        }
+                        if (!seen.add(base)) continue;
+                        var parents = types.directSupertypes(type);
+                        if (parents.isEmpty() && !base.equals(elements.getTypeElement("java.lang.Object"))) {
+                            throw new IllegalArgumentException("Incomplete callback hierarchy: " + base);
+                        }
+                        hierarchy.addAll(parents);
+                        if (functional(type)) followSam(owner, base);
+
+                        TreePath source = declarations.get(base);
+                        if (source == null || !(source.getLeaf() instanceof ClassTree tree)) continue;
+                        for (Tree member : tree.getMembers()) {
+                            if (member instanceof BlockTree || member instanceof VariableTree field &&
+                                    field.getInitializer() != null) work.add(new TreePath(source, member));
                         }
                     }
-                    return super.visitClass(node, p);
+                }
+
+                private void followSam(TypeElement owner, TypeElement contract) {
+                    hasCallback = true;
+                    // Resolve in the constructed type: an inherited method can implement
+                    // the contract even when its declaring class has no such interface.
+                    var members = ElementFilter.methodsIn(elements.getAllMembers(owner));
+                    for (var method : ElementFilter.methodsIn(elements.getAllMembers(contract))) {
+                        if (!method.getModifiers().contains(Modifier.ABSTRACT) || objectMethod(method)) continue;
+                        boolean resolved = false;
+                        for (var candidate : members) {
+                            if (!candidate.getSimpleName().equals(method.getSimpleName()) ||
+                                    !elements.overrides(candidate, method, owner)) continue;
+                            TreePath body = declarations.get(candidate);
+                            if (body != null && body.getLeaf() instanceof MethodTree tree && tree.getBody() != null) {
+                                work.add(body);
+                                resolved = true;
+                            }
+                        }
+                        if (!resolved) opaque = true;
+                    }
+                }
+
+                // Redeclarations of public Object methods do not count toward a SAM.
+                private boolean objectMethod(ExecutableElement method) {
+                    TypeElement object = elements.getTypeElement("java.lang.Object");
+                    for (var member : ElementFilter.methodsIn(object.getEnclosedElements())) {
+                        if (member.getModifiers().contains(Modifier.PUBLIC) &&
+                                member.getSimpleName().equals(method.getSimpleName()) &&
+                                types.isSubsignature((ExecutableType) method.asType(), (ExecutableType) member.asType())) {
+                            return true;
+                        }
+                    }
+                    return false;
                 }
 
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
+                    // this()/super() and void or primitive helpers can install callbacks.
+                    Element selected = trees.getElement(getCurrentPath());
+                    List<TreePath> targets = selected instanceof ExecutableElement method
+                        ? dispatchTargets(method) : List.of();
+                    work.addAll(targets);
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
                     if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID) {
                         if (possibleCallable(result)) hasCallback = true;
-                        if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) {
-                            List<TreePath> targets = dispatchTargets(method);
-                            work.addAll(targets);
+                        if (selected instanceof ExecutableElement method) {
                             // An unknown implementation can expose mutable storage or another
                             // executable. A final JDK value cannot carry either one.
                             if ((targets.isEmpty() || openDispatch(method)) && !valueType(result, false)) opaque = true;
@@ -601,43 +664,21 @@ final class TypedMigration {
                         List<TreePath> targets = dispatchTargets(method);
                         work.addAll(targets);
                         if (targets.isEmpty() || openDispatch(method)) opaque = true;
+                        if (method.getKind() == ElementKind.CONSTRUCTOR) {
+                            inspectConstruction((TypeElement) method.getEnclosingElement());
+                        }
                     } else opaque = true;
-                    if (node.getMode() == MemberReferenceTree.ReferenceMode.NEW && target != null) {
-                        TreePath owner = declarations.get(target.getEnclosingElement());
-                        if (owner != null) work.add(owner);
-                    }
                     return scan(node.getQualifierExpression(), p);
                 }
 
                 @Override public Void visitNewClass(NewClassTree node, Void p) {
-                    // A plain wrapper can create a callback in a constructor or field initializer.
-                    TreePath owner = constructedClass(getCurrentPath());
-                    if (owner != null) work.add(owner);
-                    else if (node.getClassBody() != null) work.add(new TreePath(getCurrentPath(), node.getClassBody()));
-                    else if (trees.getTypeMirror(getCurrentPath()) instanceof DeclaredType type &&
-                            types.directSupertypes(type).stream().anyMatch(VerticalFlow.this::functional)) {
-                        hasCallback = true;
-                    }
+                    if (trees.getElement(getCurrentPath()) instanceof ExecutableElement ctor) {
+                        work.addAll(dispatchTargets(ctor));
+                        inspectConstruction((TypeElement) ctor.getEnclosingElement());
+                    } else opaque = true;
                     scan(node.getEnclosingExpression(), p);
                     return scan(node.getArguments(), p);
                 }
-            }
-
-            private TreePath constructedClass(TreePath path) {
-                return trees.getElement(path) instanceof ExecutableElement ctor &&
-                    ctor.getEnclosingElement() instanceof TypeElement owner ? declarations.get(owner) : null;
-            }
-
-            private TreePath implementation(TreePath path) {
-                NewClassTree creation = (NewClassTree) path.getLeaf();
-                if (creation.getClassBody() != null) return new TreePath(path, creation.getClassBody());
-                if (!(trees.getElement(path) instanceof ExecutableElement constructor) ||
-                        !(constructor.getEnclosingElement() instanceof TypeElement owner)) return null;
-                if (owner.getNestingKind() == NestingKind.LOCAL ||
-                        types.directSupertypes(owner.asType()).stream().anyMatch(this::functional)) {
-                    return declarations.get(owner);
-                }
-                return null;
             }
 
             private Closure closure(TreePath path) {
@@ -707,11 +748,6 @@ final class TypedMigration {
                     return null;
                 }
 
-                @Override public Void visitNewClass(NewClassTree node, Void p) {
-                    if (implementation(getCurrentPath()) != null) callback(getCurrentPath());
-                    return super.visitNewClass(node, p);
-                }
-
                 @Override public Void visitClass(ClassTree node, Void p) { return null; }
             }
 
@@ -736,8 +772,7 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitNewClass(NewClassTree node, Void p) {
-                    TreePath owner = constructedClass(getCurrentPath());
-                    if (owner != null) include(owner);
+                    include(getCurrentPath());
                     return super.visitNewClass(node, p);
                 }
 
@@ -1032,15 +1067,8 @@ final class TypedMigration {
                 private final Set<Tree> targetScopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 private boolean resolved, opaque;
 
-                private TreePath wrapperTarget(TreePath path) {
-                    if (implementation(path) != null) return null; // Inputs already follows these.
-                    TreePath owner = constructedClass(path);
-                    return owner != null && closure(owner).mayCarryCallback() ? owner : null;
-                }
-
                 @Override public Void visitNewClass(NewClassTree node, Void p) {
-                    TreePath target = wrapperTarget(getCurrentPath());
-                    if (target != null) callback(target);
+                    if (closure(getCurrentPath()).mayCarryCallback()) callback(getCurrentPath());
                     return super.visitNewClass(node, p);
                 }
 
@@ -1120,10 +1148,9 @@ final class TypedMigration {
                             if (targets.isEmpty() || openDispatch(method)) opaque = true;
                         } else if (node instanceof IdentifierTree && variable(path) != null) {
                             reference(variable(path));
-                        } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree ||
-                                node instanceof NewClassTree && implementation(path) != null) {
+                        } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree) {
                             callback(path);
-                        } else if (node instanceof NewClassTree && wrapperTarget(path) != null) {
+                        } else if (node instanceof NewClassTree && closure(path).mayCarryCallback()) {
                             scan(path, null);
                         } else {
                             opaque = true;

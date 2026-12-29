@@ -1331,12 +1331,42 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun erasedBuilderRetainsItsInheritedIntConsumerCallback() {
+        javaFile.writeText(javaFile.readText().replace("class Example {", """
+            class Example {
+                static class Sink implements java.util.stream.IntStream.Builder {
+                    public void accept(int v) { long n = 32L; n += v; }
+                    public java.util.stream.IntStream build() { return null; }
+                }
+                static class Parent {
+                    public void accept(int v) { long n = 32L; n += v; }
+                }
+                static class Inherited extends Parent implements java.util.stream.IntStream.Builder {
+                    public java.util.stream.IntStream build() { return null; }
+                }
+        """.trimIndent()))
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        checkVerticalFlows(
+            "$forwardCall Object alias = new Sink(); $call",
+            "$forwardCall Object alias = new Inherited(); $call",
+            """
+                $forwardCall
+                Object alias = new java.util.stream.IntStream.Builder() {
+                    public void accept(int v) { long n = 32L; n += v; }
+                    public java.util.stream.IntStream build() { return null; }
+                };
+                $call
+            """
+        )
+    }
+
     @Test fun pureWrapperFieldsDoNotGuardUnrelatedArithmetic() {
         javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             static class Plain {
                 final Object value = new Object();
                 static Plain build() { return new Plain(); }
                 static Plain build(int ignored) { return new Plain(); }
+                static Object unused() { return null; }
             }
             static void consume(Object value, int y) {}
             boolean height(World world) {
