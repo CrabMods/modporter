@@ -1,8 +1,9 @@
 {
-  "tag": "v0.5.21",
-  "archive": "modporter-0.5.21-components.zip",
-  "sha256": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
+  "tag": "v0.5.22",
+  "archive": "modporter-0.5.22-components.zip",
+  "sha256": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
   "pipelines": {
+    "fabric-1.18.2-to-fabric-1.19.2": "backend-fabric-1182",
     "fabric-1.19.2-to-fabric-1.20.1": "backend-fabric-1192",
     "fabric-1.20.1-to-fabric-1.21.1": "backend-fabric-1201",
     "fabric-1.21.1-to-fabric-26.1.2": "backend-fabric-2612",
@@ -22,12 +23,12 @@
   },
   "coverage": {
     "schema": "modporter.coverage.v1",
-    "tag": "v0.5.21",
-    "archiveSha256": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
-    "projectCount": 103,
+    "tag": "v0.5.22",
+    "archiveSha256": "7adc85673f64c256b3233131861d143886485e950c73ea42b8ea31f1e706e7e1",
+    "projectCount": 107,
     "strictProjectCount": 56,
-    "routeProjectCount": 125,
-    "thisReleaseCount": 2,
+    "routeProjectCount": 129,
+    "thisReleaseCount": 4,
     "names": {
       "abyssalcraft": "AbyssalCraft",
       "advancement-book": "Advancement Book",
@@ -41,6 +42,7 @@
       "automagy": "Automagy",
       "backpacked": "Backpacked",
       "battlegear2": "Mine & Blade: Battlegear 2",
+      "bee-fix": "Bee Fix",
       "betterdiving": "Better Diving",
       "betterportals": "YUNG's Better Portals",
       "betterstorage": "BetterStorage",
@@ -64,6 +66,7 @@
       "cow_tools": "Cow Tools",
       "create": "Create",
       "cuchazships": "Cuchaz Ships",
+      "custom-portal-api": "Custom Portal API",
       "davincisvessels": "Davinci's Vessels",
       "dungeons-gear": "Dungeons Gear",
       "dungeons-libraries": "Dungeons Libraries",
@@ -78,6 +81,7 @@
       "geore": "GeOre",
       "goblins-and-dungeons": "Goblins & Dungeons",
       "greek-fantasy": "Greek Fantasy",
+      "grind-enchantments": "Grind Enchantments",
       "guard-villagers": "Guard Villagers",
       "hotbath": "Hot Bath",
       "hydraulicraft": "Hydraulicraft",
@@ -106,6 +110,7 @@
       "ore-tweaker": "Ore Tweaker",
       "otg": "Open Terrain Generator",
       "paintthis": "Paint This!",
+      "player-pressure-plates": "Player Pressure Plates",
       "player_presence_logger": "Player Presence Logger",
       "projectblue": "Project Blue",
       "randompatches": "RandomPatches",
@@ -134,15 +139,38 @@
       "zen-summoning": "Zen Summoning"
     },
     "routes": {
+      "fabric-1.18.2-to-fabric-1.19.2": {
+        "projects": [
+          "bee-fix",
+          "custom-portal-api",
+          "grind-enchantments",
+          "player-pressure-plates"
+        ],
+        "thisRelease": [
+          "bee-fix",
+          "custom-portal-api",
+          "grind-enchantments",
+          "player-pressure-plates"
+        ],
+        "reports": [
+          {
+            "tag": "v0.5.22",
+            "file": "verification-0.5.22-fabric1182.json",
+            "projects": {
+              "grind-enchantments": "observation",
+              "custom-portal-api": "observation",
+              "player-pressure-plates": "observation",
+              "bee-fix": "observation"
+            }
+          }
+        ]
+      },
       "fabric-1.19.2-to-fabric-1.20.1": {
         "projects": [
           "cactusnerf",
           "flint-tools"
         ],
-        "thisRelease": [
-          "cactusnerf",
-          "flint-tools"
-        ],
+        "thisRelease": [],
         "reports": [
           {
             "tag": "v0.5.21",
