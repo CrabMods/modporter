@@ -1,5 +1,7 @@
 package com.modporter.rules.neoforge2612to1211
 
+import com.modporter.core.io.FileKey
+import com.modporter.core.io.PhysicalFileIdentity
 import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -13,7 +15,7 @@ internal class NeoBackportPublication(
     project: Path,
     private val checkpoint: (Step, Path) -> Unit
 ) {
-    enum class Step { PREPARE, WRITE, DELETE, PRUNE, RESTORE }
+    enum class Step { PREPARE, WRITE, DELETE, PRUNE, RESTORE, CREATED, WRITTEN, DELETED, PRUNED }
     class IncompleteRecovery(cause: Exception) : Exception("Incomplete publication recovery", cause)
 
     private class Entry(val path: Path, val before: ByteArray?, val after: ByteArray?, val prune: Boolean) {
@@ -23,8 +25,36 @@ internal class NeoBackportPublication(
 
     private val root = project.toAbsolutePath().normalize()
     private val entries = mutableListOf<Entry>()
-    private val temporary = linkedSetOf<Path>()
-    private val created = mutableListOf<Path>()
+    private val temporary = linkedMapOf<Path, FileKey>()
+    private val created = mutableListOf<() -> Unit>()
+    private val directories = mutableMapOf<Path, FileKey>()
+    private fun pin(dir: Path) {
+        val key = PhysicalFileIdentity.requireDirectory(dir).key
+        check(directories.getOrPut(dir) { key } == key) { "Directory changed during publication" }
+    }
+
+    // Capture the directory key before exposing its final name. Even a failing
+    // post-move identity read can be recovered without adopting an unknown entry.
+    private fun createParent(dir: Path) {
+        val candidate = Files.createTempDirectory(dir.parent, ".modporter-dir-")
+        val key = PhysicalFileIdentity.requireDirectory(candidate).key
+        created.add {
+            checkDirectory(dir.parent)
+            val at = if (Files.notExists(candidate, NOFOLLOW_LINKS)) dir else candidate
+            check(PhysicalFileIdentity.requireDirectory(at).key == key)
+            Files.delete(at)
+        }
+        directories[dir] = key
+        Files.move(candidate, dir)
+        checkpoint(Step.CREATED, dir)
+    }
+
+    private fun removeTemporary(file: Path) {
+        checkDirectory(file.parent)
+        if (Files.notExists(file, NOFOLLOW_LINKS)) return
+        check(PhysicalFileIdentity.requireRegularFile(file).key == temporary.getValue(file))
+        Files.delete(file)
+    }
     private val journal = mutableListOf<() -> Unit>()
 
     fun add(path: Path, before: ByteArray?, after: ByteArray?, prune: String? = null) {
@@ -34,11 +64,13 @@ internal class NeoBackportPublication(
 
     private fun checkDirectory(dir: Path, missingAllowed: Boolean = false) {
         require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Invalid project root" }
+        pin(root)
         var current = root
         for (part in root.relativize(dir)) {
             current = current.resolve(part)
             require(Files.isDirectory(current, NOFOLLOW_LINKS) ||
                 (missingAllowed && Files.notExists(current, NOFOLLOW_LINKS))) { "Invalid staged directory chain" }
+            if (Files.isDirectory(current, NOFOLLOW_LINKS)) pin(current)
         }
     }
 
@@ -59,29 +91,30 @@ internal class NeoBackportPublication(
             checkDirectory(dir)
             dir = dir.resolve(part)
             if (Files.notExists(dir, NOFOLLOW_LINKS)) {
-                Files.createDirectory(dir)
-                created.add(dir)
+                createParent(dir)
             }
             checkDirectory(dir)
         }
-        fun sibling(parent: Path, role: String): Path {
+        fun sibling(parent: Path, role: String, bytes: ByteArray): Path {
             checkDirectory(parent)
-            return Files.createTempFile(parent, ".modporter-$role-", ".tmp").also { temporary.add(it) }
+            val file = parent.resolve(".modporter-$role-${java.util.UUID.randomUUID()}.tmp")
+            if (entry.before != null) {
+                Files.copy(target, file, NOFOLLOW_LINKS, COPY_ATTRIBUTES)
+            } else Files.createFile(file)
+            val key = PhysicalFileIdentity.requireRegularFile(file).key
+            temporary[file] = key
+            if (role == "replacement") {
+                checkDirectory(parent)
+                check(PhysicalFileIdentity.requireRegularFile(file).key == key)
+                Files.write(file, bytes, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, NOFOLLOW_LINKS)
+            }
+            verify(file, bytes)
+            return file
         }
         if (entry.before != null) {
-            // A prunable directory must be empty at the last journal step.
-            val recovery = sibling(if (entry.prune) dir.parent else dir, "recovery")
-            Files.copy(target, recovery, NOFOLLOW_LINKS, COPY_ATTRIBUTES, REPLACE_EXISTING)
-            verify(recovery, entry.before)
-            entry.recovery = recovery
+            entry.recovery = sibling(if (entry.prune) dir.parent else dir, "recovery", entry.before)
         }
-        if (entry.after != null) {
-            val next = sibling(dir, "replacement")
-            if (entry.before != null) Files.copy(target, next, NOFOLLOW_LINKS, COPY_ATTRIBUTES, REPLACE_EXISTING)
-            Files.write(next, entry.after, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, NOFOLLOW_LINKS)
-            verify(next, entry.after)
-            entry.replacement = next
-        }
+        if (entry.after != null) entry.replacement = sibling(dir, "replacement", entry.after)
     }
 
     private fun apply(entry: Entry) {
@@ -89,38 +122,63 @@ internal class NeoBackportPublication(
         val target = entry.path
         checkpoint(if (entry.after == null) Step.DELETE else Step.WRITE, target)
         verify(target, entry.before)
-        entry.recovery?.let { verify(it, entry.before) }
-        if (entry.after == null) {
-            Files.delete(target)
-        } else {
-            val next = requireNotNull(entry.replacement)
-            verify(next, entry.after)
-            Files.move(next, target, ATOMIC_MOVE, REPLACE_EXISTING)
-            temporary.remove(next)
+        val previous = entry.before?.let { PhysicalFileIdentity.requireRegularFile(target).key }
+        val next = entry.replacement
+        val installed = next?.let {
+            verify(it, entry.after)
+            temporary.getValue(it).also { key -> check(PhysicalFileIdentity.requireRegularFile(it).key == key) }
         }
-        journal += {
+        val copy = entry.recovery
+        if (copy != null) {
+            verify(copy, entry.before)
+            check(PhysicalFileIdentity.requireRegularFile(copy).key == temporary.getValue(copy))
+        }
+        journal += undo@{
+            checkDirectory(target.parent)
+            val current = PhysicalFileIdentity.inspectOrNull(target)?.key
+            if (current == previous) {
+                verify(target, entry.before)
+                return@undo
+            }
+            check(current == installed)
             checkpoint(Step.RESTORE, target)
             verify(target, entry.after)
-            val copy = entry.recovery
+            check(PhysicalFileIdentity.inspectOrNull(target)?.key == installed)
             if (copy == null) Files.delete(target) else {
                 verify(copy, entry.before)
+                check(PhysicalFileIdentity.requireRegularFile(copy).key == temporary.getValue(copy))
                 Files.move(copy, target, ATOMIC_MOVE, REPLACE_EXISTING)
                 temporary.remove(copy)
             }
             verify(target, entry.before)
         }
+        verify(target, entry.before)
+        check(PhysicalFileIdentity.inspectOrNull(target)?.key == previous)
+        if (next == null) {
+            Files.delete(target)
+            checkpoint(Step.DELETED, target)
+        } else {
+            Files.move(next, target, ATOMIC_MOVE, REPLACE_EXISTING)
+            checkpoint(Step.WRITTEN, target)
+            temporary.remove(next)
+        }
         verify(target, entry.after)
+        check(PhysicalFileIdentity.inspectOrNull(target)?.key == installed)
     }
 
     private fun prune(dir: Path) {
         checkpoint(Step.PRUNE, dir)
         checkDirectory(dir)
         if (Files.list(dir).use { it.findAny().isEmpty }) {
-            Files.delete(dir)
             journal += {
                 checkDirectory(dir.parent)
-                Files.createDirectory(dir)
+                if (Files.notExists(dir, NOFOLLOW_LINKS)) {
+                    Files.createDirectory(dir)
+                    directories[dir] = PhysicalFileIdentity.requireDirectory(dir).key
+                } else pin(dir)
             }
+            Files.delete(dir)
+            checkpoint(Step.PRUNED, dir)
         }
     }
 
@@ -142,17 +200,16 @@ internal class NeoBackportPublication(
             }
             journal.asReversed().forEach(::undo)
             val retained = if (incomplete) entries.mapNotNull { it.recovery }.toSet() else emptySet()
-            for (file in temporary - retained) undo { checkDirectory(file.parent); Files.deleteIfExists(file) }
-            for (dir in created.asReversed()) undo { checkDirectory(dir); Files.delete(dir) }
+            for (file in temporary.keys - retained) undo { removeTemporary(file) }
+            created.asReversed().forEach(::undo)
             if (incomplete) throw IncompleteRecovery(failure)
             throw failure
         }
 
         // Cleanup cannot invalidate a completed journal after backup disposal has begun.
-        return temporary.mapNotNull { file ->
+        return temporary.keys.mapNotNull { file ->
             try {
-                checkDirectory(file.parent)
-                Files.delete(file)
+                removeTemporary(file)
                 null
             } catch (_: Exception) {
                 ReportNote("Atomic staging", "Committed changes. A temporary recovery copy could not be removed.")

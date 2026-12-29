@@ -30,7 +30,12 @@ def _valid_suite(producer: str | None = None, tag: str = "v0.5.15") -> dict:
         "producerRun": 51999000001,
         "producerCommit": _hex(3, 40),
         "producerSha256": prod,
-        "componentsZipSha256": _hex(4),
+        "componentsZipSha256": prod,
+        "offlineManifestRefusals": {
+            name: dict(testedProducer=prod, offline=True, preCopy=False, atomicZeroDiskDiff=True,
+                       portExit=1, reportSha256=_hex(index))
+            for index, name in enumerate(("missing", "malformed", "duplicate", "symlink"), 900)
+        },
         "policy": "verified-upstream-and-vanilla.v2",
         "roundtripPolicy": "verified-upstream-and-vanilla.v4",
         "baselineProof": {
@@ -316,6 +321,20 @@ class Neo2612BackportPublicationTest(unittest.TestCase):
         same_base["routeBRegression"]["baselineProducerSha256"] = self.producer
         with self.assertRaises(ValueError):
             self.verify(same_base)
+
+    def test_candidate_rejects_pre_copy_replay_and_wrong_zip(self):
+        def verify():
+            rs.verify_neo2612_candidate(self.suite, self.producer, self.suite["tag"])
+        verify()
+        for field, value in (("preCopy", True), ("testedProducer", _hex(700)), ("reportSha256", _hex(901))):
+            self.suite = _valid_suite()
+            self.suite["offlineManifestRefusals"]["missing"][field] = value
+            with self.assertRaises(ValueError):
+                verify()
+        self.suite = _valid_suite()
+        self.suite["componentsZipSha256"] = _hex(800)
+        with self.assertRaises(ValueError):
+            verify()
 
     def test_cli_main_enforces_neo2612_backport_publication_when_affected(self):
         with tempfile.TemporaryDirectory() as tmp:

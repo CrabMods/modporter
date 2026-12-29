@@ -81,25 +81,6 @@ internal class Neo2612To1211BuildPass(
             }
             if (propsFile.isRegularFile()) {
                 edit(propsFile) { before ->
-                    val withMc = replaceExactPin(
-                        before,
-                        listOf("minecraft_version", "minecraftVersion", "mc_version"),
-                        context.source.coordinate.minecraft,
-                        context.target.coordinate.minecraft
-                    )
-                    val neoRegex = Regex("""(?m)^([ \t]*(?:neo_forge_version|neoforge_version|neo_version|neoForgeVersion)[ \t]*=[ \t]*)([^\r\n]*)(?=\r?$)""")
-                    val neoMatches = neoRegex.findAll(withMc).toList()
-                    require(neoMatches.size == 1 && neoMatches.single().groupValues[2].trimEnd().startsWith("26.1.2.")) {
-                        "Expected one unambiguous NeoForge 26.1.2.* version property"
-                    }
-                    val withNeo = neoRegex.replace(withMc) { m ->
-                        m.groupValues[1] + loaderVersion + m.groupValues[2].takeLastWhile { it == ' ' || it == '\t' }
-                    }
-                    // Update optional range pins only when exact canonical literals match.
-                    var next = withNeo
-                    // A bounded source loader interval cannot become an open-ended
-                    // minimum. Bind only the release tested by this target profile.
-                    val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
                     fun uniqueProperty(text: String, aliases: List<String>): String? {
                         val props = object : java.util.Properties() {
                             override fun put(key: Any, value: Any): Any? {
@@ -112,6 +93,21 @@ internal class Neo2612To1211BuildPass(
                         props.load(text.reader())
                         return aliases.firstNotNullOfOrNull { props.getProperty(it) }?.trimEnd(' ', '\t')
                     }
+                    val mcKeys = listOf("minecraft_version", "minecraftVersion", "mc_version")
+                    val neoKeys = listOf("neo_forge_version", "neoforge_version", "neo_version", "neoForgeVersion")
+                    val sourceGame = context.source.coordinate.minecraft
+                    require(uniqueProperty(before, mcKeys) == sourceGame) { "Ambiguous Minecraft source binding" }
+                    val sourceLoader = requireNotNull(uniqueProperty(before, neoKeys)) { "Missing NeoForge binding" }
+                    require(Regex("""${Regex.escape(sourceGame)}\.\d+(?:-[A-Za-z0-9._-]+)?""").matches(sourceLoader)) {
+                        "Expected one unambiguous NeoForge $sourceGame version property"
+                    }
+                    val withMc = replaceExactPin(before, mcKeys, sourceGame, context.target.coordinate.minecraft)
+                    val withNeo = replaceExactPin(withMc, neoKeys, sourceLoader, loaderVersion)
+                    // Update optional range pins only when exact canonical literals match.
+                    var next = withNeo
+                    // A bounded source loader interval cannot become an open-ended
+                    // minimum. Bind only the release tested by this target profile.
+                    val loaderKeys = listOf("neo_version_range", "neoforge_version_range")
                     if (project.resolve("build.gradle").isRegularFile() &&
                         "org.tmatesoft.sqljet" in SourceMask.mask(project.resolve("build.gradle").readText(), literals = false)) {
                         sqlJetVersion = uniqueProperty(next, listOf("sqljet_version"))
@@ -189,6 +185,8 @@ internal class Neo2612To1211BuildPass(
                             require(uniqueProperty(next, keys) == "21") { "Unbound Java toolchain property" }
                         }
                     }
+                    require(uniqueProperty(next, mcKeys) == context.target.coordinate.minecraft &&
+                        uniqueProperty(next, neoKeys) == loaderVersion) { "Unbound effective target versions" }
                     next
                 }
             }

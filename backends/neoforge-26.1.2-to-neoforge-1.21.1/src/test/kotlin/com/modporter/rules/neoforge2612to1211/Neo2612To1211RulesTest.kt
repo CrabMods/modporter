@@ -266,6 +266,22 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun mandatoryPinsRejectDecodedDuplicatesAndHiddenAssignments() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        for (extra in listOf("neo_version:26.1.2.76", "neo\\u005fversion 26.1.2.76",
+            "neoForgeVersion=26.1.2.77", "minecraftVersion:26.1.2", "mc\\u005fversion 26.1.2")) {
+            val source = pins + extra
+            val (project, result) = runPipeline(mapOf("gradle.properties" to source))
+            assertTrue(result.totalErrors > 0, extra)
+            assertEquals(source, project.resolve("gradle.properties").readText())
+        }
+        val hidden = "other=joined\\\n" + pins + "minecraftVersion:26.1.2"
+        val (project, result) = runPipeline(mapOf("gradle.properties" to hidden))
+        assertTrue(result.totalErrors > 0)
+        assertEquals(hidden, project.resolve("gradle.properties").readText())
+    }
+
+    @Test
     fun minecraftRangeUsesDecodedPropertyAndUniqueLiteral() {
         val path = "gradle.properties"
         val pins = "minecraft_version=26.1.2\r\nneo_version=26.1.2.55-beta\r\n"

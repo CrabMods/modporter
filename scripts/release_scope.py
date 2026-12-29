@@ -868,6 +868,25 @@ def verify_fabric_observations(suite, producer, tag, pair, schema, loader_versio
               f"Invalid refusal record for {rid}")
 
 
+def verify_neo2612_candidate(suite, producer, tag):
+    """Require current ZIP evidence without reinterpreting archived v1 observations."""
+    verify_neo2612_backport_publication(suite, producer, tag)
+    check(suite["componentsZipSha256"] == producer, "Backport evidence belongs to another ZIP")
+    controls = suite.get("offlineManifestRefusals")
+    check(isinstance(controls, dict) and set(controls) == {"missing", "malformed", "duplicate", "symlink"},
+          "Missing offline launcher manifest controls")
+    reports = {r["reportSha256"] for r in suite["cases"] + suite["refusals"]}
+    for name, row in controls.items():
+        check(isinstance(row, dict) and row.get("testedProducer") == producer
+              and row.get("offline") is True and row.get("preCopy") is False
+              and row.get("atomicZeroDiskDiff") is True and type(row.get("portExit")) is int
+              and row["portExit"] == 1 and isinstance(row.get("reportSha256"), str)
+              and re.fullmatch(r"[0-9a-f]{64}", row["reportSha256"])
+              and row["reportSha256"] != "0" * 64 and row["reportSha256"] not in reports,
+              f"Invalid offline launcher manifest control: {name}")
+        reports.add(row["reportSha256"])
+
+
 def verify_neo2612_backport_publication(suite, producer, tag):
     """Fail-closed release gate for the NeoForge 26.1.2 -> 1.21.1 backport route."""
     def digest(value):
@@ -1300,8 +1319,9 @@ def main():
         verify_neo1211_backport_publication(neo_backport, digest, args.tag)
     if list(NEOFORGE_BACKPORT) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
-        backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
-        verify_neo2612_backport_publication(backport, digest, args.tag)
+        backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes(),
+                              object_pairs_hook=zip_consumer.unique)
+        verify_neo2612_candidate(backport, digest, args.tag)
     for pair, suffix, verify in (
         (FABRIC1182, "fabric1182", verify_fabric1182_publication),
         (FABRIC1192, "fabric1192", verify_fabric1192_publication),

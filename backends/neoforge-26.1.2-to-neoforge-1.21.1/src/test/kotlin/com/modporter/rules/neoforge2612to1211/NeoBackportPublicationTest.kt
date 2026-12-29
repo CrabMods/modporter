@@ -49,6 +49,27 @@ class NeoBackportPublicationTest {
         if (step == Step.DELETE) assertEquals(listOf("old.json", "binary", "file", "first.txt"), restored)
     }
 
+    @Test fun directoryIdentityFailureAfterCreation() = interrupt(Step.CREATED, 2)
+    @Test fun replacementMoveCompletedBeforeFailure() = interrupt(Step.WRITTEN, 1)
+    @Test fun newFileMoveCompletedBeforeFailure() = interrupt(Step.WRITTEN, 2)
+    @Test fun deleteCompletedBeforeFailure() = interrupt(Step.DELETED, 2)
+    @Test fun pruneCompletedBeforeFailure() = interrupt(Step.PRUNED, 2)
+
+    @Test
+    fun substitutedDirectoryIsNeverRemoved() {
+        val buffer = NeoBackportStagingBuffer { step, path ->
+            if (step == Step.CREATED) {
+                Files.move(path, root.resolve("saved"))
+                Files.createDirectory(path)
+                path.resolve("sentinel").writeText("external")
+                throw IOException("post-create conflict")
+            }
+        }
+        buffer.stageTextWrite(root.resolve("new/file"), "", "output", true)
+        assertFailsWith<NeoBackportPublication.IncompleteRecovery> { buffer.commit(root) }
+        assertEquals("external", root.resolve("new/sentinel").readText())
+    }
+
     @Test fun secondWriteRestoresFirstAndRemovesNewDirectories() = interrupt(Step.WRITE, 2)
     @Test fun lastDeleteRestoresBinaryTextAndDeletedFiles() = interrupt(Step.DELETE, 2)
     @Test fun pruneFailureRestoresRemovedDirectories() = interrupt(Step.PRUNE, 2)

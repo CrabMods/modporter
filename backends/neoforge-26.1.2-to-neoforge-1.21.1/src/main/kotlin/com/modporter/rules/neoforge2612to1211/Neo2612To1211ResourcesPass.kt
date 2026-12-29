@@ -18,7 +18,6 @@ import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * Updates NeoForge 26.1.2 `pack.mcmeta` (`84.0`/`101.1` -> `34`/`48`) and stock cooking recipe carriers
@@ -138,39 +137,15 @@ internal class Neo2612To1211ResourcesPass(
         }
 
         if (apply && errors.isEmpty()) {
-            if (staging != null) {
-                for (w in plannedWrites) {
-                    staging.stageTextWrite(w.file, w.before, w.after, isNewFile = w.isNewFile)
-                }
-                for (itemJson in plannedItemDeletes) {
-                    staging.stageDelete(itemJson, pruneEmptyParentNamed = "items")
-                }
-            } else {
-                for (w in plannedWrites) {
-                    if (w.isNewFile) {
-                        require(!Files.exists(w.file, NOFOLLOW_LINKS)) {
-                            "Item model unexpectedly created before apply: ${w.file}"
-                        }
-                        w.file.parent?.let { Files.createDirectories(it) }
-                        w.file.writeText(w.after)
-                    } else {
-                        require(!Files.isSymbolicLink(w.file) && w.file.readText() == w.before) {
-                            "Resource changed after planning: ${w.file}"
-                        }
-                        w.file.writeText(w.after)
-                    }
-                }
-                for (itemJson in plannedItemDeletes) {
-                    require(!Files.isSymbolicLink(itemJson)) { "Linked item definition: $itemJson" }
-                    Files.deleteIfExists(itemJson)
-                    val parent = itemJson.parent
-                    if (parent != null && Files.isDirectory(parent, NOFOLLOW_LINKS)) {
-                        val empty = Files.list(parent).use { it.findAny().isEmpty }
-                        if (empty && parent.fileName.toString() == "items") {
-                            Files.deleteIfExists(parent)
-                        }
-                    }
-                }
+            val buffer = staging ?: NeoBackportStagingBuffer()
+            for (w in plannedWrites) {
+                buffer.stageTextWrite(w.file, w.before, w.after, isNewFile = w.isNewFile)
+            }
+            for (itemJson in plannedItemDeletes) {
+                buffer.stageDelete(itemJson, pruneEmptyParentNamed = "items")
+            }
+            if (staging == null) {
+                return PassResult(name, changes, errors, notes = buffer.commit(project).notes)
             }
         }
 

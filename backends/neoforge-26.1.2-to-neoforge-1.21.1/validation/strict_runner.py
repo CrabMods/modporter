@@ -702,6 +702,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--baseline-proof", type=Path, default=None)
     parser.add_argument("--keep-staged", action="store_true")
     args = parser.parse_args(argv)
+    if not args.skip_client:
+        for label, evidence in (("--producer-jar", args.producer_jar), ("--baseline-proof", args.baseline_proof)):
+            if evidence is None or not evidence.is_file():
+                parser.error(f"Full Strict requires a file for {label}")
 
     project = args.project.resolve(strict=True)
     mod_id = detect_mod_id(project, args.mod_id)
