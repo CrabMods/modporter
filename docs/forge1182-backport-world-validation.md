@@ -8,18 +8,33 @@
 - **Route ID**: `forge-1.19.2-to-forge-1.18.2` (component backend `backends/forge-1.19.2-to-forge-1.18.2`, component `order: 15`)
 - **Source SDK**: Forge `1.19.2-43.5.0` (official Mojang mappings, Java 17)
 - **Target SDK**: Forge `1.18.2-40.3.0` (official Mojang mappings, Java 17, ForgeGradle `6.0.54`, Gradle `8.8`)
-- **Producer (M5 Head)**: `modporter-0.5.13-all.jar` (`9c996b1ec52ad526e3ae45041362260b30f3b785535a32f097739611fc8dfbaf`, components ZIP `f52c622c56b94a648985a5934fd0f54e2664a5000d8d200169c5fb497e5f1423`; full 10-mod + cold-smoke + Xvfb matrix executed on M4 producer `709b9622d158e45fd0d67a61caa0062f6d0c9219e47226b4906a019a51a2145b`, with M5 `ironchest` Boot #1/#2 regression `ae400da9269312571dd26936680ae7c0d098c28ee54705bf0d4344eb5880120f` + `prettypipes` refusal verified on M5 producer)
+- **Producer (Zero-Lock `v0.5.21` Head)**: raw `modporter-0.5.21-components.zip` (`bd7c8a876e2b60c6d97d6007c7acc6570f98c77d6edbad6480ed79d70697e71b`, invoked directly via unpacked `components.zip` launcher with zero `all.jar`, zero user `--sdk-lock`, and zero post-unzip JAR substitution; cold auto-SDK smoke `sdkMode: "zip-first-use"` `sdkLock: 50275ef83a1dd508d81c4862166a2fa86cf4b658809ddd709100131b13d98fb3`, `smoke1192-1.0.0.jar` `8d8584e44dc8aa9e701ffcfa01d707825ca1a5c0b16bfb9782445341aaa58f05`). Historical M4/M5 receipts remain preserved in their prior evidence bundles.
 
-## Automated Gate Summary
+## Automated Gate Summary (`v0.5.21` Zero-Lock Linux JVM)
 
-- `python3 -B scripts/rules.py check`: **PASS**
-- `python3 -B scripts/check_components.py --base all`: **PASS**
-- `:backend-forge-1192-to-1182:test`: **18/18 PASS** (positive + negative contracts for every rule and explicit refusal)
+- `python3 -B scripts/rules.py check`: **PASS** (`registered: 17`, `contracts: 1007`)
+- `python3 -B scripts/check_components.py --base all` + 44 Python ZIP/component/CI tests + `test_smoke_runner.py`: **PASS**
+- `:backend-forge-1192-to-1182:test`: **32/32 PASS** (`Forge1192SoundnessTest` 7/7, `Forge1192ToForge1182RuleContractsTest` 18/18, `Forge1192TransactionTest` 7/7)
+- Affected core `:test` (`TransactionalPortTest`, `GradleDslParserTest`, `ProjectTransactionTest`, `ReportGeneratorTest`): **24/24 PASS**
 - `routes/forge1192to1182/class-renames.tsv` paired-SDK bytecode check: **192/192 PASS (`bad=0`)**
-- Cold self-bootstrapping smoke test (`validation/smoke_runner.py` with `--sdk-lock` omitted, matching `standalone_release_gate.py`): **PASS** (`sdkMode: "bootstrapped"`, `sdkLock: ac106e36667967717d8b9b20c3b0014491ab4c18b03bcf97e4a81a9af2695752`, `smoke1192-1.0.0.jar`)
+- Cold zero-lock self-bootstrapping smoke test (`validation/smoke_runner.py` with raw `modporter-0.5.21-components.zip`, zero `--sdk-lock`): **PASS** (`sdkMode: "zip-first-use"`, `smoke1192-1.0.0.jar`)
 - Vanilla Forge 1.18.2 Dedicated Server Control (Boot #1 + Boot #2 + log audit): **PASS** (`0` blocking diagnostics)
 
-## Verified Real Open-Source Mod Matrix — 10/10 PASS (Linux Candidate Verified)
+## Verified Zero-Lock Real Open-Source Mod Matrix (`v0.5.21` — Linux Candidate Verified)
+
+All 5 native 1.19.2 mods below passed raw `modporter-0.5.21-components.zip` `port` (ZERO `--sdk-lock`, `0` errors, `0` skipped) -> Gradle `1.18.2` build -> Dedicated Server Boot #1 -> World Save -> Dedicated Server Boot #2 Reopen Persistence -> `verified-upstream-and-vanilla.v2` log audit with **`0` blocking diagnostics**:
+
+| # | Mod | Upstream Ref | Port / Build | Server Boot #1/#2 & Log Audit | Candidate JAR SHA-256 (`v0.5.21`) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `ironchest` (`progwml6/ironchest`) | `1.19` @ `5aefae4` (29 changes) | PASS / PASS | PASS (`14` blocks, `14` BEs, `21` items, `0` blocking) | `33833a996cd30d44e09566c646c0cd3397a143a37c44cf1fac6d0478f52fd3e2` |
+| 2 | `torchmaster` (`xalcon/TorchMaster`) | `mc/1.19.2` @ `f21e231` (27 changes) | PASS / PASS | PASS (`4` blocks, `1` BE, `4` items, `0` blocking) | `f4709646e27f760f9d3c546943782dc3f0ae62d0292de72af0c6fa862d59e7ce` |
+| 3 | `eyesinthedarkness` (`gigaherz/EyesInTheDarkness`) | `1.19.2` @ `5f0a612` (15 changes) | PASS / PASS | PASS (`1` entity, `1` item, `0` blocking) | `51a06f19dd22a6a2b8a75e9ee8f47fb5d968a3cde8c51c07a941a51cdb01b7cd` |
+| 4 | `configured` (`MrCrayfish/Configured`) | `1.19.2` @ `e2e01c7` (157 changes) | PASS / PASS | PASS (`configured` loaded, `0` blocking) | `9307bad8b9efefc40d551e03a8688b19ebfaa08b7330e8b597690f8d29d8d393` |
+| 5 | `catalogue` (`MrCrayfish/Catalogue`) | `1.19.2` @ `6955722` (34 changes) | PASS / PASS | PASS (`catalogue` loaded, `0` blocking) | `942a0432702f2854dee25cc922d249aa4aabb9212367db1182a82fbb09fc8724` |
+
+> **Wave A9 strict soundness refusals (`0` output writes proven)**: `charginggadgets` (`3c472bd`), `toolbelt` (`cfa1481`), and `laserio` (`ea93791`) are now explicitly refused fail-closed with `EVALUATION_ORDER_UNSAFE` (conditional `DataGenerator.addProvider(boolean, DataProvider)` and `ItemInput(Holder, CompoundTag)` constructor argument-effect checks). All 6 refusal-suite mods (`prettypipes`, `theoneprobe`, `elevatormod`, `farmersdelight`, `deeperanddarker`, `curios`) plus `astikorcarts` (`3dcdd94`) verified `portExit=1`, `outputExists=False`, and `sourceUnmodified=True`. `foglooksgoodnow` (`c42ea73`) surfaced future soundness candidates (`RandomSource`/`Random` overload collision, 1.19-only Darkness APIs, `ViewportEvent#getPartialTick -> getPartialTicks`).
+
+## Historical M4/M5 Real Open-Source Mod Matrix (Pre-Wave-A9 Producer)
 
 All 10 mods below passed `modporter port` (`0` errors, `0` skipped) -> Gradle `1.18.2` build -> Dedicated Server Boot #1 -> World Save -> Dedicated Server Boot #2 Reopen Persistence -> `verified-upstream-and-vanilla.v2` log audit with **`0` blocking diagnostics across all 20 server boots**:
 

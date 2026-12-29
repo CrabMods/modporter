@@ -66,6 +66,17 @@
     "note": "Requires --experimental. The component ZIP prepares the 1.19.2 and 1.20.1 Yarn Fabric development SDKs automatically. A custom --sdk-lock is optional."
   },
   {
+    "id": "forge-1.19.2-to-forge-1.18.2",
+    "from": "forge@1.19.2",
+    "to": "forge@1.18.2",
+    "rulePacks": [
+      "forge1192-forge1182"
+    ],
+    "validationProfile": "forge-1.18.2-backport-strict",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares the 1.19.2 and 1.18.2 Forge development SDKs automatically. A custom --sdk-lock is optional."
+  },
+  {
     "id": "forge-1.19.2-to-forge-1.20.1",
     "from": "forge@1.19.2",
     "to": "forge@1.20.1",

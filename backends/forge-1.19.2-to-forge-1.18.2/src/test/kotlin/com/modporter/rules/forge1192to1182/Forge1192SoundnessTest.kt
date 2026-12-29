@@ -182,5 +182,24 @@ class Forge1192SoundnessTest {
         assertTrue("mustRunAfter processResources" in rewritten)
         assertTrue("doLast {" in rewritten)
         assertTrue("classes.dependsOn 'replaceResources'" in rewritten)
+
+        // Subscript read of sourceSets.main.resources.srcDirs[0] in Forge MDK data run config is not a dynamic path mutation.
+        val mdkDataRun = """
+            minecraft {
+                runs {
+                    data {
+                        args '--mod', 'demo', '--existing', sourceSets.main.resources.srcDirs[0]
+                    }
+                }
+            }
+            sourceSets.main.resources { srcDir 'src/generated/resources' }
+        """.trimIndent()
+        assertEquals(emptySet(), Forge1192BuildSyntax(mdkDataRun).accessTransformers(project))
+        assertFailsWith<ProjectRefusal> {
+            Forge1192BuildSyntax("sourceSets.main.resources.srcDirs = [dynamicDir]").accessTransformers(project)
+        }
+        assertFailsWith<ProjectRefusal> {
+            Forge1192BuildSyntax("sourceSets.main.resources.srcDirs += ['../outside']").accessTransformers(project)
+        }
     }
 }

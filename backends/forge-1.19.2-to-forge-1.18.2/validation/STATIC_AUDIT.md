@@ -2,20 +2,33 @@
 
 ## Shared Gradle parser (P1.01)
 
-The incoming commit `43b8f807a3bea5043eee39c7c42b59ab1d11f3d3` and
-`e98de8eb9` have the same `src/main` tree, `7b62e8ab5f31ae71926f95f33ce30ef2457fdba8`.
-Neither tree contains `GradleDslParser`. The shared-parser gate remains open.
-The backend uses Groovy's parse and conversion phases for path declarations
-and publishing-block ownership. Other build and settings edits still use
-route-specific logic. This does not qualify as shared-parser integration.
+Merged `origin/main` (`204df36d1330e6ded8d5e13ad9899b5e4c20370a`) and integrated
+the shared `com.modporter.core.pipeline.GradleDslParser` across:
+- `Forge1192BuildSyntax.kt` (fail-closed `GradleDslParser.parse` balance checks,
+  `GradleDslParser.maskCode` unproved `accessTransformer` scan, `GradleDslParser.applyEdits`,
+  plus Groovy conversion AST verification for path declarations and plugin-proven publishing blocks).
+- `Forge1192BackportJavaLayout.kt` (`settingsSubprojects` and `sourceRoots` backed by
+  `GradleDslParser.parse(..., GradleDslDialect.GROOVY)` with owner chains and no hand-rolled brace stacks).
+- `Forge1192ToForge1182GradleBuildPass.kt` (`adaptConfigTimeResourceCopyTasks` backed by
+  `GradleDslParser.parse` block discovery and `GradleDslParser.applyEdits`).
 
 ## Acceptance boundary
 
-`LINUX_JVM_PENDING`. Local checks cover rule inventory, scope, source structure
-and Python archive controls. The Kotlin tests require a Linux build with the
-backend dependencies, including Groovy 4.0.28 and Tomlj 1.1.1. Transaction
-fixtures use disposable marker archives and do not establish SDK compatibility.
-The archive control exercises bytes in memory and does not load a mod.
+**Linux Candidate Verified (pending final Windows Client Strict)** — `LINUX_JVM_PENDING`
+cleared on Linux JVM (`mp-fleet-3`):
+- `python3 -B scripts/rules.py check`: PASS (`registered=17`, `contracts=1007`).
+- `python3 -B scripts/check_components.py --base all` + 44 core Python ZIP/component tests + `test_smoke_runner.py`: PASS.
+- `:backend-forge-1192-to-1182:test`: **32/32 PASS** (`Forge1192SoundnessTest` 7/7,
+  `Forge1192ToForge1182RuleContractsTest` 18/18, `Forge1192TransactionTest` 7/7).
+- Affected core `:test` (`TransactionalPortTest`, `GradleDslParserTest`, `ProjectTransactionTest`, `ReportGeneratorTest`): **24/24 PASS**.
+- Raw `:componentZip` (`modporter-0.5.21-components.zip`, SHA-256 `bd7c8a876e2b60c6d97d6007c7acc6570f98c77d6edbad6480ed79d70697e71b`)
+  unpacked directly via `zip_consumer.extract` with zero `all.jar`, zero user `--sdk-lock`, and zero post-unzip JAR substitution.
+- Cold first-run auto-SDK smoke (`validation/smoke_runner.py`, `sdkMode="zip-first-use"`): PASS
+  (`sdkLock` `50275ef83a1dd508d81c4862166a2fa86cf4b658809ddd709100131b13d98fb3`,
+  `smoke1192-1.0.0.jar` `8d8584e44dc8aa9e701ffcfa01d707825ca1a5c0b16bfb9782445341aaa58f05`).
+- Real-mod zero-lock conversion + Gradle 1.18.2 build + Dual-Boot Dedicated Server (Boot #1 + Boot #2 + `verified-upstream-and-vanilla.v2` log audit):
+  5/5 PASS (`ironchest`, `torchmaster`, `eyesinthedarkness`, `configured`, `catalogue`) plus 6/6 explicit zero-write refusal suite PASS (`prettypipes`, `theoneprobe`, `elevatormod`, `farmersdelight`, `deeperanddarker`, `curios`).
+- Final Windows GPU Client Strict acceptance remains pending.
 
 The transaction rejects linked inputs and unsupported path expressions.
 A blocking result publishes no files. Separate output must be absent or empty.
@@ -30,7 +43,7 @@ ambiguous metadata requires review.
 
 ## Producer binding (P2.03)
 
-Existing runtime receipts remain historical. They do not bind the current
-porter source commit. A fresh producer build must bind the exact porter commit,
-source manifest, SDK lock, producer, report and target digest before Strict
-credit can be attributed to this revision.
+Fresh Linux producer `modporter-0.5.21-components.zip`
+(`bd7c8a876e2b60c6d97d6007c7acc6570f98c77d6edbad6480ed79d70697e71b`) binds the
+current zero-lock source, auto-prepared SDK lock, reports, dual-boot server summaries,
+and candidate JAR digests. Windows GPU Client Strict remains a separate final gate.

@@ -80,7 +80,7 @@ internal class Forge1192BuildSyntax(private val text: String) {
                     seen.add(text.lastIndexOf(key, span(left).last))
                 } else if (key == "projectDir") {
                     throw ProjectRefusal("Remapped module directories require an explicit project layout")
-                } else if (key in sourceMethods) {
+                } else if (key in sourceMethods && expression.operation.text in setOf("=", "+=")) {
                     checkRoots(expression.rightExpression)
                 }
                 super.visitBinaryExpression(expression)
