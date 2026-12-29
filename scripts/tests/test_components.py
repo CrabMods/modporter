@@ -106,3 +106,27 @@ class ComponentTest(unittest.TestCase):
             self.assertEqual(selected["routes"], ["demo"])
             self.assertIn(":backend-demo:test", selected["tasks"])
             self.assertIn(":componentZip", selected["tasks"])
+
+    def test_zip_auto_sdk_route_notes_reject_mandatory_sdk_lock(self):
+        import component_distribution as distribution
+        import zip_sdk
+
+        distribution.validate_sdk_route_notes(self.catalog)
+        specs = copy.deepcopy(dict(self.catalog.modules.values()))
+        route_dir = "backends/forge-1.16.5-to-forge-1.18.2"
+        specs[route_dir]["routes"][0]["note"] = (
+            "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs."
+        )
+        mutated = components.Catalog(specs)
+        with self.assertRaisesRegex(ValueError, "forge-1.16.5-to-forge-1.18.2"):
+            distribution.validate_sdk_route_notes(mutated)
+
+        future_route = "neoforge-26.2-to-neoforge-26.1.2"
+        specs_future = copy.deepcopy(dict(self.catalog.modules.values()))
+        specs_future[f"backends/{future_route}"]["routes"][0]["note"] = (
+            "Use --experimental and --sdk-lock with named NeoForge 26.2 SDKs."
+        )
+        future_catalog = components.Catalog(specs_future)
+        with patch.dict(zip_sdk.JDKS, {future_route: (25,)}):
+            with self.assertRaisesRegex(ValueError, future_route):
+                distribution.validate_sdk_route_notes(future_catalog)

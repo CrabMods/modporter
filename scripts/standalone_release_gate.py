@@ -1,8 +1,9 @@
-"""Fail-closed smoke for the exact JAR shipped by the release workflow."""
+"""Fail-closed smoke for the exact component ZIP shipped by the release workflow."""
 
 import argparse
 import sys
 import components
+import zip_consumer
 import json
 import os
 from pathlib import Path
@@ -36,15 +37,14 @@ def component_runners():
     return components.load(root).custom_runners(root)
 
 
-def verify_release_route_coverage(jar):
-    with zipfile.ZipFile(jar) as archive:
-        routes = json.loads(archive.read("routes/migrations.json"))
+def verify_release_route_coverage(archive):
+    routes = zip_consumer.routes(archive)
     expected = {(source, target) for source, target, _, _ in ROUTES}
     listed = set()
     enabled = set()
     for route in routes:
         pair = route["from"], route["to"]
-        require(pair not in listed, "Release JAR contains a duplicate route: " + " -> ".join(pair))
+        require(pair not in listed, "Release ZIP contains a duplicate route: " + " -> ".join(pair))
         listed.add(pair)
         status = route["status"]
         require(status in {"PLANNED", "EXPERIMENTAL", "AVAILABLE"}, f"Unknown release route status: {status}")
@@ -60,7 +60,7 @@ def verify_release_route_coverage(jar):
     unexpected = sorted(enabled - expected)
     if unexpected:
         raise RuntimeError("No standalone coverage for " + ", ".join(" -> ".join(pair) for pair in unexpected))
-    require(enabled == expected, "The release JAR does not enable all independently verified routes")
+    require(enabled == expected, "The release ZIP does not enable all independently verified routes")
     return legacy_enabled, forge1122_enabled
 
 
@@ -130,7 +130,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scope", default=os.getenv("MODPORTER_RELEASE_SCOPE"),
                         help="JSON scope computed against the previous published release")
-    parser.add_argument("--jar",type=Path,required=True)
+    parser.add_argument("--distribution",type=Path,required=True)
     parser.add_argument("--checksums",type=Path,required=True)
     parser.add_argument("--inputs-dir", type=Path, help="Verified public archives to reuse")
     parser.add_argument("--maven-init-script", type=Path,
@@ -149,10 +149,10 @@ def main():
     require(not work.exists(), f"Cold workspace already exists: {work}")
     work.mkdir(parents=True)
     require(not args.receipt.exists(), "Refusing to overwrite a standalone verification receipt")
-    published=args.jar.resolve(strict=True)
+    published=args.distribution.resolve(strict=True)
     original_sha=sha256(published)
     require(args.checksums.read_text(encoding="ascii").split()==[original_sha,published.name],
-            "Packaged release bytes do not match SHA256SUMS")
+            "Packaged release bytes do not match ZIP checksum")
     legacy_enabled, forge1122_enabled = verify_release_route_coverage(published)
     scope = json.loads(args.scope) if args.scope else None
     enabled = {(start, end) for start, end, *_ in ROUTES}
@@ -168,17 +168,31 @@ def main():
     forge1122_enabled = forge1122.ROUTE in selected
     consumer=work/"consumer"
     consumer.mkdir()
-    jar=shutil.copy2(published,consumer/published.name)
+    archive=shutil.copy2(published,consumer/published.name)
+    cli=zip_consumer.extract(archive, consumer/"cli", original_sha)
+    sdk_cache=work/"sdk-cache"
     homes={"17":args.java_17.resolve(),"21":args.java_21.resolve(),"25":args.java_25.resolve()}
     homes = selected_toolchains(selected, homes, args.java_8)
     hosts={major:java(home,major) for major,home in homes.items()}
     env=cold_environment(work,homes)
+    env["MODPORTER_SDK_CACHE"] = str(sdk_cache)
+    env["PATH"] = str(homes["21"] / "bin") + os.pathsep + env["PATH"]
+    # The two legacy fixture helpers are called in this process.
+    os.environ["MODPORTER_SDK_CACHE"] = str(sdk_cache)
+    for major, home in homes.items():
+        env[f"MODPORTER_JAVA_{major}_HOME"] = str(home)
+    run([cli, "routes"], cwd=consumer, env=env, log=work/"routes.log")
+    for route in zip_consumer.routes(archive):
+        if route["status"] != "PLANNED":
+            require("ID: " + route["id"] + ";" in (work/"routes.log").read_text(encoding="utf8"),
+                    "Public launcher omitted " + route["id"])
     gradle_home = Path(env["GRADLE_USER_HOME"])
     gradle_home.mkdir()
     configure_java_toolchains(gradle_home, env, homes)
     if args.inputs_dir is None:
         fixture_archive = work / FIXTURE_ARCHIVE
-        fetch_archive(work, FIXTURE_ARCHIVE)
+        if any((a,b) in selected for a,b,*_ in ROUTES):
+            fetch_archive(work, FIXTURE_ARCHIVE)
     else:
         fixture_archive = args.inputs_dir / FIXTURE_ARCHIVE
         stage_gradle_archives(args.inputs_dir, gradle_home)
@@ -199,7 +213,7 @@ def main():
     if any((start, end) in selected for start, end, *_ in ROUTES):
         probe=Path(__file__).resolve().with_name("StandaloneLegacySdkProbe.java")
         probe_dir=work/"sdk-probe"
-        run([hosts["21"], "-classpath", jar, probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")
+        run([hosts["21"], "-classpath", zip_consumer.classpath(cli.parent), probe, probe_dir], cwd=consumer, env=env, log=work/"legacy-sdk.log")
         graph=json.loads((probe_dir/"source-sdk.json").read_text(encoding="utf-8"))
         require(graph["phase"]=="source" and graph["schema"]=="modporter-legacy-plant-resolved-graph-v1",
                 "Packaged resolver did not produce the Forge SDK graph")
@@ -214,7 +228,7 @@ def main():
             out=work/name
             report=work/(name+".md")
             options=["--experimental"] if major=="25" else []
-            run([hosts[major], "-jar", jar, "port", "--src", source, "--out", out,
+            run([cli, "port", "--src", source, "--out", out,
                  "--from", start, "--to", end, "--report", report, *options],
                 cwd=consumer, env={**env,"JAVA_HOME":str(homes[major])}, log=work/(name+"-cli.log"))
             text=report.read_text(encoding="utf-8")
@@ -234,14 +248,14 @@ def main():
     if legacy_enabled or forge1122_enabled:
         cache = args.legacy_cache or work / "raw-legacy-inputs"
         export_189_dir = (work / "forge189-sdk-export") if forge1122_enabled else None
-        legacy_result = legacy.run_legacy(work / "legacy", cache, Path(jar), hosts["8"], hosts["17"], env,
+        legacy_result = legacy.run_legacy(work / "legacy", cache, archive, hosts["8"], hosts["17"], env,
                                           export_189_sdk_dir=export_189_dir, sdk_only=not legacy_enabled)
         if legacy_enabled:
             results.append(legacy_result)
     if forge1122_enabled:
         inputs_root = args.inputs_dir or (work / "forge1122-inputs")
         results.append(forge1122.run_forge1122(work / "forge1122", work / "forge189-sdk-export",
-                                               inputs_root, Path(jar), hosts["8"], hosts["17"], env))
+                                               inputs_root, archive, hosts["8"], hosts["17"], env))
     if runners:
         catalog = components.load(Path(__file__).resolve().parents[1])
         for pair, (route_id, runner) in runners.items():
@@ -250,7 +264,7 @@ def main():
             base = work / runner.parent.name / components.relative(route_id)
             base.mkdir(parents=True, exist_ok=False)
             receipt = base / "result.json"
-            args_for_runner = [sys.executable, "-B", runner, "--jar", jar, "--route", route_id,
+            args_for_runner = [sys.executable, "-B", runner, "--distribution", archive, "--route", route_id,
                                "--work", base, "--result", receipt]
             for prior in catalog.smoke[route_id].get("requires", []):
                 edge = catalog.routes[prior]
@@ -273,16 +287,27 @@ def main():
             results.append({"from":pair[0], "to":pair[1], "producer":original_sha,
                             "reportSha256":sha256(report),
                             "built":[{"name":p.name, "sha256":sha256(p)} for p in binaries]})
-    require(sha256(Path(jar))==original_sha and sha256(published)==original_sha,
-            "Release JAR bytes changed during the smoke")
+    # Check that port created an offline-ready cache. Never pass an internal lock path.
+    import zip_sdk
+    cold_routes = []
+    for start, end in sorted(selected):
+        rid = (start + "-to-" + end).replace("@", "-")
+        if rid in zip_sdk.JDKS:
+            run([cli, "sdk", "--from", start, "--to", end, "--offline"],
+                cwd=consumer, env=env, log=work/(rid+"-offline.log"))
+            cold_routes.append(rid)
+    require({(row["from"], row["to"]) for row in results} == selected and len(results) == len(selected),
+            "Incomplete or duplicate ZIP smoke results")
+    require(sha256(archive)==original_sha and sha256(published)==original_sha,
+            "Release ZIP bytes changed during the smoke")
     args.receipt.parent.mkdir(parents=True, exist_ok=True)
     with args.receipt.open("x",encoding="utf-8") as file:
         json.dump({"schema":"modporter-standalone-release-v1","verified":True,
-                   "candidateSha256":original_sha,"fixtureRevision":FIXTURE_REVISION,
+                   "candidateSha256":original_sha,"distribution":"components.zip","sdkRoutes":cold_routes,"fixtureRevision":FIXTURE_REVISION,
                    "publicCentralMirror":args.public_central_mirror,
                    "legacyForgeSdk":legacy_sdk, "scope":scope,
                    "routes":results},file,indent=2)
-    print("Standalone cold release gate passed for",original_sha,flush=True)
+    print("Cold ZIP release gate passed for",original_sha,flush=True)
 
 
 if __name__=="__main__":

@@ -19,9 +19,8 @@ full build if the published tag is unavailable or unrelated. Choose
 `checks-only` to run the selected checks without requesting release packages.
 
 For changes limited to documentation, tests and the [eligible verification
-scripts](../scripts/ci_scope.py), CI can reuse the two archives from a previous successful run on
-the same host. It verifies both artifact digests, the JAR checksum, the
-component lock and the packaged implementation. Expired archives require
+scripts](../scripts/ci_scope.py), CI can reuse the component ZIP from a previous successful run on
+the same host. It verifies the artifact digest, ZIP checksum, component lock and extracted launchers. Expired archives require
 a new assembly. A digest mismatch stops the job. A version-only change
 rebuilds archives without selecting migration suites.
 
@@ -42,9 +41,34 @@ A native stage also needs `runtime` and `scenario`. Only list ordinary JAR
 input labels under `payloads` when the consumer accepts repackaging. Signed
 JARs use raw bytes. Changing one stage triggers a new downstream run only
 when an input to that run changes. Store original test receipts and artifacts
-together. These checks supplement the independent cold release gate.
+together. These checks supplement cold verification of the distributed ZIP in CI.
 
 ## Release scope and evidence reuse
+
+Use the SHA-256 of the original component ZIP as the producer identity.
+On both Ubuntu and Windows, package CI extracts the ZIP and launches the
+affected migrations with empty user caches. It builds each result and checks
+offline reuse for every applicable SDK. Changes to the shared launcher,
+packaging or SDK preparation select every active route. An empty migration
+scope still checks the archive and the installed route list.
+
+Use the same branch for candidate and final CI. The previous published tag,
+including developer previews, determines the route scope. A successful branch
+CI can supply the original receipt when the ZIP digest, baseline, routes,
+verification code, fixtures, runner image, Python and JDKs match. Only the
+candidate commit may advance. The final job preserves the exact receipt with
+its original tested commit and run. Missing or stale evidence requires a
+fresh check on that host. Checks-only runs never supply release evidence.
+
+Give Release the successful package CI run on the exact tag commit and the
+accepted ZIP digest. Release verifies both hosts' receipts against the original
+CI artifacts, compares both ZIPs and checks the downloaded draft against that
+digest and all required Strict reports before promotion. Missing evidence
+blocks publication. After promotion one clean Ubuntu runner downloads both
+public files without credentials, ports Fabric 1.21.1 to NeoForge 1.21.1
+with the shipped launcher, builds the result and checks offline SDK reuse.
+The README and index update only after this succeeds. The verify-published
+option runs just that public sample and never promotes or syncs anything.
 
 Compare the candidate with the previous published tag. This policy applies to
 every migration route. Keep the canonical build, unit tests, archive checks
@@ -56,7 +80,11 @@ all enabled routes. A narrower review of a shared file must identify the base
 commit, candidate blob, affected routes and reason in `docs/releases/impact.json`.
 A changed blob invalidates the review. A downstream fixture may require an
 upstream conversion or SDK bootstrap. This prerequisite does not select the
-upstream native suite. A route-specific verifier change rechecks its evidence.
+upstream native suite. If the complete component declaration differs only in
+route help text, CI checks the installed route without repeating native tests
+for that text. Changes to code, providers, rule packs, profiles and other
+component fields still select their owners. A route-specific verifier change
+rechecks its evidence.
 Hosted CI uses public fixtures. Private native runs use the trusted local case
 manifest and the cache rules below.
 
@@ -64,7 +92,7 @@ manifest and the cache rules below.
    original release and producer. Do not relabel it as a new test.
 2. For an affected route, resolve each pinned source, SDK lock, rule set and
    dependencies. Use a valid conversion cache entry or regenerate the mod with
-   the candidate Ubuntu JAR. Verify the output inventory and migration report.
+   the launcher from the extracted candidate ZIP. Verify the output inventory and migration report.
 3. Compare each built JAR with the tested one. `scripts/strict_artifacts.py`
    fingerprints member names and uncompressed bytes including services,
    resources and manifests. Only archive metadata such as timestamps,
