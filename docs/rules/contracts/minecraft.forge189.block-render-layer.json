@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge189.block-render-layer",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.util.EnumWorldBlockLayer",
+  "to": "net.minecraft.util.BlockRenderLayer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "fabric-1.21.1-to-neoforge-1.21.1",
+  "packs": [
+    "fabric1211-neoforge1211"
+  ],
+  "tables": {},
+  "directionSpecific": [
+    "FabricToNeoForge1211ProjectLayout.kt",
+    "FabricToNeoForge1211SdkContext.kt",
+    "FabricToNeoForge1211GradlePass.kt",
+    "FabricToNeoForge1211MappingPass.kt",
+    "Fabric1211ProjectFiles.kt",
+    "Fabric1211Reports.kt",
+    "Fabric1211BoundFieldCall.kt",
+    "Fabric1211LexicalBinding.kt",
+    "FabricToNeoForge1211ApiPass.kt",
+    "Fabric1211AccessWidener.kt",
+    "Fabric1211ArrayEvent.kt"
+  ]
+}

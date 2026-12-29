@@ -1,0 +1,15 @@
+{
+  "id": "neoforge-26.2-to-neoforge-26.1.2",
+  "packs": [
+    "neoforge262-neoforge2612"
+  ],
+  "tables": {
+    "api-types.json": "api",
+    "mixin-target-diff.json.gz": "index"
+  },
+  "directionSpecific": [
+    "Neo262To2612BuildPass.kt",
+    "Neo262To2612ResourcesPass.kt",
+    "Neo262To2612ApiPass.kt"
+  ]
+}

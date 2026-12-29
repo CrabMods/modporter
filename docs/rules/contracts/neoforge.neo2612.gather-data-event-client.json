@@ -1,0 +1,20 @@
+{
+  "id": "neoforge.neo2612.gather-data-event-client",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.neoforged.neoforge.data.event.GatherDataEvent",
+  "to": "net.neoforged.neoforge.data.event.GatherDataEvent.Client",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
