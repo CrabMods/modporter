@@ -385,8 +385,10 @@ final class TypedMigration {
             private final Map<Tree, Set<Element>> mutations = new IdentityHashMap<>();
             private record CallInput(TreePath path, boolean callback) {}
             private final Map<Tree, List<CallInput>> calls = new IdentityHashMap<>();
-            private record CallArg(ExecutableElement method, boolean exact, int index) {}
+            private record CallArg(ExecutableElement method, boolean exact, int index, TreePath path) {}
             private final Map<Tree, CallArg> callArgs = new IdentityHashMap<>();
+            private final Map<Element, List<TreePath>> paramBindings = new HashMap<>();
+            private final Set<ExecutableElement> referencedMethods = new HashSet<>();
             private final List<List<CallInput>> queries = new ArrayList<>();
             private final List<List<TreePath>> stores = new ArrayList<>();
             private final Set<Tree> opaqueScopes = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -462,6 +464,32 @@ final class TypedMigration {
             @Override public Void visitMethod(MethodTree node, Void p) {
                 declarations.put(trees.getElement(getCurrentPath()), getCurrentPath());
                 return super.visitMethod(node, p);
+            }
+
+            @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {
+                if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) referencedMethods.add(method);
+                return super.visitMemberReference(node, p);
+            }
+
+            // Only a confined declaration with no indirect entry can rely solely on
+            // indexed calls. An override may also be invoked through an external contract.
+            private boolean closedCallers(Element parameter) {
+                if (!(parameter.getEnclosingElement() instanceof ExecutableElement method) ||
+                        !declarations.containsKey(method) || referencedMethods.contains(method)) return false;
+                if (method.getModifiers().contains(Modifier.PRIVATE)) return true;
+                if (!(method.getEnclosingElement() instanceof TypeElement owner) ||
+                        owner.getNestingKind() != NestingKind.LOCAL &&
+                        owner.getNestingKind() != NestingKind.ANONYMOUS) return false;
+                if (method.getKind() == ElementKind.CONSTRUCTOR || method.getModifiers().contains(Modifier.STATIC)) {
+                    return true;
+                }
+                for (TypeMirror parent : types.directSupertypes(owner.asType())) {
+                    if (!(types.asElement(parent) instanceof TypeElement base)) return false;
+                    for (var inherited : ElementFilter.methodsIn(elements.getAllMembers(base))) {
+                        if (elements.overrides(method, inherited, owner)) return false;
+                    }
+                }
+                return true;
             }
 
             // Separate bindings of a reassigned local do not themselves share storage.
@@ -643,19 +671,6 @@ final class TypedMigration {
                         }
                         if (!resolved) opaque = true;
                     }
-                }
-
-                // Redeclarations of public Object methods do not count toward a SAM.
-                private boolean objectMethod(ExecutableElement method) {
-                    TypeElement object = elements.getTypeElement("java.lang.Object");
-                    for (var member : ElementFilter.methodsIn(object.getEnclosedElements())) {
-                        if (member.getModifiers().contains(Modifier.PUBLIC) &&
-                                member.getSimpleName().equals(method.getSimpleName()) &&
-                                types.isSubsignature((ExecutableType) method.asType(), (ExecutableType) member.asType())) {
-                            return true;
-                        }
-                    }
-                    return false;
                 }
 
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
@@ -871,6 +886,16 @@ final class TypedMigration {
                         target.getKind() == ElementKind.LOCAL_VARIABLE) localArrays.put(target, array);
                 if (node.getInitializer() != null) alias(target, new TreePath(getCurrentPath(), node.getInitializer()));
                 return super.visitVariable(node, p);
+            }
+
+            @Override public Void visitInstanceOf(InstanceOfTree node, Void p) {
+                if (node.getPattern() instanceof BindingPatternTree pattern) {
+                    TreePath binding = new TreePath(getCurrentPath(), pattern);
+                    Element target = trees.getElement(new TreePath(binding, pattern.getVariable()));
+                    define(target, node.getExpression(), false);
+                    alias(target, new TreePath(getCurrentPath(), node.getExpression()));
+                }
+                return super.visitInstanceOf(node, p);
             }
 
             @Override public Void visitAssignment(AssignmentTree node, Void p) {
@@ -1109,7 +1134,14 @@ final class TypedMigration {
 
                 @Override void reference(Element symbol) {
                     if (!seen.add(symbol)) return;
-                    if (symbol.getKind() != ElementKind.LOCAL_VARIABLE || !bindings.containsKey(symbol)) opaque = true;
+                    if (symbol.getKind() == ElementKind.PARAMETER) {
+                        var arguments = paramBindings.getOrDefault(symbol, List.of());
+                        work.addAll(arguments);
+                        if (arguments.isEmpty() || !closedCallers(symbol)) opaque = true;
+                    } else if ((symbol.getKind() != ElementKind.LOCAL_VARIABLE &&
+                            symbol.getKind() != ElementKind.BINDING_VARIABLE) || !bindings.containsKey(symbol)) {
+                        opaque = true;
+                    }
                     for (Binding binding : bindings.getOrDefault(symbol, List.of())) work.add(binding.value());
                 }
 
@@ -1187,6 +1219,19 @@ final class TypedMigration {
                 }
             }
 
+            // Redeclarations of public Object methods do not count toward a SAM.
+            private boolean objectMethod(ExecutableElement method) {
+                TypeElement object = elements.getTypeElement("java.lang.Object");
+                for (var member : ElementFilter.methodsIn(object.getEnclosedElements())) {
+                    if (member.getModifiers().contains(Modifier.PUBLIC) &&
+                            member.getSimpleName().equals(method.getSimpleName()) &&
+                            types.isSubsignature((ExecutableType) method.asType(), (ExecutableType) member.asType())) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
             private boolean functional(TypeMirror type) {
                 return type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner &&
                     elements.isFunctionalInterface(owner);
@@ -1232,9 +1277,14 @@ final class TypedMigration {
                         functional(method.getEnclosingElement().asType())));
                 }
                 var parameters = method.getParameters();
+                // A SAM invocation reaches the callback bound to its receiver through
+                // propagateCall. Dispatching its arguments globally would taint unrelated
+                // implementations, even when the receiver is an exact super reference.
+                boolean receiverSam = receiver != null && !exact && method.getModifiers().contains(Modifier.ABSTRACT) &&
+                    functional(method.getEnclosingElement().asType()) && !objectMethod(method);
                 for (int i = 0; i < args.size(); i++) {
-                    callArgs.put(args.get(i), new CallArg(method, exact, i));
                     TreePath arg = new TreePath(getCurrentPath(), args.get(i));
+                    if (!receiverSam) callArgs.put(args.get(i), new CallArg(method, exact, i, arg));
                     int index = Math.min(i, parameters.size() - 1);
                     TypeMirror formal = parameters.get(index).asType();
                     if (method.isVarArgs() && index == parameters.size() - 1 && formal instanceof ArrayType array) {
@@ -1267,6 +1317,13 @@ final class TypedMigration {
 
             private void registerCall(List<CallInput> inputs) {
                 for (CallInput input : inputs) calls.put(input.path().getLeaf(), inputs);
+            }
+
+            private void forEachFormal(CallArg arg, java.util.function.Consumer<VariableElement> action) {
+                for (TreePath target : dispatchTargets(arg.method(), arg.exact())) {
+                    var params = ((ExecutableElement) trees.getElement(target)).getParameters();
+                    if (!params.isEmpty()) action.accept(params.get(Math.min(arg.index(), params.size() - 1)));
+                }
             }
 
             private boolean hasCallback(CallInput input) {
@@ -1313,6 +1370,16 @@ final class TypedMigration {
             // Each tree and each symbol per edge kind is expanded at most once.
             // Cycles through assignments, aliases and callbacks require no cutoff.
             private void resolve() {
+                // A callback can be supplied before a vertical input exists. Preserve
+                // every origin without merging storage across independent invocations.
+                for (CallArg arg : callArgs.values()) {
+                    if (trees.getTypeMirror(arg.path()).getKind().isPrimitive()) continue;
+                    forEachFormal(arg, param -> {
+                        if (!param.asType().getKind().isPrimitive()) {
+                            paramBindings.computeIfAbsent(param, ignored -> new ArrayList<>()).add(arg.path());
+                        }
+                    });
+                }
                 inlineWrites.forEach((path, value) -> mutations.computeIfAbsent(value, ignored -> new HashSet<>())
                     .addAll(new References(path).symbols));
                 linkAliases();
@@ -1345,13 +1412,7 @@ final class TypedMigration {
                         // Reference propagation consumes the whole call once. Each vertical
                         // argument still reaches its own formal, possibly on a later pass.
                         CallArg arg = callArgs.remove(node);
-                        if (arg != null) {
-                            for (TreePath target : dispatchTargets(arg.method(), arg.exact())) {
-                                var targetMethod = (ExecutableElement) trees.getElement(target);
-                                var params = targetMethod.getParameters();
-                                if (!params.isEmpty()) taint(params.get(Math.min(arg.index(), params.size() - 1)));
-                            }
-                        }
+                        if (arg != null) forEachFormal(arg, this::taint);
                         definitions.getOrDefault(node, Set.of()).forEach(this::taint);
                     }
                 }

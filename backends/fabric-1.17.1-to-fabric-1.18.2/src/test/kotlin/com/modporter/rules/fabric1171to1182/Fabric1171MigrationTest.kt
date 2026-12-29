@@ -1101,6 +1101,28 @@ class Fabric1171MigrationTest {
             """
                 $box
                 class Relay {
+                    void run(java.util.function.IntConsumer action) {
+                        action.accept(world.floorOld());
+                    }
+                }
+                new Relay().run(new Box()::send);
+                return true;
+            """,
+            """
+                $box
+                class Relay {
+                    void run(Object target) {
+                        if (target instanceof java.util.function.IntConsumer c) c.accept(world.floorOld());
+                    }
+                }
+                Relay relay = new Relay();
+                relay.run((java.util.function.IntConsumer) v -> {});
+                relay.run((java.util.function.IntConsumer) new Box()::send);
+                return true;
+            """,
+            """
+                $box
+                class Relay {
                     static void pass(Box box, int ignored, int x) { box.send(x); }
                 }
                 Relay.pass(new Box(), world.floorOld(), world.floorOld());
@@ -1476,6 +1498,68 @@ class Fabric1171MigrationTest {
         assertEquals(0, result.totalErrors, result.toString())
         javaFile.writeText(code.replace("Outer.super::take", "Outer.this::take"))
         refused("yarn", "Unresolved vertical bound")
+    }
+
+    @Test fun forwardedSamUsesItsReceiverEvenWhenTheOverrideHasTheSamSignature() {
+        val consumer = "java.util.function.IntConsumer"
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        val patternForward = """
+            class Forward {
+                static void call(Object target, int x) {
+                    if (target instanceof $consumer c) c.accept(x);
+                    long independent = 32L;
+                    independent += 1;
+                }
+            }
+        """
+        fun body(forwarder: String, call: String) = """
+            $forwarder
+            class Base implements $consumer {
+                public void accept(int v) {}
+            }
+            class Outer extends Base {
+                @Override public void accept(int v) { long n = 32L; n += v; }
+                void run() { $call }
+            }
+            new Outer().run();
+            return true;
+        """
+        for (forwarder in listOf(forwardCall, patternForward)) {
+            val safe = body(forwarder, "Forward.call(($consumer) super::accept, world.floorOld());")
+            javaFile.writeText(original.replace(signature, "boolean height(World world) { $safe }"))
+            val result = run(preview = true)
+            assertEquals(0, result.totalErrors, "$safe\n$result")
+            javaFile.writeText(original)
+            checkVerticalFlows(
+                body(forwarder, "Forward.call(($consumer) this::accept, world.floorOld());"),
+                body(forwarder, "Forward.call(new Outer(), world.floorOld());")
+            )
+        }
+        val direct = body("", "super.accept(world.floorOld());")
+        javaFile.writeText(original.replace(signature, "boolean height(World world) { $direct }"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(original)
+        checkVerticalFlows(
+            direct.replace("super.accept", "this.accept"),
+            direct.replace("super.accept", "new Outer().accept"),
+            direct.replace("accept(int v) {}", "accept(int v) { long n = 32L; n += v; }")
+        )
+    }
+
+    @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            public void relay(java.util.function.IntConsumer action, World world) {
+                action.accept(world.floorOld());
+                long independent = 32L;
+                independent += 1;
+            }
+            void height(World world) { relay(v -> {}, world); }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
     }
 
     @Test fun opaqueAlternativeGuardsPreviouslyVisitedFactoryScopes() {
