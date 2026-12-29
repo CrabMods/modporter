@@ -40,6 +40,8 @@ internal class ProjectPublication(
 ) {
     private val undo = ArrayDeque<() -> Unit>()
     private val staged = linkedMapOf<Path, Pair<Path, FileSnapshot>>()
+    // A vacated name can be reused even by a hard link to the same file.
+    private val ownedStaging = linkedMapOf<Path, FileSnapshot>()
     private val acquiredBackups = linkedMapOf<Path, FileSnapshot>()
     private val directories = linkedMapOf<Path, Any>()
     private val created = linkedMapOf<Path, Any>()
@@ -122,6 +124,7 @@ internal class ProjectPublication(
         val written = journalSnapshot(temp)
         check(written.key == key && written.bytes.contentEquals(expected)) { "Substituted staging file: $path" }
         staged[path] = temp to written
+        ownedStaging[temp] = written
     }
 
     private fun ensureParent(dir: Path) {
@@ -148,6 +151,18 @@ internal class ProjectPublication(
         created[dir] = key
     }
 
+    private fun installStaged(tmp: Path, path: Path) {
+        move(tmp, path)
+        ownedStaging.remove(tmp)
+    }
+
+    private fun returnToStaging(path: Path, tmp: Path, current: FileSnapshot) {
+        move(path, tmp)
+        check(Files.notExists(destination(path), NOFOLLOW_LINKS)) { "Rollback did not vacate: $path" }
+        verifyChild(tmp, current)
+        ownedStaging[tmp] = current
+    }
+
     private fun install(path: Path, prior: FileSnapshot?) {
         val replacement = staged[path]
         val backup = prior?.let { owned().resolve("original-${acquiredBackups.size}") }
@@ -161,7 +176,7 @@ internal class ProjectPublication(
                     if (current != null) {
                         check(replacement != null && replacement.second.matches(current)) { "Output changed: $path" }
                         try {
-                            move(path, replacement.first)
+                            returnToStaging(path, replacement.first, current)
                             afterEffect("rollback-vacate", replacement.first)
                         } catch (failure: Throwable) {
                             // Continue restoration only after proving the move took effect.
@@ -180,7 +195,7 @@ internal class ProjectPublication(
                         val actual = paths.snapshot(destination(path))
                         if (actual == null) {
                             verifyChild(replacement.first, current)
-                            move(replacement.first, path)
+                            installStaged(replacement.first, path)
                             check(current.matches(paths.snapshot(destination(path))))
                         } else {
                             check(prior.matches(actual) || current.matches(actual)) { "Output changed: $path" }
@@ -194,7 +209,7 @@ internal class ProjectPublication(
                 vacateFault?.let { throw it }
             } else if (prior == null && current != null) {
                 check(replacement != null && replacement.second.matches(current)) { "Output changed: $path" }
-                move(path, replacement.first)
+                returnToStaging(path, replacement.first, current)
             }
         }
         if (backup != null && prior != null) {
@@ -209,7 +224,7 @@ internal class ProjectPublication(
         }
         if (replacement != null) {
             verifyChild(replacement.first, replacement.second)
-            move(replacement.first, path)
+            installStaged(replacement.first, path)
             afterEffect("install", path)
             check(replacement.second.matches(paths.snapshot(destination(path)))) { "Installed output changed: $path" }
         }
@@ -233,7 +248,7 @@ internal class ProjectPublication(
     }
 
     private fun cleanup(committed: Boolean) {
-        for ((path, expected) in staged.values + acquiredBackups.map { it.key to it.value }) {
+        for ((path, expected) in ownedStaging + acquiredBackups) {
             if (Files.notExists(child(path), NOFOLLOW_LINKS)) {
                 check(!committed || path !in acquiredBackups) { "Missing backup: ${path.fileName}" }
                 continue
