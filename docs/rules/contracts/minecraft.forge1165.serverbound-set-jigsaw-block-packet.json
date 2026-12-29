@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.serverbound-set-jigsaw-block-packet",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.network.play.client.CUpdateJigsawBlockPacket",
+  "to": "net.minecraft.network.protocol.game.ServerboundSetJigsawBlockPacket",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

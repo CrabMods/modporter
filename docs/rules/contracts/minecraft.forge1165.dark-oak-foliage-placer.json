@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.dark-oak-foliage-placer",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.gen.foliageplacer.DarkOakFoliagePlacer",
+  "to": "net.minecraft.world.level.levelgen.feature.foliageplacers.DarkOakFoliagePlacer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

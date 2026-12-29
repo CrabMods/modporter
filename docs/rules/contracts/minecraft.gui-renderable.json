@@ -22,6 +22,7 @@
     "evidence": [
       "\"net.minecraft.client.gui.components.Renderable\" to \"net.minecraft.client.gui.components.Widget\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

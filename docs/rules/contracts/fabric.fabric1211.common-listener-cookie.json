@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1211.common-listener-cookie",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "table": "Fabric2612YarnToOfficialPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.server.network.ConnectedClientData",
+  "to": "net.minecraft.server.network.CommonListenerCookie",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

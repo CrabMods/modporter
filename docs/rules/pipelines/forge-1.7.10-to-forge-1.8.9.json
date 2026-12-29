@@ -4,6 +4,7 @@
     "forge1710-forge189"
   ],
   "tables": {
+    "fml-public-owners-1710-to-189.txt": "fml-owners",
     "forge1710-189-api.rules": "dsl",
     "forge1710-189-renames.tsv": "mapping",
     "forge1710-mcp-names.tsv": "index",
@@ -12,6 +13,7 @@
   "directionSpecific": [
     "Forge1710To189BlockMetadataPass.kt",
     "Forge1710To189WorldPositionsPass.kt",
-    "Forge1710To189FmlPass.kt"
+    "Forge1710To189FmlPass.kt",
+    "Forge1710To189FmlImports.kt"
   ]
 }

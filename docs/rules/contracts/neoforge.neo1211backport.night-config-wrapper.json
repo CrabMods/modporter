@@ -1,0 +1,20 @@
+{
+  "id": "neoforge.neo1211backport.night-config-wrapper",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.neoforged.fml.loading.moddiscovery.NightConfigWrapper",
+  "to": "net.minecraftforge.fml.loading.moddiscovery.NightConfigWrapper",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

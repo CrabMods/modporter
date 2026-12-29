@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.hover-event-item-stack-info",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.util.text.event.HoverEvent$ItemHover",
+  "to": "net.minecraft.network.chat.HoverEvent$ItemStackInfo",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

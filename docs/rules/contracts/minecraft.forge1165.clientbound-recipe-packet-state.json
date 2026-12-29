@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.clientbound-recipe-packet-state",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.network.play.server.SRecipeBookPacket$State",
+  "to": "net.minecraft.network.protocol.game.ClientboundRecipePacket$State",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

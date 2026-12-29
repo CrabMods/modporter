@@ -10,7 +10,7 @@ import sys
 import components
 from components import require
 from rule_contracts import Relations, check_contract_drift, project
-from rule_inventory import (backend_files, declarations, fields, inventory, read_json,
+from rule_inventory import (FML_OWNERS, KOTLIN_MAP, backend_files, declarations, fields, inventory, read_json,
                             snapshot_files)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,9 +64,13 @@ def validate_layout(catalog, live, dev):
 
 
 def check_descriptor(spec):
-    fields(spec, {"id", "packs", "tables", "directionSpecific"})
-    require(isinstance(spec["tables"], dict) and set(spec["tables"].values()) <= ROLES,
-            f"Unknown table role on {spec['id']}")
+    fields(spec, {"id", "packs", "tables", "directionSpecific"}, {"pendingTypeConflicts"})
+    require(isinstance(spec["tables"], dict), f"Invalid tables on {spec['id']}")
+    for name, role in spec["tables"].items():
+        require(role in ROLES or (role == "fml-owners" and name == FML_OWNERS)
+                or (name.endswith(".kt") and name in spec["directionSpecific"]
+                    and re.fullmatch(KOTLIN_MAP + r"[A-Za-z_]\w*", role)),
+                f"Unknown table role on {spec['id']}")
     for values in (spec["packs"], spec["directionSpecific"]):
         require(isinstance(values, list) and len(set(values)) == len(values)
                 and all(isinstance(v, str) and v for v in values), f"Invalid inventory {spec['id']}")
@@ -95,6 +99,12 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
                 require(role in allowed, f"Wrong adapter for {path}")
             if name.endswith((".kt", ".java", ".ktfrag")):
                 source = data.decode("utf-8-sig")
+                if name == "Forge1710To189FmlImports.kt" and spec["tables"].get(FML_OWNERS) == "fml-owners":
+                    for token in ('private const val oldPrefix = "cpw.mods.fml."',
+                                  'private const val newPrefix = "net.minecraftforge.fml."',
+                                  f'getResourceAsStream("/routes/legacy/{FML_OWNERS}")',
+                                  'newPrefix + old.removePrefix(oldPrefix)'):
+                        require(token in source, f"FML owner relocation drift in {path}: {token}")
                 for match in re.finditer(r"\b(?:acceptFallback|RuleFallback)\s*\(", source):
                     line = source[source.rfind("\n", 0, match.start()) + 1:].splitlines()[0].strip()
                     require((path, line) == LEGACY and not debt, f"New fallback is forbidden: {path}")
@@ -111,6 +121,9 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
         relations.observe(item)
         if visit:
             visit(item)
+    conflicts = relations.conflicting_types()
+    require(conflicts == spec.get("pendingTypeConflicts", {}),
+            f"{key}: unexpected or stale type conflict declaration, found {conflicts}")
     for provider in providers:
         prefix = folder + "/src/main/"
         stem = provider.replace(".", "/")
@@ -118,10 +131,13 @@ def check_backend(root, catalog, spec, visit=None, *, include_members=False):
                     for lang, ext in (("kotlin", "kt"), ("java", "java"))), f"Missing provider {provider}")
     for name in spec["directionSpecific"]:
         require(len(files.get(name, [])) == 1, f"Missing or ambiguous directional source {key}/{name}")
+    if spec["tables"].get(FML_OWNERS) == "fml-owners":
+        require("Forge1710To189FmlImports.kt" in spec["directionSpecific"],
+                f"{key}: missing FML owner implementation")
     return relations, {"id": key, "status": edge["status"], "from": edge["from"], "to": edge["to"],
                        "providers": providers, "packs": {p: catalog.packs[p]["revision"] for p in spec["packs"]},
                        "files": sum(map(len, files.values())), "entries": dict(sorted(counts.items())),
-                       "existingFallback": debt, **relations.summary()}
+                       "existingFallback": debt, "pendingTypeConflicts": conflicts, **relations.summary()}
 
 
 def check_snapshot(root, edge, bindings, visit=None):
@@ -145,6 +161,28 @@ def check_snapshot(root, edge, bindings, visit=None):
     return len(sources)
 
 
+def check_contract_owners(specs, live, edges):
+    ids = set()
+    owners = set()
+    for spec in specs:
+        require(spec["id"] not in ids, f"Duplicate contract ID {spec['id']}")
+        ids.add(spec["id"])
+        require(spec["route"] in live, f"Unregistered forward route {spec['id']}")
+        directions = project(spec, edges)
+        require({spec["table"], *spec.get("additionalTables", [])} <= live[spec["route"]]["tables"].keys(),
+                f"{spec['id']}: unregistered contract table")
+        rev = spec.get("reverse", {})
+        if "table" in rev:
+            require(rev["route"] in live and rev["table"] in live[rev["route"]]["tables"],
+                    f"{spec['id']}: unknown live reverse table")
+        for row in directions:
+            matches = row["match"] if isinstance(row["match"], list) else [row["match"]]
+            for match in matches:
+                signature = (row["from"], row["to"], row.get("owner"), match, tuple(row.get("parameters", [])))
+                require(signature not in owners, f"Competing contract for {signature}")
+                owners.add(signature)
+
+
 def review(root, *, snapshots=False, route=None, emit=None, action="check"):
     catalog = components.load(root)
     live, dev = indexed(root, "pipelines"), indexed(root, "development")
@@ -156,21 +194,18 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
     edges = {**catalog.routes, **dev}
     require(not route or route in edges, f"Unknown route {route}")
     specs = list(declarations(root, "contracts"))
-    owners = set()
-    for spec in specs:
-        require(spec["route"] in live, f"Unregistered forward route {spec['id']}")
-        directions = project(spec, edges)
-        for row in directions:
-            matches = row["match"] if isinstance(row["match"], list) else [row["match"]]
-            for match in matches:
-                signature = (row["from"], row["to"], row.get("owner"), match, tuple(row.get("parameters", [])))
-                require(signature not in owners, f"Competing contract for {signature}")
-                owners.add(signature)
+    check_contract_owners(specs, live, edges)
+    reverse_refs = {}
+    for contract in specs:
+        rev = contract.get("reverse")
+        if rev and route in (None, contract["route"], rev["route"]):
+            reverse_refs.setdefault(rev["route"], []).append(contract)
     results = []
     relations_by_route = {}
     for key, spec in live.items():
         binding = [c for c in specs if c["route"] == key]
-        if route and route != key and not any(c.get("reverse", {}).get("route") == route for c in binding):
+        if (route and route != key and key not in reverse_refs
+                and not any(c.get("reverse", {}).get("route") == route for c in binding)):
             continue
         selected = not route or route == key
         relations, summary = check_backend(root, catalog, spec, emit if selected and action == "index" else None,
@@ -178,13 +213,16 @@ def review(root, *, snapshots=False, route=None, emit=None, action="check"):
         if selected:
             relations_by_route[key] = relations
         require(binding or spec["directionSpecific"], f"{key}: no reviewed contract or directional decision")
-        for contract in binding:
-            rev = contract.get("reverse")
-            if rev and rev["route"] in live:
-                rev_folder = catalog.owners[rev["route"]]
-                hits = [data for path, data in backend_files(root, rev_folder) if Path(path).name == rev["source"]]
+        if key in reverse_refs:
+            sources = list(backend_files(root, catalog.owners[key]))
+            for contract in reverse_refs[key]:
+                rev = contract["reverse"]
+                hits = [data for path, data in sources if Path(path).name == rev["source"]]
                 require(len(hits) == 1 and all(s.encode() in hits[0] for s in rev["evidence"]),
                         f"Unverified live reverse reference {rev['source']} for {contract['id']}")
+                if "table" in rev:
+                    relations.bind({**contract, "route": key, "table": rev["table"],
+                                    "from": contract["to"], "to": contract["from"]})
         if action == "candidates" and selected:
             for candidate in relations.candidates():
                 emit(candidate)
@@ -268,6 +306,7 @@ def main():
         print(json.dumps({"registered": sum("providers" in x for x in result),
                           "development": sum("development" in x for x in result),
                           "contracts": sum(len(x.get("contracts", [])) for x in result),
+                          "pendingTypeConflicts": sum(len(x.get("pendingTypeConflicts", {})) for x in result),
                           "snapshotSourcesChecked": args.snapshots,
                           "existingFallback": [v for x in result for v in x.get("existingFallback", [])]}))
 

@@ -4,6 +4,7 @@
     "forge1201-forge1192"
   ],
   "tables": {
+    "Forge1201TypeAndMemberRewriters.kt": "kotlin-type-map:TYPE_RENAMES",
     "class-renames.tsv": "type-pairs",
     "srg-1192.tsv.gz": "index"
   },

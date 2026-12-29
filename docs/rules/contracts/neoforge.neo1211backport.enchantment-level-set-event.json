@@ -1,0 +1,20 @@
+{
+  "id": "neoforge.neo1211backport.enchantment-level-set-event",
+  "route": "neoforge-1.21.1-to-forge-1.20.1",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.neoforged.neoforge.event.enchanting.EnchantmentLevelSetEvent",
+  "to": "net.minecraftforge.event.enchanting.EnchantmentLevelSetEvent",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

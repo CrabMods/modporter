@@ -96,7 +96,7 @@ class Forge1710To189UnifiedShadowPilotTest {
     }
 
     @Test
-    fun `unified-v2 json covers 410 rules and 6 contracts`() {
+    fun `unified-v2 json covers 410 rules and 301 contracts`() {
         val ruleSet = loadRuleSet()
 
         assertEquals("forge-1.7.10-to-forge-1.8.9.unified-v2", ruleSet.id)
@@ -110,7 +110,7 @@ class Forge1710To189UnifiedShadowPilotTest {
         assertEquals(372, ruleSet.rules.count { it.source.namespace == "forge-fml" })
 
         val byContract = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(6, byContract.size)
+        assertEquals(301, byContract.size)
         assertEquals("net.minecraft.util.EnumFacing", byContract.getValue("forge.direction").target?.owner)
         assertTrue(GuardType.SHARED_ENUM_DOMAIN in byContract.getValue("forge.direction").guards)
         assertEquals("net.minecraft.client.entity.EntityPlayerSP", byContract.getValue("minecraft.forge1710.client-player").target?.owner)

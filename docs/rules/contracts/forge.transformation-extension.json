@@ -23,6 +23,7 @@
     "evidence": [
       "\"net.minecraftforge.common.extensions.IForgeTransformation\" to \"net.minecraftforge.client.extensions.IForgeTransformation\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

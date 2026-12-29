@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge189.s-packet-combat-event",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.network.play.server.S42PacketCombatEvent",
+  "to": "net.minecraft.network.play.server.SPacketCombatEvent",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

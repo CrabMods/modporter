@@ -1,0 +1,28 @@
+{
+  "id": "minecraft.forge189.baked-model",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "additionalTables": [
+    "forge189-1122-api.rules"
+  ],
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.client.resources.model.IBakedModel",
+    "net.minecraftforge.client.model.IFlexibleBakedModel",
+    "net.minecraftforge.client.model.IPerspectiveAwareModel",
+    "net.minecraftforge.client.model.ISmartItemModel"
+  ],
+  "to": "net.minecraft.client.renderer.block.model.IBakedModel",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "loader-api"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

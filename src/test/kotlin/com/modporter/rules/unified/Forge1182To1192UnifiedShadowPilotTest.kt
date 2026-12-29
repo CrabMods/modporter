@@ -191,21 +191,21 @@ class Forge1182To1192UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition links all 190 forge-1_18_2 contracts`() {
+    fun `unified-v2 definition links 190 forge-1_18_2 contracts`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.18.2-to-forge-1.19.2.unified-v2", ruleSet.id)
         assertEquals("forge-1.18.2-to-forge-1.19.2", ruleSet.routeId)
         assertEquals("forge@1.18.2", ruleSet.from)
         assertEquals("forge@1.19.2", ruleSet.to)
         assertEquals("forge1182-forge1192", ruleSet.packId)
-        assertEquals(195, ruleSet.rules.size)
-        assertEquals(192, ruleSet.rules.count { it.kind == RuleKind.TYPE_RENAME })
+        assertEquals(194, ruleSet.rules.size)
+        assertEquals(191, ruleSet.rules.count { it.kind == RuleKind.TYPE_RENAME })
         assertEquals(3, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
         assertEquals(190, contracted.size)
-        assertEquals(186, contracted.values.count { it.reversibility == Reversibility.GUARDED })
-        assertEquals(4, contracted.values.count { it.reversibility == Reversibility.ONE_WAY })
+        assertEquals(185, contracted.values.count { it.reversibility == Reversibility.GUARDED })
+        assertEquals(5, contracted.values.count { it.reversibility == Reversibility.ONE_WAY })
 
         assertEquals("net.minecraft.client.multiplayer.chat.ChatListener", contracted.getValue("minecraft.forge1182.chat-listener").target?.owner)
         assertEquals("net.minecraft.network.chat.MutableComponent", contracted.getValue("minecraft.mutable-component").target?.owner)
@@ -213,8 +213,9 @@ class Forge1182To1192UnifiedShadowPilotTest {
         assertEquals("net.minecraftforge.fluids.FluidType", contracted.getValue("forge.forge1182.fluid-type").target?.owner)
         assertTrue(GuardType.LOADER_API in contracted.getValue("forge.entity-join-level-event").guards)
 
-        // All 4 ONE_WAY many-to-one merge contracts refuse inverse projection with AMBIGUOUS_TARGET.
+        // All 5 ONE_WAY many-to-one merge contracts refuse inverse projection with AMBIGUOUS_TARGET.
         for (mergeId in listOf(
+            "minecraft.mutable-component",
             "minecraft.structure",
             "forge.client-item-extensions",
             "forge.forge1182.model-data-manager",
@@ -228,8 +229,8 @@ class Forge1182To1192UnifiedShadowPilotTest {
         }
 
         val projections = ruleSet.projectReverse()
-        assertEquals(188, projections.count { it is ReverseProjection.Projected })
-        assertEquals(4, projections.count { it is ReverseProjection.Refused })
+        assertEquals(186, projections.count { it is ReverseProjection.Projected })
+        assertEquals(5, projections.count { it is ReverseProjection.Refused })
         assertEquals(3, projections.count { it is ReverseProjection.PairedRequired })
 
         // Pass adapter route applicability scoping.
@@ -243,7 +244,7 @@ class Forge1182To1192UnifiedShadowPilotTest {
             },
             UnifiedRuleExecutor { _, _ -> UnifiedExecutionOutcome(emptyList()) },
         )
-        assertEquals(195, adapter.registeredRuleIds.size)
+        assertEquals(194, adapter.registeredRuleIds.size)
         assertTrue(adapter.isApplicable(tempDir, forge1182Context()))
         val otherCtx = MigrationEngine.context(
             MigrationRoutes.planner.plan(PlatformCoordinate("forge", "1.19.2"), PlatformCoordinate("forge", "1.20.1")),

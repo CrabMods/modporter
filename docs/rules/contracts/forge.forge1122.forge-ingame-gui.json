@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1122.forge-ingame-gui",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.client.GuiIngameForge",
+  "to": "net.minecraftforge.client.gui.ForgeIngameGui",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "loader-api",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

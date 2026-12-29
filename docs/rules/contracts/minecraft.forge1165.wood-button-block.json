@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.forge1165.wood-button-block",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.block.WoodButtonBlock",
+  "to": "net.minecraft.world.level.block.WoodButtonBlock",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

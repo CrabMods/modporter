@@ -397,9 +397,11 @@ class RuleCatalogTest(unittest.TestCase):
         self.assertIn("minecraft.neo2612.tag-appender", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
         self.assertIn("minecraft.neo2612.bee", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
         self.assertIn("minecraft.neo2612.player-trigger", summary_by_route["neoforge-1.21.1-to-neoforge-26.1.2"]["contracts"])
-        for fabric_route in ("fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"):
-            self.assertEqual(self.live[fabric_route]["tables"], {})
-            self.assertEqual(summary_by_route[fabric_route]["contracts"], [])
+        for fabric_route, expected in (("fabric-1.20.1-to-fabric-1.21.1", 3),
+                                       ("fabric-1.21.1-to-fabric-26.1.2", 57)):
+            ids = summary_by_route[fabric_route]["contracts"]
+            self.assertEqual(len(ids), expected)
+            self.assertEqual({self.specs[cid]["table"] for cid in ids}, set(self.live[fabric_route]["tables"]))
         for route_id in table_backed_routes:
             for cid in summary_by_route[route_id]["contracts"]:
                 spec = self.specs[cid]

@@ -4,7 +4,7 @@ from pathlib import Path
 import json
 
 from components import require
-from rule_inventory import (UNIFIED_GUARDS, fields, symbol_signature_key)
+from rule_inventory import KOTLIN_MAP, UNIFIED_GUARDS, fields, symbol_signature_key
 
 
 def type_pair(role, kind, value):
@@ -14,6 +14,8 @@ def type_pair(role, kind, value):
         return value["from"], value["to"]
     if role == "type-pairs":
         require(len(value) == 2, f"Expected a type pair: {value}")
+        return tuple(value)
+    if kind == "type-pairs" and (role == "fml-owners" or role.startswith(KOTLIN_MAP)):
         return tuple(value)
     if role == "class-names":
         return value["forgeClass"], value["neoForgeClass"]
@@ -58,6 +60,7 @@ class Relations:
     def __init__(self, include_members=False):
         self.types = defaultdict(list)
         self.origins = defaultdict(list)
+        self.table_origins = defaultdict(set)
         self.calls = defaultdict(list)
         self.types_by_table = defaultdict(list)
         self.origins_by_table = defaultdict(list)
@@ -96,6 +99,7 @@ class Relations:
             source, target = pair
             self.types[source].append(item)
             self.origins[target].append(source)
+            self.table_origins[target].add(source)
             if table is not None:
                 self.types_by_table[table, source].append(item)
                 self.origins_by_table[table, target].append(source)
@@ -112,6 +116,18 @@ class Relations:
     def summary(self):
         return {"typeSources": len(self.types),
                 "ambiguousDestinations": sum(len(set(v)) > 1 for v in self.origins.values())}
+
+    def conflicting_types(self):
+        conflicts = {}
+        for source, rows in self.types.items():
+            if len(rows) < 2:
+                continue
+            targets = [type_pair(r["role"], r["kind"], r["value"])[1] for r in rows]
+            if len(set(targets)) > 1:
+                by_table = {Path(r["path"]).name: dst for r, dst in zip(rows, targets)}
+                require(len(by_table) == len(rows), f"Conflicting rows within a table for {source}")
+                conflicts[source] = by_table
+        return conflicts
 
     def candidates(self):
         for source, entries in self.types.items():
@@ -141,6 +157,7 @@ class Relations:
         key = spec["id"]
         op = spec["operation"]
         table = spec.get("table")
+        tables = (table, *spec.get("additionalTables", ()))
         if op == "append-literal":
             signature = (spec["owner"], spec["from"], tuple(spec["parameters"]))
             scoped_calls = self.calls_by_table.get((table, signature), []) if table is not None else []
@@ -163,19 +180,37 @@ class Relations:
                         f"{key}: changed call shape or default")
         else:
             sources = spec["from"] if op == "merge-types" else [spec["from"]]
-            scoped = ([row for source in sources for row in self.types_by_table.get((table, source), [])]
-                      if table is not None else [])
-            matches = scoped or [row for source in sources for row in self.types.get(source, [])]
-            origins = self.origins_by_table.get((table, spec["to"]), []) if scoped else self.origins.get(spec["to"], [])
-            require(sorted(origins) == sorted(sources)
-                    and len(matches) == len(sources)
-                    and all(type_pair(x["role"], x["kind"], x["value"])[1] == spec["to"] for x in matches),
+            matches = [row for source in sources for name in tables
+                       for row in self.types_by_table.get((name, source), ())]
+            origins = [src for name in tables for src in self.origins_by_table.get((name, spec["to"]), ())]
+            if not matches and any("path" in row for src in sources for row in self.types.get(src, ())):
+                raise ValueError(f"{key}: wrong table")
+            require(sorted(origins) == sorted(sources) and len(matches) == len(sources),
                     f"{key}: missing, changed or ambiguous type mapping")
+            # API indexes have independent scopes. For adjacent source tables
+            # require all origins, without counting composed shadows as inputs.
+            if any(row["role"] not in {"api", "unified-v2"} for row in matches):
+                require(self.table_origins[spec["to"]] == set(sources),
+                        f"{key}: missing, changed or ambiguous type mapping")
+            for source in sources:
+                rows = self.types.get(source, ())
+                primary = [r for r in rows if r["role"] not in {"api", "unified-v2"}
+                           and not r["role"].startswith(KOTLIN_MAP)]
+                maps = [r for r in rows if r["role"].startswith(KOTLIN_MAP)]
+                require(len(primary) <= 1 and len(maps) <= 1 and all(
+                    type_pair(r["role"], r["kind"], r["value"])[1] == spec["to"] for r in rows),
+                    f"{key}: missing, changed or ambiguous type mapping for {source}")
             if op == "rename-type":
                 require(matches[0]["kind"] not in {"generated-helper", "constraints", "collision"}
                         and not spec["to"].startswith(("$C.", "com.modporter.generated.")),
                         f"{key}: unsupported type projection")
-        require(all(Path(x["path"]).name == spec["table"] for x in matches), f"{key}: wrong table")
+            for row in matches:
+                if row["role"] == "fml-owners":
+                    require("loader-api" in spec["requires"], f"{key}: missing FML owner guard")
+                if row["role"].startswith(KOTLIN_MAP) and spec["route"].startswith("fabric-"):
+                    require("source-namespace" in spec["requires"], f"{key}: missing Fabric namespace guard")
+                    require(spec["to"] not in self.types, f"{key}: intermediate Fabric type")
+        require({Path(x["path"]).name for x in matches} == set(tables), f"{key}: wrong table")
         return [{k: row[k] for k in ("path", "location", "sha256")} for row in matches]
 
 
@@ -188,7 +223,8 @@ REJECTIONS = {"shadowed-owner", "missing-target", "ambiguous-target", "nonempty-
 
 
 def valid_names(items):
-    return isinstance(items, list) and all(isinstance(x, str) and x.strip() for x in items)
+    return (isinstance(items, list) and all(isinstance(x, str) and x.strip() for x in items)
+            and len(set(items)) == len(items))
 
 
 def validate(spec, edges):
@@ -196,7 +232,12 @@ def validate(spec, edges):
     op = spec["operation"]
     require(op in {"rename-type", "append-literal", "merge-types"}, f"{key}: unknown operation")
     fields(spec, COMMON | ({"literal", "parameters", "owner"} if op == "append-literal" else set()),
-           {"reverse"} if op != "merge-types" else set())
+           {"reverse"} if op != "merge-types" else {"additionalTables"})
+    require(spec["route"] in edges, f"{key}: unknown contract route")
+    extra = spec.get("additionalTables", [])
+    require(valid_names(extra) and ("additionalTables" not in spec or extra)
+            and valid_names([spec["table"], *extra]),
+            f"{key}: invalid contract tables")
     require(spec["kind"] == ("ONE_WAY" if op == "merge-types" else "GUARDED"),
             f"{key}: unsupported reversibility")
     require(valid_names(spec["requires"]) and {"target-sdk", "resolved-owner"} <= set(spec["requires"]) <= GUARDS,
@@ -213,14 +254,18 @@ def validate(spec, edges):
     else:
         require("ambiguous-target" in spec["reject"], f"{key}: missing collision policy")
         if op == "merge-types":
-            require(valid_names(spec["from"]) and len(set(spec["from"])) == len(spec["from"]) > 1,
+            require(valid_names(spec["from"]) and len(spec["from"]) > 1 and valid_names([spec["to"]]),
                     f"{key}: expected several distinct types")
         else:
             require("type-reference-only" in spec["requires"], f"{key}: no member inference")
+            require(valid_names([spec["from"], spec["to"]]), f"{key}: expected distinct types")
     edge = edges[spec["route"]]
     if "reverse" in spec:
         rev = spec["reverse"]
-        fields(rev, {"route", "source", "evidence"})
+        fields(rev, {"route", "source", "evidence"}, {"table"} if op == "rename-type" else set())
+        require(rev["route"] in edges, f"{key}: unknown reverse route")
+        require(valid_names([rev["source"]]) and ("table" not in rev or valid_names([rev["table"]])),
+                f"{key}: invalid reverse source")
         other = edges[rev["route"]]
         require((edge["from"], edge["to"]) == (other["to"], other["from"]),
                 f"{key}: reverse endpoints differ")
@@ -262,6 +307,8 @@ def classify(projection, owner_matches, proven, *, trailing_literal=None):
         return "UNRELATED"
     if owner_matches is not True or projection["operation"] not in {
             "rename-type", "append-literal", "remove-proven-literal", "merge-types"}:
+        return "REJECT"
+    if any(proven.get(reason) is True for reason in projection["reject"]):
         return "REJECT"
     if not all(proven.get(name) is True for name in projection["requires"]):
         return "REJECT"
@@ -575,6 +622,23 @@ def _check_unified_against_projection(rule, spec, proj, route, path, add_finding
         })
 
 
+def _matches_fabric_pass_chain(rel, rule, first, intermediate):
+    """A composed shadow must name both stages of the one-way Yarn/Official merge."""
+    if (first["role"] != KOTLIN_MAP + "curatedCoreTypes"
+            or first["route"] != "fabric-1.21.1-to-fabric-26.1.2"
+            or rule["reversibility"] != "ONE_WAY" or rule.get("contractId")):
+        return False
+    owners = [s["owner"] for s in [rule["source"], *rule.get("additionalSources", ())]]
+    if len(owners) != 2 or set(owners) != {first["value"][0], intermediate}:
+        return False
+    second = [r for r in rel.types.get(intermediate, ()) if r["role"] != "unified-v2"]
+    if len(second) != 1 or second[0]["role"] != KOTLIN_MAP + "pass2FqnMap":
+        return False
+    cited = {(e["location"].split("#", 1)[0], e.get("sha256")) for e in rule["evidence"]}
+    return (second[0]["value"][1] == rule["target"]["owner"]
+            and all((row["path"], row["sha256"]) in cited for row in (first, second[0])))
+
+
 def _check_cross_table_drift(rel, unified_item, route, add_finding):
     rule = unified_item["value"]
     rid = rule["id"]
@@ -585,7 +649,8 @@ def _check_cross_table_drift(rel, unified_item, route, add_finding):
             legacy_rows = [r for r in rel.types.get(src["owner"], []) if r["role"] != "unified-v2"]
             for legacy in legacy_rows:
                 _, legacy_target = type_pair(legacy["role"], legacy["kind"], legacy["value"])
-                if legacy_target != unified_target:
+                if legacy_target != unified_target and not _matches_fabric_pass_chain(
+                        rel, rule, legacy, legacy_target):
                     add_finding(
                         "CROSS_TABLE_DRIFT",
                         route,

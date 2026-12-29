@@ -1,0 +1,23 @@
+{
+  "id": "minecraft.forge1122.s-world-spawn-changed-packet",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.network.play.server.SPacketSpawnPosition",
+    "net.minecraft.network.play.server.SSpawnPositionPacket"
+  ],
+  "to": "net.minecraft.network.play.server.SWorldSpawnChangedPacket",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

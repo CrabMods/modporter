@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.level-light-engine",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.lighting.WorldLightManager",
+  "to": "net.minecraft.world.level.lighting.LevelLightEngine",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

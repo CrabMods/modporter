@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.minecart-command-block-edit-screen",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.gui.screen.EditMinecartCommandBlockScreen",
+  "to": "net.minecraft.client.gui.screens.inventory.MinecartCommandBlockEditScreen",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -39,14 +39,70 @@
       }
     },
     {
+      "additionalSources": [
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.KeybindComponent"
+        },
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.NbtComponent"
+        },
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.ScoreComponent"
+        },
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.SelectorComponent"
+        },
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.TextComponent"
+        },
+        {
+          "namespace": "mojang-mapped",
+          "owner": "net.minecraft.network.chat.TranslatableComponent"
+        }
+      ],
       "confidence": "HIGH",
       "contractId": "minecraft.mutable-component",
-      "description": "Rename type net.minecraft.network.chat.BaseComponent to net.minecraft.network.chat.MutableComponent",
+      "description": "Merge net.minecraft.network.chat.BaseComponent, net.minecraft.network.chat.KeybindComponent, net.minecraft.network.chat.NbtComponent, net.minecraft.network.chat.ScoreComponent, net.minecraft.network.chat.SelectorComponent, net.minecraft.network.chat.TextComponent, net.minecraft.network.chat.TranslatableComponent to net.minecraft.network.chat.MutableComponent",
       "evidence": [
         {
           "kind": "table-row",
           "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/resources/routes/forge1182to1192/class-renames.tsv#2",
           "sha256": "0431a0463ffb274c652cafa5b7f9a402d0e49dd01bd3945a15b50d2c5290ad3c"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#197",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#200",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#199",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#198",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#195",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
+        },
+        {
+          "kind": "table-row",
+          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/kotlin/com/modporter/rules/forge1182to1192/Forge1182SemanticRewriters.kt#196",
+          "sha256": "634d3d70d99dee59f05b9bb64055fa45936479c9666c17c2195caf7e4cf4770e"
         }
       ],
       "guards": [
@@ -62,7 +118,8 @@
         "MISSING_TARGET_SDK": "Target Forge 1.19.2 SDK does not declare net.minecraft.network.chat.MutableComponent",
         "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.18.2 source type for net.minecraft.network.chat.MutableComponent"
       },
-      "reversibility": "GUARDED",
+      "reverseRefusalReason": "Many-to-one type merge into net.minecraft.network.chat.MutableComponent has no unambiguous inverse",
+      "reversibility": "ONE_WAY",
       "source": {
         "namespace": "mojang-mapped",
         "owner": "net.minecraft.network.chat.BaseComponent"
@@ -2188,39 +2245,6 @@
       "target": {
         "namespace": "mojang-mapped",
         "owner": "net.minecraft.world.level.levelgen.structure.structures.StrongholdPieces$Turn"
-      }
-    },
-    {
-      "confidence": "HIGH",
-      "description": "Rename type net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager to net.minecraft.world.level.StructureManager",
-      "evidence": [
-        {
-          "kind": "table-row",
-          "location": "backends/forge-1.18.2-to-forge-1.19.2/src/main/resources/routes/forge1182to1192/class-renames.tsv#76",
-          "sha256": "0431a0463ffb274c652cafa5b7f9a402d0e49dd01bd3945a15b50d2c5290ad3c"
-        }
-      ],
-      "guards": [
-        "RESOLVED_OWNER",
-        "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
-      ],
-      "id": "forge-1.18.2-to-forge-1.19.2.type.net-minecraft-world-level-levelgen-structure-templatesystem-structuremanager-to-net-minecraft-world-level-structuremanager",
-      "kind": "TYPE_RENAME",
-      "priority": 0,
-      "refusalPolicies": {
-        "AMBIGUOUS_TARGET": "Multiple Forge 1.18.2 source types target net.minecraft.world.level.StructureManager",
-        "MISSING_TARGET_SDK": "Target Forge 1.19.2 SDK does not declare net.minecraft.world.level.StructureManager",
-        "SHADOWED_OWNER": "Local or conflicting declaration shadows Forge 1.18.2 source type for net.minecraft.world.level.StructureManager"
-      },
-      "reversibility": "GUARDED",
-      "source": {
-        "namespace": "mojang-mapped",
-        "owner": "net.minecraft.world.level.levelgen.structure.templatesystem.StructureManager"
-      },
-      "target": {
-        "namespace": "mojang-mapped",
-        "owner": "net.minecraft.world.level.StructureManager"
       }
     },
     {

@@ -1229,6 +1229,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.config-gui-type",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.ConfigGuiType to net.minecraftforge.fml.client.config.ConfigGuiType",
       "evidence": [
         {
@@ -1266,6 +1267,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.dummy-config-element",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.DummyConfigElement to net.minecraftforge.fml.client.config.DummyConfigElement",
       "evidence": [
         {
@@ -1303,6 +1305,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.dummy-config-element-dummy-category-element",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.DummyConfigElement.DummyCategoryElement to net.minecraftforge.fml.client.config.DummyConfigElement.DummyCategoryElement",
       "evidence": [
         {
@@ -1340,6 +1343,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.dummy-config-element-dummy-list-element",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.DummyConfigElement.DummyListElement to net.minecraftforge.fml.client.config.DummyConfigElement.DummyListElement",
       "evidence": [
         {
@@ -1377,6 +1381,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-button-ext",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiButtonExt to net.minecraftforge.fml.client.config.GuiButtonExt",
       "evidence": [
         {
@@ -1414,6 +1419,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-check-box",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiCheckBox to net.minecraftforge.fml.client.config.GuiCheckBox",
       "evidence": [
         {
@@ -1451,6 +1457,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfig to net.minecraftforge.fml.client.config.GuiConfig",
       "evidence": [
         {
@@ -1488,6 +1495,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries to net.minecraftforge.fml.client.config.GuiConfigEntries",
       "evidence": [
         {
@@ -1525,6 +1533,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-array-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.ArrayEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.ArrayEntry",
       "evidence": [
         {
@@ -1562,6 +1571,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-boolean-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.BooleanEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.BooleanEntry",
       "evidence": [
         {
@@ -1599,6 +1609,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-button-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.ButtonEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.ButtonEntry",
       "evidence": [
         {
@@ -1636,6 +1647,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-category-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.CategoryEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.CategoryEntry",
       "evidence": [
         {
@@ -1673,6 +1685,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-chat-color-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.ChatColorEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.ChatColorEntry",
       "evidence": [
         {
@@ -1710,6 +1723,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-cycle-value-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.CycleValueEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.CycleValueEntry",
       "evidence": [
         {
@@ -1747,6 +1761,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-double-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.DoubleEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.DoubleEntry",
       "evidence": [
         {
@@ -1784,6 +1799,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-i-config-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.IConfigEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.IConfigEntry",
       "evidence": [
         {
@@ -1821,6 +1837,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-integer-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.IntegerEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.IntegerEntry",
       "evidence": [
         {
@@ -1858,6 +1875,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-list-entry-base",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.ListEntryBase to net.minecraftforge.fml.client.config.GuiConfigEntries.ListEntryBase",
       "evidence": [
         {
@@ -1895,6 +1913,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-number-slider-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.NumberSliderEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.NumberSliderEntry",
       "evidence": [
         {
@@ -1932,6 +1951,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-select-value-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.SelectValueEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.SelectValueEntry",
       "evidence": [
         {
@@ -1969,6 +1989,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-config-entries-string-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiConfigEntries.StringEntry to net.minecraftforge.fml.client.config.GuiConfigEntries.StringEntry",
       "evidence": [
         {
@@ -2006,6 +2027,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArray to net.minecraftforge.fml.client.config.GuiEditArray",
       "evidence": [
         {
@@ -2043,6 +2065,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries to net.minecraftforge.fml.client.config.GuiEditArrayEntries",
       "evidence": [
         {
@@ -2080,6 +2103,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-base-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.BaseEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.BaseEntry",
       "evidence": [
         {
@@ -2117,6 +2141,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-boolean-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.BooleanEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.BooleanEntry",
       "evidence": [
         {
@@ -2154,6 +2179,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-double-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.DoubleEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.DoubleEntry",
       "evidence": [
         {
@@ -2191,6 +2217,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-i-array-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.IArrayEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.IArrayEntry",
       "evidence": [
         {
@@ -2228,6 +2255,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-integer-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.IntegerEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.IntegerEntry",
       "evidence": [
         {
@@ -2265,6 +2293,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-edit-array-entries-string-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiEditArrayEntries.StringEntry to net.minecraftforge.fml.client.config.GuiEditArrayEntries.StringEntry",
       "evidence": [
         {
@@ -2302,6 +2331,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-message-dialog",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiMessageDialog to net.minecraftforge.fml.client.config.GuiMessageDialog",
       "evidence": [
         {
@@ -2339,6 +2369,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-select-string",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSelectString to net.minecraftforge.fml.client.config.GuiSelectString",
       "evidence": [
         {
@@ -2376,6 +2407,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-select-string-entries",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSelectStringEntries to net.minecraftforge.fml.client.config.GuiSelectStringEntries",
       "evidence": [
         {
@@ -2413,6 +2445,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-select-string-entries-entry-comparator",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSelectStringEntries.EntryComparator to net.minecraftforge.fml.client.config.GuiSelectStringEntries.EntryComparator",
       "evidence": [
         {
@@ -2450,6 +2483,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-select-string-entries-i-gui-select-string-list-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSelectStringEntries.IGuiSelectStringListEntry to net.minecraftforge.fml.client.config.GuiSelectStringEntries.IGuiSelectStringListEntry",
       "evidence": [
         {
@@ -2487,6 +2521,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-select-string-entries-list-entry",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSelectStringEntries.ListEntry to net.minecraftforge.fml.client.config.GuiSelectStringEntries.ListEntry",
       "evidence": [
         {
@@ -2524,6 +2559,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-slider",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSlider to net.minecraftforge.fml.client.config.GuiSlider",
       "evidence": [
         {
@@ -2561,6 +2597,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-slider-i-slider",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiSlider.ISlider to net.minecraftforge.fml.client.config.GuiSlider.ISlider",
       "evidence": [
         {
@@ -2598,6 +2635,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-unicode-glyph-button",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiUnicodeGlyphButton to net.minecraftforge.fml.client.config.GuiUnicodeGlyphButton",
       "evidence": [
         {
@@ -2635,6 +2673,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-utils",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.GuiUtils to net.minecraftforge.fml.client.config.GuiUtils",
       "evidence": [
         {
@@ -2672,6 +2711,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.hover-checker",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.HoverChecker to net.minecraftforge.fml.client.config.HoverChecker",
       "evidence": [
         {
@@ -2709,6 +2749,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-config-element",
       "description": "Relocate approved FML type cpw.mods.fml.client.config.IConfigElement to net.minecraftforge.fml.client.config.IConfigElement",
       "evidence": [
         {
@@ -2746,6 +2787,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.custom-mod-loading-error-display-exception",
       "description": "Relocate approved FML type cpw.mods.fml.client.CustomModLoadingErrorDisplayException to net.minecraftforge.fml.client.CustomModLoadingErrorDisplayException",
       "evidence": [
         {
@@ -2783,6 +2825,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.config-changed-event",
       "description": "Relocate approved FML type cpw.mods.fml.client.event.ConfigChangedEvent to net.minecraftforge.fml.client.event.ConfigChangedEvent",
       "evidence": [
         {
@@ -2820,6 +2863,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.config-changed-event-on-config-changed-event",
       "description": "Relocate approved FML type cpw.mods.fml.client.event.ConfigChangedEvent.OnConfigChangedEvent to net.minecraftforge.fml.client.event.ConfigChangedEvent.OnConfigChangedEvent",
       "evidence": [
         {
@@ -2857,6 +2901,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.config-changed-event-post-config-changed-event",
       "description": "Relocate approved FML type cpw.mods.fml.client.event.ConfigChangedEvent.PostConfigChangedEvent to net.minecraftforge.fml.client.event.ConfigChangedEvent.PostConfigChangedEvent",
       "evidence": [
         {
@@ -2894,6 +2939,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.extended-server-list-data",
       "description": "Relocate approved FML type cpw.mods.fml.client.ExtendedServerListData to net.minecraftforge.fml.client.ExtendedServerListData",
       "evidence": [
         {
@@ -2931,6 +2977,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-client-handler",
       "description": "Relocate approved FML type cpw.mods.fml.client.FMLClientHandler to net.minecraftforge.fml.client.FMLClientHandler",
       "evidence": [
         {
@@ -2968,6 +3015,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-config-gui-factory",
       "description": "Relocate approved FML type cpw.mods.fml.client.FMLConfigGuiFactory to net.minecraftforge.fml.client.FMLConfigGuiFactory",
       "evidence": [
         {
@@ -3005,6 +3053,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-config-gui-factory-fml-config-gui-screen",
       "description": "Relocate approved FML type cpw.mods.fml.client.FMLConfigGuiFactory.FMLConfigGuiScreen to net.minecraftforge.fml.client.FMLConfigGuiFactory.FMLConfigGuiScreen",
       "evidence": [
         {
@@ -3042,6 +3091,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-file-resource-pack",
       "description": "Relocate approved FML type cpw.mods.fml.client.FMLFileResourcePack to net.minecraftforge.fml.client.FMLFileResourcePack",
       "evidence": [
         {
@@ -3079,6 +3129,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-folder-resource-pack",
       "description": "Relocate approved FML type cpw.mods.fml.client.FMLFolderResourcePack to net.minecraftforge.fml.client.FMLFolderResourcePack",
       "evidence": [
         {
@@ -3116,6 +3167,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-access-denied",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiAccessDenied to net.minecraftforge.fml.client.GuiAccessDenied",
       "evidence": [
         {
@@ -3153,6 +3205,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-backup-failed",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiBackupFailed to net.minecraftforge.fml.client.GuiBackupFailed",
       "evidence": [
         {
@@ -3190,6 +3243,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-confirmation",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiConfirmation to net.minecraftforge.fml.client.GuiConfirmation",
       "evidence": [
         {
@@ -3227,6 +3281,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-custom-mod-loading-error-screen",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiCustomModLoadingErrorScreen to net.minecraftforge.fml.client.GuiCustomModLoadingErrorScreen",
       "evidence": [
         {
@@ -3264,6 +3319,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-dupes-found",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiDupesFound to net.minecraftforge.fml.client.GuiDupesFound",
       "evidence": [
         {
@@ -3301,6 +3357,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-mod-list",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiModList to net.minecraftforge.fml.client.GuiModList",
       "evidence": [
         {
@@ -3338,6 +3395,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-mods-missing",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiModsMissing to net.minecraftforge.fml.client.GuiModsMissing",
       "evidence": [
         {
@@ -3375,6 +3433,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-mods-missing-for-server",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiModsMissingForServer to net.minecraftforge.fml.client.GuiModsMissingForServer",
       "evidence": [
         {
@@ -3412,6 +3471,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-notification",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiNotification to net.minecraftforge.fml.client.GuiNotification",
       "evidence": [
         {
@@ -3449,6 +3509,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-old-save-load-confirm",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiOldSaveLoadConfirm to net.minecraftforge.fml.client.GuiOldSaveLoadConfirm",
       "evidence": [
         {
@@ -3486,6 +3547,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-scrolling-list",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiScrollingList to net.minecraftforge.fml.client.GuiScrollingList",
       "evidence": [
         {
@@ -3523,6 +3585,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-slot-mod-list",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiSlotModList to net.minecraftforge.fml.client.GuiSlotModList",
       "evidence": [
         {
@@ -3560,6 +3623,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-sorting-problem",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiSortingProblem to net.minecraftforge.fml.client.GuiSortingProblem",
       "evidence": [
         {
@@ -3597,6 +3661,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.gui-wrong-minecraft",
       "description": "Relocate approved FML type cpw.mods.fml.client.GuiWrongMinecraft to net.minecraftforge.fml.client.GuiWrongMinecraft",
       "evidence": [
         {
@@ -3634,6 +3699,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-mod-gui-factory",
       "description": "Relocate approved FML type cpw.mods.fml.client.IModGuiFactory to net.minecraftforge.fml.client.IModGuiFactory",
       "evidence": [
         {
@@ -3671,6 +3737,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-mod-gui-factory-runtime-option-category-element",
       "description": "Relocate approved FML type cpw.mods.fml.client.IModGuiFactory.RuntimeOptionCategoryElement to net.minecraftforge.fml.client.IModGuiFactory.RuntimeOptionCategoryElement",
       "evidence": [
         {
@@ -3708,6 +3775,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-mod-gui-factory-runtime-option-gui-handler",
       "description": "Relocate approved FML type cpw.mods.fml.client.IModGuiFactory.RuntimeOptionGuiHandler to net.minecraftforge.fml.client.IModGuiFactory.RuntimeOptionGuiHandler",
       "evidence": [
         {
@@ -3745,6 +3813,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.client-registry",
       "description": "Relocate approved FML type cpw.mods.fml.client.registry.ClientRegistry to net.minecraftforge.fml.client.registry.ClientRegistry",
       "evidence": [
         {
@@ -3782,6 +3851,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.rendering-registry",
       "description": "Relocate approved FML type cpw.mods.fml.client.registry.RenderingRegistry to net.minecraftforge.fml.client.registry.RenderingRegistry",
       "evidence": [
         {
@@ -3819,6 +3889,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.splash-progress",
       "description": "Relocate approved FML type cpw.mods.fml.client.SplashProgress to net.minecraftforge.fml.client.SplashProgress",
       "evidence": [
         {
@@ -3856,6 +3927,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.api",
       "description": "Relocate approved FML type cpw.mods.fml.common.API to net.minecraftforge.fml.common.API",
       "evidence": [
         {
@@ -4485,6 +4557,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.certificate-helper",
       "description": "Relocate approved FML type cpw.mods.fml.common.CertificateHelper to net.minecraftforge.fml.common.CertificateHelper",
       "evidence": [
         {
@@ -4522,6 +4595,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.class-name-utils",
       "description": "Relocate approved FML type cpw.mods.fml.common.ClassNameUtils to net.minecraftforge.fml.common.ClassNameUtils",
       "evidence": [
         {
@@ -4559,6 +4633,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.asm-mod-parser",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ASMModParser to net.minecraftforge.fml.common.discovery.asm.ASMModParser",
       "evidence": [
         {
@@ -4596,6 +4671,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-annotation",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModAnnotation to net.minecraftforge.fml.common.discovery.asm.ModAnnotation",
       "evidence": [
         {
@@ -4633,6 +4709,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-annotation-enum-holder",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModAnnotation.EnumHolder to net.minecraftforge.fml.common.discovery.asm.ModAnnotation.EnumHolder",
       "evidence": [
         {
@@ -4670,6 +4747,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-annotation-visitor",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModAnnotationVisitor to net.minecraftforge.fml.common.discovery.asm.ModAnnotationVisitor",
       "evidence": [
         {
@@ -4707,6 +4785,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-class-visitor",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModClassVisitor to net.minecraftforge.fml.common.discovery.asm.ModClassVisitor",
       "evidence": [
         {
@@ -4744,6 +4823,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-field-visitor",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModFieldVisitor to net.minecraftforge.fml.common.discovery.asm.ModFieldVisitor",
       "evidence": [
         {
@@ -4781,6 +4861,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-method-visitor",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.asm.ModMethodVisitor to net.minecraftforge.fml.common.discovery.asm.ModMethodVisitor",
       "evidence": [
         {
@@ -4818,6 +4899,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.asm-data-table",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ASMDataTable to net.minecraftforge.fml.common.discovery.ASMDataTable",
       "evidence": [
         {
@@ -4855,6 +4937,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.asm-data-table-asm-data",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ASMDataTable.ASMData to net.minecraftforge.fml.common.discovery.ASMDataTable.ASMData",
       "evidence": [
         {
@@ -4892,6 +4975,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.container-type",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ContainerType to net.minecraftforge.fml.common.discovery.ContainerType",
       "evidence": [
         {
@@ -4929,6 +5013,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.directory-discoverer",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.DirectoryDiscoverer to net.minecraftforge.fml.common.discovery.DirectoryDiscoverer",
       "evidence": [
         {
@@ -4966,6 +5051,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-type-discoverer",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ITypeDiscoverer to net.minecraftforge.fml.common.discovery.ITypeDiscoverer",
       "evidence": [
         {
@@ -5003,6 +5089,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.jar-discoverer",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.JarDiscoverer to net.minecraftforge.fml.common.discovery.JarDiscoverer",
       "evidence": [
         {
@@ -5040,6 +5127,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-candidate",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ModCandidate to net.minecraftforge.fml.common.discovery.ModCandidate",
       "evidence": [
         {
@@ -5077,6 +5165,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-discoverer",
       "description": "Relocate approved FML type cpw.mods.fml.common.discovery.ModDiscoverer to net.minecraftforge.fml.common.discovery.ModDiscoverer",
       "evidence": [
         {
@@ -5114,6 +5203,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.dummy-mod-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.DummyModContainer to net.minecraftforge.fml.common.DummyModContainer",
       "evidence": [
         {
@@ -5151,6 +5241,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.duplicate-mods-found-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.DuplicateModsFoundException to net.minecraftforge.fml.common.DuplicateModsFoundException",
       "evidence": [
         {
@@ -5188,6 +5279,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.enhanced-runtime-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.EnhancedRuntimeException to net.minecraftforge.fml.common.EnhancedRuntimeException",
       "evidence": [
         {
@@ -5225,6 +5317,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.enhanced-runtime-exception-wrapped-print-stream",
       "description": "Relocate approved FML type cpw.mods.fml.common.EnhancedRuntimeException.WrappedPrintStream to net.minecraftforge.fml.common.EnhancedRuntimeException.WrappedPrintStream",
       "evidence": [
         {
@@ -5262,6 +5355,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-construction-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLConstructionEvent to net.minecraftforge.fml.common.event.FMLConstructionEvent",
       "evidence": [
         {
@@ -5299,6 +5393,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLEvent to net.minecraftforge.fml.common.event.FMLEvent",
       "evidence": [
         {
@@ -5336,6 +5431,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-fingerprint-violation-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLFingerprintViolationEvent to net.minecraftforge.fml.common.event.FMLFingerprintViolationEvent",
       "evidence": [
         {
@@ -5373,6 +5469,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-initialization-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLInitializationEvent to net.minecraftforge.fml.common.event.FMLInitializationEvent",
       "evidence": [
         {
@@ -5410,6 +5507,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-inter-mod-comms",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLInterModComms to net.minecraftforge.fml.common.event.FMLInterModComms",
       "evidence": [
         {
@@ -5447,6 +5545,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-inter-mod-comms-imc-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLInterModComms.IMCEvent to net.minecraftforge.fml.common.event.FMLInterModComms.IMCEvent",
       "evidence": [
         {
@@ -5484,6 +5583,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-inter-mod-comms-imc-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLInterModComms.IMCMessage to net.minecraftforge.fml.common.event.FMLInterModComms.IMCMessage",
       "evidence": [
         {
@@ -5521,6 +5621,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-load-complete-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLLoadCompleteEvent to net.minecraftforge.fml.common.event.FMLLoadCompleteEvent",
       "evidence": [
         {
@@ -5558,6 +5659,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-load-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLLoadEvent to net.minecraftforge.fml.common.event.FMLLoadEvent",
       "evidence": [
         {
@@ -5595,6 +5697,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-missing-mappings-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLMissingMappingsEvent to net.minecraftforge.fml.common.event.FMLMissingMappingsEvent",
       "evidence": [
         {
@@ -5632,6 +5735,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-missing-mappings-event-action",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLMissingMappingsEvent.Action to net.minecraftforge.fml.common.event.FMLMissingMappingsEvent.Action",
       "evidence": [
         {
@@ -5669,6 +5773,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-missing-mappings-event-missing-mapping",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLMissingMappingsEvent.MissingMapping to net.minecraftforge.fml.common.event.FMLMissingMappingsEvent.MissingMapping",
       "evidence": [
         {
@@ -5706,6 +5811,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-mod-disabled-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLModDisabledEvent to net.minecraftforge.fml.common.event.FMLModDisabledEvent",
       "evidence": [
         {
@@ -5743,6 +5849,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-mod-id-mapping-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLModIdMappingEvent to net.minecraftforge.fml.common.event.FMLModIdMappingEvent",
       "evidence": [
         {
@@ -5780,6 +5887,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-mod-id-mapping-event-mod-remapping",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLModIdMappingEvent.ModRemapping to net.minecraftforge.fml.common.event.FMLModIdMappingEvent.ModRemapping",
       "evidence": [
         {
@@ -5817,6 +5925,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-mod-id-mapping-event-remap-target",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLModIdMappingEvent.RemapTarget to net.minecraftforge.fml.common.event.FMLModIdMappingEvent.RemapTarget",
       "evidence": [
         {
@@ -5854,6 +5963,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-post-initialization-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLPostInitializationEvent to net.minecraftforge.fml.common.event.FMLPostInitializationEvent",
       "evidence": [
         {
@@ -5891,6 +6001,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-pre-initialization-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLPreInitializationEvent to net.minecraftforge.fml.common.event.FMLPreInitializationEvent",
       "evidence": [
         {
@@ -5928,6 +6039,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-about-to-start-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLServerAboutToStartEvent to net.minecraftforge.fml.common.event.FMLServerAboutToStartEvent",
       "evidence": [
         {
@@ -5965,6 +6077,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-started-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLServerStartedEvent to net.minecraftforge.fml.common.event.FMLServerStartedEvent",
       "evidence": [
         {
@@ -6002,6 +6115,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-starting-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLServerStartingEvent to net.minecraftforge.fml.common.event.FMLServerStartingEvent",
       "evidence": [
         {
@@ -6039,6 +6153,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-stopped-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLServerStoppedEvent to net.minecraftforge.fml.common.event.FMLServerStoppedEvent",
       "evidence": [
         {
@@ -6076,6 +6191,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-stopping-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLServerStoppingEvent to net.minecraftforge.fml.common.event.FMLServerStoppingEvent",
       "evidence": [
         {
@@ -6113,6 +6229,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-state-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.event.FMLStateEvent to net.minecraftforge.fml.common.event.FMLStateEvent",
       "evidence": [
         {
@@ -6150,6 +6267,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.asm-event-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.ASMEventHandler to net.minecraftforge.fml.common.eventhandler.ASMEventHandler",
       "evidence": [
         {
@@ -6187,6 +6305,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.cancelable",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.Cancelable to net.minecraftforge.fml.common.eventhandler.Cancelable",
       "evidence": [
         {
@@ -6224,6 +6343,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.event",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.Event to net.minecraftforge.fml.common.eventhandler.Event",
       "evidence": [
         {
@@ -6261,6 +6381,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.event-has-result",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.Event.HasResult to net.minecraftforge.fml.common.eventhandler.Event.HasResult",
       "evidence": [
         {
@@ -6298,6 +6419,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.event-result",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.Event.Result to net.minecraftforge.fml.common.eventhandler.Event.Result",
       "evidence": [
         {
@@ -6310,7 +6432,8 @@
         "RESOLVED_OWNER",
         "TARGET_SDK",
         "TYPE_REFERENCE_ONLY",
-        "LOADER_API"
+        "LOADER_API",
+        "SHARED_ENUM_DOMAIN"
       ],
       "id": "forge-1.7.10-to-forge-1.8.9.fml.common-eventhandler-event-result",
       "kind": "TYPE_RENAME",
@@ -6335,6 +6458,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.event-bus",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.EventBus to net.minecraftforge.fml.common.eventhandler.EventBus",
       "evidence": [
         {
@@ -6372,6 +6496,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.event-priority",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.EventPriority to net.minecraftforge.fml.common.eventhandler.EventPriority",
       "evidence": [
         {
@@ -6384,7 +6509,8 @@
         "RESOLVED_OWNER",
         "TARGET_SDK",
         "TYPE_REFERENCE_ONLY",
-        "LOADER_API"
+        "LOADER_API",
+        "SHARED_ENUM_DOMAIN"
       ],
       "id": "forge-1.7.10-to-forge-1.8.9.fml.common-eventhandler-eventpriority",
       "kind": "TYPE_RENAME",
@@ -6409,6 +6535,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-event-exception-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.IEventExceptionHandler to net.minecraftforge.fml.common.eventhandler.IEventExceptionHandler",
       "evidence": [
         {
@@ -6446,6 +6573,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-event-listener",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.IEventListener to net.minecraftforge.fml.common.eventhandler.IEventListener",
       "evidence": [
         {
@@ -6483,6 +6611,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.listener-list",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.ListenerList to net.minecraftforge.fml.common.eventhandler.ListenerList",
       "evidence": [
         {
@@ -6520,6 +6649,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.subscribe-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.eventhandler.SubscribeEvent to net.minecraftforge.fml.common.eventhandler.SubscribeEvent",
       "evidence": [
         {
@@ -6557,6 +6687,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-common-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.FMLCommonHandler to net.minecraftforge.fml.common.FMLCommonHandler",
       "evidence": [
         {
@@ -6594,6 +6725,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.FMLContainer to net.minecraftforge.fml.common.FMLContainer",
       "evidence": [
         {
@@ -6631,6 +6763,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-container-holder",
       "description": "Relocate approved FML type cpw.mods.fml.common.FMLContainerHolder to net.minecraftforge.fml.common.FMLContainerHolder",
       "evidence": [
         {
@@ -6668,6 +6801,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-log",
       "description": "Relocate approved FML type cpw.mods.fml.common.FMLLog to net.minecraftforge.fml.common.FMLLog",
       "evidence": [
         {
@@ -6705,6 +6839,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-mod-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.FMLModContainer to net.minecraftforge.fml.common.FMLModContainer",
       "evidence": [
         {
@@ -6964,6 +7099,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.input-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.InputEvent to net.minecraftforge.fml.common.gameevent.InputEvent",
       "evidence": [
         {
@@ -7001,6 +7137,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.input-event-key-input-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.InputEvent.KeyInputEvent to net.minecraftforge.fml.common.gameevent.InputEvent.KeyInputEvent",
       "evidence": [
         {
@@ -7038,6 +7175,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.input-event-mouse-input-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.InputEvent.MouseInputEvent to net.minecraftforge.fml.common.gameevent.InputEvent.MouseInputEvent",
       "evidence": [
         {
@@ -7075,6 +7213,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent",
       "evidence": [
         {
@@ -7112,6 +7251,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-item-crafted-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.ItemCraftedEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemCraftedEvent",
       "evidence": [
         {
@@ -7149,6 +7289,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-item-pickup-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.ItemPickupEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemPickupEvent",
       "evidence": [
         {
@@ -7186,6 +7327,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-item-smelted-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.ItemSmeltedEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.ItemSmeltedEvent",
       "evidence": [
         {
@@ -7223,6 +7365,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-player-changed-dimension-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.PlayerChangedDimensionEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerChangedDimensionEvent",
       "evidence": [
         {
@@ -7260,6 +7403,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-player-logged-in-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedInEvent",
       "evidence": [
         {
@@ -7297,6 +7441,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-player-logged-out-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerLoggedOutEvent",
       "evidence": [
         {
@@ -7334,6 +7479,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.player-event-player-respawn-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.PlayerEvent.PlayerRespawnEvent to net.minecraftforge.fml.common.gameevent.PlayerEvent.PlayerRespawnEvent",
       "evidence": [
         {
@@ -7371,6 +7517,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent to net.minecraftforge.fml.common.gameevent.TickEvent",
       "evidence": [
         {
@@ -7408,6 +7555,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-client-tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.ClientTickEvent to net.minecraftforge.fml.common.gameevent.TickEvent.ClientTickEvent",
       "evidence": [
         {
@@ -7445,6 +7593,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-phase",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.Phase to net.minecraftforge.fml.common.gameevent.TickEvent.Phase",
       "evidence": [
         {
@@ -7482,6 +7631,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-player-tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.PlayerTickEvent to net.minecraftforge.fml.common.gameevent.TickEvent.PlayerTickEvent",
       "evidence": [
         {
@@ -7519,6 +7669,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-render-tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.RenderTickEvent to net.minecraftforge.fml.common.gameevent.TickEvent.RenderTickEvent",
       "evidence": [
         {
@@ -7556,6 +7707,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-server-tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.ServerTickEvent to net.minecraftforge.fml.common.gameevent.TickEvent.ServerTickEvent",
       "evidence": [
         {
@@ -7593,6 +7745,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-type",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.Type to net.minecraftforge.fml.common.gameevent.TickEvent.Type",
       "evidence": [
         {
@@ -7630,6 +7783,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tick-event-world-tick-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.gameevent.TickEvent.WorldTickEvent to net.minecraftforge.fml.common.gameevent.TickEvent.WorldTickEvent",
       "evidence": [
         {
@@ -7667,6 +7821,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-crash-callable",
       "description": "Relocate approved FML type cpw.mods.fml.common.ICrashCallable to net.minecraftforge.fml.common.ICrashCallable",
       "evidence": [
         {
@@ -7704,6 +7859,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-handled-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.IFMLHandledException to net.minecraftforge.fml.common.IFMLHandledException",
       "evidence": [
         {
@@ -7741,6 +7897,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-sided-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.IFMLSidedHandler to net.minecraftforge.fml.common.IFMLSidedHandler",
       "evidence": [
         {
@@ -7778,6 +7935,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-fuel-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.IFuelHandler to net.minecraftforge.fml.common.IFuelHandler",
       "evidence": [
         {
@@ -7815,6 +7973,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-language-adapter",
       "description": "Relocate approved FML type cpw.mods.fml.common.ILanguageAdapter to net.minecraftforge.fml.common.ILanguageAdapter",
       "evidence": [
         {
@@ -7852,6 +8011,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-language-adapter-java-adapter",
       "description": "Relocate approved FML type cpw.mods.fml.common.ILanguageAdapter.JavaAdapter to net.minecraftforge.fml.common.ILanguageAdapter.JavaAdapter",
       "evidence": [
         {
@@ -7889,6 +8049,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-language-adapter-scala-adapter",
       "description": "Relocate approved FML type cpw.mods.fml.common.ILanguageAdapter.ScalaAdapter to net.minecraftforge.fml.common.ILanguageAdapter.ScalaAdapter",
       "evidence": [
         {
@@ -7926,6 +8087,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.injected-mod-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.InjectedModContainer to net.minecraftforge.fml.common.InjectedModContainer",
       "evidence": [
         {
@@ -7963,6 +8125,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-world-generator",
       "description": "Relocate approved FML type cpw.mods.fml.common.IWorldGenerator to net.minecraftforge.fml.common.IWorldGenerator",
       "evidence": [
         {
@@ -8222,6 +8385,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.load-controller",
       "description": "Relocate approved FML type cpw.mods.fml.common.LoadController to net.minecraftforge.fml.common.LoadController",
       "evidence": [
         {
@@ -8259,6 +8423,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.loader",
       "description": "Relocate approved FML type cpw.mods.fml.common.Loader to net.minecraftforge.fml.common.Loader",
       "evidence": [
         {
@@ -8296,6 +8461,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.loader-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.LoaderException to net.minecraftforge.fml.common.LoaderException",
       "evidence": [
         {
@@ -8333,6 +8499,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.loader-state",
       "description": "Relocate approved FML type cpw.mods.fml.common.LoaderState to net.minecraftforge.fml.common.LoaderState",
       "evidence": [
         {
@@ -8370,6 +8537,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.loader-state-mod-state",
       "description": "Relocate approved FML type cpw.mods.fml.common.LoaderState.ModState to net.minecraftforge.fml.common.LoaderState.ModState",
       "evidence": [
         {
@@ -8407,6 +8575,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mcp-dummy-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.MCPDummyContainer to net.minecraftforge.fml.common.MCPDummyContainer",
       "evidence": [
         {
@@ -8444,6 +8613,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.metadata-collection",
       "description": "Relocate approved FML type cpw.mods.fml.common.MetadataCollection to net.minecraftforge.fml.common.MetadataCollection",
       "evidence": [
         {
@@ -8481,6 +8651,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.metadata-collection-artifact-version-adapter",
       "description": "Relocate approved FML type cpw.mods.fml.common.MetadataCollection.ArtifactVersionAdapter to net.minecraftforge.fml.common.MetadataCollection.ArtifactVersionAdapter",
       "evidence": [
         {
@@ -8518,6 +8689,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.minecraft-dummy-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.MinecraftDummyContainer to net.minecraftforge.fml.common.MinecraftDummyContainer",
       "evidence": [
         {
@@ -8555,6 +8727,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.missing-mods-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.MissingModsException to net.minecraftforge.fml.common.MissingModsException",
       "evidence": [
         {
@@ -8592,6 +8765,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod to net.minecraftforge.fml.common.Mod",
       "evidence": [
         {
@@ -8629,6 +8803,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-custom-property",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod.CustomProperty to net.minecraftforge.fml.common.Mod.CustomProperty",
       "evidence": [
         {
@@ -8666,6 +8841,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-event-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod.EventHandler to net.minecraftforge.fml.common.Mod.EventHandler",
       "evidence": [
         {
@@ -8703,6 +8879,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-instance",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod.Instance to net.minecraftforge.fml.common.Mod.Instance",
       "evidence": [
         {
@@ -8740,6 +8917,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-instance-factory",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod.InstanceFactory to net.minecraftforge.fml.common.Mod.InstanceFactory",
       "evidence": [
         {
@@ -8777,6 +8955,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-metadata-annotation",
       "description": "Relocate approved FML type cpw.mods.fml.common.Mod.Metadata to net.minecraftforge.fml.common.Mod.Metadata",
       "evidence": [
         {
@@ -8814,6 +8993,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-api-manager",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModAPIManager to net.minecraftforge.fml.common.ModAPIManager",
       "evidence": [
         {
@@ -8851,6 +9031,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-class-loader",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModClassLoader to net.minecraftforge.fml.common.ModClassLoader",
       "evidence": [
         {
@@ -8888,6 +9069,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModContainer to net.minecraftforge.fml.common.ModContainer",
       "evidence": [
         {
@@ -8925,6 +9107,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-container-disableable",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModContainer.Disableable to net.minecraftforge.fml.common.ModContainer.Disableable",
       "evidence": [
         {
@@ -8962,6 +9145,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-container-factory",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModContainerFactory to net.minecraftforge.fml.common.ModContainerFactory",
       "evidence": [
         {
@@ -8999,6 +9183,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.mod-metadata",
       "description": "Relocate approved FML type cpw.mods.fml.common.ModMetadata to net.minecraftforge.fml.common.ModMetadata",
       "evidence": [
         {
@@ -9036,6 +9221,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.byte-buf-utils",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.ByteBufUtils to net.minecraftforge.fml.common.network.ByteBufUtils",
       "evidence": [
         {
@@ -9073,6 +9259,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-embedded-channel",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLEmbeddedChannel to net.minecraftforge.fml.common.network.FMLEmbeddedChannel",
       "evidence": [
         {
@@ -9110,6 +9297,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-event-channel",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLEventChannel to net.minecraftforge.fml.common.network.FMLEventChannel",
       "evidence": [
         {
@@ -9147,6 +9335,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-indexed-message-to-message-codec",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLIndexedMessageToMessageCodec to net.minecraftforge.fml.common.network.FMLIndexedMessageToMessageCodec",
       "evidence": [
         {
@@ -9184,6 +9373,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent",
       "evidence": [
         {
@@ -9221,6 +9411,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-client-connected-to-server-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ClientConnectedToServerEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ClientConnectedToServerEvent",
       "evidence": [
         {
@@ -9258,6 +9449,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-client-custom-packet-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ClientCustomPacketEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ClientCustomPacketEvent",
       "evidence": [
         {
@@ -9295,6 +9487,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-client-disconnection-from-server-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ClientDisconnectionFromServerEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ClientDisconnectionFromServerEvent",
       "evidence": [
         {
@@ -9332,6 +9525,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-custom-network-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.CustomNetworkEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.CustomNetworkEvent",
       "evidence": [
         {
@@ -9369,6 +9563,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-custom-packet-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.CustomPacketEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.CustomPacketEvent",
       "evidence": [
         {
@@ -9406,6 +9601,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-custom-packet-registration-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.CustomPacketRegistrationEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.CustomPacketRegistrationEvent",
       "evidence": [
         {
@@ -9443,6 +9639,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-server-connection-from-client-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ServerConnectionFromClientEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ServerConnectionFromClientEvent",
       "evidence": [
         {
@@ -9480,6 +9677,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-server-custom-packet-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ServerCustomPacketEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ServerCustomPacketEvent",
       "evidence": [
         {
@@ -9517,6 +9715,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-event-server-disconnection-from-client-event",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkEvent.ServerDisconnectionFromClientEvent to net.minecraftforge.fml.common.network.FMLNetworkEvent.ServerDisconnectionFromClientEvent",
       "evidence": [
         {
@@ -9554,6 +9753,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLNetworkException to net.minecraftforge.fml.common.network.FMLNetworkException",
       "evidence": [
         {
@@ -9591,6 +9791,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-outbound-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLOutboundHandler to net.minecraftforge.fml.common.network.FMLOutboundHandler",
       "evidence": [
         {
@@ -9628,6 +9829,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-outbound-handler-outbound-target",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.FMLOutboundHandler.OutboundTarget to net.minecraftforge.fml.common.network.FMLOutboundHandler.OutboundTarget",
       "evidence": [
         {
@@ -9665,6 +9867,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.channel-registration-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.ChannelRegistrationHandler to net.minecraftforge.fml.common.network.handshake.ChannelRegistrationHandler",
       "evidence": [
         {
@@ -9702,6 +9905,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-codec",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeCodec to net.minecraftforge.fml.common.network.handshake.FMLHandshakeCodec",
       "evidence": [
         {
@@ -9739,6 +9943,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage",
       "evidence": [
         {
@@ -9776,6 +9981,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message-client-hello",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.ClientHello to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage.ClientHello",
       "evidence": [
         {
@@ -9813,6 +10019,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message-handshake-ack",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.HandshakeAck to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage.HandshakeAck",
       "evidence": [
         {
@@ -9850,6 +10057,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message-handshake-reset",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.HandshakeReset to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage.HandshakeReset",
       "evidence": [
         {
@@ -9887,6 +10095,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message-mod-list",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.ModList to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage.ModList",
       "evidence": [
         {
@@ -9924,6 +10133,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-handshake-message-server-hello",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.FMLHandshakeMessage.ServerHello to net.minecraftforge.fml.common.network.handshake.FMLHandshakeMessage.ServerHello",
       "evidence": [
         {
@@ -9961,6 +10171,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.handshake-injector",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.HandshakeInjector to net.minecraftforge.fml.common.network.handshake.HandshakeInjector",
       "evidence": [
         {
@@ -9998,6 +10209,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.handshake-message-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.HandshakeMessageHandler to net.minecraftforge.fml.common.network.handshake.HandshakeMessageHandler",
       "evidence": [
         {
@@ -10035,6 +10247,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-handshake-state",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.IHandshakeState to net.minecraftforge.fml.common.network.handshake.IHandshakeState",
       "evidence": [
         {
@@ -10072,6 +10285,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-dispatcher",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.handshake.NetworkDispatcher to net.minecraftforge.fml.common.network.handshake.NetworkDispatcher",
       "evidence": [
         {
@@ -10109,6 +10323,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-gui-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.IGuiHandler to net.minecraftforge.fml.common.network.IGuiHandler",
       "evidence": [
         {
@@ -10146,6 +10361,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.entity-spawn-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.EntitySpawnHandler to net.minecraftforge.fml.common.network.internal.EntitySpawnHandler",
       "evidence": [
         {
@@ -10183,6 +10399,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage to net.minecraftforge.fml.common.network.internal.FMLMessage",
       "evidence": [
         {
@@ -10220,6 +10437,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message-complete-handshake",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage.CompleteHandshake to net.minecraftforge.fml.common.network.internal.FMLMessage.CompleteHandshake",
       "evidence": [
         {
@@ -10257,6 +10475,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message-entity-adjust-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage.EntityAdjustMessage to net.minecraftforge.fml.common.network.internal.FMLMessage.EntityAdjustMessage",
       "evidence": [
         {
@@ -10294,6 +10513,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message-entity-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage.EntityMessage to net.minecraftforge.fml.common.network.internal.FMLMessage.EntityMessage",
       "evidence": [
         {
@@ -10331,6 +10551,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message-entity-spawn-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage.EntitySpawnMessage to net.minecraftforge.fml.common.network.internal.FMLMessage.EntitySpawnMessage",
       "evidence": [
         {
@@ -10368,6 +10589,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-message-open-gui",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLMessage.OpenGui to net.minecraftforge.fml.common.network.internal.FMLMessage.OpenGui",
       "evidence": [
         {
@@ -10405,6 +10627,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-network-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLNetworkHandler to net.minecraftforge.fml.common.network.internal.FMLNetworkHandler",
       "evidence": [
         {
@@ -10442,6 +10665,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-proxy-packet",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLProxyPacket to net.minecraftforge.fml.common.network.internal.FMLProxyPacket",
       "evidence": [
         {
@@ -10479,6 +10703,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-runtime-codec",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.FMLRuntimeCodec to net.minecraftforge.fml.common.network.internal.FMLRuntimeCodec",
       "evidence": [
         {
@@ -10516,6 +10741,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.handshake-completion-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.HandshakeCompletionHandler to net.minecraftforge.fml.common.network.internal.HandshakeCompletionHandler",
       "evidence": [
         {
@@ -10553,6 +10779,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-mod-holder",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.NetworkModHolder to net.minecraftforge.fml.common.network.internal.NetworkModHolder",
       "evidence": [
         {
@@ -10590,6 +10817,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-mod-holder-network-checker",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.NetworkModHolder.NetworkChecker to net.minecraftforge.fml.common.network.internal.NetworkModHolder.NetworkChecker",
       "evidence": [
         {
@@ -10627,6 +10855,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.open-gui-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.internal.OpenGuiHandler to net.minecraftforge.fml.common.network.internal.OpenGuiHandler",
       "evidence": [
         {
@@ -10664,6 +10893,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-check-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.NetworkCheckHandler to net.minecraftforge.fml.common.network.NetworkCheckHandler",
       "evidence": [
         {
@@ -10701,6 +10931,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-event-firing-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.NetworkEventFiringHandler to net.minecraftforge.fml.common.network.NetworkEventFiringHandler",
       "evidence": [
         {
@@ -10738,6 +10969,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-handshake-established",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.NetworkHandshakeEstablished to net.minecraftforge.fml.common.network.NetworkHandshakeEstablished",
       "evidence": [
         {
@@ -10775,6 +11007,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.NetworkRegistry to net.minecraftforge.fml.common.network.NetworkRegistry",
       "evidence": [
         {
@@ -10812,6 +11045,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.network-registry-target-point",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.NetworkRegistry.TargetPoint to net.minecraftforge.fml.common.network.NetworkRegistry.TargetPoint",
       "evidence": [
         {
@@ -10849,6 +11083,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-message",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.IMessage to net.minecraftforge.fml.common.network.simpleimpl.IMessage",
       "evidence": [
         {
@@ -10886,6 +11121,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-message-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.IMessageHandler to net.minecraftforge.fml.common.network.simpleimpl.IMessageHandler",
       "evidence": [
         {
@@ -10923,6 +11159,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.message-context",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.MessageContext to net.minecraftforge.fml.common.network.simpleimpl.MessageContext",
       "evidence": [
         {
@@ -10960,6 +11197,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.simple-channel-handler-wrapper",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.SimpleChannelHandlerWrapper to net.minecraftforge.fml.common.network.simpleimpl.SimpleChannelHandlerWrapper",
       "evidence": [
         {
@@ -10997,6 +11235,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.simple-indexed-codec",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.SimpleIndexedCodec to net.minecraftforge.fml.common.network.simpleimpl.SimpleIndexedCodec",
       "evidence": [
         {
@@ -11034,6 +11273,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.simple-network-wrapper",
       "description": "Relocate approved FML type cpw.mods.fml.common.network.simpleimpl.SimpleNetworkWrapper to net.minecraftforge.fml.common.network.simpleimpl.SimpleNetworkWrapper",
       "evidence": [
         {
@@ -11071,6 +11311,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.obfuscation-reflection-helper",
       "description": "Relocate approved FML type cpw.mods.fml.common.ObfuscationReflectionHelper to net.minecraftforge.fml.common.ObfuscationReflectionHelper",
       "evidence": [
         {
@@ -11108,6 +11349,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.optional",
       "description": "Relocate approved FML type cpw.mods.fml.common.Optional to net.minecraftforge.fml.common.Optional",
       "evidence": [
         {
@@ -11145,6 +11387,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.optional-interface",
       "description": "Relocate approved FML type cpw.mods.fml.common.Optional.Interface to net.minecraftforge.fml.common.Optional.Interface",
       "evidence": [
         {
@@ -11182,6 +11425,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.optional-interface-list",
       "description": "Relocate approved FML type cpw.mods.fml.common.Optional.InterfaceList to net.minecraftforge.fml.common.Optional.InterfaceList",
       "evidence": [
         {
@@ -11219,6 +11463,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.optional-method",
       "description": "Relocate approved FML type cpw.mods.fml.common.Optional.Method to net.minecraftforge.fml.common.Optional.Method",
       "evidence": [
         {
@@ -11367,6 +11612,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.progress-manager",
       "description": "Relocate approved FML type cpw.mods.fml.common.ProgressManager to net.minecraftforge.fml.common.ProgressManager",
       "evidence": [
         {
@@ -11404,6 +11650,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.progress-manager-progress-bar",
       "description": "Relocate approved FML type cpw.mods.fml.common.ProgressManager.ProgressBar to net.minecraftforge.fml.common.ProgressManager.ProgressBar",
       "evidence": [
         {
@@ -11441,6 +11688,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.proxy-injector",
       "description": "Relocate approved FML type cpw.mods.fml.common.ProxyInjector to net.minecraftforge.fml.common.ProxyInjector",
       "evidence": [
         {
@@ -11478,6 +11726,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.entity-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.EntityRegistry to net.minecraftforge.fml.common.registry.EntityRegistry",
       "evidence": [
         {
@@ -11515,6 +11764,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.entity-registry-entity-registration",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.EntityRegistry.EntityRegistration to net.minecraftforge.fml.common.registry.EntityRegistry.EntityRegistration",
       "evidence": [
         {
@@ -11552,6 +11802,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.existing-substitution-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.ExistingSubstitutionException to net.minecraftforge.fml.common.registry.ExistingSubstitutionException",
       "evidence": [
         {
@@ -11589,6 +11840,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-controlled-namespaced-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.FMLControlledNamespacedRegistry to net.minecraftforge.fml.common.registry.FMLControlledNamespacedRegistry",
       "evidence": [
         {
@@ -11626,6 +11878,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-data",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameData to net.minecraftforge.fml.common.registry.GameData",
       "evidence": [
         {
@@ -11663,6 +11916,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameRegistry to net.minecraftforge.fml.common.registry.GameRegistry",
       "evidence": [
         {
@@ -11700,6 +11954,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-registry-item-stack-holder",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameRegistry.ItemStackHolder to net.minecraftforge.fml.common.registry.GameRegistry.ItemStackHolder",
       "evidence": [
         {
@@ -11737,6 +11992,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-registry-object-holder",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameRegistry.ObjectHolder to net.minecraftforge.fml.common.registry.GameRegistry.ObjectHolder",
       "evidence": [
         {
@@ -11774,6 +12030,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-registry-type",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameRegistry.Type to net.minecraftforge.fml.common.registry.GameRegistry.Type",
       "evidence": [
         {
@@ -11811,6 +12068,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.game-registry-unique-identifier",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.GameRegistry.UniqueIdentifier to net.minecraftforge.fml.common.registry.GameRegistry.UniqueIdentifier",
       "evidence": [
         {
@@ -11848,6 +12106,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-entity-additional-spawn-data",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.IEntityAdditionalSpawnData to net.minecraftforge.fml.common.registry.IEntityAdditionalSpawnData",
       "evidence": [
         {
@@ -11885,6 +12144,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.incompatible-substitution-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.IncompatibleSubstitutionException to net.minecraftforge.fml.common.registry.IncompatibleSubstitutionException",
       "evidence": [
         {
@@ -11922,6 +12182,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.item-stack-holder-injector",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.ItemStackHolderInjector to net.minecraftforge.fml.common.registry.ItemStackHolderInjector",
       "evidence": [
         {
@@ -11959,6 +12220,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.i-throwable-entity",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.IThrowableEntity to net.minecraftforge.fml.common.registry.IThrowableEntity",
       "evidence": [
         {
@@ -11996,6 +12258,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.language-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.LanguageRegistry to net.minecraftforge.fml.common.registry.LanguageRegistry",
       "evidence": [
         {
@@ -12033,6 +12296,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.object-holder-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.ObjectHolderRegistry to net.minecraftforge.fml.common.registry.ObjectHolderRegistry",
       "evidence": [
         {
@@ -12070,6 +12334,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.registry-delegate",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.RegistryDelegate to net.minecraftforge.fml.common.registry.RegistryDelegate",
       "evidence": [
         {
@@ -12107,6 +12372,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.registry-delegate-delegate",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.RegistryDelegate.Delegate to net.minecraftforge.fml.common.registry.RegistryDelegate.Delegate",
       "evidence": [
         {
@@ -12144,6 +12410,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.villager-registry",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.VillagerRegistry to net.minecraftforge.fml.common.registry.VillagerRegistry",
       "evidence": [
         {
@@ -12181,6 +12448,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.villager-registry-i-village-creation-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.registry.VillagerRegistry.IVillageCreationHandler to net.minecraftforge.fml.common.registry.VillagerRegistry.IVillageCreationHandler",
       "evidence": [
         {
@@ -12218,6 +12486,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.save-inspection-handler",
       "description": "Relocate approved FML type cpw.mods.fml.common.SaveInspectionHandler to net.minecraftforge.fml.common.SaveInspectionHandler",
       "evidence": [
         {
@@ -12255,6 +12524,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.sided-proxy",
       "description": "Relocate approved FML type cpw.mods.fml.common.SidedProxy to net.minecraftforge.fml.common.SidedProxy",
       "evidence": [
         {
@@ -12292,6 +12562,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.startup-query",
       "description": "Relocate approved FML type cpw.mods.fml.common.StartupQuery to net.minecraftforge.fml.common.StartupQuery",
       "evidence": [
         {
@@ -12329,6 +12600,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.startup-query-aborted-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.StartupQuery.AbortedException to net.minecraftforge.fml.common.StartupQuery.AbortedException",
       "evidence": [
         {
@@ -12551,6 +12823,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.tracing-print-stream",
       "description": "Relocate approved FML type cpw.mods.fml.common.TracingPrintStream to net.minecraftforge.fml.common.TracingPrintStream",
       "evidence": [
         {
@@ -12588,6 +12861,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.artifact-version",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.ArtifactVersion to net.minecraftforge.fml.common.versioning.ArtifactVersion",
       "evidence": [
         {
@@ -12625,6 +12899,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.comparable-version",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.ComparableVersion to net.minecraftforge.fml.common.versioning.ComparableVersion",
       "evidence": [
         {
@@ -12662,6 +12937,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.default-artifact-version",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.DefaultArtifactVersion to net.minecraftforge.fml.common.versioning.DefaultArtifactVersion",
       "evidence": [
         {
@@ -12699,6 +12975,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.invalid-version-specification-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.InvalidVersionSpecificationException to net.minecraftforge.fml.common.versioning.InvalidVersionSpecificationException",
       "evidence": [
         {
@@ -12736,6 +13013,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.restriction",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.Restriction to net.minecraftforge.fml.common.versioning.Restriction",
       "evidence": [
         {
@@ -12773,6 +13051,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.version-parser",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.VersionParser to net.minecraftforge.fml.common.versioning.VersionParser",
       "evidence": [
         {
@@ -12810,6 +13089,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.version-range",
       "description": "Relocate approved FML type cpw.mods.fml.common.versioning.VersionRange to net.minecraftforge.fml.common.versioning.VersionRange",
       "evidence": [
         {
@@ -12847,6 +13127,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.world-access-container",
       "description": "Relocate approved FML type cpw.mods.fml.common.WorldAccessContainer to net.minecraftforge.fml.common.WorldAccessContainer",
       "evidence": [
         {
@@ -12884,6 +13165,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.wrong-minecraft-version-exception",
       "description": "Relocate approved FML type cpw.mods.fml.common.WrongMinecraftVersionException to net.minecraftforge.fml.common.WrongMinecraftVersionException",
       "evidence": [
         {
@@ -12921,6 +13203,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.zipper-util",
       "description": "Relocate approved FML type cpw.mods.fml.common.ZipperUtil to net.minecraftforge.fml.common.ZipperUtil",
       "evidence": [
         {
@@ -13291,6 +13574,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin",
       "evidence": [
         {
@@ -13328,6 +13612,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin-depends-on",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin.DependsOn to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.DependsOn",
       "evidence": [
         {
@@ -13365,6 +13650,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin-mc-version",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin.MCVersion to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.MCVersion",
       "evidence": [
         {
@@ -13402,6 +13688,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin-name",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin.Name to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.Name",
       "evidence": [
         {
@@ -13439,6 +13726,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin-sorting-index",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin.SortingIndex to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.SortingIndex",
       "evidence": [
         {
@@ -13476,6 +13764,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.ifml-loading-plugin-transformer-exclusions",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.IFMLLoadingPlugin.TransformerExclusions to net.minecraftforge.fml.relauncher.IFMLLoadingPlugin.TransformerExclusions",
       "evidence": [
         {
@@ -13587,6 +13876,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.reflection-helper",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.ReflectionHelper to net.minecraftforge.fml.relauncher.ReflectionHelper",
       "evidence": [
         {
@@ -13624,6 +13914,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.reflection-helper-unable-to-access-field-exception",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.ReflectionHelper.UnableToAccessFieldException to net.minecraftforge.fml.relauncher.ReflectionHelper.UnableToAccessFieldException",
       "evidence": [
         {
@@ -13661,6 +13952,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.reflection-helper-unable-to-find-class-exception",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.ReflectionHelper.UnableToFindClassException to net.minecraftforge.fml.relauncher.ReflectionHelper.UnableToFindClassException",
       "evidence": [
         {
@@ -13698,6 +13990,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.reflection-helper-unable-to-find-field-exception",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.ReflectionHelper.UnableToFindFieldException to net.minecraftforge.fml.relauncher.ReflectionHelper.UnableToFindFieldException",
       "evidence": [
         {
@@ -13735,6 +14028,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.reflection-helper-unable-to-find-method-exception",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.ReflectionHelper.UnableToFindMethodException to net.minecraftforge.fml.relauncher.ReflectionHelper.UnableToFindMethodException",
       "evidence": [
         {
@@ -13809,6 +14103,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.side",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.Side to net.minecraftforge.fml.relauncher.Side",
       "evidence": [
         {
@@ -13821,7 +14116,8 @@
         "RESOLVED_OWNER",
         "TARGET_SDK",
         "TYPE_REFERENCE_ONLY",
-        "LOADER_API"
+        "LOADER_API",
+        "SHARED_ENUM_DOMAIN"
       ],
       "id": "forge-1.7.10-to-forge-1.8.9.fml.relauncher-side",
       "kind": "TYPE_RENAME",
@@ -13846,6 +14142,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.side-only",
       "description": "Relocate approved FML type cpw.mods.fml.relauncher.SideOnly to net.minecraftforge.fml.relauncher.SideOnly",
       "evidence": [
         {
@@ -14253,6 +14550,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "forge.forge1710.fml-server-handler",
       "description": "Relocate approved FML type cpw.mods.fml.server.FMLServerHandler to net.minecraftforge.fml.server.FMLServerHandler",
       "evidence": [
         {

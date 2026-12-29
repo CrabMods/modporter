@@ -1,0 +1,20 @@
+{
+  "id": "forge.forge1182.i-gui-overlay",
+  "route": "forge-1.18.2-to-forge-1.19.2",
+  "table": "Forge1182SemanticRewriters.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraftforge.client.gui.IIngameOverlay",
+  "to": "net.minecraftforge.client.gui.overlay.IGuiOverlay",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "loader-api"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

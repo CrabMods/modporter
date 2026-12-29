@@ -74,7 +74,7 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
     src_ns = _namespace_for_profile(catalog.profiles[edge["from"]])
     dst_ns = _namespace_for_profile(catalog.profiles[edge["to"]])
 
-    relations, _ = rules.check_backend(root, catalog, spec)
+    relations, summary = rules.check_backend(root, catalog, spec)
     folder = catalog.owners[route_id]
 
     # Collect raw declarative type pairs & append-literal calls from untouched backend tables.
@@ -82,14 +82,23 @@ def export_route(root, catalog, live_specs, dev_specs, all_contracts, route_id, 
     append_calls = {}
     source_tables = set()
 
+    # A cross-table merge must include the implementation rows named by
+    # its contract. Other Kotlin-only relations stay review-only.
+    merge_rows = set()
+    for contract in all_contracts:
+        if contract["route"] == route_id and contract.get("additionalTables"):
+            merge_rows.update((r["path"], r["location"]) for r in relations.bind(contract))
+
     for item in inventory.inventory(inventory.backend_files(root, folder), route_id, spec["tables"]):
         role = item["role"]
-        if role not in DECLARATIVE_ROLES:
+        if role not in DECLARATIVE_ROLES and (item["path"], item["location"]) not in merge_rows:
             continue
         pair = contracts.type_pair(role, item["kind"], item["value"])
         if pair:
             src_owner, dst_owner = pair
             src_owner, dst_owner = src_owner.strip(), dst_owner.strip()
+            if src_owner in summary["pendingTypeConflicts"]:
+                continue
             if not src_owner or not dst_owner:
                 continue
             source_tables.add(Path(item["path"]).name)
@@ -404,13 +413,12 @@ def _reconcile_rule_pair(committed, exported, root, sha_cache):
 
     # Preserve committed guards and union any missing exported/contract/baseline guards.
     merged_guards = []
-    for g in committed["guards"]:
-        if merged["reversibility"] == "ONE_WAY" and g == "TYPE_REFERENCE_ONLY":
-            continue
-        if g not in merged_guards:
-            merged_guards.append(g)
-    for g in exported["guards"]:
-        if merged["reversibility"] == "ONE_WAY" and g == "TYPE_REFERENCE_ONLY":
+    # A reviewed merge can explicitly constrain its forward type references.
+    # A weaker reversible export cannot add that guard to a one-way specialization.
+    guarded_merge = (exported["reversibility"] == "ONE_WAY" and exported.get("additionalSources")
+                     and exported.get("contractId") and "TYPE_REFERENCE_ONLY" in exported["guards"])
+    for g in [*committed["guards"], *exported["guards"]]:
+        if merged["reversibility"] == "ONE_WAY" and g == "TYPE_REFERENCE_ONLY" and not guarded_merge:
             continue
         if g not in merged_guards:
             merged_guards.append(g)

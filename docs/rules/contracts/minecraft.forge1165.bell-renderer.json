@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.bell-renderer",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.renderer.tileentity.BellTileEntityRenderer",
+  "to": "net.minecraft.client.renderer.blockentity.BellRenderer",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -559,6 +559,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.bus-builder-impl",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.BusBuilderImpl to Forge 1.20.1 net.minecraftforge.eventbus.BusBuilderImpl",
       "evidence": [
         {
@@ -593,6 +594,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.event-bus",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.EventBus to Forge 1.20.1 net.minecraftforge.eventbus.EventBus",
       "evidence": [
         {
@@ -627,6 +629,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.event-bus-error-message",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.EventBusErrorMessage to Forge 1.20.1 net.minecraftforge.eventbus.EventBusErrorMessage",
       "evidence": [
         {
@@ -661,6 +664,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.listener-list",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.ListenerList to Forge 1.20.1 net.minecraftforge.eventbus.ListenerList",
       "evidence": [
         {
@@ -695,6 +699,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.lock-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.LockHelper to Forge 1.20.1 net.minecraftforge.eventbus.LockHelper",
       "evidence": [
         {
@@ -729,6 +734,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.log-markers",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.bus.LogMarkers to Forge 1.20.1 net.minecraftforge.eventbus.LogMarkers",
       "evidence": [
         {
@@ -798,6 +804,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.config-tracker",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.config.ConfigTracker to Forge 1.20.1 net.minecraftforge.fml.config.ConfigTracker",
       "evidence": [
         {
@@ -902,6 +909,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.crash-report-callables",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.CrashReportCallables to Forge 1.20.1 net.minecraftforge.fml.CrashReportCallables",
       "evidence": [
         {
@@ -936,6 +944,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.deferred-work-queue",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.DeferredWorkQueue to Forge 1.20.1 net.minecraftforge.fml.DeferredWorkQueue",
       "evidence": [
         {
@@ -1110,6 +1119,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fml-construct-mod-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.event.lifecycle.FMLConstructModEvent to Forge 1.20.1 net.minecraftforge.fml.event.lifecycle.FMLConstructModEvent",
       "evidence": [
         {
@@ -1284,6 +1294,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-lifecycle-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.event.lifecycle.ModLifecycleEvent to Forge 1.20.1 net.minecraftforge.fml.event.lifecycle.ModLifecycleEvent",
       "evidence": [
         {
@@ -1318,6 +1329,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.parallel-dispatch-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.event.lifecycle.ParallelDispatchEvent to Forge 1.20.1 net.minecraftforge.fml.event.lifecycle.ParallelDispatchEvent",
       "evidence": [
         {
@@ -1352,6 +1364,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-bindings-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.IBindingsProvider to Forge 1.20.1 net.minecraftforge.fml.IBindingsProvider",
       "evidence": [
         {
@@ -1386,6 +1399,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-extension-point",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.IExtensionPoint to Forge 1.20.1 net.minecraftforge.fml.IExtensionPoint",
       "evidence": [
         {
@@ -1455,6 +1469,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-system-report-extender",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.ISystemReportExtender to Forge 1.20.1 net.minecraftforge.fml.ISystemReportExtender",
       "evidence": [
         {
@@ -1489,6 +1504,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.automatic-event-subscriber",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.javafmlmod.AutomaticEventSubscriber to Forge 1.20.1 net.minecraftforge.fml.javafmlmod.AutomaticEventSubscriber",
       "evidence": [
         {
@@ -1523,6 +1539,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fml-java-mod-language-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.javafmlmod.FMLJavaModLanguageProvider to Forge 1.20.1 net.minecraftforge.fml.javafmlmod.FMLJavaModLanguageProvider",
       "evidence": [
         {
@@ -1557,6 +1574,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fml-mod-container",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.javafmlmod.FMLModContainer to Forge 1.20.1 net.minecraftforge.fml.javafmlmod.FMLModContainer",
       "evidence": [
         {
@@ -1591,6 +1609,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.background-waiter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.BackgroundWaiter to Forge 1.20.1 net.minecraftforge.fml.loading.BackgroundWaiter",
       "evidence": [
         {
@@ -1625,6 +1644,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.classpath-locator-utils",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.ClasspathLocatorUtils to Forge 1.20.1 net.minecraftforge.fml.loading.ClasspathLocatorUtils",
       "evidence": [
         {
@@ -1659,6 +1679,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.classpath-transformer-discoverer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.ClasspathTransformerDiscoverer to Forge 1.20.1 net.minecraftforge.fml.loading.ClasspathTransformerDiscoverer",
       "evidence": [
         {
@@ -1693,6 +1714,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.file-utils",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.FileUtils to Forge 1.20.1 net.minecraftforge.fml.loading.FileUtils",
       "evidence": [
         {
@@ -1727,6 +1749,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fml-config",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.FMLConfig to Forge 1.20.1 net.minecraftforge.fml.loading.FMLConfig",
       "evidence": [
         {
@@ -1866,6 +1889,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fml-service-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.FMLServiceProvider to Forge 1.20.1 net.minecraftforge.fml.loading.FMLServiceProvider",
       "evidence": [
         {
@@ -1900,6 +1924,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.immediate-window-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.ImmediateWindowHandler to Forge 1.20.1 net.minecraftforge.fml.loading.ImmediateWindowHandler",
       "evidence": [
         {
@@ -1934,6 +1959,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.jar-version-lookup-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.JarVersionLookupHandler to Forge 1.20.1 net.minecraftforge.fml.loading.JarVersionLookupHandler",
       "evidence": [
         {
@@ -1968,6 +1994,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.launcher-version",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.LauncherVersion to Forge 1.20.1 net.minecraftforge.fml.loading.LauncherVersion",
       "evidence": [
         {
@@ -2002,6 +2029,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.library-finder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.LibraryFinder to Forge 1.20.1 net.minecraftforge.fml.loading.LibraryFinder",
       "evidence": [
         {
@@ -2036,6 +2064,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loading-mod-list",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.LoadingModList to Forge 1.20.1 net.minecraftforge.fml.loading.LoadingModList",
       "evidence": [
         {
@@ -2070,6 +2099,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.forge-highlight",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.log4j.ForgeHighlight to Forge 1.20.1 net.minecraftforge.fml.loading.log4j.ForgeHighlight",
       "evidence": [
         {
@@ -2104,6 +2134,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.slf4-j-fixer-launch-plugin-service",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.log4j.SLF4JFixerLaunchPluginService to Forge 1.20.1 net.minecraftforge.fml.loading.log4j.SLF4JFixerLaunchPluginService",
       "evidence": [
         {
@@ -2138,6 +2169,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loading-log-markers",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.LogMarkers to Forge 1.20.1 net.minecraftforge.fml.loading.LogMarkers",
       "evidence": [
         {
@@ -2172,6 +2204,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.maven-coordinate-resolver",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.MavenCoordinateResolver to Forge 1.20.1 net.minecraftforge.fml.loading.MavenCoordinateResolver",
       "evidence": [
         {
@@ -2206,6 +2239,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-dir-transformer-discoverer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.ModDirTransformerDiscoverer to Forge 1.20.1 net.minecraftforge.fml.loading.ModDirTransformerDiscoverer",
       "evidence": [
         {
@@ -2240,6 +2274,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.core-mod-file",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.CoreModFile to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.CoreModFile",
       "evidence": [
         {
@@ -2274,6 +2309,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-discoverer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModDiscoverer to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModDiscoverer",
       "evidence": [
         {
@@ -2308,6 +2344,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-file",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModFile to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModFile",
       "evidence": [
         {
@@ -2342,6 +2379,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-file-info",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModFileInfo to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModFileInfo",
       "evidence": [
         {
@@ -2376,6 +2414,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-file-parser",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModFileParser to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModFileParser",
       "evidence": [
         {
@@ -2410,6 +2449,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-info",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModInfo to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModInfo",
       "evidence": [
         {
@@ -2444,6 +2484,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-jar-metadata",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModJarMetadata to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModJarMetadata",
       "evidence": [
         {
@@ -2478,6 +2519,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-list-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModListHandler to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModListHandler",
       "evidence": [
         {
@@ -2512,6 +2554,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-validator",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.ModValidator to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.ModValidator",
       "evidence": [
         {
@@ -2546,6 +2589,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.night-config-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.moddiscovery.NightConfigWrapper to Forge 1.20.1 net.minecraftforge.fml.loading.moddiscovery.NightConfigWrapper",
       "evidence": [
         {
@@ -2580,6 +2624,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-sorter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.ModSorter to Forge 1.20.1 net.minecraftforge.fml.loading.ModSorter",
       "evidence": [
         {
@@ -2614,6 +2659,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.message",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.progress.Message to Forge 1.20.1 net.minecraftforge.fml.loading.progress.Message",
       "evidence": [
         {
@@ -2648,6 +2694,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.progress-meter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.progress.ProgressMeter to Forge 1.20.1 net.minecraftforge.fml.loading.progress.ProgressMeter",
       "evidence": [
         {
@@ -2682,6 +2729,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.startup-notification-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.progress.StartupNotificationManager to Forge 1.20.1 net.minecraftforge.fml.loading.progress.StartupNotificationManager",
       "evidence": [
         {
@@ -2716,6 +2764,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.string-substitutor",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.StringSubstitutor to Forge 1.20.1 net.minecraftforge.fml.loading.StringSubstitutor",
       "evidence": [
         {
@@ -2750,6 +2799,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.string-utils",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.StringUtils to Forge 1.20.1 net.minecraftforge.fml.loading.StringUtils",
       "evidence": [
         {
@@ -2784,6 +2834,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.argument-list",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.ArgumentList to Forge 1.20.1 net.minecraftforge.fml.loading.targets.ArgumentList",
       "evidence": [
         {
@@ -2818,6 +2869,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.common-client-launch-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.CommonClientLaunchHandler to Forge 1.20.1 net.minecraftforge.fml.loading.targets.CommonClientLaunchHandler",
       "evidence": [
         {
@@ -2852,6 +2904,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.common-dev-launch-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.CommonDevLaunchHandler to Forge 1.20.1 net.minecraftforge.fml.loading.targets.CommonDevLaunchHandler",
       "evidence": [
         {
@@ -2886,6 +2939,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.common-launch-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.CommonLaunchHandler to Forge 1.20.1 net.minecraftforge.fml.loading.targets.CommonLaunchHandler",
       "evidence": [
         {
@@ -2920,6 +2974,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.common-server-launch-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.CommonServerLaunchHandler to Forge 1.20.1 net.minecraftforge.fml.loading.targets.CommonServerLaunchHandler",
       "evidence": [
         {
@@ -2954,6 +3009,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.common-userdev-launch-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.targets.CommonUserdevLaunchHandler to Forge 1.20.1 net.minecraftforge.fml.loading.targets.CommonUserdevLaunchHandler",
       "evidence": [
         {
@@ -2988,6 +3044,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.cycle-present-exception",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.toposort.CyclePresentException to Forge 1.20.1 net.minecraftforge.fml.loading.toposort.CyclePresentException",
       "evidence": [
         {
@@ -3022,6 +3079,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.strongly-connected-component-detector",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.toposort.StronglyConnectedComponentDetector to Forge 1.20.1 net.minecraftforge.fml.loading.toposort.StronglyConnectedComponentDetector",
       "evidence": [
         {
@@ -3056,6 +3114,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.topological-sort",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.toposort.TopologicalSort to Forge 1.20.1 net.minecraftforge.fml.loading.toposort.TopologicalSort",
       "evidence": [
         {
@@ -3090,6 +3149,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.tracing-print-stream",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.TracingPrintStream to Forge 1.20.1 net.minecraftforge.fml.loading.TracingPrintStream",
       "evidence": [
         {
@@ -3124,6 +3184,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.unique-mod-list-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.UniqueModListBuilder to Forge 1.20.1 net.minecraftforge.fml.loading.UniqueModListBuilder",
       "evidence": [
         {
@@ -3158,6 +3219,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.version-info",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.VersionInfo to Forge 1.20.1 net.minecraftforge.fml.loading.VersionInfo",
       "evidence": [
         {
@@ -3192,6 +3254,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.version-support-matrix",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.loading.VersionSupportMatrix to Forge 1.20.1 net.minecraftforge.fml.loading.VersionSupportMatrix",
       "evidence": [
         {
@@ -3226,6 +3289,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.logging",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.Logging to Forge 1.20.1 net.minecraftforge.fml.Logging",
       "evidence": [
         {
@@ -3435,6 +3499,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-loading-exception",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.ModLoadingException to Forge 1.20.1 net.minecraftforge.fml.ModLoadingException",
       "evidence": [
         {
@@ -3469,6 +3534,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-work-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.ModWorkManager to Forge 1.20.1 net.minecraftforge.fml.ModWorkManager",
       "evidence": [
         {
@@ -3503,6 +3569,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.certificate-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.CertificateHelper to Forge 1.20.1 net.minecraftforge.fml.util.CertificateHelper",
       "evidence": [
         {
@@ -3537,6 +3604,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.enhanced-runtime-exception",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.EnhancedRuntimeException to Forge 1.20.1 net.minecraftforge.fml.util.EnhancedRuntimeException",
       "evidence": [
         {
@@ -3571,6 +3639,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loader-exception",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.LoaderException to Forge 1.20.1 net.minecraftforge.fml.util.LoaderException",
       "evidence": [
         {
@@ -3605,6 +3674,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loader-exception-mod-crash",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.LoaderExceptionModCrash to Forge 1.20.1 net.minecraftforge.fml.util.LoaderExceptionModCrash",
       "evidence": [
         {
@@ -3639,6 +3709,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obfuscation-reflection-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.ObfuscationReflectionHelper to Forge 1.20.1 net.minecraftforge.fml.util.ObfuscationReflectionHelper",
       "evidence": [
         {
@@ -3673,6 +3744,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.effective-side",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.thread.EffectiveSide to Forge 1.20.1 net.minecraftforge.fml.util.thread.EffectiveSide",
       "evidence": [
         {
@@ -3707,6 +3779,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sided-thread-group",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.thread.SidedThreadGroup to Forge 1.20.1 net.minecraftforge.fml.util.thread.SidedThreadGroup",
       "evidence": [
         {
@@ -3741,6 +3814,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sided-thread-groups",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.util.thread.SidedThreadGroups to Forge 1.20.1 net.minecraftforge.fml.util.thread.SidedThreadGroups",
       "evidence": [
         {
@@ -3775,6 +3849,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.version-checker",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.fml.VersionChecker to Forge 1.20.1 net.minecraftforge.fml.VersionChecker",
       "evidence": [
         {
@@ -3844,6 +3919,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.chunk-render-type-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.ChunkRenderTypeSet to Forge 1.20.1 net.minecraftforge.client.ChunkRenderTypeSet",
       "evidence": [
         {
@@ -3948,6 +4024,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.color-resolver-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.ColorResolverManager to Forge 1.20.1 net.minecraftforge.client.ColorResolverManager",
       "evidence": [
         {
@@ -3982,6 +4059,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.creative-mode-tab-search-registry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.CreativeModeTabSearchRegistry to Forge 1.20.1 net.minecraftforge.client.CreativeModeTabSearchRegistry",
       "evidence": [
         {
@@ -4016,6 +4094,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dimension-special-effects-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.DimensionSpecialEffectsManager to Forge 1.20.1 net.minecraftforge.client.DimensionSpecialEffectsManager",
       "evidence": [
         {
@@ -4050,6 +4129,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-spectator-shader-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.EntitySpectatorShaderManager to Forge 1.20.1 net.minecraftforge.client.EntitySpectatorShaderManager",
       "evidence": [
         {
@@ -4119,6 +4199,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.client-chat-received-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.ClientChatReceivedEvent to Forge 1.20.1 net.minecraftforge.client.event.ClientChatReceivedEvent",
       "evidence": [
         {
@@ -4153,6 +4234,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.client-player-change-game-type-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.ClientPlayerChangeGameTypeEvent to Forge 1.20.1 net.minecraftforge.client.event.ClientPlayerChangeGameTypeEvent",
       "evidence": [
         {
@@ -4222,6 +4304,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.compute-fov-modifier-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.ComputeFovModifierEvent to Forge 1.20.1 net.minecraftforge.client.event.ComputeFovModifierEvent",
       "evidence": [
         {
@@ -4291,6 +4374,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.customize-gui-overlay-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.CustomizeGuiOverlayEvent to Forge 1.20.1 net.minecraftforge.client.event.CustomizeGuiOverlayEvent",
       "evidence": [
         {
@@ -4430,6 +4514,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.movement-input-update-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.MovementInputUpdateEvent to Forge 1.20.1 net.minecraftforge.client.event.MovementInputUpdateEvent",
       "evidence": [
         {
@@ -4464,6 +4549,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.recipes-updated-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RecipesUpdatedEvent to Forge 1.20.1 net.minecraftforge.client.event.RecipesUpdatedEvent",
       "evidence": [
         {
@@ -4568,6 +4654,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-client-tooltip-component-factories-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterClientTooltipComponentFactoriesEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterClientTooltipComponentFactoriesEvent",
       "evidence": [
         {
@@ -4637,6 +4724,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-dimension-special-effects-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterDimensionSpecialEffectsEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterDimensionSpecialEffectsEvent",
       "evidence": [
         {
@@ -4671,6 +4759,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-entity-spectator-shaders-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterEntitySpectatorShadersEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterEntitySpectatorShadersEvent",
       "evidence": [
         {
@@ -4705,6 +4794,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-item-decorations-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterItemDecorationsEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterItemDecorationsEvent",
       "evidence": [
         {
@@ -4774,6 +4864,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-named-render-types-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterNamedRenderTypesEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterNamedRenderTypesEvent",
       "evidence": [
         {
@@ -4843,6 +4934,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-preset-editors-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterPresetEditorsEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterPresetEditorsEvent",
       "evidence": [
         {
@@ -4877,6 +4969,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-recipe-book-categories-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterRecipeBookCategoriesEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterRecipeBookCategoriesEvent",
       "evidence": [
         {
@@ -4911,6 +5004,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-shaders-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RegisterShadersEvent to Forge 1.20.1 net.minecraftforge.client.event.RegisterShadersEvent",
       "evidence": [
         {
@@ -4945,6 +5039,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-arm-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderArmEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderArmEvent",
       "evidence": [
         {
@@ -4979,6 +5074,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-block-screen-effect-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderBlockScreenEffectEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderBlockScreenEffectEvent",
       "evidence": [
         {
@@ -5013,6 +5109,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-gui-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderGuiEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderGuiEvent",
       "evidence": [
         {
@@ -5082,6 +5179,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-hand-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderHandEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderHandEvent",
       "evidence": [
         {
@@ -5116,6 +5214,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-highlight-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderHighlightEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderHighlightEvent",
       "evidence": [
         {
@@ -5150,6 +5249,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-item-in-frame-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderItemInFrameEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderItemInFrameEvent",
       "evidence": [
         {
@@ -5254,6 +5354,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.render-name-tag-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.RenderNameTagEvent to Forge 1.20.1 net.minecraftforge.client.event.RenderNameTagEvent",
       "evidence": [
         {
@@ -5393,6 +5494,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.screenshot-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.ScreenshotEvent to Forge 1.20.1 net.minecraftforge.client.event.ScreenshotEvent",
       "evidence": [
         {
@@ -5427,6 +5529,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.play-sound-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.sound.PlaySoundEvent to Forge 1.20.1 net.minecraftforge.client.event.sound.PlaySoundEvent",
       "evidence": [
         {
@@ -5461,6 +5564,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.play-sound-source-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.sound.PlaySoundSourceEvent to Forge 1.20.1 net.minecraftforge.client.event.sound.PlaySoundSourceEvent",
       "evidence": [
         {
@@ -5495,6 +5599,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.play-streaming-source-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.sound.PlayStreamingSourceEvent to Forge 1.20.1 net.minecraftforge.client.event.sound.PlayStreamingSourceEvent",
       "evidence": [
         {
@@ -5529,6 +5634,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sound-engine-load-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.sound.SoundEngineLoadEvent to Forge 1.20.1 net.minecraftforge.client.event.sound.SoundEngineLoadEvent",
       "evidence": [
         {
@@ -5563,6 +5669,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sound-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.sound.SoundEvent to Forge 1.20.1 net.minecraftforge.client.event.sound.SoundEvent",
       "evidence": [
         {
@@ -5597,6 +5704,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.toast-add-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.event.ToastAddEvent to Forge 1.20.1 net.minecraftforge.client.event.ToastAddEvent",
       "evidence": [
         {
@@ -5666,6 +5774,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.extended-server-list-data",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.ExtendedServerListData to Forge 1.20.1 net.minecraftforge.client.ExtendedServerListData",
       "evidence": [
         {
@@ -6155,6 +6264,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.firework-shape-factory-registry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.FireworkShapeFactoryRegistry to Forge 1.20.1 net.minecraftforge.client.FireworkShapeFactoryRegistry",
       "evidence": [
         {
@@ -6189,6 +6299,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.client-tooltip-component-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.ClientTooltipComponentManager to Forge 1.20.1 net.minecraftforge.client.gui.ClientTooltipComponentManager",
       "evidence": [
         {
@@ -6223,6 +6334,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.creative-tabs-screen-page",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.CreativeTabsScreenPage to Forge 1.20.1 net.minecraftforge.client.gui.CreativeTabsScreenPage",
       "evidence": [
         {
@@ -6257,6 +6369,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loading-error-screen",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.LoadingErrorScreen to Forge 1.20.1 net.minecraftforge.client.gui.LoadingErrorScreen",
       "evidence": [
         {
@@ -6291,6 +6404,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-list-screen",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.ModListScreen to Forge 1.20.1 net.minecraftforge.client.gui.ModListScreen",
       "evidence": [
         {
@@ -6325,6 +6439,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-mismatch-disconnected-screen",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.ModMismatchDisconnectedScreen to Forge 1.20.1 net.minecraftforge.client.gui.ModMismatchDisconnectedScreen",
       "evidence": [
         {
@@ -6359,6 +6474,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.screen-utils",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.ScreenUtils to Forge 1.20.1 net.minecraftforge.client.gui.ScreenUtils",
       "evidence": [
         {
@@ -6428,6 +6544,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-list-widget",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.widget.ModListWidget to Forge 1.20.1 net.minecraftforge.client.gui.widget.ModListWidget",
       "evidence": [
         {
@@ -6497,6 +6614,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.unicode-glyph-button",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.gui.widget.UnicodeGlyphButton to Forge 1.20.1 net.minecraftforge.client.gui.widget.UnicodeGlyphButton",
       "evidence": [
         {
@@ -6531,6 +6649,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-arm-pose-transformer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.IArmPoseTransformer to Forge 1.20.1 net.minecraftforge.client.IArmPoseTransformer",
       "evidence": [
         {
@@ -6600,6 +6719,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-decorator-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.ItemDecoratorHandler to Forge 1.20.1 net.minecraftforge.client.ItemDecoratorHandler",
       "evidence": [
         {
@@ -6634,6 +6754,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.client-mod-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.loading.ClientModLoader to Forge 1.20.1 net.minecraftforge.client.loading.ClientModLoader",
       "evidence": [
         {
@@ -6668,6 +6789,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.no-viz-fallback",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.loading.NoVizFallback to Forge 1.20.1 net.minecraftforge.client.loading.NoVizFallback",
       "evidence": [
         {
@@ -6702,6 +6824,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.baked-model-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.BakedModelWrapper to Forge 1.20.1 net.minecraftforge.client.model.BakedModelWrapper",
       "evidence": [
         {
@@ -6736,6 +6859,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.composite-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.CompositeModel to Forge 1.20.1 net.minecraftforge.client.model.CompositeModel",
       "evidence": [
         {
@@ -6805,6 +6929,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.model-data-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.data.ModelDataManager to Forge 1.20.1 net.minecraftforge.client.model.data.ModelDataManager",
       "evidence": [
         {
@@ -6839,6 +6964,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.model-property",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.data.ModelProperty to Forge 1.20.1 net.minecraftforge.client.model.data.ModelProperty",
       "evidence": [
         {
@@ -6873,6 +6999,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.multipart-model-data",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.data.MultipartModelData to Forge 1.20.1 net.minecraftforge.client.model.data.MultipartModelData",
       "evidence": [
         {
@@ -6907,6 +7034,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dynamic-fluid-container-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.DynamicFluidContainerModel to Forge 1.20.1 net.minecraftforge.client.model.DynamicFluidContainerModel",
       "evidence": [
         {
@@ -6941,6 +7069,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.elements-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.ElementsModel to Forge 1.20.1 net.minecraftforge.client.model.ElementsModel",
       "evidence": [
         {
@@ -6975,6 +7104,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.empty-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.EmptyModel to Forge 1.20.1 net.minecraftforge.client.model.EmptyModel",
       "evidence": [
         {
@@ -7009,6 +7139,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.extended-block-model-deserializer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.ExtendedBlockModelDeserializer to Forge 1.20.1 net.minecraftforge.client.model.ExtendedBlockModelDeserializer",
       "evidence": [
         {
@@ -7043,6 +7174,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.block-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.BlockModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.BlockModelBuilder",
       "evidence": [
         {
@@ -7147,6 +7279,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.configured-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.ConfiguredModel to Forge 1.20.1 net.minecraftforge.client.model.generators.ConfiguredModel",
       "evidence": [
         {
@@ -7181,6 +7314,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.custom-loader-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.CustomLoaderBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.CustomLoaderBuilder",
       "evidence": [
         {
@@ -7215,6 +7349,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-generated-block-state",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.IGeneratedBlockState to Forge 1.20.1 net.minecraftforge.client.model.generators.IGeneratedBlockState",
       "evidence": [
         {
@@ -7249,6 +7384,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.ItemModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.ItemModelBuilder",
       "evidence": [
         {
@@ -7318,6 +7454,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.composite-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.loaders.CompositeModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.loaders.CompositeModelBuilder",
       "evidence": [
         {
@@ -7352,6 +7489,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dynamic-fluid-container-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.loaders.DynamicFluidContainerModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.loaders.DynamicFluidContainerModelBuilder",
       "evidence": [
         {
@@ -7386,6 +7524,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-layer-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.loaders.ItemLayerModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.loaders.ItemLayerModelBuilder",
       "evidence": [
         {
@@ -7420,6 +7559,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obj-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.loaders.ObjModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.loaders.ObjModelBuilder",
       "evidence": [
         {
@@ -7454,6 +7594,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.separate-transforms-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.loaders.SeparateTransformsModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.loaders.SeparateTransformsModelBuilder",
       "evidence": [
         {
@@ -7488,6 +7629,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.ModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.ModelBuilder",
       "evidence": [
         {
@@ -7522,6 +7664,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.model-file",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.ModelFile to Forge 1.20.1 net.minecraftforge.client.model.generators.ModelFile",
       "evidence": [
         {
@@ -7556,6 +7699,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.model-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.ModelProvider to Forge 1.20.1 net.minecraftforge.client.model.generators.ModelProvider",
       "evidence": [
         {
@@ -7590,6 +7734,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.multi-part-block-state-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.MultiPartBlockStateBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.MultiPartBlockStateBuilder",
       "evidence": [
         {
@@ -7624,6 +7769,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.variant-block-state-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.generators.VariantBlockStateBuilder to Forge 1.20.1 net.minecraftforge.client.model.generators.VariantBlockStateBuilder",
       "evidence": [
         {
@@ -7658,6 +7804,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.block-geometry-baking-context",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.BlockGeometryBakingContext to Forge 1.20.1 net.minecraftforge.client.model.geometry.BlockGeometryBakingContext",
       "evidence": [
         {
@@ -7692,6 +7839,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.geometry-loader-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.GeometryLoaderManager to Forge 1.20.1 net.minecraftforge.client.model.geometry.GeometryLoaderManager",
       "evidence": [
         {
@@ -7726,6 +7874,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-geometry-baking-context",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.IGeometryBakingContext to Forge 1.20.1 net.minecraftforge.client.model.geometry.IGeometryBakingContext",
       "evidence": [
         {
@@ -7760,6 +7909,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-geometry-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.IGeometryLoader to Forge 1.20.1 net.minecraftforge.client.model.geometry.IGeometryLoader",
       "evidence": [
         {
@@ -7794,6 +7944,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-unbaked-geometry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.IUnbakedGeometry to Forge 1.20.1 net.minecraftforge.client.model.geometry.IUnbakedGeometry",
       "evidence": [
         {
@@ -7828,6 +7979,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.simple-unbaked-geometry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.SimpleUnbakedGeometry to Forge 1.20.1 net.minecraftforge.client.model.geometry.SimpleUnbakedGeometry",
       "evidence": [
         {
@@ -7862,6 +8014,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.standalone-geometry-baking-context",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.StandaloneGeometryBakingContext to Forge 1.20.1 net.minecraftforge.client.model.geometry.StandaloneGeometryBakingContext",
       "evidence": [
         {
@@ -7896,6 +8049,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.unbaked-geometry-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.geometry.UnbakedGeometryHelper to Forge 1.20.1 net.minecraftforge.client.model.geometry.UnbakedGeometryHelper",
       "evidence": [
         {
@@ -7930,6 +8084,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-dynamic-baked-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.IDynamicBakedModel to Forge 1.20.1 net.minecraftforge.client.model.IDynamicBakedModel",
       "evidence": [
         {
@@ -7964,6 +8119,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-model-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.IModelBuilder to Forge 1.20.1 net.minecraftforge.client.model.IModelBuilder",
       "evidence": [
         {
@@ -7998,6 +8154,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-quad-transformer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.IQuadTransformer to Forge 1.20.1 net.minecraftforge.client.model.IQuadTransformer",
       "evidence": [
         {
@@ -8032,6 +8189,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-layer-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.ItemLayerModel to Forge 1.20.1 net.minecraftforge.client.model.ItemLayerModel",
       "evidence": [
         {
@@ -8066,6 +8224,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.flat-quad-lighter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.lighting.FlatQuadLighter to Forge 1.20.1 net.minecraftforge.client.model.lighting.FlatQuadLighter",
       "evidence": [
         {
@@ -8100,6 +8259,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.quad-lighter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.lighting.QuadLighter to Forge 1.20.1 net.minecraftforge.client.model.lighting.QuadLighter",
       "evidence": [
         {
@@ -8134,6 +8294,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.smooth-quad-lighter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.lighting.SmoothQuadLighter to Forge 1.20.1 net.minecraftforge.client.model.lighting.SmoothQuadLighter",
       "evidence": [
         {
@@ -8168,6 +8329,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obj-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.obj.ObjLoader to Forge 1.20.1 net.minecraftforge.client.model.obj.ObjLoader",
       "evidence": [
         {
@@ -8202,6 +8364,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obj-material-library",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.obj.ObjMaterialLibrary to Forge 1.20.1 net.minecraftforge.client.model.obj.ObjMaterialLibrary",
       "evidence": [
         {
@@ -8236,6 +8399,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obj-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.obj.ObjModel to Forge 1.20.1 net.minecraftforge.client.model.obj.ObjModel",
       "evidence": [
         {
@@ -8270,6 +8434,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.obj-tokenizer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.obj.ObjTokenizer to Forge 1.20.1 net.minecraftforge.client.model.obj.ObjTokenizer",
       "evidence": [
         {
@@ -8304,6 +8469,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.quad-baking-vertex-consumer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.pipeline.QuadBakingVertexConsumer to Forge 1.20.1 net.minecraftforge.client.model.pipeline.QuadBakingVertexConsumer",
       "evidence": [
         {
@@ -8338,6 +8504,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.remapping-vertex-pipeline",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.pipeline.RemappingVertexPipeline to Forge 1.20.1 net.minecraftforge.client.model.pipeline.RemappingVertexPipeline",
       "evidence": [
         {
@@ -8372,6 +8539,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.transforming-vertex-pipeline",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.pipeline.TransformingVertexPipeline to Forge 1.20.1 net.minecraftforge.client.model.pipeline.TransformingVertexPipeline",
       "evidence": [
         {
@@ -8406,6 +8574,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.vertex-consumer-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.pipeline.VertexConsumerWrapper to Forge 1.20.1 net.minecraftforge.client.model.pipeline.VertexConsumerWrapper",
       "evidence": [
         {
@@ -8440,6 +8609,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.quad-transformers",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.QuadTransformers to Forge 1.20.1 net.minecraftforge.client.model.QuadTransformers",
       "evidence": [
         {
@@ -8474,6 +8644,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.baked-model-renderable",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.renderable.BakedModelRenderable to Forge 1.20.1 net.minecraftforge.client.model.renderable.BakedModelRenderable",
       "evidence": [
         {
@@ -8508,6 +8679,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.composite-renderable",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.renderable.CompositeRenderable to Forge 1.20.1 net.minecraftforge.client.model.renderable.CompositeRenderable",
       "evidence": [
         {
@@ -8542,6 +8714,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-renderable",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.renderable.IRenderable to Forge 1.20.1 net.minecraftforge.client.model.renderable.IRenderable",
       "evidence": [
         {
@@ -8576,6 +8749,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-texture-render-type-lookup",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.renderable.ITextureRenderTypeLookup to Forge 1.20.1 net.minecraftforge.client.model.renderable.ITextureRenderTypeLookup",
       "evidence": [
         {
@@ -8610,6 +8784,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.separate-transforms-model",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.SeparateTransformsModel to Forge 1.20.1 net.minecraftforge.client.model.SeparateTransformsModel",
       "evidence": [
         {
@@ -8644,6 +8819,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.simple-model-state",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.model.SimpleModelState to Forge 1.20.1 net.minecraftforge.client.model.SimpleModelState",
       "evidence": [
         {
@@ -8678,6 +8854,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.named-render-type-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.NamedRenderTypeManager to Forge 1.20.1 net.minecraftforge.client.NamedRenderTypeManager",
       "evidence": [
         {
@@ -8712,6 +8889,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.preset-editor-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.PresetEditorManager to Forge 1.20.1 net.minecraftforge.client.PresetEditorManager",
       "evidence": [
         {
@@ -8746,6 +8924,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.recipe-book-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.RecipeBookManager to Forge 1.20.1 net.minecraftforge.client.RecipeBookManager",
       "evidence": [
         {
@@ -8850,6 +9029,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-key-conflict-context",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.settings.IKeyConflictContext to Forge 1.20.1 net.minecraftforge.client.settings.IKeyConflictContext",
       "evidence": [
         {
@@ -8919,6 +9099,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.key-mapping-lookup",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.settings.KeyMappingLookup to Forge 1.20.1 net.minecraftforge.client.settings.KeyMappingLookup",
       "evidence": [
         {
@@ -8953,6 +9134,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.key-modifier",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.settings.KeyModifier to Forge 1.20.1 net.minecraftforge.client.settings.KeyModifier",
       "evidence": [
         {
@@ -8987,6 +9169,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.stencil-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.StencilManager to Forge 1.20.1 net.minecraftforge.client.StencilManager",
       "evidence": [
         {
@@ -9021,6 +9204,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.unit-texture-atlas-sprite",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.client.textures.UnitTextureAtlasSprite to Forge 1.20.1 net.minecraftforge.client.textures.UnitTextureAtlasSprite",
       "evidence": [
         {
@@ -9055,6 +9239,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.basic-item-listing",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.BasicItemListing to Forge 1.20.1 net.minecraftforge.common.BasicItemListing",
       "evidence": [
         {
@@ -9089,6 +9274,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.brewing-recipe",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.brewing.BrewingRecipe to Forge 1.20.1 net.minecraftforge.common.brewing.BrewingRecipe",
       "evidence": [
         {
@@ -9123,6 +9309,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.brewing-recipe-registry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.brewing.BrewingRecipeRegistry to Forge 1.20.1 net.minecraftforge.common.brewing.BrewingRecipeRegistry",
       "evidence": [
         {
@@ -9157,6 +9344,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-brewing-recipe",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.brewing.IBrewingRecipe to Forge 1.20.1 net.minecraftforge.common.brewing.IBrewingRecipe",
       "evidence": [
         {
@@ -9191,6 +9379,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-selector-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.command.EntitySelectorManager to Forge 1.20.1 net.minecraftforge.common.command.EntitySelectorManager",
       "evidence": [
         {
@@ -9225,6 +9414,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-entity-selector-type",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.command.IEntitySelectorType to Forge 1.20.1 net.minecraftforge.common.command.IEntitySelectorType",
       "evidence": [
         {
@@ -9259,6 +9449,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.compound-ingredient",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.crafting.CompoundIngredient to Forge 1.20.1 net.minecraftforge.common.crafting.CompoundIngredient",
       "evidence": [
         {
@@ -9328,6 +9519,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.difference-ingredient",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.crafting.DifferenceIngredient to Forge 1.20.1 net.minecraftforge.common.crafting.DifferenceIngredient",
       "evidence": [
         {
@@ -9362,6 +9554,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.intersection-ingredient",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.crafting.IntersectionIngredient to Forge 1.20.1 net.minecraftforge.common.crafting.IntersectionIngredient",
       "evidence": [
         {
@@ -9396,6 +9589,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-recipe-container",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.crafting.IRecipeContainer to Forge 1.20.1 net.minecraftforge.common.crafting.IRecipeContainer",
       "evidence": [
         {
@@ -9430,6 +9624,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.creative-mode-tab-registry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.CreativeModeTabRegistry to Forge 1.20.1 net.minecraftforge.common.CreativeModeTabRegistry",
       "evidence": [
         {
@@ -9499,6 +9694,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.datapack-builtin-entries-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.data.DatapackBuiltinEntriesProvider to Forge 1.20.1 net.minecraftforge.common.data.DatapackBuiltinEntriesProvider",
       "evidence": [
         {
@@ -9603,6 +9799,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.json-codec-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.data.JsonCodecProvider to Forge 1.20.1 net.minecraftforge.common.data.JsonCodecProvider",
       "evidence": [
         {
@@ -9672,6 +9869,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.particle-description-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.data.ParticleDescriptionProvider to Forge 1.20.1 net.minecraftforge.common.data.ParticleDescriptionProvider",
       "evidence": [
         {
@@ -9706,6 +9904,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sound-definition",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.data.SoundDefinition to Forge 1.20.1 net.minecraftforge.common.data.SoundDefinition",
       "evidence": [
         {
@@ -9775,6 +9974,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sprite-source-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.data.SpriteSourceProvider to Forge 1.20.1 net.minecraftforge.common.data.SpriteSourceProvider",
       "evidence": [
         {
@@ -10649,6 +10849,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.farmland-water-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.FarmlandWaterManager to Forge 1.20.1 net.minecraftforge.common.FarmlandWaterManager",
       "evidence": [
         {
@@ -10683,6 +10884,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-minecart-collision-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.IMinecartCollisionHandler to Forge 1.20.1 net.minecraftforge.common.IMinecartCollisionHandler",
       "evidence": [
         {
@@ -10752,6 +10954,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.lenient-unbounded-map-codec",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.LenientUnboundedMapCodec to Forge 1.20.1 net.minecraftforge.common.LenientUnboundedMapCodec",
       "evidence": [
         {
@@ -10856,6 +11059,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loot-modifier-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.loot.LootModifierManager to Forge 1.20.1 net.minecraftforge.common.loot.LootModifierManager",
       "evidence": [
         {
@@ -10890,6 +11094,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.loot-table-id-condition",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.loot.LootTableIdCondition to Forge 1.20.1 net.minecraftforge.common.loot.LootTableIdCondition",
       "evidence": [
         {
@@ -10994,6 +11199,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.properties",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.property.Properties to Forge 1.20.1 net.minecraftforge.common.property.Properties",
       "evidence": [
         {
@@ -11028,6 +11234,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sound-action",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.SoundAction to Forge 1.20.1 net.minecraftforge.common.SoundAction",
       "evidence": [
         {
@@ -11132,6 +11339,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.aabb-ticket",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.ticket.AABBTicket to Forge 1.20.1 net.minecraftforge.common.ticket.AABBTicket",
       "evidence": [
         {
@@ -11166,6 +11374,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.chunk-ticket-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.ticket.ChunkTicketManager to Forge 1.20.1 net.minecraftforge.common.ticket.ChunkTicketManager",
       "evidence": [
         {
@@ -11200,6 +11409,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-ticket-getter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.ticket.ITicketGetter to Forge 1.20.1 net.minecraftforge.common.ticket.ITicketGetter",
       "evidence": [
         {
@@ -11234,6 +11444,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-ticket-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.ticket.ITicketManager to Forge 1.20.1 net.minecraftforge.common.ticket.ITicketManager",
       "evidence": [
         {
@@ -11268,6 +11479,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.simple-ticket",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.ticket.SimpleTicket to Forge 1.20.1 net.minecraftforge.common.ticket.SimpleTicket",
       "evidence": [
         {
@@ -11302,6 +11514,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.username-cache",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.UsernameCache to Forge 1.20.1 net.minecraftforge.common.UsernameCache",
       "evidence": [
         {
@@ -11336,6 +11549,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.block-snapshot",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.BlockSnapshot to Forge 1.20.1 net.minecraftforge.common.util.BlockSnapshot",
       "evidence": [
         {
@@ -11370,6 +11584,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.center-chunk-pos-comparator",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.CenterChunkPosComparator to Forge 1.20.1 net.minecraftforge.common.util.CenterChunkPosComparator",
       "evidence": [
         {
@@ -11404,6 +11619,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.concatenated-list-view",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.ConcatenatedListView to Forge 1.20.1 net.minecraftforge.common.util.ConcatenatedListView",
       "evidence": [
         {
@@ -11438,6 +11654,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dummy-saved-data",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.DummySavedData to Forge 1.20.1 net.minecraftforge.common.util.DummySavedData",
       "evidence": [
         {
@@ -11542,6 +11759,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.hex-dumper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.HexDumper to Forge 1.20.1 net.minecraftforge.common.util.HexDumper",
       "evidence": [
         {
@@ -11611,6 +11829,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-stack-map",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.ItemStackMap to Forge 1.20.1 net.minecraftforge.common.util.ItemStackMap",
       "evidence": [
         {
@@ -11645,6 +11864,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.json-utils",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.JsonUtils to Forge 1.20.1 net.minecraftforge.common.util.JsonUtils",
       "evidence": [
         {
@@ -11714,6 +11934,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.logical-sided-provider",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.LogicalSidedProvider to Forge 1.20.1 net.minecraftforge.common.util.LogicalSidedProvider",
       "evidence": [
         {
@@ -11748,6 +11969,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.log-message-adapter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.LogMessageAdapter to Forge 1.20.1 net.minecraftforge.common.util.LogMessageAdapter",
       "evidence": [
         {
@@ -11782,6 +12004,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mutable-hashed-linked-map",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.MutableHashedLinkedMap to Forge 1.20.1 net.minecraftforge.common.util.MutableHashedLinkedMap",
       "evidence": [
         {
@@ -11816,6 +12039,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.recipe-matcher",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.RecipeMatcher to Forge 1.20.1 net.minecraftforge.common.util.RecipeMatcher",
       "evidence": [
         {
@@ -11850,6 +12074,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.size2i",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.Size2i to Forge 1.20.1 net.minecraftforge.common.util.Size2i",
       "evidence": [
         {
@@ -11884,6 +12109,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sorted-properties",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.SortedProperties to Forge 1.20.1 net.minecraftforge.common.util.SortedProperties",
       "evidence": [
         {
@@ -11918,6 +12144,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.table-printer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.TablePrinter to Forge 1.20.1 net.minecraftforge.common.util.TablePrinter",
       "evidence": [
         {
@@ -11952,6 +12179,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.text-table",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.TextTable to Forge 1.20.1 net.minecraftforge.common.util.TextTable",
       "evidence": [
         {
@@ -11986,6 +12214,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.transformation-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.TransformationHelper to Forge 1.20.1 net.minecraftforge.common.util.TransformationHelper",
       "evidence": [
         {
@@ -12020,6 +12249,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.tri-predicate",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.util.TriPredicate to Forge 1.20.1 net.minecraftforge.common.util.TriPredicate",
       "evidence": [
         {
@@ -12054,6 +12284,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.villager-trading-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.VillagerTradingManager to Forge 1.20.1 net.minecraftforge.common.VillagerTradingManager",
       "evidence": [
         {
@@ -12088,6 +12319,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.biome-generation-settings-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.BiomeGenerationSettingsBuilder to Forge 1.20.1 net.minecraftforge.common.world.BiomeGenerationSettingsBuilder",
       "evidence": [
         {
@@ -12157,6 +12389,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.biome-special-effects-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.BiomeSpecialEffectsBuilder to Forge 1.20.1 net.minecraftforge.common.world.BiomeSpecialEffectsBuilder",
       "evidence": [
         {
@@ -12191,6 +12424,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.climate-settings-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.ClimateSettingsBuilder to Forge 1.20.1 net.minecraftforge.common.world.ClimateSettingsBuilder",
       "evidence": [
         {
@@ -12225,6 +12459,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mob-spawn-settings-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.MobSpawnSettingsBuilder to Forge 1.20.1 net.minecraftforge.common.world.MobSpawnSettingsBuilder",
       "evidence": [
         {
@@ -12259,6 +12494,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.modifiable-biome-info",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.ModifiableBiomeInfo to Forge 1.20.1 net.minecraftforge.common.world.ModifiableBiomeInfo",
       "evidence": [
         {
@@ -12293,6 +12529,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.modifiable-structure-info",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.ModifiableStructureInfo to Forge 1.20.1 net.minecraftforge.common.world.ModifiableStructureInfo",
       "evidence": [
         {
@@ -12327,6 +12564,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.none-biome-modifier",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.NoneBiomeModifier to Forge 1.20.1 net.minecraftforge.common.world.NoneBiomeModifier",
       "evidence": [
         {
@@ -12361,6 +12599,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.none-structure-modifier",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.NoneStructureModifier to Forge 1.20.1 net.minecraftforge.common.world.NoneStructureModifier",
       "evidence": [
         {
@@ -12395,6 +12634,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.piece-beardifier-modifier",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.PieceBeardifierModifier to Forge 1.20.1 net.minecraftforge.common.world.PieceBeardifierModifier",
       "evidence": [
         {
@@ -12464,6 +12704,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.structure-settings-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.world.StructureSettingsBuilder to Forge 1.20.1 net.minecraftforge.common.world.StructureSettingsBuilder",
       "evidence": [
         {
@@ -12498,6 +12739,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.world-worker-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.common.WorldWorkerManager to Forge 1.20.1 net.minecraftforge.common.WorldWorkerManager",
       "evidence": [
         {
@@ -12567,6 +12809,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.datagen-mod-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.data.loading.DatagenModLoader to Forge 1.20.1 net.minecraftforge.data.loading.DatagenModLoader",
       "evidence": [
         {
@@ -12601,6 +12844,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.empty-energy-storage",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.energy.EmptyEnergyStorage to Forge 1.20.1 net.minecraftforge.energy.EmptyEnergyStorage",
       "evidence": [
         {
@@ -12845,6 +13089,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-brewed-potion-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.brewing.PlayerBrewedPotionEvent to Forge 1.20.1 net.minecraftforge.event.brewing.PlayerBrewedPotionEvent",
       "evidence": [
         {
@@ -12879,6 +13124,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.potion-brew-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.brewing.PotionBrewEvent to Forge 1.20.1 net.minecraftforge.event.brewing.PotionBrewEvent",
       "evidence": [
         {
@@ -12983,6 +13229,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.difficulty-change-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.DifficultyChangeEvent to Forge 1.20.1 net.minecraftforge.event.DifficultyChangeEvent",
       "evidence": [
         {
@@ -13017,6 +13264,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.enchantment-level-set-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.enchanting.EnchantmentLevelSetEvent to Forge 1.20.1 net.minecraftforge.event.enchanting.EnchantmentLevelSetEvent",
       "evidence": [
         {
@@ -13086,6 +13334,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-attribute-modification-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityAttributeModificationEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityAttributeModificationEvent",
       "evidence": [
         {
@@ -13120,6 +13369,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityEvent",
       "evidence": [
         {
@@ -13224,6 +13474,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-mob-griefing-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityMobGriefingEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityMobGriefingEvent",
       "evidence": [
         {
@@ -13258,6 +13509,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-mount-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityMountEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityMountEvent",
       "evidence": [
         {
@@ -13292,6 +13544,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-struck-by-lightning-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityStruckByLightningEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityStruckByLightningEvent",
       "evidence": [
         {
@@ -13326,6 +13579,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-teleport-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityTeleportEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityTeleportEvent",
       "evidence": [
         {
@@ -13360,6 +13614,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-travel-to-dimension-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.EntityTravelToDimensionEvent to Forge 1.20.1 net.minecraftforge.event.entity.EntityTravelToDimensionEvent",
       "evidence": [
         {
@@ -13394,6 +13649,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.item.ItemEvent to Forge 1.20.1 net.minecraftforge.event.entity.item.ItemEvent",
       "evidence": [
         {
@@ -13428,6 +13684,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-expire-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.item.ItemExpireEvent to Forge 1.20.1 net.minecraftforge.event.entity.item.ItemExpireEvent",
       "evidence": [
         {
@@ -13462,6 +13719,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-toss-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.item.ItemTossEvent to Forge 1.20.1 net.minecraftforge.event.entity.item.ItemTossEvent",
       "evidence": [
         {
@@ -13496,6 +13754,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.animal-tame-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.AnimalTameEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.AnimalTameEvent",
       "evidence": [
         {
@@ -13530,6 +13789,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.baby-entity-spawn-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.BabyEntitySpawnEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.BabyEntitySpawnEvent",
       "evidence": [
         {
@@ -13564,6 +13824,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.ender-man-anger-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.EnderManAngerEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.EnderManAngerEvent",
       "evidence": [
         {
@@ -13633,6 +13894,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-breathe-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingBreatheEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingBreatheEvent",
       "evidence": [
         {
@@ -13667,6 +13929,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-change-target-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingChangeTargetEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingChangeTargetEvent",
       "evidence": [
         {
@@ -13701,6 +13964,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-conversion-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingConversionEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingConversionEvent",
       "evidence": [
         {
@@ -13770,6 +14034,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-destroy-block-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingDestroyBlockEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingDestroyBlockEvent",
       "evidence": [
         {
@@ -13839,6 +14104,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-drown-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingDrownEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingDrownEvent",
       "evidence": [
         {
@@ -13873,6 +14139,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-entity-use-item-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingEntityUseItemEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingEntityUseItemEvent",
       "evidence": [
         {
@@ -13907,6 +14174,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-equipment-change-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingEquipmentChangeEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingEquipmentChangeEvent",
       "evidence": [
         {
@@ -13941,6 +14209,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingEvent",
       "evidence": [
         {
@@ -13975,6 +14244,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-experience-drop-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingExperienceDropEvent",
       "evidence": [
         {
@@ -14044,6 +14314,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-get-projectile-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingGetProjectileEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingGetProjectileEvent",
       "evidence": [
         {
@@ -14148,6 +14419,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-knock-back-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingKnockBackEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingKnockBackEvent",
       "evidence": [
         {
@@ -14217,6 +14489,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-swap-items-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingSwapItemsEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingSwapItemsEvent",
       "evidence": [
         {
@@ -14251,6 +14524,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.living-use-totem-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.LivingUseTotemEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.LivingUseTotemEvent",
       "evidence": [
         {
@@ -14285,6 +14559,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mob-effect-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.MobEffectEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.MobEffectEvent",
       "evidence": [
         {
@@ -14319,6 +14594,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mob-spawn-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.living.MobSpawnEvent to Forge 1.20.1 net.minecraftforge.event.entity.living.MobSpawnEvent",
       "evidence": [
         {
@@ -14353,6 +14629,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.advancement-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.AdvancementEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.AdvancementEvent",
       "evidence": [
         {
@@ -14387,6 +14664,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.anvil-repair-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.AnvilRepairEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.AnvilRepairEvent",
       "evidence": [
         {
@@ -14421,6 +14699,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.arrow-loose-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.ArrowLooseEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.ArrowLooseEvent",
       "evidence": [
         {
@@ -14455,6 +14734,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.arrow-nock-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.ArrowNockEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.ArrowNockEvent",
       "evidence": [
         {
@@ -14594,6 +14874,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-fished-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.ItemFishedEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.ItemFishedEvent",
       "evidence": [
         {
@@ -14663,6 +14944,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permissions-changed-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PermissionsChangedEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PermissionsChangedEvent",
       "evidence": [
         {
@@ -14697,6 +14979,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-container-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerContainerEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerContainerEvent",
       "evidence": [
         {
@@ -14731,6 +15014,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-destroy-item-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerDestroyItemEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerDestroyItemEvent",
       "evidence": [
         {
@@ -14800,6 +15084,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-flyable-fall-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerFlyableFallEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerFlyableFallEvent",
       "evidence": [
         {
@@ -14869,6 +15154,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-negotiation-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerNegotiationEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerNegotiationEvent",
       "evidence": [
         {
@@ -14903,6 +15189,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-set-spawn-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerSetSpawnEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerSetSpawnEvent",
       "evidence": [
         {
@@ -14937,6 +15224,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-spawn-phantoms-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerSpawnPhantomsEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerSpawnPhantomsEvent",
       "evidence": [
         {
@@ -14971,6 +15259,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-wake-up-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerWakeUpEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerWakeUpEvent",
       "evidence": [
         {
@@ -15005,6 +15294,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-xp-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.PlayerXpEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.PlayerXpEvent",
       "evidence": [
         {
@@ -15039,6 +15329,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.trade-with-villager-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.player.TradeWithVillagerEvent to Forge 1.20.1 net.minecraftforge.event.entity.player.TradeWithVillagerEvent",
       "evidence": [
         {
@@ -15073,6 +15364,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.projectile-impact-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.entity.ProjectileImpactEvent to Forge 1.20.1 net.minecraftforge.event.entity.ProjectileImpactEvent",
       "evidence": [
         {
@@ -15142,6 +15434,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.furnace-fuel-burn-time-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.furnace.FurnaceFuelBurnTimeEvent to Forge 1.20.1 net.minecraftforge.event.furnace.FurnaceFuelBurnTimeEvent",
       "evidence": [
         {
@@ -15176,6 +15469,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.game-shutting-down-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.GameShuttingDownEvent to Forge 1.20.1 net.minecraftforge.event.GameShuttingDownEvent",
       "evidence": [
         {
@@ -15210,6 +15504,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.grindstone-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.GrindstoneEvent to Forge 1.20.1 net.minecraftforge.event.GrindstoneEvent",
       "evidence": [
         {
@@ -15279,6 +15574,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.item-stacked-on-other-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.ItemStackedOnOtherEvent to Forge 1.20.1 net.minecraftforge.event.ItemStackedOnOtherEvent",
       "evidence": [
         {
@@ -15313,6 +15609,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.alter-ground-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.AlterGroundEvent to Forge 1.20.1 net.minecraftforge.event.level.AlterGroundEvent",
       "evidence": [
         {
@@ -15382,6 +15679,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.chunk-data-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.ChunkDataEvent to Forge 1.20.1 net.minecraftforge.event.level.ChunkDataEvent",
       "evidence": [
         {
@@ -15451,6 +15749,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.chunk-ticket-level-updated-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.ChunkTicketLevelUpdatedEvent to Forge 1.20.1 net.minecraftforge.event.level.ChunkTicketLevelUpdatedEvent",
       "evidence": [
         {
@@ -15485,6 +15784,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.chunk-watch-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.ChunkWatchEvent to Forge 1.20.1 net.minecraftforge.event.level.ChunkWatchEvent",
       "evidence": [
         {
@@ -15589,6 +15889,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.note-block-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.NoteBlockEvent to Forge 1.20.1 net.minecraftforge.event.level.NoteBlockEvent",
       "evidence": [
         {
@@ -15623,6 +15924,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.piston-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.PistonEvent to Forge 1.20.1 net.minecraftforge.event.level.PistonEvent",
       "evidence": [
         {
@@ -15657,6 +15959,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sleep-finished-time-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.level.SleepFinishedTimeEvent to Forge 1.20.1 net.minecraftforge.event.level.SleepFinishedTimeEvent",
       "evidence": [
         {
@@ -15726,6 +16029,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-mismatch-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.ModMismatchEvent to Forge 1.20.1 net.minecraftforge.event.ModMismatchEvent",
       "evidence": [
         {
@@ -15795,6 +16099,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.play-level-sound-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.PlayLevelSoundEvent to Forge 1.20.1 net.minecraftforge.event.PlayLevelSoundEvent",
       "evidence": [
         {
@@ -15864,6 +16169,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-game-tests-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.RegisterGameTestsEvent to Forge 1.20.1 net.minecraftforge.event.RegisterGameTestsEvent",
       "evidence": [
         {
@@ -15898,6 +16204,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.register-structure-conversions-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.RegisterStructureConversionsEvent to Forge 1.20.1 net.minecraftforge.event.RegisterStructureConversionsEvent",
       "evidence": [
         {
@@ -15967,6 +16274,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.server-lifecycle-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.server.ServerLifecycleEvent to Forge 1.20.1 net.minecraftforge.event.server.ServerLifecycleEvent",
       "evidence": [
         {
@@ -16211,6 +16519,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.vanilla-game-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.VanillaGameEvent to Forge 1.20.1 net.minecraftforge.event.VanillaGameEvent",
       "evidence": [
         {
@@ -16245,6 +16554,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.villager-trades-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.village.VillagerTradesEvent to Forge 1.20.1 net.minecraftforge.event.village.VillagerTradesEvent",
       "evidence": [
         {
@@ -16279,6 +16589,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.village-siege-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.village.VillageSiegeEvent to Forge 1.20.1 net.minecraftforge.event.village.VillageSiegeEvent",
       "evidence": [
         {
@@ -16313,6 +16624,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.wanderer-trades-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.event.village.WandererTradesEvent to Forge 1.20.1 net.minecraftforge.event.village.WandererTradesEvent",
       "evidence": [
         {
@@ -16382,6 +16694,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-fluid-handler-item",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.IFluidHandlerItem to Forge 1.20.1 net.minecraftforge.fluids.capability.IFluidHandlerItem",
       "evidence": [
         {
@@ -16416,6 +16729,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.empty-fluid-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.templates.EmptyFluidHandler to Forge 1.20.1 net.minecraftforge.fluids.capability.templates.EmptyFluidHandler",
       "evidence": [
         {
@@ -16450,6 +16764,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fluid-handler-item-stack",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.templates.FluidHandlerItemStack to Forge 1.20.1 net.minecraftforge.fluids.capability.templates.FluidHandlerItemStack",
       "evidence": [
         {
@@ -16484,6 +16799,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fluid-handler-item-stack-simple",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.templates.FluidHandlerItemStackSimple to Forge 1.20.1 net.minecraftforge.fluids.capability.templates.FluidHandlerItemStackSimple",
       "evidence": [
         {
@@ -16553,6 +16869,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.void-fluid-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.templates.VoidFluidHandler to Forge 1.20.1 net.minecraftforge.fluids.capability.templates.VoidFluidHandler",
       "evidence": [
         {
@@ -16587,6 +16904,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.block-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.wrappers.BlockWrapper to Forge 1.20.1 net.minecraftforge.fluids.capability.wrappers.BlockWrapper",
       "evidence": [
         {
@@ -16621,6 +16939,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.bucket-pickup-handler-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.wrappers.BucketPickupHandlerWrapper to Forge 1.20.1 net.minecraftforge.fluids.capability.wrappers.BucketPickupHandlerWrapper",
       "evidence": [
         {
@@ -16655,6 +16974,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fluid-bucket-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.capability.wrappers.FluidBucketWrapper to Forge 1.20.1 net.minecraftforge.fluids.capability.wrappers.FluidBucketWrapper",
       "evidence": [
         {
@@ -16689,6 +17009,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dispense-fluid-container",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.DispenseFluidContainer to Forge 1.20.1 net.minecraftforge.fluids.DispenseFluidContainer",
       "evidence": [
         {
@@ -16723,6 +17044,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fluid-action-result",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.FluidActionResult to Forge 1.20.1 net.minecraftforge.fluids.FluidActionResult",
       "evidence": [
         {
@@ -16757,6 +17079,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.fluid-interaction-registry",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.fluids.FluidInteractionRegistry to Forge 1.20.1 net.minecraftforge.fluids.FluidInteractionRegistry",
       "evidence": [
         {
@@ -16931,6 +17254,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.forge-snapshots-mod",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.forge.snapshots.ForgeSnapshotsMod to Forge 1.20.1 net.minecraftforge.forge.snapshots.ForgeSnapshotsMod",
       "evidence": [
         {
@@ -16965,6 +17289,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.forge-snapshots-mod-client",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.forge.snapshots.ForgeSnapshotsModClient to Forge 1.20.1 net.minecraftforge.forge.snapshots.ForgeSnapshotsModClient",
       "evidence": [
         {
@@ -16999,6 +17324,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.block-pos-value-converter",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.gametest.BlockPosValueConverter to Forge 1.20.1 net.minecraftforge.gametest.BlockPosValueConverter",
       "evidence": [
         {
@@ -17033,6 +17359,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.game-test-holder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.gametest.GameTestHolder to Forge 1.20.1 net.minecraftforge.gametest.GameTestHolder",
       "evidence": [
         {
@@ -17102,6 +17429,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.prefix-game-test-template",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.gametest.PrefixGameTestTemplate to Forge 1.20.1 net.minecraftforge.gametest.PrefixGameTestTemplate",
       "evidence": [
         {
@@ -17136,6 +17464,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.branding-control",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.internal.BrandingControl to Forge 1.20.1 net.minecraftforge.internal.BrandingControl",
       "evidence": [
         {
@@ -17345,6 +17674,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.vanilla-hopper-item-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.VanillaHopperItemHandler to Forge 1.20.1 net.minecraftforge.items.VanillaHopperItemHandler",
       "evidence": [
         {
@@ -17379,6 +17709,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.vanilla-inventory-code-hooks",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.VanillaInventoryCodeHooks to Forge 1.20.1 net.minecraftforge.items.VanillaInventoryCodeHooks",
       "evidence": [
         {
@@ -17413,6 +17744,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.combined-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.CombinedInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.CombinedInvWrapper",
       "evidence": [
         {
@@ -17447,6 +17779,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-armor-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.EntityArmorInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.EntityArmorInvWrapper",
       "evidence": [
         {
@@ -17481,6 +17814,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-equipment-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.EntityEquipmentInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.EntityEquipmentInvWrapper",
       "evidence": [
         {
@@ -17515,6 +17849,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-hands-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.EntityHandsInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.EntityHandsInvWrapper",
       "evidence": [
         {
@@ -17549,6 +17884,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.InvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.InvWrapper",
       "evidence": [
         {
@@ -17583,6 +17919,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-armor-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.PlayerArmorInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.PlayerArmorInvWrapper",
       "evidence": [
         {
@@ -17617,6 +17954,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.PlayerInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.PlayerInvWrapper",
       "evidence": [
         {
@@ -17651,6 +17989,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-main-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.PlayerMainInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.PlayerMainInvWrapper",
       "evidence": [
         {
@@ -17685,6 +18024,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.player-offhand-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.PlayerOffhandInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.PlayerOffhandInvWrapper",
       "evidence": [
         {
@@ -17719,6 +18059,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.ranged-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.RangedWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.RangedWrapper",
       "evidence": [
         {
@@ -17753,6 +18094,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.recipe-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.RecipeWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.RecipeWrapper",
       "evidence": [
         {
@@ -17787,6 +18129,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.sided-inv-wrapper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.items.wrapper.SidedInvWrapper to Forge 1.20.1 net.minecraftforge.items.wrapper.SidedInvWrapper",
       "evidence": [
         {
@@ -17821,6 +18164,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.crash-report-extender",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.logging.CrashReportExtender to Forge 1.20.1 net.minecraftforge.logging.CrashReportExtender",
       "evidence": [
         {
@@ -17855,6 +18199,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.packet-dump",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.logging.PacketDump to Forge 1.20.1 net.minecraftforge.logging.PacketDump",
       "evidence": [
         {
@@ -17889,6 +18234,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.data-pack-registries-hooks",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.DataPackRegistriesHooks to Forge 1.20.1 net.minecraftforge.registries.DataPackRegistriesHooks",
       "evidence": [
         {
@@ -17923,6 +18269,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.data-pack-registry-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.DataPackRegistryEvent to Forge 1.20.1 net.minecraftforge.registries.DataPackRegistryEvent",
       "evidence": [
         {
@@ -18027,6 +18374,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.game-data",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.GameData to Forge 1.20.1 net.minecraftforge.registries.GameData",
       "evidence": [
         {
@@ -18061,6 +18409,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.and-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.AndHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.AndHolderSet",
       "evidence": [
         {
@@ -18095,6 +18444,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.any-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.AnyHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.AnyHolderSet",
       "evidence": [
         {
@@ -18129,6 +18479,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.composite-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.CompositeHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.CompositeHolderSet",
       "evidence": [
         {
@@ -18163,6 +18514,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.holder-set-type",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.HolderSetType to Forge 1.20.1 net.minecraftforge.registries.holdersets.HolderSetType",
       "evidence": [
         {
@@ -18197,6 +18549,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-custom-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.ICustomHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.ICustomHolderSet",
       "evidence": [
         {
@@ -18231,6 +18584,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.not-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.NotHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.NotHolderSet",
       "evidence": [
         {
@@ -18265,6 +18619,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.or-holder-set",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.holdersets.OrHolderSet to Forge 1.20.1 net.minecraftforge.registries.holdersets.OrHolderSet",
       "evidence": [
         {
@@ -18299,6 +18654,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.id-mapping-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.IdMappingEvent to Forge 1.20.1 net.minecraftforge.registries.IdMappingEvent",
       "evidence": [
         {
@@ -18368,6 +18724,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.new-registry-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.NewRegistryEvent to Forge 1.20.1 net.minecraftforge.registries.NewRegistryEvent",
       "evidence": [
         {
@@ -18437,6 +18794,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.registry-builder",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.RegistryBuilder to Forge 1.20.1 net.minecraftforge.registries.RegistryBuilder",
       "evidence": [
         {
@@ -18471,6 +18829,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.registry-manager",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.registries.RegistryManager to Forge 1.20.1 net.minecraftforge.registries.RegistryManager",
       "evidence": [
         {
@@ -18505,6 +18864,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.resource-pack-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.resource.ResourcePackLoader to Forge 1.20.1 net.minecraftforge.resource.ResourcePackLoader",
       "evidence": [
         {
@@ -18539,6 +18899,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.command-helper",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.CommandHelper to Forge 1.20.1 net.minecraftforge.server.command.CommandHelper",
       "evidence": [
         {
@@ -18573,6 +18934,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.config-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.ConfigCommand to Forge 1.20.1 net.minecraftforge.server.command.ConfigCommand",
       "evidence": [
         {
@@ -18607,6 +18969,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.dimensions-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.DimensionsCommand to Forge 1.20.1 net.minecraftforge.server.command.DimensionsCommand",
       "evidence": [
         {
@@ -18641,6 +19004,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.entity-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.EntityCommand to Forge 1.20.1 net.minecraftforge.server.command.EntityCommand",
       "evidence": [
         {
@@ -18675,6 +19039,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.enum-argument",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.EnumArgument to Forge 1.20.1 net.minecraftforge.server.command.EnumArgument",
       "evidence": [
         {
@@ -18709,6 +19074,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.generate-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.GenerateCommand to Forge 1.20.1 net.minecraftforge.server.command.GenerateCommand",
       "evidence": [
         {
@@ -18743,6 +19109,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-id-argument",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.ModIdArgument to Forge 1.20.1 net.minecraftforge.server.command.ModIdArgument",
       "evidence": [
         {
@@ -18777,6 +19144,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.mod-list-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.ModListCommand to Forge 1.20.1 net.minecraftforge.server.command.ModListCommand",
       "evidence": [
         {
@@ -18811,6 +19179,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.tags-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.TagsCommand to Forge 1.20.1 net.minecraftforge.server.command.TagsCommand",
       "evidence": [
         {
@@ -18845,6 +19214,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.tps-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.TPSCommand to Forge 1.20.1 net.minecraftforge.server.command.TPSCommand",
       "evidence": [
         {
@@ -18879,6 +19249,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.track-command",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.command.TrackCommand to Forge 1.20.1 net.minecraftforge.server.command.TrackCommand",
       "evidence": [
         {
@@ -18913,6 +19284,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.console-command-completer",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.console.ConsoleCommandCompleter to Forge 1.20.1 net.minecraftforge.server.console.ConsoleCommandCompleter",
       "evidence": [
         {
@@ -18947,6 +19319,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.terminal-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.console.TerminalHandler to Forge 1.20.1 net.minecraftforge.server.console.TerminalHandler",
       "evidence": [
         {
@@ -18981,6 +19354,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.language-hook",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.LanguageHook to Forge 1.20.1 net.minecraftforge.server.LanguageHook",
       "evidence": [
         {
@@ -19015,6 +19389,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.server-mod-loader",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.loading.ServerModLoader to Forge 1.20.1 net.minecraftforge.server.loading.ServerModLoader",
       "evidence": [
         {
@@ -19049,6 +19424,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permission-gather-event",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.events.PermissionGatherEvent to Forge 1.20.1 net.minecraftforge.server.permission.events.PermissionGatherEvent",
       "evidence": [
         {
@@ -19083,6 +19459,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.unregistered-permission-exception",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.exceptions.UnregisteredPermissionException to Forge 1.20.1 net.minecraftforge.server.permission.exceptions.UnregisteredPermissionException",
       "evidence": [
         {
@@ -19117,6 +19494,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.default-permission-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.handler.DefaultPermissionHandler to Forge 1.20.1 net.minecraftforge.server.permission.handler.DefaultPermissionHandler",
       "evidence": [
         {
@@ -19151,6 +19529,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-permission-handler",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.handler.IPermissionHandler to Forge 1.20.1 net.minecraftforge.server.permission.handler.IPermissionHandler",
       "evidence": [
         {
@@ -19185,6 +19564,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.i-permission-handler-factory",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.handler.IPermissionHandlerFactory to Forge 1.20.1 net.minecraftforge.server.permission.handler.IPermissionHandlerFactory",
       "evidence": [
         {
@@ -19219,6 +19599,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permission-dynamic-context",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.nodes.PermissionDynamicContext to Forge 1.20.1 net.minecraftforge.server.permission.nodes.PermissionDynamicContext",
       "evidence": [
         {
@@ -19253,6 +19634,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permission-dynamic-context-key",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.nodes.PermissionDynamicContextKey to Forge 1.20.1 net.minecraftforge.server.permission.nodes.PermissionDynamicContextKey",
       "evidence": [
         {
@@ -19322,6 +19704,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permission-type",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.nodes.PermissionType to Forge 1.20.1 net.minecraftforge.server.permission.nodes.PermissionType",
       "evidence": [
         {
@@ -19356,6 +19739,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.permission-types",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.permission.nodes.PermissionTypes to Forge 1.20.1 net.minecraftforge.server.permission.nodes.PermissionTypes",
       "evidence": [
         {
@@ -19460,6 +19844,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "neoforge.neo1211backport.time-tracker",
       "description": "Backport NeoForge 1.21.1 type net.neoforged.neoforge.server.timings.TimeTracker to Forge 1.20.1 net.minecraftforge.server.timings.TimeTracker",
       "evidence": [
         {

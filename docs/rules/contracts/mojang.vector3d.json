@@ -22,6 +22,7 @@
     "evidence": [
       "\"org.joml.Vector3d\" to \"com.mojang.math.Vector3d\"",
       "analyzeSourceReferences"
-    ]
+    ],
+    "table": "class-renames.tsv"
   }
 }

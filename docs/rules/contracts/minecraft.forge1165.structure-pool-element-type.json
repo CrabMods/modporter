@@ -1,0 +1,26 @@
+{
+  "id": "minecraft.forge1165.structure-pool-element-type",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "additionalTables": [
+    "official-1165-to-1182-classes.tsv"
+  ],
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.world.gen.feature.jigsaw.IJigsawDeserializer",
+    "net.minecraft.world.level.levelgen.feature.structures.StructurePoolElementType"
+  ],
+  "to": "net.minecraft.world.level.levelgen.structure.pools.StructurePoolElementType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1211.formatted-text",
+  "route": "fabric-1.21.1-to-fabric-26.1.2",
+  "table": "Fabric2612YarnToOfficialPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.text.StringVisitable",
+  "to": "net.minecraft.network.chat.FormattedText",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

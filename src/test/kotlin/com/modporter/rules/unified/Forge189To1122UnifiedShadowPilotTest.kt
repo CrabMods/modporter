@@ -185,7 +185,7 @@ class Forge189To1122UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition loads strictly, links all 130 forge-1_8_9 contracts, and projects reversibility cleanly`() {
+    fun `unified-v2 definition loads strictly, links all 343 forge-1_8_9 contracts, and projects reversibility cleanly`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.8.9-to-forge-1.12.2.unified-v2", ruleSet.id)
         assertEquals("forge-1.8.9-to-forge-1.12.2", ruleSet.routeId)
@@ -198,7 +198,7 @@ class Forge189To1122UnifiedShadowPilotTest {
         assertEquals(2, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(130, contracted.size)
+        assertEquals(343, contracted.size)
         assertEquals("net.minecraft.util.math.BlockPos", contracted.getValue("minecraft.block-position").target?.owner)
         assertEquals("net.minecraft.client.renderer.BufferBuilder", contracted.getValue("minecraft.forge189.buffer-builder").target?.owner)
         assertEquals("net.minecraft.block.SoundType", contracted.getValue("minecraft.forge189.sound-type").target?.owner)

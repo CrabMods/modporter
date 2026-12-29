@@ -194,7 +194,7 @@ class Forge1165To1182UnifiedShadowPilotTest {
     )
 
     @Test
-    fun `unified-v2 definition loads strictly, links all 116 forge-1_16_5 contracts, and projects reversibility cleanly`() {
+    fun `unified-v2 definition loads strictly, links all 2293 forge-1_16_5 contracts, and projects reversibility cleanly`() {
         val ruleSet = loadRuleSet()
         assertEquals("forge-1.16.5-to-forge-1.18.2.unified-v2", ruleSet.id)
         assertEquals("forge-1.16.5-to-forge-1.18.2", ruleSet.routeId)
@@ -206,9 +206,16 @@ class Forge1165To1182UnifiedShadowPilotTest {
         assertEquals(3, ruleSet.rules.count { it.kind == RuleKind.RESOURCE_FORMAT })
 
         val contracted = ruleSet.rules.filter { it.contractId != null }.associateBy { it.contractId!! }
-        assertEquals(116, contracted.size)
+        assertEquals(2293, contracted.size)
+        assertEquals(2269, contracted.values.count { it.reversibility == Reversibility.GUARDED })
+        assertEquals(24, contracted.values.count { it.reversibility == Reversibility.ONE_WAY })
         for ((cid, rule) in contracted) {
-            assertEquals(Reversibility.GUARDED, rule.reversibility, cid)
+            if (rule.allSources.size > 1) {
+                assertEquals(Reversibility.ONE_WAY, rule.reversibility, cid)
+                assertIs<ReverseProjection.Refused>(rule.projectReverse())
+            } else {
+                assertEquals(Reversibility.GUARDED, rule.reversibility, cid)
+            }
             assertTrue(GuardType.SOURCE_NAMESPACE in rule.guards, "Missing SOURCE_NAMESPACE on $cid")
             assertTrue(GuardType.TYPE_REFERENCE_ONLY in rule.guards, "Missing TYPE_REFERENCE_ONLY on $cid")
         }

@@ -6,6 +6,7 @@
   "rules": [
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1201.tooltip-type",
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipContext to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipType",
       "evidence": [
         {
@@ -17,7 +18,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-item-tooltipcontext-to-net-minecraft-item-tooltip-tooltiptype",
       "kind": "TYPE_RENAME",
@@ -39,6 +41,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1201.tooltip-data",
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.client.item.TooltipData to Fabric Yarn 1.21.1 net.minecraft.item.tooltip.TooltipData",
       "evidence": [
         {
@@ -50,7 +53,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-client-item-tooltipdata-to-net-minecraft-item-tooltip-tooltipdata",
       "kind": "TYPE_RENAME",
@@ -72,6 +76,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1201.food-component",
       "description": "Rename Fabric Yarn 1.20.1 type net.minecraft.item.FoodComponent to Fabric Yarn 1.21.1 net.minecraft.component.type.FoodComponent",
       "evidence": [
         {
@@ -83,7 +88,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.20.1-to-fabric-1.21.1.type.net-minecraft-item-foodcomponent-to-net-minecraft-component-type-foodcomponent",
       "kind": "TYPE_RENAME",

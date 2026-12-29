@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.multipart-condition",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.renderer.model.multipart.ICondition",
+  "to": "net.minecraft.client.renderer.block.model.multipart.Condition",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

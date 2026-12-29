@@ -515,28 +515,28 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         expected = {
             "forge-1.7.10-to-forge-1.8.9": {
                 "total": 410,
-                "contracts": 6,
+                "contracts": 301,
                 "kinds": {"TYPE_RENAME": 408, "CALL_REWRITE": 2},
             },
             "forge-1.8.9-to-forge-1.12.2": {
                 "total": 392,
-                "contracts": 130,
+                "contracts": 343,
                 "kinds": {"TYPE_RENAME": 389, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 2},
             },
             "forge-1.12.2-to-forge-1.16.5": {
                 "total": 587,
-                "contracts": 133,
+                "contracts": 558,
                 "kinds": {"TYPE_RENAME": 582, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 4},
             },
             "forge-1.16.5-to-forge-1.18.2": {
                 "total": 4571,
-                "contracts": 116,
+                "contracts": 2293,
                 "kinds": {"TYPE_RENAME": 4568, "RESOURCE_FORMAT": 3},
             },
             "forge-1.18.2-to-forge-1.19.2": {
-                "total": 195,
+                "total": 194,
                 "contracts": 190,
-                "kinds": {"TYPE_RENAME": 192, "RESOURCE_FORMAT": 3},
+                "kinds": {"TYPE_RENAME": 191, "RESOURCE_FORMAT": 3},
             },
             "forge-1.19.2-to-forge-1.20.1": {
                 "total": 17,
@@ -555,7 +555,7 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             },
             "neoforge-1.21.1-to-forge-1.20.1": {
                 "total": 595,
-                "contracts": 183,
+                "contracts": 568,
                 "kinds": {"TYPE_RENAME": 568, "CALL_REWRITE": 3, "METADATA_MAPPING": 1, "RESOURCE_FORMAT": 23},
             },
             "neoforge-1.21.1-to-neoforge-26.1.2": {
@@ -565,12 +565,12 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
             },
             "fabric-1.20.1-to-fabric-1.21.1": {
                 "total": 17,
-                "contracts": 0,
+                "contracts": 3,
                 "kinds": {"TYPE_RENAME": 3, "MEMBER_RENAME": 3, "CALL_REWRITE": 8, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
             },
             "fabric-1.21.1-to-fabric-26.1.2": {
                 "total": 74,
-                "contracts": 0,
+                "contracts": 53,
                 "kinds": {"TYPE_RENAME": 63, "MEMBER_RENAME": 4, "CALL_REWRITE": 4, "METADATA_MAPPING": 2, "RESOURCE_FORMAT": 1},
             },
         }
@@ -787,6 +787,12 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         self.assertNotIn("TYPE_REFERENCE_ONLY", merged["guards"])
         self.assertTrue(merged.get("reverseRefusalReason"))
 
+        # A reviewed many-to-one merge keeps its explicit forward type guard.
+        model = next(r for r in f189_doc["rules"] if r.get("contractId") == "minecraft.forge189.baked-model")
+        merged = exporter._reconcile_rule_pair(model, model, ROOT, {})
+        self.assertEqual(merged["reversibility"], "ONE_WAY")
+        self.assertIn("TYPE_REFERENCE_ONLY", merged["guards"])
+
     def test_negative_duplicate_writes_and_conflicting_rules_fail_closed(self):
         # 1. Duplicate rule IDs, competing source rewrites, and colliding target rewrites fail closed at schema validation.
         with self.assertRaisesRegex(ValueError, "CONFLICTING_RULE"):
@@ -854,8 +860,11 @@ class UnifiedRuleV2CatalogTest(unittest.TestCase):
         neo_bp_doc = inventory.read_json((ROOT / f"docs/rules/unified/{neo_bp_route}.unified-v2.json").read_bytes())
         loader_rule = copy.deepcopy(next(
             r for r in neo_bp_doc["rules"]
-            if r["kind"] == "TYPE_RENAME" and not r.get("contractId") and r["source"]["owner"].startswith("net.neoforged.")
+            if r["kind"] == "TYPE_RENAME" and r["source"]["owner"].startswith("net.neoforged.")
         ))
+        # Every backport type now has a contract. Isolate the independent loader guard check.
+        loader_rule.pop("contractId")
+        self.assertIn("LOADER_API", loader_rule["guards"])
         loader_rule["guards"] = [g for g in loader_rule["guards"] if g != "LOADER_API"]
         rel_loader = self._observe_doc(make_rule_set(
             [loader_rule],

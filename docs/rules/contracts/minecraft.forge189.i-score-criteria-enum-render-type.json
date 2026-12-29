@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge189.i-score-criteria-enum-render-type",
+  "route": "forge-1.8.9-to-forge-1.12.2",
+  "table": "forge189-1122-class-moves.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.scoreboard.IScoreObjectiveCriteria$EnumRenderType",
+  "to": "net.minecraft.scoreboard.IScoreCriteria$EnumRenderType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "shared-enum-domain"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

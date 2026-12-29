@@ -1,0 +1,20 @@
+{
+  "id": "fabric.fabric1201.tooltip-type",
+  "route": "fabric-1.20.1-to-fabric-1.21.1",
+  "table": "Fabric1201TypedApiPass.kt",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.client.item.TooltipContext",
+  "to": "net.minecraft.item.tooltip.TooltipType",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

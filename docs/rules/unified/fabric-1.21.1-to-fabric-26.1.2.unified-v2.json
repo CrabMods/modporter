@@ -50,6 +50,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.sprite-source-registry",
       "description": "Rename Fabric 1.21.1 type net.fabricmc.fabric.api.client.rendering.v1.AtlasSourceTypeRegistry to Fabric 26.1.2 net.fabricmc.fabric.api.client.rendering.v1.SpriteSourceRegistry",
       "evidence": [
         {
@@ -62,7 +63,8 @@
         "RESOLVED_OWNER",
         "TARGET_SDK",
         "TYPE_REFERENCE_ONLY",
-        "LOADER_API"
+        "LOADER_API",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-fabricmc-fabric-api-client-rendering-v1-atlassourcetyperegistry-to-net-fabricmc-fabric-api-client-rendering-v1-spritesourceregistry",
       "kind": "TYPE_RENAME",
@@ -84,6 +86,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.font",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.font.TextRenderer to Fabric 26.1.2 net.minecraft.client.gui.Font",
       "evidence": [
         {
@@ -95,7 +98,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-font-textrenderer-to-net-minecraft-client-gui-font",
       "kind": "TYPE_RENAME",
@@ -161,6 +165,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.debug-screen-overlay",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.hud.DebugHud to Fabric 26.1.2 net.minecraft.client.gui.components.DebugScreenOverlay",
       "evidence": [
         {
@@ -172,7 +177,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-hud-debughud-to-net-minecraft-client-gui-components-debugscreenoverlay",
       "kind": "TYPE_RENAME",
@@ -194,6 +200,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.gui",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.hud.InGameHud to Fabric 26.1.2 net.minecraft.client.gui.Gui",
       "evidence": [
         {
@@ -205,7 +212,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-hud-ingamehud-to-net-minecraft-client-gui-gui",
       "kind": "TYPE_RENAME",
@@ -227,6 +235,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.screen",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.screen.Screen to Fabric 26.1.2 net.minecraft.client.gui.screens.Screen",
       "evidence": [
         {
@@ -238,7 +247,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-screen-screen-to-net-minecraft-client-gui-screens-screen",
       "kind": "TYPE_RENAME",
@@ -260,6 +270,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.client-tooltip-component",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.tooltip.TooltipComponent to Fabric 26.1.2 net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipComponent",
       "evidence": [
         {
@@ -271,7 +282,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-tooltip-tooltipcomponent-to-net-minecraft-client-gui-screens-inventory-tooltip-clienttooltipcomponent",
       "kind": "TYPE_RENAME",
@@ -293,6 +305,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.client-tooltip-positioner",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.gui.tooltip.TooltipPositioner to Fabric 26.1.2 net.minecraft.client.gui.screens.inventory.tooltip.ClientTooltipPositioner",
       "evidence": [
         {
@@ -304,7 +317,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-gui-tooltip-tooltippositioner-to-net-minecraft-client-gui-screens-inventory-tooltip-clienttooltippositioner",
       "kind": "TYPE_RENAME",
@@ -326,6 +340,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.minecraft",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.MinecraftClient to Fabric 26.1.2 net.minecraft.client.Minecraft",
       "evidence": [
         {
@@ -337,7 +352,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-minecraftclient-to-net-minecraft-client-minecraft",
       "kind": "TYPE_RENAME",
@@ -359,6 +375,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.sprite-source",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.atlas.AtlasSource to Fabric 26.1.2 net.minecraft.client.renderer.texture.atlas.SpriteSource",
       "evidence": [
         {
@@ -370,7 +387,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-atlas-atlassource-to-net-minecraft-client-renderer-texture-atlas-spritesource",
       "kind": "TYPE_RENAME",
@@ -392,6 +410,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.sprite-source-type",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.atlas.AtlasSourceType to Fabric 26.1.2 net.minecraft.client.renderer.texture.atlas.SpriteSourceType",
       "evidence": [
         {
@@ -403,7 +422,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-atlas-atlassourcetype-to-net-minecraft-client-renderer-texture-atlas-spritesourcetype",
       "kind": "TYPE_RENAME",
@@ -425,6 +445,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.missing-texture-atlas-sprite",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.MissingSprite to Fabric 26.1.2 net.minecraft.client.renderer.texture.MissingTextureAtlasSprite",
       "evidence": [
         {
@@ -436,7 +457,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-missingsprite-to-net-minecraft-client-renderer-texture-missingtextureatlassprite",
       "kind": "TYPE_RENAME",
@@ -458,6 +480,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.native-image",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.NativeImage to Fabric 26.1.2 com.mojang.blaze3d.platform.NativeImage",
       "evidence": [
         {
@@ -469,7 +492,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-nativeimage-to-com-mojang-blaze3d-platform-nativeimage",
       "kind": "TYPE_RENAME",
@@ -491,6 +515,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.sprite-contents",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.SpriteContents to Fabric 26.1.2 net.minecraft.client.renderer.texture.SpriteContents",
       "evidence": [
         {
@@ -502,7 +527,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-spritecontents-to-net-minecraft-client-renderer-texture-spritecontents",
       "kind": "TYPE_RENAME",
@@ -524,6 +550,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.texture-manager",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.texture.TextureManager to Fabric 26.1.2 net.minecraft.client.renderer.texture.TextureManager",
       "evidence": [
         {
@@ -535,7 +562,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-texture-texturemanager-to-net-minecraft-client-renderer-texture-texturemanager",
       "kind": "TYPE_RENAME",
@@ -557,6 +585,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.input-constants",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.util.InputUtil to Fabric 26.1.2 com.mojang.blaze3d.platform.InputConstants",
       "evidence": [
         {
@@ -568,7 +597,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-util-inpututil-to-com-mojang-blaze3d-platform-inputconstants",
       "kind": "TYPE_RENAME",
@@ -590,6 +620,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.window",
       "description": "Rename Fabric 1.21.1 type net.minecraft.client.util.Window to Fabric 26.1.2 com.mojang.blaze3d.platform.Window",
       "evidence": [
         {
@@ -601,7 +632,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-client-util-window-to-com-mojang-blaze3d-platform-window",
       "kind": "TYPE_RENAME",
@@ -623,6 +655,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.data-components",
       "description": "Rename Fabric 1.21.1 type net.minecraft.component.DataComponentTypes to Fabric 26.1.2 net.minecraft.core.component.DataComponents",
       "evidence": [
         {
@@ -634,7 +667,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-component-datacomponenttypes-to-net-minecraft-core-component-datacomponents",
       "kind": "TYPE_RENAME",
@@ -656,6 +690,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.food-properties",
       "description": "Rename Fabric 1.21.1 type net.minecraft.component.type.FoodComponent to Fabric 26.1.2 net.minecraft.world.food.FoodProperties",
       "evidence": [
         {
@@ -667,7 +702,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-component-type-foodcomponent-to-net-minecraft-world-food-foodproperties",
       "kind": "TYPE_RENAME",
@@ -689,6 +725,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.mob-effect-category",
       "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffectCategory to Fabric 26.1.2 net.minecraft.world.effect.MobEffectCategory",
       "evidence": [
         {
@@ -700,7 +737,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffectcategory-to-net-minecraft-world-effect-mobeffectcategory",
       "kind": "TYPE_RENAME",
@@ -722,6 +760,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.mob-effect-instance",
       "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffectInstance to Fabric 26.1.2 net.minecraft.world.effect.MobEffectInstance",
       "evidence": [
         {
@@ -733,7 +772,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffectinstance-to-net-minecraft-world-effect-mobeffectinstance",
       "kind": "TYPE_RENAME",
@@ -755,6 +795,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.mob-effects",
       "description": "Rename Fabric 1.21.1 type net.minecraft.entity.effect.StatusEffects to Fabric 26.1.2 net.minecraft.world.effect.MobEffects",
       "evidence": [
         {
@@ -766,7 +807,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-effect-statuseffects-to-net-minecraft-world-effect-mobeffects",
       "kind": "TYPE_RENAME",
@@ -788,6 +830,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.food-data",
       "description": "Rename Fabric 1.21.1 type net.minecraft.entity.player.HungerManager to Fabric 26.1.2 net.minecraft.world.food.FoodData",
       "evidence": [
         {
@@ -799,7 +842,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-player-hungermanager-to-net-minecraft-world-food-fooddata",
       "kind": "TYPE_RENAME",
@@ -821,6 +865,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.player",
       "description": "Rename Fabric 1.21.1 type net.minecraft.entity.player.PlayerEntity to Fabric 26.1.2 net.minecraft.world.entity.player.Player",
       "evidence": [
         {
@@ -832,7 +877,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-entity-player-playerentity-to-net-minecraft-world-entity-player-player",
       "kind": "TYPE_RENAME",
@@ -854,6 +900,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.item",
       "description": "Rename Fabric 1.21.1 type net.minecraft.item.Item to Fabric 26.1.2 net.minecraft.world.item.Item",
       "evidence": [
         {
@@ -865,7 +912,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-item-to-net-minecraft-world-item-item",
       "kind": "TYPE_RENAME",
@@ -920,6 +968,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.item-stack",
       "description": "Rename Fabric 1.21.1 type net.minecraft.item.ItemStack to Fabric 26.1.2 net.minecraft.world.item.ItemStack",
       "evidence": [
         {
@@ -931,7 +980,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-itemstack-to-net-minecraft-world-item-itemstack",
       "kind": "TYPE_RENAME",
@@ -953,6 +1003,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.tooltip-component",
       "description": "Rename Fabric 1.21.1 type net.minecraft.item.tooltip.TooltipData to Fabric 26.1.2 net.minecraft.world.inventory.tooltip.TooltipComponent",
       "evidence": [
         {
@@ -964,7 +1015,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-tooltip-tooltipdata-to-net-minecraft-world-inventory-tooltip-tooltipcomponent",
       "kind": "TYPE_RENAME",
@@ -986,6 +1038,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.tooltip-flag",
       "description": "Rename Fabric 1.21.1 type net.minecraft.item.tooltip.TooltipType to Fabric 26.1.2 net.minecraft.world.item.TooltipFlag",
       "evidence": [
         {
@@ -997,7 +1050,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-item-tooltip-tooltiptype-to-net-minecraft-world-item-tooltipflag",
       "kind": "TYPE_RENAME",
@@ -1019,6 +1073,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.connection",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.ClientConnection to Fabric 26.1.2 net.minecraft.network.Connection",
       "evidence": [
         {
@@ -1030,7 +1085,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-clientconnection-to-net-minecraft-network-connection",
       "kind": "TYPE_RENAME",
@@ -1052,6 +1108,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.stream-codec",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.codec.PacketCodec to Fabric 26.1.2 net.minecraft.network.codec.StreamCodec",
       "evidence": [
         {
@@ -1063,7 +1120,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-codec-packetcodec-to-net-minecraft-network-codec-streamcodec",
       "kind": "TYPE_RENAME",
@@ -1085,6 +1143,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.byte-buf-codecs",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.codec.PacketCodecs to Fabric 26.1.2 net.minecraft.network.codec.ByteBufCodecs",
       "evidence": [
         {
@@ -1096,7 +1155,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-codec-packetcodecs-to-net-minecraft-network-codec-bytebufcodecs",
       "kind": "TYPE_RENAME",
@@ -1151,6 +1211,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.custom-packet-payload",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.packet.CustomPayload to Fabric 26.1.2 net.minecraft.network.protocol.common.custom.CustomPacketPayload",
       "evidence": [
         {
@@ -1162,7 +1223,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packet-custompayload-to-net-minecraft-network-protocol-common-custom-custompacketpayload",
       "kind": "TYPE_RENAME",
@@ -1217,6 +1279,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.friendly-byte-buf",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.PacketByteBuf to Fabric 26.1.2 net.minecraft.network.FriendlyByteBuf",
       "evidence": [
         {
@@ -1228,7 +1291,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-packetbytebuf-to-net-minecraft-network-friendlybytebuf",
       "kind": "TYPE_RENAME",
@@ -1250,6 +1314,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.registry-friendly-byte-buf",
       "description": "Rename Fabric 1.21.1 type net.minecraft.network.RegistryByteBuf to Fabric 26.1.2 net.minecraft.network.RegistryFriendlyByteBuf",
       "evidence": [
         {
@@ -1261,7 +1326,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-network-registrybytebuf-to-net-minecraft-network-registryfriendlybytebuf",
       "kind": "TYPE_RENAME",
@@ -1283,6 +1349,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.resource-manager",
       "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourceManager to Fabric 26.1.2 net.minecraft.server.packs.resources.ResourceManager",
       "evidence": [
         {
@@ -1294,7 +1361,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcemanager-to-net-minecraft-server-packs-resources-resourcemanager",
       "kind": "TYPE_RENAME",
@@ -1316,6 +1384,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.pack-repository",
       "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourcePackManager to Fabric 26.1.2 net.minecraft.server.packs.repository.PackRepository",
       "evidence": [
         {
@@ -1327,7 +1396,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcepackmanager-to-net-minecraft-server-packs-repository-packrepository",
       "kind": "TYPE_RENAME",
@@ -1349,6 +1419,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.pack-type",
       "description": "Rename Fabric 1.21.1 type net.minecraft.resource.ResourceType to Fabric 26.1.2 net.minecraft.server.packs.PackType",
       "evidence": [
         {
@@ -1360,7 +1431,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-resource-resourcetype-to-net-minecraft-server-packs-packtype",
       "kind": "TYPE_RENAME",
@@ -1426,6 +1498,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.integrated-server",
       "description": "Rename Fabric 1.21.1 type net.minecraft.server.integrated.IntegratedServer to Fabric 26.1.2 net.minecraft.client.server.IntegratedServer",
       "evidence": [
         {
@@ -1437,7 +1510,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-integrated-integratedserver-to-net-minecraft-client-server-integratedserver",
       "kind": "TYPE_RENAME",
@@ -1459,6 +1533,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.common-listener-cookie",
       "description": "Rename Fabric 1.21.1 type net.minecraft.server.network.ConnectedClientData to Fabric 26.1.2 net.minecraft.server.network.CommonListenerCookie",
       "evidence": [
         {
@@ -1470,7 +1545,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-network-connectedclientdata-to-net-minecraft-server-network-commonlistenercookie",
       "kind": "TYPE_RENAME",
@@ -1492,6 +1568,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.server-player",
       "description": "Rename Fabric 1.21.1 type net.minecraft.server.network.ServerPlayerEntity to Fabric 26.1.2 net.minecraft.server.level.ServerPlayer",
       "evidence": [
         {
@@ -1503,7 +1580,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-network-serverplayerentity-to-net-minecraft-server-level-serverplayer",
       "kind": "TYPE_RENAME",
@@ -1525,6 +1603,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.player-list",
       "description": "Rename Fabric 1.21.1 type net.minecraft.server.PlayerManager to Fabric 26.1.2 net.minecraft.server.players.PlayerList",
       "evidence": [
         {
@@ -1536,7 +1615,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-playermanager-to-net-minecraft-server-players-playerlist",
       "kind": "TYPE_RENAME",
@@ -1558,6 +1638,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.world-stem",
       "description": "Rename Fabric 1.21.1 type net.minecraft.server.SaveLoader to Fabric 26.1.2 net.minecraft.server.WorldStem",
       "evidence": [
         {
@@ -1569,7 +1650,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-server-saveloader-to-net-minecraft-server-worldstem",
       "kind": "TYPE_RENAME",
@@ -1635,6 +1717,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.formatted-char-sink",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.CharacterVisitor to Fabric 26.1.2 net.minecraft.util.FormattedCharSink",
       "evidence": [
         {
@@ -1646,7 +1729,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-charactervisitor-to-net-minecraft-util-formattedcharsink",
       "kind": "TYPE_RENAME",
@@ -1668,6 +1752,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.formatted-char-sequence",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.OrderedText to Fabric 26.1.2 net.minecraft.util.FormattedCharSequence",
       "evidence": [
         {
@@ -1679,7 +1764,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-orderedtext-to-net-minecraft-util-formattedcharsequence",
       "kind": "TYPE_RENAME",
@@ -1701,6 +1787,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.plain-text-contents",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.PlainTextContent to Fabric 26.1.2 net.minecraft.network.chat.contents.PlainTextContents",
       "evidence": [
         {
@@ -1712,7 +1799,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-plaintextcontent-to-net-minecraft-network-chat-contents-plaintextcontents",
       "kind": "TYPE_RENAME",
@@ -1734,6 +1822,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.formatted-text",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.StringVisitable to Fabric 26.1.2 net.minecraft.network.chat.FormattedText",
       "evidence": [
         {
@@ -1745,7 +1834,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-stringvisitable-to-net-minecraft-network-chat-formattedtext",
       "kind": "TYPE_RENAME",
@@ -1767,6 +1857,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.style",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.Style to Fabric 26.1.2 net.minecraft.network.chat.Style",
       "evidence": [
         {
@@ -1778,7 +1869,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-style-to-net-minecraft-network-chat-style",
       "kind": "TYPE_RENAME",
@@ -1800,6 +1892,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.component",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.Text to Fabric 26.1.2 net.minecraft.network.chat.Component",
       "evidence": [
         {
@@ -1811,7 +1904,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-text-to-net-minecraft-network-chat-component",
       "kind": "TYPE_RENAME",
@@ -1833,6 +1927,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.component-contents",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.TextContent to Fabric 26.1.2 net.minecraft.network.chat.ComponentContents",
       "evidence": [
         {
@@ -1844,7 +1939,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-textcontent-to-net-minecraft-network-chat-componentcontents",
       "kind": "TYPE_RENAME",
@@ -1866,6 +1962,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.string-decomposer",
       "description": "Rename Fabric 1.21.1 type net.minecraft.text.TextVisitFactory to Fabric 26.1.2 net.minecraft.util.StringDecomposer",
       "evidence": [
         {
@@ -1877,7 +1974,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-text-textvisitfactory-to-net-minecraft-util-stringdecomposer",
       "kind": "TYPE_RENAME",
@@ -1899,6 +1997,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.services",
       "description": "Rename Fabric 1.21.1 type net.minecraft.util.ApiServices to Fabric 26.1.2 net.minecraft.server.Services",
       "evidence": [
         {
@@ -1910,7 +2009,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-util-apiservices-to-net-minecraft-server-services",
       "kind": "TYPE_RENAME",
@@ -1932,6 +2032,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.mth",
       "description": "Rename Fabric 1.21.1 type net.minecraft.util.math.MathHelper to Fabric 26.1.2 net.minecraft.util.Mth",
       "evidence": [
         {
@@ -1943,7 +2044,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-util-math-mathhelper-to-net-minecraft-util-mth",
       "kind": "TYPE_RENAME",
@@ -2075,6 +2177,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.level-storage-source",
       "description": "Rename Fabric 1.21.1 type net.minecraft.world.level.storage.LevelStorage to Fabric 26.1.2 net.minecraft.world.level.storage.LevelStorageSource",
       "evidence": [
         {
@@ -2086,7 +2189,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-level-storage-levelstorage-to-net-minecraft-world-level-storage-levelstoragesource",
       "kind": "TYPE_RENAME",
@@ -2108,6 +2212,7 @@
     },
     {
       "confidence": "HIGH",
+      "contractId": "fabric.fabric1211.level",
       "description": "Rename Fabric 1.21.1 type net.minecraft.world.World to Fabric 26.1.2 net.minecraft.world.level.Level",
       "evidence": [
         {
@@ -2119,7 +2224,8 @@
       "guards": [
         "RESOLVED_OWNER",
         "TARGET_SDK",
-        "TYPE_REFERENCE_ONLY"
+        "TYPE_REFERENCE_ONLY",
+        "SOURCE_NAMESPACE"
       ],
       "id": "fabric-1.21.1-to-fabric-26.1.2.type.net-minecraft-world-world-to-net-minecraft-world-level-level",
       "kind": "TYPE_RENAME",

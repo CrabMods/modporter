@@ -1,0 +1,20 @@
+{
+  "id": "minecraft.forge1165.clientbound-commands-packet-entry",
+  "route": "forge-1.16.5-to-forge-1.18.2",
+  "table": "class-renames.tsv",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.network.play.server.SCommandListPacket$Entry",
+  "to": "net.minecraft.network.protocol.game.ClientboundCommandsPacket$Entry",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only",
+    "source-namespace"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
