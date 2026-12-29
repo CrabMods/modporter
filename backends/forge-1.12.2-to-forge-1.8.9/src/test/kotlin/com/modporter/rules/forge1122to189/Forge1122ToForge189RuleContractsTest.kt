@@ -12,6 +12,7 @@ import javassist.bytecode.ClassFile
 import javassist.bytecode.FieldInfo
 import javassist.bytecode.InnerClassesAttribute
 import javassist.bytecode.MethodInfo
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.DataOutputStream
@@ -1080,7 +1081,7 @@ dependencies {
         assertTrue("1.8.9" in mcmodOut)
         assertTrue("\"Forge@[11.15.1.2318,)\"" in mcmodOut, "Case-sensitive Forge modid and version bound must be normalized: $mcmodOut")
         assertTrue("\"pack_format\":2" in Files.readString(resRoot.resolve("pack.mcmeta"), UTF_8))
-        assertTrue(Files.isRegularFile(resRoot.resolve("assets/demo/lang/en_US.lang")))
+        assertLanguageNames(resRoot.resolve("assets/demo/lang"), "en_US.lang")
         assertTrue("public net.minecraft.util.BlockPos" in Files.readString(resRoot.resolve("META-INF/demo_at.cfg"), UTF_8))
 
         // Negative: mixed project with valid mcmod/pack/lang + forbidden advancements/loot_tables/recipes -> ZERO disk mutation!
@@ -1107,8 +1108,7 @@ dependencies {
         // Zero pre-refusal disk mutation
         assertEquals(origMcmod, Files.readString(badRoot.resolve("mcmod.info"), UTF_8))
         assertEquals(origPack, Files.readString(badRoot.resolve("pack.mcmeta"), UTF_8))
-        assertTrue(Files.isRegularFile(badAssets.resolve("lang/en_us.lang")))
-        assertFalse(Files.exists(badAssets.resolve("lang/en_US.lang")))
+        assertLanguageNames(badAssets.resolve("lang"), "en_us.lang")
     }
 
     @Test
@@ -1608,8 +1608,7 @@ dependencies { minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860' }
         assertTrue(r2[1].refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_REFUSE_JSON_RECIPES })
         assertEquals(cleanBuild, Files.readString(pass2Fail.resolve("build.gradle"), UTF_8), "Pass 1 must not flush to disk when Pass 2 refuses")
         assertEquals(cleanMcmod, Files.readString(pass2Fail.resolve("src/main/resources/mcmod.info"), UTF_8))
-        assertTrue(Files.isRegularFile(pass2Fail.resolve("src/main/resources/assets/demo/lang/en_us.lang")))
-        assertFalse(Files.exists(pass2Fail.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertLanguageNames(pass2Fail.resolve("src/main/resources/assets/demo/lang"), "en_us.lang")
         assertEquals(cleanJava, Files.readString(pass2Fail.resolve("src/main/java/com/example/Ok.java"), UTF_8))
 
         // 2. Pass 3 refusal (IFMLLoadingPlugin) -> Pass 1 build.gradle & Pass 2 resources/lang must remain untouched on disk!
@@ -1621,8 +1620,7 @@ dependencies { minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860' }
         assertTrue(r3[2].refusals.any { it.ruleId == Forge1122GameplayAndFmlRewriters.RULE_REFUSE_ASM_COREMOD })
         assertEquals(cleanBuild, Files.readString(pass3Fail.resolve("build.gradle"), UTF_8), "Pass 1 must not flush when Pass 3 refuses")
         assertEquals(cleanMcmod, Files.readString(pass3Fail.resolve("src/main/resources/mcmod.info"), UTF_8), "Pass 2 must not flush when Pass 3 refuses")
-        assertTrue(Files.isRegularFile(pass3Fail.resolve("src/main/resources/assets/demo/lang/en_us.lang")))
-        assertFalse(Files.exists(pass3Fail.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertLanguageNames(pass3Fail.resolve("src/main/resources/assets/demo/lang"), "en_us.lang")
         assertEquals(cleanJava, Files.readString(pass3Fail.resolve("src/main/java/com/example/Ok.java"), UTF_8))
 
         // 3. Pass 4 (ValidationPass) refusal (unrewritten PlayerInteractEvent.RightClickEmpty) -> ALL files untouched on disk!
@@ -1647,7 +1645,7 @@ dependencies { minecraft 'net.minecraftforge:forge:1.12.2-14.23.5.2860' }
         val applied = runPipeline(cleanProj, apply = true)
         assertTrue(applied.all { it.refusals.isEmpty() && it.errors.isEmpty() }, "Apply run must pass: $applied")
         assertTrue("ForgeGradle:2.1-20211118.174922-42" in Files.readString(cleanProj.resolve("build.gradle"), UTF_8))
-        assertTrue(Files.isRegularFile(cleanProj.resolve("src/main/resources/assets/demo/lang/en_US.lang")))
+        assertLanguageNames(cleanProj.resolve("src/main/resources/assets/demo/lang"), "en_US.lang")
         assertTrue("import net.minecraft.util.BlockPos;" in Files.readString(cleanProj.resolve("src/main/java/com/example/Ok.java"), UTF_8))
     }
 
@@ -3298,13 +3296,106 @@ public class DupCmd extends CommandBase {
         assertEquals(badAtText, Files.readString(badAtMeta.resolve("bad_at.cfg"), UTF_8))
     }
 
+    private fun assertLanguageNames(directory: Path, vararg expected: String) {
+        val names = Files.list(directory).use { entries ->
+            entries.filter { it.fileName.toString().endsWith(".lang") }
+                .map { it.fileName.toString() }.sorted().toList()
+        }
+        assertEquals(expected.sorted(), names)
+        for (name in expected) assertTrue(Files.isRegularFile(directory.resolve(name)))
+    }
+
+    @Test
+    fun `language move publishes the exact spelling once without recoding bytes`(@TempDir root: Path) {
+        val bytes = byteArrayOf(0, -1, 13, 10)
+        val src = Files.write(root.resolve("en_us.lang"), bytes)
+        val dst = root.resolve("en_US.lang")
+        val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
+        staging.stageMove(src, dst)
+        assertTrue(staging.exists(dst))
+        assertFalse(staging.exists(src))
+        assertFailsWith<IllegalArgumentException> { staging.stageMove(src, dst) }
+        assertLanguageNames(root, "en_us.lang")
+        assertEquals(0, staging.flushToDisk())
+        assertLanguageNames(root, "en_US.lang")
+        assertTrue(bytes.contentEquals(Files.readAllBytes(dst)))
+    }
+
+    @Test
+    fun `a separate language destination with identical bytes blocks the entire resource pass`(@TempDir root: Path) {
+        val resources = root.resolve("src/main/resources")
+        val lang = Files.createDirectories(resources.resolve("assets/demo/lang"))
+        val source = Files.writeString(lang.resolve("en_us.lang"), "key=value")
+        val target = lang.resolve("en_US.lang")
+        assumeTrue(Files.notExists(target), "Requires distinct case-sensitive entries")
+        Files.copy(source, target)
+        val pack = Files.writeString(resources.resolve("pack.mcmeta"), """{"pack":{"pack_format":3}}""")
+        val sdk = Forge1122BackportSdkContext()
+        val result = Forge1122ToForge189ResourcePass(sdk).apply(root)
+        assertTrue(result.refusals.any { it.ruleId == Forge1122ToForge189ResourcePass.RULE_LANG_CASE })
+        assertTrue(result.changes.isEmpty())
+        assertFailsWith<IllegalStateException> { sdk.stagingFor(root).flushToDisk() }
+        assertLanguageNames(lang, "en_us.lang", "en_US.lang")
+        assertEquals("key=value", Files.readString(source))
+        assertEquals("key=value", Files.readString(target))
+        assertEquals("""{"pack":{"pack_format":3}}""", Files.readString(pack))
+    }
+
+    @Test
+    fun `a newly occupied case destination cannot inherit a staged rename`(@TempDir root: Path) {
+        val source = Files.writeString(root.resolve("en_us.lang"), "original")
+        val target = root.resolve("en_US.lang")
+        val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
+        staging.stageMove(source, target)
+        val saved = if (Files.exists(target)) Files.move(source, root.resolve("saved")) else source
+        Files.writeString(target, "foreign", java.nio.file.StandardOpenOption.CREATE_NEW)
+        assertFailsWith<IllegalArgumentException> { staging.flushToDisk() }
+        assertEquals("foreign", Files.readString(target))
+        assertEquals("original", Files.readString(saved))
+    }
+
+    @Test
+    fun `second language install failure restores the first spelling and contents`(@TempDir root: Path) {
+        val first = Files.writeString(root.resolve("en_us.lang"), "first")
+        val second = Files.writeString(root.resolve("zh_cn.lang"), "second")
+        val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
+        staging.stageMove(first, root.resolve("en_US.lang"))
+        staging.stageMove(second, root.resolve("zh_CN.lang"))
+        assertFailsWith<java.io.IOException> {
+            staging.flushToDisk { step, path ->
+                if (step == Step.INSTALL && path.fileName.toString().equals("zh_CN.lang", ignoreCase = true)) {
+                    assertLanguageNames(root, "en_US.lang", "zh_cn.lang")
+                    throw java.io.IOException("second language install")
+                }
+            }
+        }
+        assertLanguageNames(root, "en_us.lang", "zh_cn.lang")
+        assertEquals("first", Files.readString(first))
+        assertEquals("second", Files.readString(second))
+        assertEquals(2L, Files.list(root).use { it.count() })
+    }
+
+    @Test
+    fun `Windows alias requires the single original spelling before a no-replace rename`(@TempDir root: Path) {
+        val source = Files.writeString(root.resolve("en_us.lang"), "original")
+        val target = root.resolve("en_US.lang")
+        assumeTrue(source == target && Files.isRegularFile(target), "Requires a case-insensitive Windows directory")
+        assertTrue(Forge1122LanguageFile.available(source, target))
+        Forge1122LanguageFile.recase(source, target)
+        assertLanguageNames(root, "en_US.lang")
+        assertEquals("original", Files.readString(target))
+        assertFalse(Forge1122LanguageFile.available(source, target))
+        assertFailsWith<IllegalArgumentException> { Forge1122LanguageFile.recase(source, target) }
+    }
+
     @Test
     fun `language publication faults never displace the original or retain earlier edits`(@TempDir tmp: Path) {
         for (phase in listOf(Step.INSTALL, Step.DELETE)) {
             val root = Files.createDirectory(tmp.resolve(phase.name))
             val edited = Files.writeString(root.resolve("pack.mcmeta"), "original")
             val src = Files.write(root.resolve("en_us.lang"), byteArrayOf(0, -1, 10))
-            val dst = root.resolve("en_US.lang")
+            // Exercise the two-entry install/delete protocol even on case-insensitive hosts.
+            val dst = Files.createDirectory(root.resolve("target")).resolve("en_US.lang")
             val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
             assertEquals("original", staging.readUtf8(edited))
             staging.stageWrite(edited, "changed")
@@ -3322,7 +3413,8 @@ public class DupCmd extends CommandBase {
             assertEquals("original", Files.readString(edited))
             assertTrue(Files.readAllBytes(src).contentEquals(byteArrayOf(0, -1, 10)))
             assertFalse(Files.exists(dst))
-            assertEquals(2L, Files.list(root).use { it.count() })
+            assertEquals(0L, Files.list(dst.parent).use { it.count() })
+            assertEquals(3L, Files.list(root).use { it.count() })
         }
     }
 

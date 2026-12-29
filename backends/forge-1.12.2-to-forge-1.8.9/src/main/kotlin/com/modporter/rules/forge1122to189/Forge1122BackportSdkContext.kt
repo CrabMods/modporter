@@ -59,16 +59,18 @@ internal class Forge1122BackportSdkContext(
 
         fun stageWrite(path: Path, content: String) {
             val file = norm(path)
-            require(file in utf8Bom && file !in moves) { "Unanalysed or moved write destination" }
+            require(file in utf8Bom && file !in moves && file !in moves.values) { "Unanalysed or moved write destination" }
             writes[file] = content
         }
 
         fun stageMove(src: Path, dst: Path) {
             val source = norm(src)
             val destination = norm(dst)
-            require(source !in moves && destination !in moves.values) { "Conflicting resource move" }
+            require(source !in writes && destination !in writes && source !in moves && destination !in moves &&
+                source !in moves.values && destination !in moves.values) { "Conflicting resource move" }
             inputs.readBytes(source)
-            inputs.expectAbsent(destination)
+            require(Forge1122LanguageFile.available(source, destination)) { "Unverified or occupied resource destination" }
+            if (source != destination) inputs.expectAbsent(destination)
             moves[source] = destination
         }
 
@@ -89,18 +91,36 @@ internal class Forge1122BackportSdkContext(
         fun exists(path: Path): Boolean {
             val n = norm(path)
             if (n in writes) return true
-            if (n in moves.values) return true
+            if (n in moves.values) return moves.values.any { it.toString() == n.toString() }
             if (n in moves.keys) return false
             return Files.isRegularFile(path)
         }
 
         fun flushToDisk(before: (ProjectFileJournal.Step, Path) -> Unit = { _, _ -> }): Int {
             check(!blocked) { "Refusing to flush blocked Forge 1.12.2 -> 1.8.9 staging transaction" }
-            val encoded = writes.mapValues { (path, content) ->
+            val encoded = writes.mapValuesTo(linkedMapOf<Path, ByteArray>()) { (path, content) ->
                 val output = if (utf8Bom.getValue(path)) "\uFEFF$content" else content
                 output.encodeToByteArray(throwOnInvalidSequence = true)
             }
-            return inputs.commit(encoded, moves, before)
+            val aliases = moves.filter { (source, target) -> source == target }
+            if (aliases.isEmpty()) return inputs.commit(encoded, moves, before)
+
+            // One physical slot needs one journal edit. Keep the original spelling as
+            // the recovery path, including when a later language install fails.
+            for (source in aliases.keys) encoded[source] = inputs.readBytes(source)
+            var installing: Path? = null
+            return inputs.commit(encoded, moves - aliases.keys, before = { step, path ->
+                before(step, path)
+                if (step == ProjectFileJournal.Step.INSTALL) {
+                    installing = path.takeIf { it in aliases }
+                    installing?.let {
+                        require(Forge1122LanguageFile.available(it, aliases.getValue(it))) { "Language alias changed" }
+                    }
+                }
+            }, afterInstall = {
+                installing?.let { Forge1122LanguageFile.recase(it, aliases.getValue(it)) }
+                installing = null
+            })
         }
 
         fun clear() {

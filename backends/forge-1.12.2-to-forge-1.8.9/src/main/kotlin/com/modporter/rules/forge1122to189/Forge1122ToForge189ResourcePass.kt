@@ -41,7 +41,6 @@ internal class Forge1122ToForge189ResourcePass(
         const val RULE_REFUSE_LOOT_TABLES = "forge1122-189.resource.loot-tables-refusal"
         const val RULE_REFUSE_JSON_RECIPES = "forge1122-189.resource.json-recipes-refusal"
 
-        private val LANG_FILE_RE = Regex("""^([a-z]{2,3})_([a-z]{2})\.lang$""")
         private val AT_ENTRY_RE = Regex(
             """^([ \t]*(?:public|protected|private|default)(?:[+-]f)?[ \t]+)([a-zA-Z0-9_.$]+)(?:[ \t]+([^\s#]+))?([ \t]*(?:#(.*))?)$"""
         )
@@ -143,14 +142,15 @@ internal class Forge1122ToForge189ResourcePass(
                             }
                             "lang" -> {
                                 val fileName = file.fileName.toString()
-                                val match = LANG_FILE_RE.matchEntire(fileName)
-                                if (match != null) {
-                                    val targetName = "${match.groupValues[1]}_${match.groupValues[2].uppercase()}.lang"
+                                val targetName = Forge1122LanguageFile.targetName(fileName)
+                                if (targetName != null) {
                                     val targetFile = file.parent.resolve(targetName)
-                                    if (targetName != fileName) {
-                                        require(Files.notExists(ProjectFileJournal.checked(targetFile), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                                            "Unverified or occupied language destination"
-                                        }
+                                    if (!Forge1122LanguageFile.available(file, targetFile)) {
+                                        refusals += Forge1122BackportNameResolution.refusal(
+                                            RULE_LANG_CASE, relProject, 1, RefusalCategory.AMBIGUOUS_TARGET,
+                                            "Unverified or occupied language destination '$targetName'",
+                                        )
+                                    } else {
                                         changes += Change(
                                             relProject, 1,
                                             "Rename 1.12.2 lowercase lang file to 1.8.9 pack_format 2 region casing ($targetName)",
