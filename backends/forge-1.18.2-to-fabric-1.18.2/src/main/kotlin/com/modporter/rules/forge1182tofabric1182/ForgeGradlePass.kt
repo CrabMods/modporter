@@ -14,6 +14,9 @@ internal object ForgeGradlePass {
     const val LOADER = "0.16.10"
 
     private fun script(text: String): List<GradleDslStatement> {
+        require(text.all { it == '\n' || it == '\r' || it == '\t' || it in ' '..'~' } && '\\' !in text) {
+            "Unsupported Gradle escape or control character"
+        }
         val doc = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
         require(doc.tokens.none { it.isTrivia || it.kind in setOf(GradleDslTokenKind.SEMICOLON,
             GradleDslTokenKind.ARROW, GradleDslTokenKind.UNKNOWN) }) { "Unsupported Gradle token or comment" }

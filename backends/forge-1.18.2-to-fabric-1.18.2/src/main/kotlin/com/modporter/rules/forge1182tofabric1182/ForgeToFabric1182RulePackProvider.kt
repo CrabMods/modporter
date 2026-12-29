@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleRefusal
+import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
@@ -18,8 +19,10 @@ class ForgeToFabric1182RulePackProvider : RulePackProvider {
     override val id = "forge1182-fabric1182"
 
     override fun create(context: MigrationContext, options: PipelineOptions): List<Pass> {
-        require(context.route.id == "forge-1.18.2-to-fabric-1.18.2" &&
-            context.source.platform == "forge@1.18.2" && context.target.platform == "fabric@1.18.2")
+        require(context.allowExperimental && context.route.id == "forge-1.18.2-to-fabric-1.18.2" &&
+            context.source.platform == "forge@1.18.2" && context.target.platform == "fabric@1.18.2" &&
+            context.source == PlatformProfiles.get(context.route.source) &&
+            context.target == PlatformProfiles.get(context.route.target))
         return listOf(ForgeToFabricPass(context, options.sdkPair))
     }
 }
@@ -58,6 +61,7 @@ internal class ForgeToFabricPass(
         val changes = mutableListOf<Change>()
         val matches: List<String>
         try {
+            require(dir.none { it.toString() == ".." }) { "Project root contains traversal" }
             inputs = inspect(root) { file = it }
             val before = inputs.files.mapValues { it.value.text }
             fun wholeFile(path: String, text: String?, owner: String) {
@@ -123,9 +127,14 @@ internal class ForgeToFabricPass(
         val read = linkedMapOf<String, FileImage>()
         val resources = linkedMapOf<String, ResourceImage>()
         val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
+        val seen = mutableSetOf<String>()
         Files.walk(root).use { stream ->
             stream.sorted().forEach { path ->
                 val key = root.relativize(path).joinToString("/")
+                require(key.none { it == '\\' || it == ':' || it.isISOControl() } && seen.add(key.lowercase())) {
+                    "Non-portable path or case alias"
+                }
+                if (path.parent == root) require(!Files.isSymbolicLink(path)) { "Indirect root entry" }
                 if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
                 inspecting(key.ifEmpty { "." })
                 require(!Files.isSymbolicLink(path) && path.toRealPath() == path) { "Indirect path $key" }
@@ -133,15 +142,20 @@ internal class ForgeToFabricPass(
                 require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unexpected file $key" }
                 val lower = key.lowercase()
                 val java = key.startsWith("src/main/java/") && key.endsWith(".java")
+                require(!java || key.matches(Regex("""src/main/java/(?:[A-Za-z_$][A-Za-z0-9_$]*/)+[A-Za-z_$][A-Za-z0-9_$]*\.java"""))) {
+                    "Unproven source path"
+                }
                 when {
                     key in required || java -> read[key] = FileImage.read(path)
                     key == "gradle/wrapper/gradle-wrapper.jar" -> Unit
-                    lower.contains("mixin") || lower.contains("accesstransformer") ||
+                    lower.endsWith(".aw") || lower.endsWith(".at") || lower.contains("refmap") || lower.startsWith("build-logic/") ||
+                        lower.endsWith(".lockfile") || lower.endsWith(".versions.toml") ||
+                        lower.contains("mixin") || lower.contains("accesstransformer") ||
                         lower.contains("coremod") || lower.endsWith(".accesswidener") ||
                         lower.endsWith("mods.toml") || lower.endsWith("fabric.mod.json") ||
                         lower.endsWith("quilt.mod.json") || lower.contains("meta-inf/") ||
                         lower.startsWith("buildsrc/") || lower.startsWith("gradle/") ||
-                        lower.endsWith(".gradle") || lower.endsWith(".gradle.kts") ||
+                        lower.endsWith(".gradle") || lower.endsWith(".kts") || lower.endsWith(".gradle.dcl") ||
                         lower.endsWith("/gradle.properties") || lower.endsWith(".jar") ||
                         lower.endsWith(".class") || lower.endsWith(".java") || lower.endsWith(".kt") ||
                         lower.endsWith(".groovy") || lower.endsWith(".scala") ->

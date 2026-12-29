@@ -62,3 +62,26 @@ isolated `GRADLE_USER_HOME`. Verify the remapped jar and both entrypoint groups.
 The real-mod matrix must separately check source and target builds, registry
 timing, callback order and results, client behavior, server restart, world
 assertions and Strict diagnostics. Catalog checks confer no runtime acceptance.
+
+## Static hardening and Linux handoff
+
+**PENDING Linux JVM.** Run the component JUnit suite on a full JDK with
+symlink, hard-link and atomic-move support. The synthetic SDKs exercise
+source and target attribution. They provide no real-game compatibility evidence.
+Supply a route-bound `modporter.sdk-pair.v1` lock for smoke via `FORGE1182_FABRIC1182_SDK_LOCK`
+or `--sdk-lock`. Both ordered classpaths must be complete. Manifest
+`Class-Path` entries, undeclared libraries, missing symbols and ambiguous
+calls veto the project before publication. Use the mapping namespace selected
+by the source build and the destination namespace emitted by the route.
+
+Admission checks reject traversal, indirect inputs, competing Gradle scopes,
+datagen source ownership, and unbound loader resources including access rules,
+Mixin configuration and refmaps. The shared Groovy parser checks original and
+rendered scripts. A late Java inventory change aborts publication. Recovery
+preserves a racing editor's save and reports any original retained in the
+exclusive journal. Atomic moves protect individual entries. A machine crash
+can still require journal recovery.
+
+The pinned baseline lacks a ZIP auto-SDK recipe for this edge. Validate the
+component separately and keep distribution acceptance pending a reviewed
+recipe and real SDK verification.

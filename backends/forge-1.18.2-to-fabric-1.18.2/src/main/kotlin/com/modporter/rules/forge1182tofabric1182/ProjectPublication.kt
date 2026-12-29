@@ -33,7 +33,7 @@ private fun <T> readStableFile(path: Path, read: (BasicFileAttributes) -> T): T 
 internal data class FileImage(val key: Any, val created: FileTime, val text: String) {
     companion object {
         fun read(path: Path): FileImage = readStableFile(path) {
-            FileImage(it.fileKey(), it.creationTime(), Files.readString(path))
+            FileImage(it.fileKey(), it.creationTime(), Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes().decodeToString(throwOnInvalidSequence = true) })
         }
     }
 }
@@ -44,7 +44,7 @@ internal data class ResourceImage(val key: Any, val created: FileTime, val sha25
         fun read(path: Path, relative: String): ResourceImage = readStableFile(path) { attributes ->
             val digest = MessageDigest.getInstance("SHA-256")
             if (relative.endsWith(".json", ignoreCase = true) || relative.endsWith(".mcmeta", ignoreCase = true)) {
-                val text = Files.readString(path)
+                val text = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
                 ResourceConditions.verify(relative, text)
                 digest.update(text.toByteArray(Charsets.UTF_8))
             } else {
@@ -161,7 +161,9 @@ internal fun publish(
 ): List<ReportNote> {
     val inputs = plan.files
     check(writes.keys.last() == TOML && writes[TOML] == null && JSON !in inputs && writes[JSON] != null)
-    val dir = Files.createTempDirectory(root, ".modporter-")
+    for (key in inputs.keys + plan.resources.keys + writes.keys) projectPath(root, key)
+    require(writes.keys.all { it == JSON || it in inputs }) { "Unreviewed publication" }
+    val dir = Files.createDirectory(root.resolve(".modporter-forge1182-fabric1182"))
     // Reserve the new descriptor first. Filesystems without hard links fail before any input moves.
     val ordered = listOf(JSON) + writes.keys.filterNot { it == JSON }
     val steps = ordered.mapIndexed { index, key -> PublicationStep(key, root.resolve(key), inputs[key], dir, index) }
@@ -173,6 +175,7 @@ internal fun publish(
         steps.forEach { it.stage(writes[it.key]) }
         for (step in steps) {
             beforePublish(step.key)
+            checkProjectPath(root, step.path)
             if (step.key == TOML) plan.verifyResources(root)
             step.install()
         }
@@ -181,6 +184,7 @@ internal fun publish(
             if (key !in writes) check(FileImage.read(root.resolve(key)) == original)
         }
         plan.verifyResources(root)
+        verifyJavaInventory(root, inputs.keys)
     } catch (failure: Exception) {
         val error = IOException("Could not publish Forge to Fabric plan", failure)
         for (step in steps.asReversed()) {

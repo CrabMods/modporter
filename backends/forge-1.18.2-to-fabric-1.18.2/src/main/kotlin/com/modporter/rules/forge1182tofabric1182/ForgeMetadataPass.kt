@@ -49,11 +49,14 @@ internal object ForgeMetadataPass {
                     else -> false
                 }) { "Unsupported dependency $id or constraint" }
         }
+        require(seen == setOf("forge", "minecraft")) { "Missing explicit Forge or Minecraft dependency" }
         return mod + ("license" to header.getValue("license"))
     }
 
     fun render(mod: Map<String, String>, main: List<String>, client: List<String>): String {
-        require(main.isNotEmpty())
+        require(main.isNotEmpty() && (main + client).distinct().size == main.size + client.size) {
+            "Missing or duplicate entrypoint"
+        }
         fun strings(values: List<String>) = buildJsonArray { values.forEach { add(JsonPrimitive(it)) } }
         return buildJsonObject {
             put("schemaVersion", 1)

@@ -8,11 +8,14 @@ import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
+import javax.tools.StandardLocation
 import javax.tools.ToolProvider
 
 /** Small disjoint type universes for JUnit. These are not platform compatibility evidence. */
 internal object FixtureSdks {
     private val forge = mapOf(
+        "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
+        "unbound.external.Transitive" to "public class Transitive {}",
         "net.minecraftforge.fml.common.Mod" to """
             public @interface Mod {
                 String value();
@@ -126,6 +129,8 @@ internal object FixtureSdks {
     """
 
     private val fabric = mapOf(
+        "net.minecraft.unreviewed.SharedName" to "public class SharedName {}",
+        "unbound.external.Transitive" to "public class Transitive {}",
         "net.fabricmc.api.ModInitializer" to "public interface ModInitializer { void onInitialize(); }",
         "net.fabricmc.api.ClientModInitializer" to "public interface ClientModInitializer { void onInitializeClient(); }",
         "net.minecraft.item.Item" to "public class Item { public Item(Settings settings) {} public static class Settings {} }",
@@ -186,6 +191,8 @@ internal object FixtureSdks {
             }
             val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
             compiler.getStandardFileManager(null, null, Charsets.UTF_8).use { manager ->
+                manager.setLocationFromPaths(StandardLocation.CLASS_PATH, emptyList<Path>())
+                manager.setLocationFromPaths(StandardLocation.SOURCE_PATH, emptyList<Path>())
                 val options = listOf("-proc:none", "--release", "17", "-d", classes.toString())
                 check(compiler.getTask(null, manager, null, options, null, manager.getJavaFileObjectsFromPaths(sources)).call())
             }
