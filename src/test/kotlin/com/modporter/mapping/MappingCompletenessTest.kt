@@ -16,6 +16,10 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
+// Match Python 3 re's \s without changing the JVM's default \b around join controls.
+private const val PYTHON_UNICODE_WS =
+    """[\u0009-\u000D\u001C-\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]"""
+
 /**
  * Tests to verify the mapping database is complete and internally consistent.
  */
@@ -11281,22 +11285,22 @@ class MappingCompletenessTest {
     }
 
     private val forbiddenSurfacePatterns = listOf(
-        "manual" to Regex("""(?U)\bmanual\b""", RegexOption.IGNORE_CASE),
-        "manual review" to Regex("""(?U)manual\s+review""", RegexOption.IGNORE_CASE),
-        "manual migration" to Regex("""(?U)manual\s+migration""", RegexOption.IGNORE_CASE),
-        "manual intervention" to Regex("""(?U)manual\s+intervention""", RegexOption.IGNORE_CASE),
-        "manual follow-up" to Regex("""(?U)manual\s+follow[- ]up""", RegexOption.IGNORE_CASE),
-        "follow-up" to Regex("""(?U)follow[- ]ups?""", RegexOption.IGNORE_CASE),
-        "by hand" to Regex("""(?U)\bby\s+hand\b""", RegexOption.IGNORE_CASE),
-        "hand edit" to Regex("""(?U)hand[- ]edit""", RegexOption.IGNORE_CASE),
-        "requires human" to Regex("""(?U)requires\s+human""", RegexOption.IGNORE_CASE),
-        "needs human" to Regex("""(?U)needs\s+human""", RegexOption.IGNORE_CASE),
-        "human verification" to Regex("""(?U)human\s+verification""", RegexOption.IGNORE_CASE),
-        "human review" to Regex("""(?U)human\s+review""", RegexOption.IGNORE_CASE),
-        "human-in-the-loop" to Regex("""(?U)human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
-        "comment out" to Regex("""(?U)comment\s+out""", RegexOption.IGNORE_CASE),
-        "commented out" to Regex("""(?U)commented\s+out""", RegexOption.IGNORE_CASE),
-        "placeholder" to Regex("""(?U)\bplaceholder\b""", RegexOption.IGNORE_CASE)
+        "manual" to Regex("""\bmanual\b""", RegexOption.IGNORE_CASE),
+        "manual review" to Regex("""manual$PYTHON_UNICODE_WS+review""", RegexOption.IGNORE_CASE),
+        "manual migration" to Regex("""manual$PYTHON_UNICODE_WS+migration""", RegexOption.IGNORE_CASE),
+        "manual intervention" to Regex("""manual$PYTHON_UNICODE_WS+intervention""", RegexOption.IGNORE_CASE),
+        "manual follow-up" to Regex("""manual$PYTHON_UNICODE_WS+follow[- ]up""", RegexOption.IGNORE_CASE),
+        "follow-up" to Regex("""follow[- ]ups?""", RegexOption.IGNORE_CASE),
+        "by hand" to Regex("""\bby$PYTHON_UNICODE_WS+hand\b""", RegexOption.IGNORE_CASE),
+        "hand edit" to Regex("""hand[- ]edit""", RegexOption.IGNORE_CASE),
+        "requires human" to Regex("""requires$PYTHON_UNICODE_WS+human""", RegexOption.IGNORE_CASE),
+        "needs human" to Regex("""needs$PYTHON_UNICODE_WS+human""", RegexOption.IGNORE_CASE),
+        "human verification" to Regex("""human$PYTHON_UNICODE_WS+verification""", RegexOption.IGNORE_CASE),
+        "human review" to Regex("""human$PYTHON_UNICODE_WS+review""", RegexOption.IGNORE_CASE),
+        "human-in-the-loop" to Regex("""human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
+        "comment out" to Regex("""comment$PYTHON_UNICODE_WS+out""", RegexOption.IGNORE_CASE),
+        "commented out" to Regex("""commented$PYTHON_UNICODE_WS+out""", RegexOption.IGNORE_CASE),
+        "placeholder" to Regex("""\bplaceholder\b""", RegexOption.IGNORE_CASE)
     )
     private val allowedHumanReviewContexts = mapOf(
         "README.md" to listOf(
@@ -11508,6 +11512,12 @@ class MappingCompletenessTest {
         val probes = listOf(
             "\"\\nmanual\"" to "manual",
             "\"human\\treview\"" to "human review",
+            "\"human\\u001creview\"" to "human review",
+            "\"human\\u001dreview\"" to "human review",
+            "\"human\\u001ereview\"" to "human review",
+            "\"human\\u001freview\"" to "human review",
+            "\"manual\\u200cmouse\"" to "manual",
+            "\"manual\\u200c mouse\"" to "manual",
             "\"human\\u00a0review\"" to "human review",
             "\"human\u00a0review\"" to "human review",
             "\"by\\nhand\"" to "by hand"
@@ -11547,6 +11557,8 @@ class MappingCompletenessTest {
             reject(text.replace(expected, "$expected manual migration"), label = "manual migration")
             reject(text.replace(expected, "manual intervention"), label = "manual intervention")
             reject(text.replace(expected, "$expected extra"))
+            reject(text.replace(expected, expected.replace(" mouse", "\\u200cmouse")))
+            reject(text.replace(expected, expected.replace(" mouse", "\\u200c mouse")))
             reject(text, "docs/verification-other.json")
             val literal = JsonPrimitive(expected)
             fun limitsAt(position: Int) = JsonArray(List(position) { JsonPrimitive("tested") } + literal)

@@ -38,6 +38,9 @@ class VerificationSurfacesTest(unittest.TestCase):
     def test_decoded_controls_in_keys_and_values(self):
         path = "docs/verification-new.json"
         for literal, label in ((r'"\nmanual"', "manual"), (r'"human\treview"', "human review"),
+                               (r'"human\u001creview"', "human review"), (r'"human\u001dreview"', "human review"),
+                               (r'"human\u001ereview"', "human review"), (r'"human\u001freview"', "human review"),
+                               (r'"manual\u200cmouse"', "manual"), (r'"manual\u200c mouse"', "manual"),
                                (r'"human\u00a0review"', "human review"), ('"human\u00a0review"', "human review"),
                                (r'"by\nhand"', "by hand")):
             for candidate in (literal, '[{"steps":' + literal + '}]', '{"nested":[{' + literal + ':0}]}'):
@@ -52,6 +55,9 @@ class VerificationSurfacesTest(unittest.TestCase):
                 ("appended", path, text.replace(expected, expected + " manual migration"), "manual migration"),
                 ("replaced", path, text.replace(expected, "manual intervention"), "manual intervention"),
                 ("extra text", path, text.replace(expected, expected + " extra"), "manual"),
+                ("join control", path, text.replace(expected, expected.replace(" mouse", r"\u200cmouse")), "manual"),
+                ("join control and space", path,
+                 text.replace(expected, expected.replace(" mouse", r"\u200c mouse")), "manual"),
                 ("other file", "docs/verification-other.json", text, "manual"),
                 ("wrong index", path, json.dumps({"limits": ["tested", *limits]}), "manual"),
                 ("nested", path, json.dumps({"nested": {"limits": limits}}), "manual"),
@@ -72,8 +78,20 @@ class VerificationSurfacesTest(unittest.TestCase):
         source = (ROOT / "src/test/kotlin/com/modporter/mapping/MappingCompletenessTest.kt").read_text(
             encoding="utf-8")
         patterns = source.split("private val forbiddenSurfacePatterns = listOf(", 1)[1].split("\n    )", 1)[0]
-        self.assertEqual(dict(re.findall(r'"([^"]+)" to Regex\("""\(\?U\)(.*?)""", RegexOption.IGNORE_CASE\)', patterns)),
-                         rs.FORBIDDEN_SURFACE_PATTERNS)
+        entries = re.findall(r'"([^"]+)" to Regex\("""(.*?)""", RegexOption.IGNORE_CASE\)', patterns)
+        self.assertEqual(len(entries), len(rs.FORBIDDEN_SURFACE_PATTERNS))
+        self.assertEqual(dict(entries), {
+            label: pattern.replace(r"\s", "$PYTHON_UNICODE_WS")
+            for label, pattern in rs.FORBIDDEN_SURFACE_PATTERNS.items()
+        })
+        match = re.search(r'private const val PYTHON_UNICODE_WS\s*=\s*"""(\[.*?\])"""', source)
+        self.assertIsNotNone(match)
+        # Reject engine-specific shorthand before interpreting the Kotlin class in Python.
+        self.assertRegex(match.group(1), r"^\[(?:\\u[0-9a-fA-F]{4}(?:-\\u[0-9a-fA-F]{4})?)+\]$")
+        python_ws = re.compile(r"\s")
+        kotlin_ws = re.compile(match.group(1))
+        self.assertEqual([cp for cp in range(0x110000) if kotlin_ws.fullmatch(chr(cp))],
+                         [cp for cp in range(0x110000) if python_ws.fullmatch(chr(cp))])
         for label in rs.FORBIDDEN_SURFACE_PATTERNS:
             for item in ({"note": label.upper()}, {label.upper(): 1}):
                 with self.subTest(item=item), self.assertRaisesRegex(ValueError, label):
