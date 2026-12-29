@@ -258,37 +258,12 @@ def _verify_shadowed_control(path: Path) -> None:
         raise RuntimeError(f"ShadowedOwnerControl erroneously rewrote shadowed FabricLoader to ModList:\n{text}")
 
 
-def _extract_component_zip(component_zip: Path, dest_dir: Path) -> Path:
-    if dest_dir.exists():
-        raise FileExistsError(dest_dir)
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(component_zip) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            rel = Path(info.filename)
-            if rel.is_absolute() or ".." in rel.parts:
-                raise RuntimeError(f"Unsafe entry in component zip: {info.filename}")
-            target = dest_dir / rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(info))
-            mode = (info.external_attr >> 16) & 0o777
-            if os.name != "nt" and (mode or info.filename == "modporter"):
-                os.chmod(target, mode or 0o755)
-    launcher = dest_dir / ("modporter.cmd" if os.name == "nt" else "modporter")
-    if not launcher.is_file():
-        raise FileNotFoundError(f"Missing CLI launcher in component zip: {launcher}")
-    return launcher
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, default=None)
-    parser.add_argument("--component-zip", type=Path, default=None)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-21", type=Path, default=None)
     parser.add_argument("--java-25", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
@@ -297,14 +272,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
-    if bool(args.jar) == bool(args.component_zip):
-        raise RuntimeError("Specify exactly one of --jar or --component-zip")
-    producer_path = (args.component_zip or args.jar).resolve(strict=True)
-    producer_sha = _sha256(producer_path)
+
+    repo_root = Path(__file__).resolve().parents[3]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_sha = _sha256(distribution)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    repo_root = Path(__file__).resolve().parents[3]
 
     cli_java_home = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
     jdk25_home = _resolve_java_home(args.java_25, "MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
@@ -321,18 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     gradle_home = gradle_home_raw.resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FABRIC2NEO2612_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FABRIC2NEO2612_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from prepare_sdk import prepare_sdks
-
-        spec = prepare_sdks(work / "sdk", repo_root, jdk25_home, gradle_home)
-        sdk_lock_raw = Path(spec["sdkLock"])
-    sdk_lock = sdk_lock_raw.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
@@ -363,24 +331,23 @@ def main(argv: list[str] | None = None) -> int:
 
     cli_env = os.environ.copy()
     cli_env["JAVA_HOME"] = str(cli_java_home)
+    cli_env["MODPORTER_JAVA_25_HOME"] = str(jdk25_home)
     cli_env["PATH"] = f"{cli_java_home / 'bin'}{os.pathsep}{cli_env.get('PATH', '')}"
-    if args.component_zip is not None:
-        launcher = _extract_component_zip(producer_path, work / "component-dist")
-        port_cmd = [str(launcher), "port"]
-    else:
-        port_cmd = [_java_exe(cli_java_home), "-jar", str(producer_path), "port"]
 
     subprocess.run(
-        port_cmd + [
+        [
+            cli, "port",
             "--src", str(input_dir), "--out", str(ported_dir),
             "--from", "fabric@26.1.2", "--to", "neoforge@26.1.2",
-            "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
+            "--experimental",
             "--report", str(report_path),
             "--rule-report", str(rule_report_path),
         ],
         env=cli_env,
         check=True,
     )
+    if not sdk_lock.is_file():
+        raise RuntimeError(f"Expected public CLI auto-prepare to populate {sdk_lock}")
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {m}**: 0" in report_text for m in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")

@@ -1,11 +1,12 @@
 package com.modporter.rules.fabric2612toneoforge2612
 
+import com.modporter.core.io.FileKey
+import com.modporter.core.io.PhysicalFileIdentity
 import com.modporter.core.pipeline.ProjectCopy
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
-import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
@@ -22,7 +23,7 @@ internal class FabricToNeo2612Publication(
     private val project: Path,
     private val beforeOperation: (Path, Boolean) -> Unit,
 ) {
-    private data class Identity(val key: Any, val modified: FileTime?, val digest: String?)
+    private data class Identity(val key: FileKey, val modified: FileTime?, val digest: String?)
     private val originals = inventory(root)
     private val expected = originals.toMutableMap()
     private val undo = mutableListOf<() -> Unit>()
@@ -38,20 +39,15 @@ internal class FabricToNeo2612Publication(
         check(contents(originals) == contents(inventory(project)))
     }
 
-    private fun attributes(path: Path) = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-
     private fun identity(path: Path): Identity {
-        val first = attributes(path)
-        val key = checkNotNull(first.fileKey()) { "File identity unavailable" }
-        if (first.isDirectory) return Identity(key, null, null)
-        check(first.isRegularFile)
+        val first = PhysicalFileIdentity.requireEntry(path)
+        if (first.isDirectory) return Identity(first.key, null, null)
         val hash = MessageDigest.getInstance("SHA-256")
-        DigestInputStream(Files.newInputStream(path, NOFOLLOW_LINKS), hash).use {
-            it.transferTo(OutputStream.nullOutputStream())
+        val verified = PhysicalFileIdentity.readVerifiedStream(path) { stream ->
+            DigestInputStream(stream, hash).transferTo(OutputStream.nullOutputStream())
         }
-        val last = attributes(path)
-        check(last.isRegularFile && last.fileKey() == key && last.lastModifiedTime() == first.lastModifiedTime())
-        return Identity(key, first.lastModifiedTime(), java.util.HexFormat.of().formatHex(hash.digest()))
+        check(verified.unchangedFrom(first))
+        return Identity(first.key, first.lastModifiedTime, java.util.HexFormat.of().formatHex(hash.digest()))
     }
 
     private fun inventory(base: Path): Map<Path, Identity> {
@@ -126,8 +122,10 @@ internal class FabricToNeo2612Publication(
         Files.move(target, backup)
         undo += {
             checkParents(relative)
-            // A raced-in replacement belongs to its editor too. Restore the displaced entry as-is.
-            Files.createLink(target, backup)
+            // Never replace a raced-in target or restore an unverified backup.
+            requireOriginal(backup, original)
+            PhysicalFileIdentity.Default.installJournalFile(backup, target, original.key) {}
+            requireOriginal(target, original)
         }
         backups[backup] = original
         requireOriginal(backup, original)
@@ -148,11 +146,12 @@ internal class FabricToNeo2612Publication(
         ensureParent(relative)
         checkParents(relative)
         val target = root.resolve(relative)
-        Files.createLink(target, prepared)
-        undo += {
-            checkParents(relative)
-            check(identity(target) == replacement)
-            Files.delete(target)
+        PhysicalFileIdentity.Default.installJournalFile(prepared, target, replacement.key) {
+            undo += {
+                checkParents(relative)
+                check(identity(target) == replacement)
+                Files.delete(target)
+            }
         }
         expected[relative] = replacement
     }

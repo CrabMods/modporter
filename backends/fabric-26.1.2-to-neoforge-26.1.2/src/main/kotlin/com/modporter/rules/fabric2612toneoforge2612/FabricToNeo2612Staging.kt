@@ -39,7 +39,19 @@ internal class FabricToNeo2612Staging(
     }
 
     fun wrap(pass: Pass): Pass = object : Pass by pass, ProjectScopedPass {
-        override val registeredRuleIds = pass.registeredRuleIds
+        override val registeredRuleIds = pass.registeredRuleIds.toSet().also { ids ->
+            require(ids.isNotEmpty() && ids.all { RULE_ID.matches(it) }) {
+                "Missing or malformed Fabric rule registration for ${pass.name}"
+            }
+        }
+
+        private fun checked(result: PassResult): PassResult {
+            if (result.registeredRuleIds != registeredRuleIds || result.ruleOutcomes().any { !it.registered }) {
+                return error("Unregistered Fabric rule outcome for ${pass.name}")
+            }
+            return result
+        }
+
         override val abortOnErrors = false
         override fun finishProject(projectDir: Path) = close()
 
@@ -54,7 +66,7 @@ internal class FabricToNeo2612Staging(
         override fun analyze(projectDir: Path): PassResult {
             val root = projectDir.toAbsolutePath().normalize()
             return try {
-                pass.analyze(root).portable(root)
+                checked(pass.analyze(root)).portable(root)
             } catch (failure: Exception) {
                 error("Cannot analyze project inputs (${failure.javaClass.simpleName}).")
             }
@@ -79,7 +91,7 @@ internal class FabricToNeo2612Staging(
                 return error("Expected all Fabric passes in order on one project.")
             }
             val result = try {
-                pass.apply(session.project).portable(session.project)
+                checked(pass.apply(session.project)).portable(session.project)
             } catch (failure: Exception) {
                 error("Cannot process project inputs (${failure.javaClass.simpleName}).")
             }
@@ -145,6 +157,7 @@ internal class FabricToNeo2612Staging(
     private fun Path.ifEmptyPath() = if (toString().isEmpty()) Path.of(".") else this
 
     private companion object {
+        val RULE_ID = Regex("""fabric2612-neo2612\.[a-z0-9-]+\.[a-z0-9-]+""")
         val HOST_PATH = Regex("""(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]+|\\\\|(?<![\w./:])/+(?=[\w.-]+/))[^\s"'<>]*""")
     }
 }

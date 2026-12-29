@@ -13,7 +13,7 @@
       ],
       "validationProfile": "neoforge-26.1.2",
       "status": "EXPERIMENTAL",
-      "note": "Unobfuscated Java 25 cross-loader route. Use --experimental and --sdk-lock with unobfuscated fabric@26.1.2 and neoforge@26.1.2 SDKs."
+      "note": "Requires --experimental. The component ZIP prepares the required development SDKs automatically. A custom --sdk-lock is optional."
     }
   ],
   "packs": [

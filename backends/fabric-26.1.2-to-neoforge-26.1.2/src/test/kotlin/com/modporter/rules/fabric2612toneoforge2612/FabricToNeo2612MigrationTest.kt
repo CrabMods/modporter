@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric2612toneoforge2612
 
+import com.modporter.core.io.PhysicalFileIdentity
+import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
@@ -17,6 +19,7 @@ import kotlin.io.path.exists
 import kotlin.io.path.readText
 import kotlin.io.path.writeText
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -238,12 +241,52 @@ class FabricToNeo2612MigrationTest {
     }
 
     @Test
+    fun stagingChecksAllDeclaredAndReportedRuleIds() {
+        val sdk = FabricToNeo2612SdkContext()
+        val passes = FabricToNeo2612RulePackProvider().stagedPasses(sdk)
+        val ids = passes.flatMap { it.registeredRuleIds }
+        assertEquals(34, ids.size)
+        assertEquals(ids.size, ids.distinct().size)
+        val staging = FabricToNeo2612Staging(sdk)
+        fun probe(declared: Set<String>) = object : Pass by passes.first() {
+            override val registeredRuleIds = declared
+            override fun analyze(projectDir: Path) = PassResult(name, emptyList(),
+                registeredRuleIds = declared, acceptedMatches = listOf("fabric2612-neo2612.api.unknown"))
+        }
+        for (bad in listOf(emptySet(), setOf(""), setOf("unresolved"))) {
+            assertFailsWith<IllegalArgumentException> { staging.wrap(probe(bad)) }
+        }
+        val rejected = staging.wrap(probe(setOf(ids.first()))).analyze(tempDir)
+        assertTrue(rejected.errors.single().contains("Unregistered Fabric rule outcome"))
+        assertTrue(rejected.acceptedMatches.isEmpty())
+    }
+
+    @Test
+    fun journalLeavesSingleLinkOutputsAndRefusesExternalAliases() {
+        val root = tempDir.resolve("journal")
+        widenerProject(root)
+        val build = root.resolve("build.gradle")
+        val alias = Files.createLink(tempDir.resolve("outside"), build)
+        val before = tree(root)
+        assertVeto(stagedPipeline().run(root))
+        assertEquals(before, tree(root))
+        assertTrue(Files.isSameFile(alias, build))
+        Files.delete(alias)
+        val result = stagedPipeline().run(root)
+        assertEquals(0, result.totalErrors)
+        assertTrue(result.totalChanges > 0)
+        PhysicalFileIdentity.requireRegularFile(build)
+        assertEquals(34, result.passResults.last().registeredRuleIds.size)
+        assertTrue(result.passResults.last().ruleOutcomes().all { it.registered })
+    }
+
+    @Test
     fun secondWriteFailureRestoresOriginalEntries() {
         val root = tempDir.resolve("second-write")
         widenerProject(root)
         val before = tree(root)
         val first = root.resolve("build.gradle")
-        val key = Files.getAttribute(first, "basic:fileKey")
+        val key = PhysicalFileIdentity.requireRegularFile(first).key
         var writes = 0
         val result = faultPipeline { _, deleting ->
             if (!deleting && ++writes == 2) {
@@ -253,7 +296,7 @@ class FabricToNeo2612MigrationTest {
         }.run(root)
         assertEquals(2, writes)
         assertVeto(result)
-        assertEquals(key, Files.getAttribute(first, "basic:fileKey"))
+        assertEquals(key, PhysicalFileIdentity.requireRegularFile(first).key)
         assertEquals(before, tree(root))
     }
 
@@ -297,7 +340,7 @@ class FabricToNeo2612MigrationTest {
                             val replacement = tempDir.resolve("new-descriptor")
                             Files.copy(descriptor, replacement, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
                             Files.move(replacement, descriptor, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-                            key = Files.getAttribute(descriptor, "basic:fileKey")
+                            key = PhysicalFileIdentity.requireRegularFile(descriptor).key
                         }
                         "new" -> {
                             Files.createDirectories(toml.parent)
@@ -311,7 +354,7 @@ class FabricToNeo2612MigrationTest {
             assertTrue(triggered, mode)
             assertVeto(result)
             when (mode) {
-                "identity" -> assertEquals(key, Files.getAttribute(descriptor, "basic:fileKey"))
+                "identity" -> assertEquals(key, PhysicalFileIdentity.requireRegularFile(descriptor).key)
                 "bytes" -> assertEquals("edited during publication", descriptor.readText())
                 "new" -> assertEquals("external", toml.readText())
                 "inventory" -> assertEquals("new input", extra.readText())
