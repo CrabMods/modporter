@@ -378,6 +378,7 @@ final class TypedMigration {
             private final Types types;
             private final Map<Element, TreePath> declarations = new HashMap<>();
             private final Map<ExecutableElement, List<TreePath>> dispatch = new HashMap<>();
+            private final Map<Tree, List<TreePath>> factoryReturns = new IdentityHashMap<>();
             private final Map<TreePath, ExpressionTree> inlineWrites = new IdentityHashMap<>();
             private final Map<Tree, Closure> closures = new IdentityHashMap<>();
             private final Map<Tree, TreePath> comparisons = new IdentityHashMap<>();
@@ -391,7 +392,8 @@ final class TypedMigration {
             private final Map<Tree, CallArg> callArgs = new IdentityHashMap<>();
             private final Map<Tree, TreePath> samReceivers = new IdentityHashMap<>();
             private final Map<Element, Set<CallArg>> paramBindings = new HashMap<>();
-            private final Set<Tree> sourceScopes = Collections.newSetFromMap(new IdentityHashMap<>());
+            private final Set<Tree> opaqueSamCalls = Collections.newSetFromMap(new IdentityHashMap<>());
+            private final Map<Element, Set<CallArg>> opaqueArguments = new HashMap<>();
             private final Map<Element, Set<Tree>> verticalSites = new HashMap<>();
             private final Map<Tree, Set<Element>> deferredParams = new IdentityHashMap<>();
             private final Set<ExecutableElement> referencedMethods = new HashSet<>();
@@ -408,9 +410,16 @@ final class TypedMigration {
             private final Map<Element, NewArrayTree> localArrays = new HashMap<>();
             private final Set<Element> assigned = new HashSet<>();
             private final Set<Tree> literalResults = Collections.newSetFromMap(new IdentityHashMap<>());
-            private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
-            private final Set<Element> tainted = new HashSet<>();
-            private final Deque<TreePath> pending = new ArrayDeque<>();
+            // Only values supplied exclusively by one method's formals may
+            // restrict that method's callbacks to the supplying call sites.
+            private record Origin(ExecutableElement parameterOwner) {}
+            private static final Origin INDEPENDENT = new Origin(null);
+            private record Pending(TreePath path, Origin origin) {}
+            private final Map<Tree, Origin> vertical = new IdentityHashMap<>();
+            private final Map<Element, Origin> tainted = new HashMap<>();
+            private final Map<Binding, Origin> mutated = new HashMap<>();
+            private final Map<List<CallInput>, Origin> reachedCalls = new IdentityHashMap<>();
+            private final Deque<Pending> pending = new ArrayDeque<>();
             private final Deque<Element> pendingCallbacks = new ArrayDeque<>();
 
             VerticalFlow(JavacTask task) {
@@ -515,10 +524,28 @@ final class TypedMigration {
                     !modifiers.contains(Modifier.PRIVATE) && !modifiers.contains(Modifier.FINAL);
             }
 
-            private boolean openDispatch(ExecutableElement method) {
-                return virtual(method) && method.getEnclosingElement() instanceof TypeElement owner &&
-                    owner.getNestingKind() != NestingKind.LOCAL && owner.getNestingKind() != NestingKind.ANONYMOUS &&
+            private boolean openHierarchy(TypeElement owner) {
+                return owner.getNestingKind() != NestingKind.LOCAL && owner.getNestingKind() != NestingKind.ANONYMOUS &&
                     !owner.getModifiers().contains(Modifier.FINAL);
+            }
+
+            private boolean openDispatch(ExecutableElement method) {
+                return virtual(method) && method.getEnclosingElement() instanceof TypeElement owner && openHierarchy(owner);
+            }
+
+            // Local classes have no external subclasses, but another local class
+            // can still override the implementation reached through inherited this.
+            private List<TypeElement> thisOwners(TypeElement owner) {
+                var owners = new ArrayList<TypeElement>();
+                owners.add(owner);
+                if (!owner.getModifiers().contains(Modifier.FINAL) && owner.getNestingKind() != NestingKind.ANONYMOUS) {
+                    TypeMirror base = types.erasure(owner.asType());
+                    for (Element element : declarations.keySet()) {
+                        if (element instanceof TypeElement sub && !sub.equals(owner) &&
+                                types.isSubtype(types.erasure(sub.asType()), base)) owners.add(sub);
+                    }
+                }
+                return owners;
             }
 
             private static boolean isSuperReceiver(ExpressionTree receiver) {
@@ -604,7 +631,8 @@ final class TypedMigration {
                     if (isThis(root.getLeaf())) {
                         // The attributed type of Outer.this is Outer, even inside an inner class.
                         if (types.asElement(trees.getTypeMirror(root)) instanceof TypeElement owner) {
-                            inspectConstruction(owner);
+                            thisOwners(owner).forEach(this::inspectConstruction);
+                            opaque |= openHierarchy(owner);
                         }
                         if (!hasCallback) opaque = true;
                     } else work.add(root);
@@ -701,6 +729,7 @@ final class TypedMigration {
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
                     if (receiver != null) {
                         receivers.add(receiver);
+                        opaque |= opaqueSamCalls.contains(receiver.getLeaf());
                         if (result != null && possibleCallable(result)) hasCallback = true;
                         return super.visitMethodInvocation(node, p);
                     }
@@ -724,6 +753,11 @@ final class TypedMigration {
                     Element target = trees.getElement(getCurrentPath());
                     if (target instanceof ExecutableElement method) {
                         boolean exact = isSuperDispatch(node);
+                        TreePath qualifier = new TreePath(getCurrentPath(), node.getQualifierExpression());
+                        if (!exact && abstractSam(method) && !(trees.getElement(qualifier) instanceof TypeElement)) {
+                            receivers.add(qualifier);
+                            return scan(node.getQualifierExpression(), p);
+                        }
                         List<TreePath> targets = dispatchTargets(method, exact);
                         work.addAll(targets);
                         if (targets.isEmpty() || (!exact && openDispatch(method))) opaque = true;
@@ -959,7 +993,7 @@ final class TypedMigration {
                 Element symbol = trees.getElement(path);
                 if (symbol instanceof VariableElement) {
                     uses.computeIfAbsent(symbol, ignored -> new ArrayList<>()).add(path);
-                    if (verticalSource(symbol, elements)) pending.add(path);
+                    if (verticalSource(symbol, elements)) pending.add(new Pending(path, INDEPENDENT));
                 }
             }
 
@@ -1193,6 +1227,11 @@ final class TypedMigration {
                     if (!seen.add(symbol)) return;
                     if (symbol.getKind() == ElementKind.PARAMETER) {
                         if (!enqueueArguments(symbol, work) || !closedCallers(symbol)) opaque = true;
+                        for (CallArg unknown : opaqueArguments.getOrDefault(symbol, Set.of())) {
+                            opaque = true;
+                            targetScopes.add(scope(unknown.path()));
+                            work.add(unknown.path());
+                        }
                     } else if ((symbol.getKind() != ElementKind.LOCAL_VARIABLE &&
                             symbol.getKind() != ElementKind.BINDING_VARIABLE) || !bindings.containsKey(symbol)) {
                         opaque = true;
@@ -1202,7 +1241,7 @@ final class TypedMigration {
 
                 @Override void callback(TreePath path) {
                     Closure body = closure(path);
-                    body.parameters.forEach(VerticalFlow.this::taint);
+                    body.parameters.forEach(VerticalFlow.this::taintParameter);
                     work.addAll(body.receivers);
                     targetScopes.addAll(body.scopes);
                     resolved = true;
@@ -1285,6 +1324,11 @@ final class TypedMigration {
                     elements.isFunctionalInterface(owner);
             }
 
+            private boolean abstractSam(ExecutableElement method) {
+                return method.getModifiers().contains(Modifier.ABSTRACT) &&
+                    functional(method.getEnclosingElement().asType()) && !objectMethod(method);
+            }
+
             private boolean possibleCallable(TypeMirror result) {
                 return functional(result) || result.getKind() == TypeKind.TYPEVAR ||
                     result instanceof DeclaredType declared &&
@@ -1294,7 +1338,9 @@ final class TypedMigration {
             @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                 TreePath path = getCurrentPath();
                 if (trees.getElement(path) instanceof ExecutableElement method) {
-                    if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) pending.add(path);
+                    if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) {
+                        pending.add(new Pending(path, INDEPENDENT));
+                    }
                     TreePath receiver = !method.getModifiers().contains(Modifier.STATIC) &&
                         node.getMethodSelect() instanceof MemberSelectTree select
                         ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
@@ -1328,8 +1374,7 @@ final class TypedMigration {
                 // A SAM invocation reaches the callback bound to its receiver through
                 // propagateCall. Dispatching its arguments globally would taint unrelated
                 // implementations, even when the receiver is an exact super reference.
-                boolean receiverSam = receiver != null && !exact && method.getModifiers().contains(Modifier.ABSTRACT) &&
-                    functional(method.getEnclosingElement().asType()) && !objectMethod(method);
+                boolean receiverSam = receiver != null && !exact && abstractSam(method);
                 if (receiverSam) samReceivers.put(getCurrentPath().getLeaf(), receiver);
                 // Primitive-only SAMs have no callback origins to index. Their
                 // vertical inputs are already handled by the receiver in propagateCall.
@@ -1376,6 +1421,21 @@ final class TypedMigration {
                 if (index >= 0 && !params.isEmpty()) formals.add(params.get(Math.min(index, params.size() - 1)));
             }
 
+            private List<TreePath> returnedValues(TreePath body) {
+                return factoryReturns.computeIfAbsent(body.getLeaf(), ignored -> {
+                    var values = new ArrayList<TreePath>();
+                    new TreePathScanner<Void, Void>() {
+                        @Override public Void visitLambdaExpression(LambdaExpressionTree node, Void p) { return null; }
+                        @Override public Void visitClass(ClassTree node, Void p) { return null; }
+                        @Override public Void visitReturn(ReturnTree node, Void p) {
+                            if (node.getExpression() != null) values.add(new TreePath(getCurrentPath(), node.getExpression()));
+                            return null;
+                        }
+                    }.scan(body, null);
+                    return values;
+                });
+            }
+
             // Binding an argument is not an invocation of the callback. Follow only
             // receiver origins, never other implementations or helpers inside a body.
             private Set<VariableElement> formals(CallArg arg) {
@@ -1388,13 +1448,32 @@ final class TypedMigration {
                 Deque<TreePath> work = new ArrayDeque<>();
                 Set<Tree> seenPaths = Collections.newSetFromMap(new IdentityHashMap<>());
                 work.add(receiver);
+                boolean opaque = false;
                 while (!work.isEmpty()) {
                     TreePath path = work.removeFirst();
                     Tree node = path.getLeaf();
                     if (!seenPaths.add(node) || unwrapCallback(path, work)) continue;
                     if (node instanceof NewClassTree || isThis(node)) {
                         if (types.asElement(trees.getTypeMirror(path)) instanceof TypeElement owner) {
-                            for (TreePath body : samBodies(owner, arg.method())) addFormal(result, body, arg.index());
+                            opaque |= isThis(node) && openHierarchy(owner);
+                            for (TypeElement actual : isThis(node) ? thisOwners(owner) : List.of(owner)) {
+                                var bodies = samBodies(actual, arg.method());
+                                opaque |= bodies.isEmpty() && !actual.getModifiers().contains(Modifier.ABSTRACT);
+                                for (TreePath body : bodies) addFormal(result, body, arg.index());
+                            }
+                        } else opaque = true;
+                    } else if (node instanceof MethodInvocationTree call) {
+                        if (!(trees.getElement(path) instanceof ExecutableElement method)) {
+                            opaque = true;
+                            continue;
+                        }
+                        boolean exact = isSuperDispatch(call);
+                        var targets = dispatchTargets(method, exact);
+                        opaque |= targets.isEmpty() || (!exact && openDispatch(method));
+                        for (TreePath body : targets) {
+                            var values = returnedValues(body);
+                            opaque |= values.isEmpty();
+                            work.addAll(values);
                         }
                     } else if (node instanceof LambdaExpressionTree lambda && arg.index() < lambda.getParameters().size()) {
                         TreePath param = new TreePath(path, lambda.getParameters().get(arg.index()));
@@ -1402,6 +1481,11 @@ final class TypedMigration {
                     } else if (node instanceof MemberReferenceTree ref &&
                             trees.getElement(path) instanceof ExecutableElement method) {
                         TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
+                        if (method.equals(arg.method()) && !isSuperDispatch(ref) && abstractSam(method) &&
+                                !(trees.getElement(qualifier) instanceof TypeElement)) {
+                            work.add(qualifier);
+                            continue;
+                        }
                         boolean unbound = method.getKind() == ElementKind.METHOD &&
                             !method.getModifiers().contains(Modifier.STATIC) && trees.getElement(qualifier) instanceof TypeElement;
                         for (TreePath body : dispatchTargets(method, isSuperDispatch(ref))) {
@@ -1410,8 +1494,10 @@ final class TypedMigration {
                     } else if (variable(path) instanceof VariableElement symbol) {
                         for (Binding binding : bindings.getOrDefault(symbol, List.of())) work.add(binding.value());
                         if (symbol.getKind() == ElementKind.PARAMETER) enqueueArguments(symbol, work);
-                    }
+                    } else opaque = true;
                 }
+                // Indexing alone cannot make an unrelated call vertical.
+                if (opaque) opaqueSamCalls.add(receiver.getLeaf());
                 return result;
             }
 
@@ -1439,23 +1525,33 @@ final class TypedMigration {
                     changed = false;
                     for (CallArg arg : indirect) changed |= bindArguments(arg);
                 } while (changed);
+                // An unresolved factory can supply an implementation that itself
+                // invokes the argument on a height. Guard that argument only if
+                // the matching formal is reached, never as a proved binding.
+                for (CallArg arg : indirect) {
+                    if (!opaqueSamCalls.contains(samReceivers.get(arg.site()).getLeaf())) continue;
+                    var possible = new LinkedHashSet<VariableElement>();
+                    for (TreePath body : dispatchTargets(arg.method(), false)) addFormal(possible, body, arg.index());
+                    for (var param : possible) {
+                        opaqueArguments.computeIfAbsent(param, ignored -> new LinkedHashSet<>()).add(arg);
+                    }
+                }
             }
 
             private void taintArgument(CallArg arg) {
                 for (var param : formals(arg)) {
                     Element owner = param.getEnclosingElement();
-                    TreePath declaration = declarations.get(owner);
-                    // A local height read can reach any invocation, even one with
-                    // entirely constant arguments. Otherwise tag sibling callback
-                    // parameters with just the sites supplying vertical inputs.
-                    if (declaration != null && !sourceScopes.contains(declaration.getLeaf()) &&
-                            owner instanceof ExecutableElement method && method.getParameters().contains(param)) {
+                    if (owner instanceof ExecutableElement method && method.getParameters().contains(param)) {
                         for (var sibling : method.getParameters()) {
-                            if (paramBindings.containsKey(sibling)) verticalSites.computeIfAbsent(sibling, ignored ->
-                                Collections.newSetFromMap(new IdentityHashMap<>())).add(arg.site());
+                            Origin reached = tainted.get(sibling);
+                            if (paramBindings.containsKey(sibling) &&
+                                    (reached == null || method.equals(reached.parameterOwner()))) {
+                                verticalSites.computeIfAbsent(sibling, ignored ->
+                                    Collections.newSetFromMap(new IdentityHashMap<>())).add(arg.site());
+                            }
                         }
                     }
-                    taint(param);
+                    taintParameter(param);
                 }
                 // Another argument can become vertical after the first callback was resolved.
                 var deferred = deferredParams.remove(arg.site());
@@ -1469,32 +1565,62 @@ final class TypedMigration {
                     functional(symbol.asType()) && !bindings.containsKey(symbol));
             }
 
-            private void taint(Element target) {
-                if (!tainted.add(target)) return;
-                pending.addAll(uses.getOrDefault(target, List.of()));
-                if (functional(target.asType()) || targets.containsKey(target)) pendingCallbacks.add(target);
+            // A different origin invalidates the single-owner proof. Each edge
+            // can therefore be expanded at most twice, even through cycles.
+            private static <K> Origin advance(Map<K, Origin> seen, K key, Origin incoming) {
+                Origin previous = seen.putIfAbsent(key, incoming);
+                if (previous == null) return incoming;
+                if (previous == INDEPENDENT || previous.equals(incoming)) return null;
+                seen.put(key, INDEPENDENT);
+                return INDEPENDENT;
             }
 
-            private void propagateMutation(Element root, Set<Binding> seen) {
+            private void taintParameter(Element param) {
+                taint(param, param.getEnclosingElement() instanceof ExecutableElement method &&
+                    method.getParameters().contains(param) ? new Origin(method) : INDEPENDENT);
+            }
+
+            private void taint(Element target, Origin incoming) {
+                Origin origin = advance(tainted, target, incoming);
+                if (origin == null) return;
+                boolean retry = false;
+                if (target.getKind() == ElementKind.PARAMETER &&
+                        !Objects.equals(target.getEnclosingElement(), origin.parameterOwner()) &&
+                        verticalSites.remove(target) != null) {
+                    // Erased callback parameters also need a replay. A plain
+                    // reference with no deferred callback must not become callable.
+                    for (CallArg arg : paramBindings.getOrDefault(target, Set.of())) {
+                        var deferred = deferredParams.get(arg.site());
+                        if (deferred != null) retry |= deferred.remove(target);
+                    }
+                }
+                for (TreePath use : uses.getOrDefault(target, List.of())) pending.add(new Pending(use, origin));
+                if (retry || functional(target.asType()) || targets.containsKey(target)) pendingCallbacks.add(target);
+            }
+
+            private void propagateMutation(Element root, Origin origin) {
                 Deque<Binding> work = new ArrayDeque<>(locations(root));
                 while (!work.isEmpty()) {
                     Binding binding = work.removeFirst();
-                    if (!seen.add(binding)) continue;
+                    Origin reached = advance(mutated, binding, origin);
+                    if (reached == null) continue;
                     assigned.add(binding.symbol());
-                    taint(binding.symbol());
+                    taint(binding.symbol(), reached);
                     work.addAll(aliases.getOrDefault(binding, Set.of()));
                 }
             }
 
             // A vertical receiver or argument can write through every reference in the call.
-            private void propagateCall(List<CallInput> inputs, Set<Binding> mutated) {
+            private void propagateCall(List<CallInput> inputs, Origin incoming) {
+                Origin origin = advance(reachedCalls, inputs, incoming);
+                if (origin == null) return;
                 for (CallInput input : inputs) {
                     TreePath path = input.path();
-                    calls.remove(path.getLeaf());
+                    if (opaqueSamCalls.contains(path.getLeaf())) opaqueScopes.add(scope(path));
                     if (trees.getTypeMirror(path).getKind().isPrimitive()) continue;
                     References destinations = new References(path);
-                    for (Element symbol : destinations.symbols) propagateMutation(symbol, mutated);
-                    // Functional variables (including aliases) are queued once by taint.
+                    for (Element symbol : destinations.symbols) propagateMutation(symbol, origin);
+                    // Functional variables (including aliases) are queued by taint.
                     // Inline lambdas, method references and wrappers also need a target.
                     if (destinations.inline || input.callback() &&
                             !(variable(path) instanceof VariableElement v && functional(v.asType()))) {
@@ -1503,10 +1629,7 @@ final class TypedMigration {
                 }
             }
 
-            // Each tree and each symbol per edge kind is expanded at most once.
-            // Cycles through assignments, aliases and callbacks require no cutoff.
             private void resolve() {
-                for (TreePath source : pending) sourceScopes.add(scope(source));
                 indexBindings();
                 inlineWrites.forEach((path, value) -> mutations.computeIfAbsent(value, ignored -> new HashSet<>())
                     .addAll(new References(path).symbols));
@@ -1515,7 +1638,6 @@ final class TypedMigration {
                 for (var inputs : queries) {
                     if (inputs.stream().anyMatch(this::hasCallback)) registerCall(inputs);
                 }
-                Set<Binding> mutated = new HashSet<>();
                 Set<Tree> bound = Collections.newSetFromMap(new IdentityHashMap<>());
                 while (!pending.isEmpty() || !pendingCallbacks.isEmpty()) {
                     if (!pendingCallbacks.isEmpty()) {
@@ -1530,18 +1652,21 @@ final class TypedMigration {
                         }
                         continue;
                     }
-                    for (TreePath path = pending.removeFirst(); path != null; path = path.getParentPath()) {
+                    Pending next = pending.removeFirst();
+                    Origin origin = next.origin();
+                    for (TreePath path = next.path(); path != null; path = path.getParentPath()) {
                         Tree node = path.getLeaf();
-                        if (node instanceof MethodTree || node instanceof ClassTree ||
-                                literalResults.contains(node) || !vertical.add(node)) break;
-                        for (Element target : mutations.getOrDefault(node, Set.of())) propagateMutation(target, mutated);
+                        if (node instanceof MethodTree || node instanceof ClassTree || literalResults.contains(node)) break;
+                        origin = advance(vertical, node, origin);
+                        if (origin == null) break;
+                        for (Element target : mutations.getOrDefault(node, Set.of())) propagateMutation(target, origin);
                         // Record the entering site before resolving any callbacks from
                         // this call. Each argument still reaches its own formal once.
                         CallArg arg = callArgs.remove(node);
                         if (arg != null) taintArgument(arg);
                         List<CallInput> call = calls.get(node);
-                        if (call != null) propagateCall(call, mutated);
-                        definitions.getOrDefault(node, Set.of()).forEach(this::taint);
+                        if (call != null) propagateCall(call, origin);
+                        for (Element target : definitions.getOrDefault(node, Set.of())) taint(target, origin);
                     }
                 }
             }
@@ -1567,7 +1692,7 @@ final class TypedMigration {
         }
 
         private boolean hasVertical(Tree tree) {
-            return flow.vertical.contains(tree);
+            return flow.vertical.containsKey(tree);
         }
 
         // Provenance is complete before this pass. Only an immutable, proved value can

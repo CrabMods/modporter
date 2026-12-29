@@ -1625,6 +1625,129 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun inheritedThisDispatchesToSourceSubclassesIncludingQualifiedReceivers() {
+        val consumer = "java.util.function.IntConsumer"
+        fun inherited(call: String) = """
+            class Base implements $consumer {
+                public void accept(int v) {}
+                void run() { $call }
+            }
+            class Outer extends Base {
+                @Override public void accept(int v) { long n = 32L; n += v; }
+            }
+            new Outer().run();
+            return true;
+        """
+        val direct = inherited("(($consumer) this).accept(world.floorOld());")
+        val qualified = inherited("""
+            class Inner { void send() { (($consumer) Base.this).accept(world.floorOld()); } }
+            new Inner().send();
+        """)
+        val relay = "java.util.function.Consumer<$consumer>"
+        val callback = """
+            class Base implements $relay {
+                public void accept($consumer action) { action.accept(7); }
+                void run() { (($relay) this).accept(v -> { long n = 32L; n += v; }); }
+            }
+            class Outer extends Base {
+                @Override public void accept($consumer action) { action.accept(world.floorOld()); }
+            }
+            new Outer().run();
+            return true;
+        """
+        checkAcceptedFlows(direct.replace("n += v", "n += 1"), qualified.replace("n += v", "n += 1"),
+            callback.replace("n += v", "n += 1"))
+        checkVerticalFlows(direct, qualified, callback)
+    }
+
+    @Test fun openThisReceiverRetainsTheUnknownSubclassGuard() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            static class Base implements java.util.function.IntConsumer {
+                public void accept(int v) {}
+                void run(World world) {
+                    ((java.util.function.IntConsumer) this).accept(world.floorOld());
+                    long n = 32L;
+                    n += 1;
+                }
+            }
+            void height(World world) { new Base().run(world); }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("static class Base", "static final class Base"))
+        assertEquals(0, run(preview = true).totalErrors)
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun factoryReturnedSamBindsOnlyTheReturnedReceiver() {
+        val action = "java.util.function.IntConsumer"
+        val relay = "java.util.function.Consumer<$action>"
+        val body = """
+            class Relay implements $relay {
+                public void accept($action action) { action.accept(world.floorOld()); }
+                static $relay id($relay r) { return r; }
+                static void start($relay r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            class Other implements $relay {
+                public void accept($action action) { action.accept(7); }
+            }
+            Relay.start(Relay.id(new Relay()));
+            return true;
+        """
+        val nested = body.replace("id($relay r) { return r; }", """
+            id($relay r, $relay ignored) {
+                java.util.function.Supplier<$relay> unused = () -> { return ignored; };
+                class Local { $relay get() { return ignored; } }
+                return r;
+            }
+        """).replace("Relay.id(new Relay())", "Relay.id(new Other(), new Relay())")
+        checkAcceptedFlows(body.replace("new Relay()", "new Other()"), body.replace("n += v", "n += 1"), nested)
+        checkVerticalFlows(body, body.replace("Relay.id(new Relay())", "Relay.id(Relay.id(new Relay()))"),
+            body.replace("Relay.id(new Relay())", "java.util.List.<$relay>of(new Relay()).get(0)"),
+            nested.replace("return r;", "if (r == null) return r; return ignored;"))
+    }
+
+    @Test fun boundSamReferenceUsesItsQualifierInsteadOfEveryImplementation() {
+        val consumer = "java.util.function.IntConsumer"
+        val safe = samOverride("""
+            $consumer safe = super::accept;
+            Forward.call(($consumer) safe::accept, world.floorOld());
+        """)
+        checkAcceptedFlows(safe)
+        checkVerticalFlows(safe.replace("super::accept", "this::accept"),
+            safe.replace("super::accept", "new Outer()"))
+    }
+
+    private fun bothCalls(capture: String, body: String) = samOverride("""
+        $capture
+        class Both {
+            void call(java.util.function.IntConsumer f, int x) { $body }
+        }
+        new Both().call(super::accept, world.floorOld());
+        new Both().call(new Outer(), 7);
+    """, "")
+
+    @Test fun capturedHeightReopensPreviouslyFilteredCallbackSites() {
+        val captured = "int y = world.floorOld();"
+        val body = bothCalls(captured, "f.accept(x); f.accept(y);")
+        checkAcceptedFlows(body.replace("f.accept(y)", "f.accept(7)"))
+        checkVerticalFlows(body, bothCalls(captured, "f.accept(y); f.accept(x);"),
+            bothCalls(captured, "int a = y; int b = a; int z = x; z = b; f.accept(z);"))
+    }
+
+    @Test fun unrelatedHeightDoesNotReopenParameterOnlyCallbackSites() {
+        val unused = "int unused = world.floorOld();"
+        val body = bothCalls("", "$unused f.accept(x);")
+        checkAcceptedFlows(body, bothCalls("", "int z = x; f.accept(z); $unused"),
+            bothCalls("java.util.function.IntConsumer other = super::accept;",
+                "other.accept(world.floorOld()); f.accept(x);"))
+        checkVerticalFlows(body.replace("f.accept(x)", "f.accept(unused)"),
+            body.replace("new Outer(), 7", "new Outer(), world.floorOld()"))
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
