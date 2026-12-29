@@ -8,12 +8,11 @@ from smoke_runner import API, BUILD, COMMIT, METADATA, PACK, PASS_PREFIX, ROUTE,
 
 
 SUMMARY = f"""**Mode**: APPLIED
-**Total changes**: 6
+**Total changes**: 7
 **Total skipped**: 0
 **Total errors**: 0
 - Route: `{ROUTE}`
 - Source evidence: src/main/resources/fabric.mod.json: loader=fabric
-| {PASS_PREFIX}{API} | 0 |
 """
 
 
@@ -30,10 +29,34 @@ def fixture():
                 requiredWorldGates=["modporter.dimension-visits.v1", "modporter.world-content.v1"],
                 passes=[stage(BUILD, rule(BUILD)), stage(API, rule(API, accepted=1)),
                         stage(METADATA, rule(METADATA), rule(PACK)),
-                        stage(COMMIT, rule(COMMIT, accepted=1), rule(METADATA, 2), rule(BUILD, 3), rule(PACK, 1))])
+                        stage(COMMIT, rule(COMMIT, accepted=1), rule(METADATA, 2), rule(BUILD, 4), rule(PACK, 1))])
+
+
+def tables(data):
+    summary, rules = [], []
+    for row in data["passes"]:
+        total = sum(item["changes"] for item in row["rules"])
+        summary.append(f"| {row['pass']} | {total} | {total} | 0 | 0 | 0 | 0 |")
+        for rule in row["rules"]:
+            registered = "Yes" if rule["registered"] else "\u2014"
+            rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
+                         f"0 | {rule['accepted']} | 0 | 0 |")
+    return "\n".join(["## Migration path", "## Summary by Pass", *summary,
+                      "## Observed Rule Outcomes", *rules, "## Changes Requiring Automated Validation", ""])
+
+
+SUMMARY += tables(fixture())
 
 
 class ReceiptTest(unittest.TestCase):
+    def test_public_report_is_safe_and_matches_every_rule_row(self):
+        report = SUMMARY
+        for text in (report + "$HOMEPATH/private", report + "token=CANARY", report + "$HOME/private",
+                     report + "- Source evidence: ../private/file", report + "## Applied Fallbacks",
+                     report.replace("| Yes |", "| No |", 1), report + "## Selected Fallbacks"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                validate_reports(text, json.dumps(fixture()))
+
     def test_clean_applied_fixture(self):
         validate_reports(SUMMARY, json.dumps(fixture()))
 

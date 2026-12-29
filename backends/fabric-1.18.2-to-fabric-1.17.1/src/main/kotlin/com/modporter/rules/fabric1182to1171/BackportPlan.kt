@@ -1,5 +1,7 @@
 package com.modporter.rules.fabric1182to1171
 
+import com.modporter.core.pipeline.ProjectFileTransaction
+import com.modporter.report.publicPath
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.ReportNote
@@ -18,7 +20,7 @@ private data class ReportPath(val relative: Path) : Path by relative {
 
 internal fun reportFile(root: Path, file: Path): Path {
     if (file == root || !file.startsWith(root) || file != file.normalize()) return Path.of(".")
-    val relative = root.relativize(file)
+    val relative = publicPath(root.relativize(file))
     if (relative.any { part -> part.toString().any { it == '\\' || it == ':' || it.isISOControl() } }) {
         return Path.of(".")
     }
@@ -28,6 +30,10 @@ internal fun reportFile(root: Path, file: Path): Path {
 internal open class PublicationFiles {
     open fun move(from: Path, to: Path) {
         Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING)
+    }
+
+    open fun restore(backup: Path, file: Path) {
+        Files.createLink(file, backup)
     }
 
     open fun cleanup(path: Path) {
@@ -50,14 +56,8 @@ internal class BackportPlan(val root: Path, val write: Boolean) {
     private val absent = mutableSetOf<Path>()
     private lateinit var sources: List<Path>
 
-    private fun checkPath(file: Path) {
-        require(file.startsWith(root) && file.normalize() == file && !Files.isSymbolicLink(root))
-        var path = root
-        for (segment in root.relativize(file)) {
-            path = path.resolve(segment)
-            if (Files.isSymbolicLink(path)) throw BackportRefusal("Symlink in project input")
-        }
-    }
+    private val transaction = ProjectFileTransaction(root)
+    private fun checkPath(file: Path) = transaction.checkPath(file)
 
     fun exists(file: Path): Boolean {
         location = file
@@ -76,10 +76,10 @@ internal class BackportPlan(val root: Path, val write: Boolean) {
         line = 1
         checkPath(file)
         if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) throw BackportRefusal("Expected a regular project file")
-        return original.getOrPut(file) { Files.readString(file) }
+        return original.getOrPut(file) { transaction.read(file) }
     }
 
-    private fun inventory(): List<Path> {
+    private fun inventory(temporary: Set<Path> = emptySet()): List<Path> {
         val src = root.resolve("src")
         checkPath(src)
         return Files.walk(src).use { paths ->
@@ -89,7 +89,7 @@ internal class BackportPlan(val root: Path, val write: Boolean) {
                     throw BackportRefusal("Linked project source")
                 }
             }
-                .filter { !Files.isDirectory(it, NOFOLLOW_LINKS) }.sorted().toList()
+                .filter { it !in temporary && !Files.isDirectory(it, NOFOLLOW_LINKS) }.sorted().toList()
         }
     }
 
@@ -123,13 +123,17 @@ internal class BackportPlan(val root: Path, val write: Boolean) {
     private fun excerpt(text: String): String =
         if (text.length <= 80 && text.all { it.isLetterOrDigit() || it in "._+-<>= \"" }) text else "[redacted]"
 
-    private fun preflight() {
-        if (inventory() != files()) throw BackportRefusal("Source inventory changed during analysis")
+    private fun validateInventory(temporary: Set<Path>) {
+        if (inventory(temporary) != files()) throw BackportRefusal("Source inventory changed during analysis")
         for (file in absent) {
             location = file
             checkPath(file)
             if (!Files.notExists(file, NOFOLLOW_LINKS)) throw BackportRefusal("New or inaccessible project input")
         }
+    }
+
+    fun publish(files: PublicationFiles) {
+        validateInventory(emptySet())
         for ((file, text) in original) {
             location = file
             verifyDestination(file, text)
@@ -137,69 +141,18 @@ internal class BackportPlan(val root: Path, val write: Boolean) {
                 throw BackportRefusal("Cannot replace a read-only project input")
             }
         }
-    }
-
-    private fun prepareCopy(file: Path, temps: MutableSet<Path>, replacement: String? = null): Path {
-        checkPath(file)
-        val copy = Files.createTempFile(file.parent, ".mp-", ".tmp")
-        temps.add(copy)
-        Files.copy(file, copy, REPLACE_EXISTING, java.nio.file.StandardCopyOption.COPY_ATTRIBUTES)
-        if (replacement != null) Files.writeString(copy, replacement)
-        return copy
-    }
-
-    // No filesystem writes on analysis or semantic refusal. Prepare all replacements and
-    // rollback copies before publishing. This is not a crash-safe multi-file filesystem transaction.
-    fun publish(files: PublicationFiles) {
-        preflight()
         if (!write) return
-        val temps = mutableSetOf<Path>()
-        val replacements = linkedMapOf<Path, Path>()
-        val backups = linkedMapOf<Path, Path>()
-        val moved = mutableListOf<Path>()
-        var primary: Exception? = null
-        try {
-            for ((file, content) in pending) {
-                location = file
-                verifyDestination(file, original.getValue(file))
-                backups[file] = prepareCopy(file, temps)
-                replacements[file] = prepareCopy(file, temps, content)
-            }
-            for ((file, replacement) in replacements) {
-                location = file
-                verifyDestination(file, original.getValue(file))
-                files.move(replacement, file)
-                moved.add(file)
-                temps.remove(replacement)
-            }
-        } catch (failure: Exception) {
-            primary = failure
-            for (file in moved.asReversed()) {
-                val backup = backups.getValue(file)
-                temps.remove(backup)
-                try {
-                    verifyDestination(file, pending.getValue(file))
-                    files.move(backup, file)
-                } catch (rollback: Exception) {
-                    failure.addSuppressed(IllegalStateException("Recovery copy retained at $backup", rollback))
-                    notes += ReportNote("Publication recovery",
-                        "Rollback failed for " + reportFile(root, file) + ". Recovery copy retained at " + reportFile(root, backup))
-                }
-            }
-            throw failure
-        } finally {
-            // All moves completed, or the original failure is already propagating. Neither
-            // outcome may be replaced by a failure to remove a private sibling.
-            for (path in temps) {
-                try {
-                    files.cleanup(path)
-                } catch (cleanup: Exception) {
-                    primary?.addSuppressed(IllegalStateException("Temporary copy retained at $path", cleanup))
-                    notes += ReportNote("Publication cleanup warning",
-                        "Could not remove temporary copy " + reportFile(root, path))
-                }
-            }
-        }
+        transaction.publish(pending, ::validateInventory, { location = it }, files::move, files::cleanup,
+            cleanupFailed = { path, problem, primary ->
+                primary?.addSuppressed(IllegalStateException("Temporary copy retained at $path", problem))
+                notes += ReportNote("Publication cleanup warning",
+                    "Could not remove temporary copy " + reportFile(root, path))
+            },
+            recoveryFailed = { file, backup, problem, failure ->
+                failure.addSuppressed(IllegalStateException("Recovery copy retained at $backup", problem))
+                notes += ReportNote("Publication recovery",
+                    "Rollback failed for " + reportFile(root, file) + ". Recovery copy retained at " + reportFile(root, backup))
+            }, restore = files::restore)
     }
 
     private fun verifyDestination(file: Path, expected: String) {

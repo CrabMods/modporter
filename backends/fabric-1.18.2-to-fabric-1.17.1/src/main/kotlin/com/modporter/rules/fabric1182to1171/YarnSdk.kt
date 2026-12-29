@@ -20,11 +20,11 @@ internal data class Endpoint(
 internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
     companion object {
         fun open(pair: SdkPair) = YarnSdk(
-            endpoint(pair.source, pair.sourceClasspath, "1.18.2"),
-            endpoint(pair.target, pair.targetClasspath, "1.17.1")
+            endpoint(pair.source, pair.sourceClasspath, "1.18.2", "0.16.10"),
+            endpoint(pair.target, pair.targetClasspath, "1.17.1", "0.16.14")
         )
 
-        private fun endpoint(game: Path, libraries: List<Path>, version: String): Endpoint {
+        private fun endpoint(game: Path, libraries: List<Path>, version: String, expectedLoader: String): Endpoint {
             JarFile(game.toFile()).use { jar ->
                 require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) { "Unlocked SDK class path" }
                 val info = requireNotNull(jar.getJarEntry("version.json")) { "Missing SDK version.json" }
@@ -56,7 +56,7 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
                 }
             }
             val loader = requireNotNull(mods["fabricloader"]) { "Missing locked Fabric Loader" }
-            require(loader == "0.16.10") { "Unsupported Fabric Loader $loader" }
+            require(loader == expectedLoader) { "Unsupported Fabric Loader $loader" }
             val api = mods.filterKeys { it == "fabric" || it == "fabric-api" }
             require(api.size <= 1) { "Ambiguous Fabric API" }
             return Endpoint(classpath, yarn, loader, api.entries.singleOrNull()?.let { FabricApi(it.key, it.value) }, mappings)

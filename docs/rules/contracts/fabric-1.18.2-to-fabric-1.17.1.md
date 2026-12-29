@@ -11,7 +11,8 @@ multi-hop acceptance, native build or runtime qualification follows from it.
 Use a full JDK 17 or newer with the Java 16 and 17 release symbols. The
 `modporter.sdk-pair.v1` lock must name this route. Supply distinct named
 Minecraft JARs containing the corresponding `version.json` and each endpoint's
-complete named compile classpath, including Fabric Loader 0.16.10. Include
+complete named compile classpath. The source uses Fabric Loader 0.16.10
+and the target uses 0.16.14. Include
 exactly one `yarn-<minecraft>+build.<N>-v2.jar` in each classpath. Its
 `mappings/mappings.tiny` must declare intermediary and named namespaces.
 The engine checks artifact paths and SHA-256 values. The resolver excludes
@@ -21,23 +22,19 @@ aggregate mod metadata and the named classes it uses on both classpaths.
 ## Component profile and integration
 
 The [component manifest](../../../backends/fabric-1.18.2-to-fabric-1.17.1/component.json)
-declares these values for this route. They are pending reconciliation with the
-other Fabric routes. This record does not select a shared profile or verify a
-new toolchain.
+uses the same endpoint declarations as the adjacent Fabric components.
 
 | Platform | Java | Mappings | Loader | Loader range | Minecraft range | Data pack | Resource pack |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `fabric@1.18.2` | 17 | `yarn` | `0.16.10` | `>=0.14.21` | `1.18.2` | 9 | 8 |
-| `fabric@1.17.1` | 16 | `yarn` | `0.16.10` | `>=0.14.21` | `1.17.1` | 7 | 7 |
+| `fabric@1.17.1` | 16 | `yarn` | `0.16.14` | `>=0.16.14` | `1.17.1` | 7 | 7 |
 
 Both profiles declare `fabric-loom` version `1.8.13` and Gradle `8.10.2` with
 distribution SHA-256 `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26`.
 The Loader range describes metadata. SDK admission still requires the exact
 Loader pin on both sides. Yarn build numbers come from the supplied lock.
-Before merging, reconcile the shared `fabric@1.17.1` catalog entry and its
-consumers together. Integrate the Fabric-only 1.17.1 adjacency step once in
-`scripts/rules.py`, retaining both directions of the Forge 1.16.5 ↔ 1.18.2
-edge. The reverse Fabric route is absent from this checkout.
+The Fabric-only 1.17.1 adjacency step in `scripts/rules.py` preserves both
+directions of the Forge 1.16.5 to 1.18.2 edge. The reverse Fabric route is absent from this checkout.
 
 ## Migration decisions
 
@@ -92,10 +89,10 @@ multi-file crash-atomicity guarantee.
 
 The JUnit suite uses synthetic SDKs and mapping identities to test the
 resolver, deferred publication and refusal controls. The component smoke
-runner requires a prepared isolated `GRADLE_USER_HOME`, `MODPORTER_JAVA_17_HOME`
-and `MODPORTER_FABRIC_1182_1171_SDK_LOCK`. It builds a native source fixture
-and checks the migrated JAR's metadata and Java 16 class version offline.
-It requires an applied four-pass ledger, one verified Yarn call, three build
+runner uses the component ZIP and the gate's `MODPORTER_GATE_JAVA_17_HOME`.
+It prepares the pair through the public SDK command, builds the source fixture,
+ports offline and checks the remapped JAR's metadata and Java 16 class header.
+It requires an applied four-pass ledger, one verified Yarn call, four build
 edits, two metadata edits, one pack edit and a successful publication. No
 skips, errors, refusals, hidden edits or fallbacks are accepted. Run the
 receipt controls independently with

@@ -141,6 +141,8 @@ class Fabric1182MigrationTest {
         val (target, newMappings) = endpoint("1.17.1", "oldName", 16, targetId)
         val loader = archive("loader.jar", mapOf("fabric.mod.json" to
             """{"id":"fabricloader","version":"0.16.10"}""".toByteArray()))
+        val targetLoader = archive("target-loader.jar", mapOf("fabric.mod.json" to
+            """{"id":"fabricloader","version":"0.16.14"}""".toByteArray()))
         fun artifact(file: Path): String {
             val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)))
             return """{"path":"${file.fileName}","sha256":"$hash"}"""
@@ -156,7 +158,7 @@ class Fabric1182MigrationTest {
             {"schema":"modporter.sdk-pair.v1","route":"${route.id}",
              "source":${artifact(source)},"target":${artifact(target)},
              "sourceClasspath":[${artifact(oldMappings)},${artifact(loader)}${api("1.0+1.18.2")}],
-             "targetClasspath":[${artifact(newMappings)},${artifact(loader)}${api("0.9+1.17")}]}
+             "targetClasspath":[${artifact(newMappings)},${artifact(targetLoader)}${api("0.9+1.17")}]}
         """.trimIndent())
         val pair = SdkPair.resolve(lock, context)
         if (files != null) return backportPasses(files) { YarnSdk.open(requireNotNull(pair)) }
@@ -177,6 +179,94 @@ class Fabric1182MigrationTest {
             assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == rule }, result.toString())
             assertTrue(result.passResults.all { it.fallbacks.isEmpty() })
             assertEquals(before, snapshot())
+        }
+    }
+
+    @Test fun renameThenThrowRestoresAllFilesAndReportsNoChanges() {
+        fixture()
+        val before = snapshot()
+        val files = object : PublicationFiles() {
+            override fun move(from: Path, to: Path) {
+                super.move(from, to)
+                if (to == pack) throw IOException("after rename")
+            }
+        }
+        val result = Pipeline(passes(files = files)).run(root)
+        assertEquals(0, result.totalChanges)
+        assertEquals(COMMIT, result.passResults.last().refusals.single().ruleId)
+        assertEquals(before, snapshot())
+    }
+
+    @Test fun indirectAndOutsideFilesAreRejectedBeforePlanning() {
+        fixture()
+        val outside = temp.resolve("outside")
+        outside.writeText("sentinel")
+        val link = Files.createSymbolicLink(root.resolve("alias"), temp)
+        val plan = BackportPlan(root, true)
+        val before = snapshot()
+        for (path in listOf(outside, root.resolve("../outside"), link.resolve("outside"), root.resolve("src/../build.gradle"))) {
+            assertFailsWith<IllegalArgumentException> { plan.read(path) }
+        }
+        assertEquals(before, snapshot())
+        assertEquals("sentinel", outside.readText())
+    }
+
+    @Test fun exactLoaderPinsFollowBothSdkEndpointsAndKeepUnrelatedStrings() {
+        fixture()
+        mod.writeText(mod.readText().replace(">=0.16.10", "0.16.10")
+            .replaceFirst("{", """{"description":"0.16.10","mixins":[],"""))
+        val result = Pipeline(passes()).run(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("loader_version=0.16.14" in props.readText())
+        assertTrue(""""fabricloader":"0.16.14"""" in mod.readText())
+        assertTrue(""""description":"0.16.10"""" in mod.readText())
+    }
+
+    @Test fun rejectNestedDecoyDependencyWithoutEditingGradleOrJava() {
+        fixture()
+        build.writeText("// } dependencies { minecraft 'ignored' }\n" +
+            build.readText().replace("dependencies {", "repositories { dependencies { } }\ndependencies {"))
+        refused(BUILD)
+    }
+
+    @Test fun escapedMixinMetadataBlocksTheTransaction() {
+        fixture()
+        mod.writeText(mod.readText().replaceFirst("{", """{"m\u0069xins":["custom.json"],"""))
+        refused(METADATA)
+    }
+
+    @Test fun rejectIndirectSdkLockBeforeReadingItsPayload() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.18.2-to-fabric-1.17.1"))
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true)
+        val outside = temp.resolve("outside-lock.json")
+        outside.writeText("not a lock")
+        val dir = Files.createDirectory(temp.resolve("locks"))
+        val link = Files.createSymbolicLink(dir.resolve("sdk.json"), outside)
+        for (input in listOf(link, dir.resolve("../outside-lock.json"))) {
+            val refusal = assertFailsWith<IllegalArgumentException> {
+                com.modporter.registry.SdkPair.resolve(input, context)
+            }
+            assertEquals("Unsafe SDK lock path", refusal.message)
+        }
+        assertEquals("not a lock", outside.readText())
+    }
+
+    @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.18.2-to-fabric-1.17.1"))
+        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
+        val result = com.modporter.core.pipeline.PipelineResult(emptyList(), false, migrationContext = context)
+        val markdown = temp.resolve("evidence.md")
+        ReportGenerator().generate(result, markdown)
+        assertTrue("sdk-canary" !in markdown.readText())
+        assertTrue(facts.last() in markdown.readText())
+        for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
+            val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
+            assertTrue(segment !in safe.toString() && safe.fileName.toString() == "Bad.java")
         }
     }
 
@@ -436,14 +526,13 @@ class Fabric1182MigrationTest {
         lateinit var recovery: Path
         val files = object : PublicationFiles() {
             override fun move(from: Path, to: Path) {
-                when (++calls) {
-                    1 -> super.move(from, to)
-                    2 -> throw primary
-                    else -> {
-                        recovery = from
-                        throw AccessDeniedException(from.toString())
-                    }
-                }
+                if (++calls == 2) throw primary
+                super.move(from, to)
+            }
+            override fun restore(backup: Path, file: Path) {
+                calls++
+                recovery = backup
+                throw AccessDeniedException(backup.toString())
             }
             override fun cleanup(path: Path) {
                 throw AccessDeniedException(path.toString())
@@ -453,7 +542,7 @@ class Fabric1182MigrationTest {
         assertEquals(3, calls)
         assertEquals(original, recovery.readText())
         assertTrue(primary.suppressed.any { recovery.toString() in it.message.orEmpty() })
-        assertEquals(3, primary.suppressed.size)
+        assertEquals(4, primary.suppressed.size)
         assertTrue(plan.notes.any { recovery.fileName.toString() in it.text && "build.gradle" in it.text })
         assertTrue(plan.notes.none { temp.toString() in it.text })
     }

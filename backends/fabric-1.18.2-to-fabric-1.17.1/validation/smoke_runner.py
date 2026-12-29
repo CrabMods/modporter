@@ -1,4 +1,4 @@
-"""Offline component smoke using a prepared wrapper home, named SDK pair and the candidate producer."""
+"""Cold public component ZIP smoke for fabric-1.18.2-to-fabric-1.17.1."""
 import argparse
 import hashlib
 import json
@@ -8,6 +8,10 @@ import re
 import shutil
 import subprocess
 import zipfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from fabric_ladder_smoke import candidate, validate_markdown
 
 ROUTE = "fabric-1.18.2-to-fabric-1.17.1"
 ROOT = Path(__file__).resolve().parents[3]
@@ -28,13 +32,9 @@ def unique_fields(pairs):
 
 def validate_reports(markdown, ledger):
     """Check the exact v1 ledger of the fixed fixture, including inactive counters."""
-    if re.search(r"(?i)(?:[a-z]:[\\/]|(?<![\w.-])[/\\]\S|~[\w.-]*[/\\]|"
-                 r"(?:\$[{]?|\$env:|%)(?:HOME|USERPROFILE|HOMEPATH|APPDATA|LOCALAPPDATA)\b|"
-                 r"(?:password|token|secret)\s*[:=])", markdown):
-        raise ValueError("Unsafe path or credential in smoke report")
     for prefix, value in (("**Mode**: ", "APPLIED"), ("- Route: ", f"`{ROUTE}`"),
                           ("**Total errors**: ", "0"), ("**Total skipped**: ", "0"),
-                          ("**Total changes**: ", "6")):
+                          ("**Total changes**: ", "7")):
         if [line for line in markdown.splitlines() if line.startswith(prefix)] != [prefix + value]:
             raise ValueError("Missing or inconsistent smoke report field " + prefix)
 
@@ -45,13 +45,13 @@ def validate_reports(markdown, ledger):
             or data["requiredWorldGates"] != ["modporter.dimension-visits.v1", "modporter.world-content.v1"]):
         raise ValueError("Unexpected route, mode or rule report schema")
 
-    # The fixture already pins Loom, Loader and the wrapper. Its three build edits
-    # are Minecraft, Yarn and Java. The unchanged clamp call still needs Yarn proof.
+    # The fixture already pins Loom and the wrapper. Its four build edits
+    # are Minecraft, Yarn, Loader and Java. The unchanged clamp call still needs Yarn proof.
     expected = [
         (BUILD, {BUILD: (0, 0)}),
         (API, {API: (0, 1)}),
         (METADATA, {METADATA: (0, 0), PACK: (0, 0)}),
-        (COMMIT, {BUILD: (3, 0), METADATA: (2, 0), PACK: (1, 0), COMMIT: (0, 1)}),
+        (COMMIT, {BUILD: (4, 0), METADATA: (2, 0), PACK: (1, 0), COMMIT: (0, 1)}),
     ]
     passes = data["passes"]
     if not isinstance(passes, list) or len(passes) != len(expected):
@@ -70,6 +70,8 @@ def validate_reports(markdown, ledger):
                     or outcome["ruleId"] != rule or outcome["registered"] is not True
                     or any(type(outcome[k]) is not int or outcome[k] != v for k, v in counts.items())):
                 raise ValueError("Unexpected smoke rule activity for " + rule)
+
+    validate_markdown(markdown, data)
 
 
 def receipt_path(work, path):
@@ -140,36 +142,31 @@ public final class RouteSmoke implements ModInitializer {
 
 def main():
     parser = argparse.ArgumentParser()
-    for name in ("jar", "result", "work"):
-        parser.add_argument("--" + name, required=True, type=Path)
-    parser.add_argument("--route", required=True, choices=[ROUTE])
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("MODPORTER_FABRIC_1182_1171_SDK_LOCK"))
+    for name in ("distribution", "work", "result"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--route", choices=[ROUTE], required=True)
     args = parser.parse_args()
-    if args.sdk_lock is None:
-        parser.error("Set MODPORTER_FABRIC_1182_1171_SDK_LOCK to the prepared SDK pair")
-    lock = args.sdk_lock.resolve(strict=True)
-    jar = args.jar.resolve(strict=True)
-    producer, sdk_digest = digest(jar), digest(lock)
-    work = args.work.resolve()
-    work.mkdir(parents=True, exist_ok=True)
+    work, distribution = args.work, args.distribution
+    cli, lock, producer = candidate(distribution, work, args.result, ROUTE)
+    sdk_digest = digest(lock)
     src, out, report = work / "input", work / "ported", work / "report.md"
     ledger = work / "rule-report.json"
     if any(os.path.lexists(path) for path in (src, out, report, ledger, args.result)):
         raise FileExistsError("Smoke requires fresh output paths")
-    jdk = Path(os.environ["MODPORTER_JAVA_17_HOME"]).resolve(strict=True)
+    jdk = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
     java = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
     env = dict(os.environ, JAVA_HOME=str(jdk), GRADLE_USER_HOME=str(Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)))
 
     def build(path, task):
         subprocess.run([java, "-cp", path / "gradle/wrapper/gradle-wrapper.jar", "org.gradle.wrapper.GradleWrapperMain",
-                        "--offline", "--no-daemon", "--max-workers=3", task], cwd=path, env=env, check=True)
+                        "--no-daemon", "--max-workers=2", task], cwd=path, env=env, check=True)
 
     fixture(src, lock)
     build(src, "compileJava")
-    subprocess.run([java, "-jar", jar, "port", "--src", src, "--out", out, "--from", "fabric@1.18.2",
-                    "--to", "fabric@1.17.1", "--experimental", "--offline", "--sdk-lock", lock, "--report", report,
+    subprocess.run([cli, "port", "--src", src, "--out", out, "--from", "fabric@1.18.2",
+                    "--to", "fabric@1.17.1", "--experimental", "--offline", "--report", report,
                     "--rule-report", ledger],
-                   cwd=work, env=env, check=True)
+                   cwd=work, check=True)
     project_path = receipt_path(work, out)
     report_path, ledger_path = receipt_path(work, report), receipt_path(work, ledger)
     summary, outcomes = report.read_bytes(), ledger.read_bytes()
@@ -182,7 +179,7 @@ def main():
         metadata = json.loads(archive.read("pack.mcmeta"))["pack"]
         header = archive.read("example/RouteSmoke.class")[:8]
         if (deps["minecraft"] != "1.17.1" or deps["java"] != ">=16" or metadata["pack_format"] != 7
-                or header != bytes.fromhex("cafebabe0000003c") or digest(jar) != producer):
+                or header != bytes.fromhex("cafebabe0000003c") or digest(distribution) != producer):
             raise RuntimeError("Unexpected producer, target metadata or Java class version")
     if (digest(lock) != sdk_digest or report.read_bytes() != summary or ledger.read_bytes() != outcomes
             or receipt_path(work, report) != report_path or receipt_path(work, ledger) != ledger_path):

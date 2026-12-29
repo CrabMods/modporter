@@ -69,7 +69,7 @@ internal class ResourcePass(private val plan: BackportPlan) {
                     require(old in setOf("*", plan.sdk.source.loader, ">=${plan.sdk.source.loader}", ">=0.14.21")) {
                         "Unverified Loader constraint $old"
                     }
-                    old
+                    if (old == plan.sdk.source.loader) plan.sdk.target.loader else old
                 }
                 "fabric", "fabric-api" -> {
                     val from = requireNotNull(plan.sdk.source.api)
