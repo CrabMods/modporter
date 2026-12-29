@@ -11,6 +11,7 @@ import com.github.ajalt.clikt.parameters.options.option
 import com.github.ajalt.clikt.parameters.options.required
 import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
+import com.modporter.core.pipeline.Pipeline
 import com.modporter.dependencies.PortCandidateCatalog
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.platforms.ProjectInspector
@@ -429,6 +430,11 @@ class MultiHopCommand : CliktCommand(
             throw UsageError("--json requires --explain-plan, --plan-json, --verify-receipt, or --verify-bundle.")
         }
 
+        // Path failures must abort even when planning would report inspection errors as JSON.
+        migrationUsage {
+            src?.let { Pipeline.requireProjectRoot(it) }
+            out?.let { Pipeline.requireOutputRoot(it) }
+        }
         val explicitEdgeIds = edges?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
         if (dryRunPlanMode) {
             if (explicitEdgeIds == null && to == null) {
