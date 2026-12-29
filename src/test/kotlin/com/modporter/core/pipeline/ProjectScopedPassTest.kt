@@ -5,9 +5,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertSame
+import org.junit.jupiter.api.io.TempDir
 
 class ProjectScopedPassTest {
-    private val project = Path.of("owned-project").toAbsolutePath()
+    @TempDir lateinit var project: Path
+
     private class Scoped(
         override val name: String,
         override val order: Int,
@@ -26,6 +28,14 @@ class ProjectScopedPassTest {
             events.add("finish:$name:$projectDir")
             cleanupFailure?.let { throw it }
         }
+    }
+
+    @Test
+    fun `missing project root is rejected before any pass runs`() {
+        val events = mutableListOf<String>()
+        val pipeline = Pipeline(listOf(Scoped("inventory", 0, events)))
+        assertFailsWith<IllegalArgumentException> { pipeline.run(project.resolve("missing")) }
+        assertEquals(emptyList(), events)
     }
 
     @Test
