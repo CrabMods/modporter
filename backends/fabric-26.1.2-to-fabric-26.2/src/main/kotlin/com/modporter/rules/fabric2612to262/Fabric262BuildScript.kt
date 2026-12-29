@@ -70,12 +70,16 @@ internal class Fabric262BuildScript(
             if ("plugins" in chain && "net.fabricmc.fabric-loom" in stmt) {
                 require(chain == listOf("plugins")) { "Opaque Loom plugin declaration" }
             }
-            val additions = parsedStmt.qualifiedNames.filter {
-                it.name == "dependencies.add" || it.name == "project.dependencies.add"
+            // Qualified-name indexing stops at parentheses, including getRootProject().getDependencies().
+            val tokens = parsedStmt.tokens
+            val additions = tokens.indices.filter { i ->
+                if (tokens[i].text != "add" || tokens.getOrNull(i - 1)?.text !in setOf(".", "?.")) return@filter false
+                tokens.getOrNull(i - 2)?.text == "dependencies" ||
+                    tokens.getOrNull(i - 2)?.text == ")" && tokens.getOrNull(i - 3)?.text == "(" &&
+                    tokens.getOrNull(i - 4)?.text == "getDependencies"
             }
-            if (parsedStmt.headName == "dependencies.add" || additions.isNotEmpty()) {
-                val tokens = parsedStmt.tokens
-                require(additions.singleOrNull()?.startOffset == parsedStmt.startOffset &&
+            if (additions.isNotEmpty()) {
+                require(additions.singleOrNull() == 2 &&
                     parsedStmt.callTarget == "dependencies.add") { "Indirect Gradle dependency addition" }
                 val configIndex = if (tokens.getOrNull(3)?.text == "(") 4 else 3
                 val config = tokens.getOrNull(configIndex)?.unquotedLiteralOrNull(dialect)

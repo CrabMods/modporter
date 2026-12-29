@@ -283,7 +283,7 @@ internal class Fabric262ApiPass(
             if (migrateInjectAppendedParams(file, cu, resolver, mixins, classRenames, exec, changes)) {
                 fileModified = true
             }
-            if (verifyAndMigrateMixinTargets(file, mixins, allClassRenames, methodRenames, exec, changes)) {
+            if (verifyAndMigrateMixinTargets(file, resolver, mixins, allClassRenames, methodRenames, exec, changes)) {
                 fileModified = true
             }
 
@@ -959,6 +959,7 @@ internal class Fabric262ApiPass(
      */
     private fun verifyAndMigrateMixinTargets(
         file: Path,
+        resolver: Fabric262AstResolver,
         mixins: List<ProvenMixin>,
         allClassRenames: Map<String, String>,
         methodRenames: Map<Triple<String, String, Int>, String>,
@@ -1021,10 +1022,18 @@ internal class Fabric262ApiPass(
                         continue
                     }
 
+                    val descriptors = if (annSimple in MIXIN_METHOD_ANNOTATIONS) {
+                        resolveAtDescriptors(ann, resolver, rawTarget, dstTarget, allClassRenames)
+                    } else emptyList()
+                    if (descriptors == null) {
+                        refuseOnce(annLine, "selector:$annSimple",
+                            "[AMBIGUOUS_TARGET] Required @$annSimple needs exact literal @At selectors.")
+                        continue
+                    }
                     val targetMethodSpecs: List<Pair<StringLiteralExpr?, String>> = when {
                         annSimple in MIXIN_METHOD_ANNOTATIONS -> {
                             val literals = extractMixinMethodLiterals(ann)
-                            if (literals.isEmpty() || hasOpaqueInjectionPoint(ann) ||
+                            if (literals.isEmpty() ||
                                 literals.any { '*' in it.value || normalizeMixinMethodName(it.value).isEmpty() }) {
                                 refuseOnce(annLine, "selector:$annSimple",
                                     "[AMBIGUOUS_TARGET] Required @$annSimple needs exact literal Mixin selectors.")
@@ -1044,7 +1053,11 @@ internal class Fabric262ApiPass(
                         val explicitDesc = rawSpec.indexOf('(').let { if (it >= 0) rawSpec.substring(it) else null }
 
                         val srcDescs = srcMembers.methodDescriptors[methodName].orEmpty()
-                        if (srcDescs.isEmpty()) continue
+                        if (srcDescs.isEmpty()) {
+                            if (descriptors.isNotEmpty()) refuseOnce(annLine, "selector:$rawSpec",
+                                "[AMBIGUOUS_TARGET] Cannot verify @Desc selector in missing source method '$rawSpec'.")
+                            continue
+                        }
 
                         var activeMethodName = methodName
                         var dstDescs = dstMembers.methodDescriptors[methodName].orEmpty()
@@ -1147,6 +1160,18 @@ internal class Fabric262ApiPass(
                         } else {
                             dstDescs.map { "$activeMethodName$it" }
                         }
+                        // A descriptor must be proved even when a method has no decoded Code attribute.
+                        for (point in descriptors) {
+                            val source = if (point.field) srcMembers.methodFields else srcMembers.methodInvokes
+                            val target = if (point.field) dstMembers.methodFields else dstMembers.methodInvokes
+                            if (srcKeys.isEmpty() || srcKeys.any { point.source !in source[it].orEmpty() }) {
+                                refuseOnce(annLine, "desc:$rawSpec:${point.source}",
+                                    "[AMBIGUOUS_TARGET] Unproven @Desc selector '${point.source}' in $rawTarget.$rawSpec.")
+                            } else if (dstKeys.isEmpty() || dstKeys.any { point.destination !in target[it].orEmpty() }) {
+                                refuseOnce(annLine, "desc:$rawSpec:${point.destination}",
+                                    "[NON_LOSSLESS_FEATURE] Missing @Desc selector '${point.destination}' in $dstTarget.$activeMethodName.")
+                            }
+                        }
                         if (srcKeys.isEmpty() || dstKeys.isEmpty()) continue
                         if (!srcKeys.all { it in srcMembers.methodInvokes } || !dstKeys.all { it in dstMembers.methodInvokes }) continue
 
@@ -1224,14 +1249,87 @@ internal class Fabric262ApiPass(
         return req is IntegerLiteralExpr && req.asNumber().toInt() == 0
     }
 
-    private fun hasOpaqueInjectionPoint(ann: AnnotationExpr): Boolean =
-        ann.findAll(AnnotationExpr::class.java).any { at ->
-            at.nameAsString.substringAfterLast('.') == "At" &&
-                (extractSingleStringAttr(at, "value") == null ||
-                    at is NormalAnnotationExpr && at.pairs.any {
-                        it.nameAsString == "target" && it.value !is StringLiteralExpr
-                    })
+    private data class AtDescriptor(val source: String, val destination: String, val field: Boolean)
+
+    /** Null means an opaque selector. An empty list leaves ordinary string targets to the existing verifier. */
+    private fun resolveAtDescriptors(
+        ann: AnnotationExpr, resolver: Fabric262AstResolver, rawTarget: String, dstTarget: String,
+        renames: Map<String, String>,
+    ): List<AtDescriptor>? {
+        val result = mutableListOf<AtDescriptor>()
+        for (at in ann.findAll(AnnotationExpr::class.java)) {
+            if (at.nameAsString.substringAfterLast('.') != "At") continue
+            val kind = extractSingleStringAttr(at, "value") ?: return null
+            if (at !is NormalAnnotationExpr) continue
+            val attrs = at.pairs.associate { it.nameAsString to it.value }
+            if (attrs.size != at.pairs.size || "target" in attrs && attrs["target"] !is StringLiteralExpr) return null
+            val expr = attrs["desc"] ?: continue
+            if ((attrs["target"] as? StringLiteralExpr)?.value.orEmpty().isNotEmpty() ||
+                kind !in setOf("INVOKE", "INVOKE_ASSIGN", "INVOKE_STRING", "FIELD")) return null
+            if (expr !is AnnotationExpr || expr.nameAsString !in setOf("Desc", "org.spongepowered.asm.mixin.injection.Desc")) return null
+            val member = extractSingleStringAttr(expr, "value") ?: return null
+            if (!member.matches(Regex("""[A-Za-z_$][A-Za-z0-9_$]*|<init>"""))) return null
+            val pairs = (expr as? NormalAnnotationExpr)?.pairs.orEmpty()
+            val args = mutableListOf<String>()
+            var owner: String? = null
+            var ret = "V"
+            if (pairs.distinctBy { it.nameAsString }.size != pairs.size) return null
+            for (pair in pairs) {
+                val value = pair.value
+                when (pair.nameAsString) {
+                    "value" -> continue // Already checked, including single-member @Desc("name").
+                    "id" -> if (value !is StringLiteralExpr || !value.value.equals("at", ignoreCase = true)) return null
+                    "owner" -> {
+                        val type = descriptorType(value, resolver) ?: return null
+                        if (type == "V") continue
+                        if (!type.startsWith('L')) return null
+                        owner = type.substring(1, type.lastIndex)
+                    }
+                    "ret" -> ret = descriptorType(value, resolver) ?: return null
+                    "args" -> {
+                        val values: List<Expression> = if (value is ArrayInitializerExpr) value.values else listOf(value)
+                        for (arg in values) {
+                            val type = descriptorType(arg, resolver) ?: return null
+                            if (type == "V") return null
+                            args.add(type)
+                        }
+                    }
+                    "min", "max" -> if (value !is IntegerLiteralExpr) return null
+                    "next" -> if (value !is ArrayInitializerExpr || value.values.isNotEmpty()) return null
+                    else -> return null
+                }
+            }
+            val field = kind == "FIELD"
+            if (field && (ret == "V" || args.isNotEmpty())) return null
+            val desc = if (field) ret else args.joinToString("", "(", ")$ret")
+            // Only an implicit owner follows a retargeted mixin. Explicit class literals follow class renames.
+            val srcOwner = owner ?: toJvmInternalName(rawTarget)
+            val dstOwner = if (owner == null) toJvmInternalName(dstTarget)
+                else remapJvmDescriptor("L$owner;", renames).removeSurrounding("L", ";")
+            result.add(AtDescriptor(buildMixinAtTarget(srcOwner, member, desc, field),
+                buildMixinAtTarget(dstOwner, member, remapJvmDescriptor(desc, renames), field), field))
         }
+        return result
+    }
+
+    private fun descriptorType(expr: Expression, resolver: Fabric262AstResolver): String? {
+        val type = (expr as? ClassExpr)?.type ?: return null
+        val fqn = resolver.resolveTypeFqn(type) ?: return null
+        val base = fqn.substringBefore('[')
+        val code = when (base) {
+            "void" -> "V"
+            "boolean" -> "Z"
+            "byte" -> "B"
+            "char" -> "C"
+            "short" -> "S"
+            "int" -> "I"
+            "long" -> "J"
+            "float" -> "F"
+            "double" -> "D"
+            else -> if ('.' in base && !base.startsWith("<")) "L${toJvmInternalName(base)};" else return null
+        }
+        return "[".repeat(fqn.count { it == '[' }) + code
+    }
 
     private fun extractMixinMethodLiterals(ann: AnnotationExpr): List<StringLiteralExpr> {
         val expr = (ann as? NormalAnnotationExpr)?.pairs?.singleOrNull { it.nameAsString == "method" }?.value

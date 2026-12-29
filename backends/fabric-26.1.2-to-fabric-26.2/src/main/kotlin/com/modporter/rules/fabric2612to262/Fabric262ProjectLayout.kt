@@ -21,9 +21,29 @@ import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
 
 internal object Fabric262ProjectLayout {
-    /** Inspect the declaration header only, never strings or calls on the right hand side. */
+    /** Check each declarator, excluding commas inside calls, lists and embedded closures. */
     fun shadows(stmt: GradleDslStatement, name: String): Boolean {
-        val lhs = stmt.tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
+        val tokens = stmt.tokens
+        // A trailing closure ends a parser statement even when another declarator follows it.
+        val declaration = stmt.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION ||
+            tokens.firstOrNull()?.kind == GradleDslTokenKind.COMMA
+        if (tokens.any { it.kind == GradleDslTokenKind.COMMA }) {
+            var depth = 0
+            for ((i, token) in tokens.withIndex()) {
+                when (token.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth--
+                    "," -> {
+                        if (depth != 0 || tokens.getOrNull(i + 1)?.text?.removeSurrounding("`") != name) continue
+                        // Qualified and generic Groovy types can be classified as expressions.
+                        val next = tokens.getOrNull(i + 2)?.kind
+                        if (next == GradleDslTokenKind.ASSIGN ||
+                            declaration && (next == null || next == GradleDslTokenKind.COMMA)) return true
+                    }
+                }
+            }
+        }
+        val lhs = tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
         val index = lhs.indexOfFirst { it.text.removeSurrounding("`") == name }
         if (index < 0) return false
         if (stmt.statementKind == GradleDslStatementKind.ASSIGNMENT || stmt.headName == "import") {
@@ -97,8 +117,9 @@ internal object Fabric262ProjectLayout {
             }
         }.toMap()
         val doc = GradleDslParser.parse(text, dialect).requireBalanced()
-        val fileShadowed = doc.allStatements.any {
-            (it.ownerChain.isEmpty() || it.ownerChain == listOf("ext")) && shadows(it, "file")
+        require(doc.allStatements.none { shadows(it, "file") || shadows(it, "projectDir") } &&
+            doc.allBlocks.none { block -> block.closureParameters.any { it in setOf("file", "projectDir") } }) {
+            "Shadowed Gradle source root binding"
         }
         val operations = setOf("srcDir", "srcDirs", "setSrcDirs")
         val message = "Opaque Gradle source root declaration"
@@ -148,7 +169,7 @@ internal object Fabric262ProjectLayout {
                 val values = mutableListOf<Path>()
                 do {
                     val file = take("file")
-                    if (file) require(!fileShadowed && take("(")) { message }
+                    if (file) require(take("(")) { message }
                     val tok = requireNotNull(tokens.getOrNull(i++)) { message }
                     require('\\' !in tok.text) { message }
                     val literal = requireNotNull(tok.unquotedLiteralOrNull(dialect)) { message }

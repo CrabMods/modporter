@@ -1694,6 +1694,12 @@ class Fabric262MigrationTest {
             { it.replace("dependencies {", "def minecraft = { ignored -> }\ndependencies {") },
             { it.replace("dependencies {", "dependencies {\n    def minecraft = { ignored -> }") },
             { it.replace("dependencies {", "Closure minecraft = { ignored -> }\ndependencies {") },
+            { it.replace("dependencies {", "def n = 0, minecraft = { ignored -> }\ndependencies {") },
+            { it.replace("dependencies {", "dependencies {\n    def n = [1, 2], m = 0,\n        minecraft = { ignored -> }") },
+            { it.replace("dependencies {", "def n = { -> 0 }, dependencies = { ignored -> }\ndependencies {") },
+            { it + """rootProject.dependencies.add("minecraft", "com.mojang:minecraft:1.21.1")""" },
+            { it + """getRootProject().getDependencies().add("minecraft", "com.mojang:minecraft:1.21.1")""" },
+            { it + """project.dependencies.add("minecraft", "com.mojang:minecraft:1.21.1")""" },
             { it + "dependencies.add('minecraft', libs.minecraft)\n" },
             { it + "dependencies.add('minecraft', 'other:game:26.1.2')\n" },
             { it + "dependencies.add(config, 'com.mojang:minecraft:26.1.2')\n" },
@@ -1779,27 +1785,49 @@ class Fabric262MigrationTest {
     }
 
     @Test
-    fun rejectsFileClosuresOnlyWhenUsedToProveSourceRoots() {
+    fun rejectsShadowedFileAndProjectDirAcrossTheBuild() {
         for ((i, declaration) in listOf(
             "def file = { ignored -> new File('redirected') }",
             "Closure file = { ignored -> new File('redirected') }",
             "ext { file = { ignored -> new File('redirected') } }",
             "def file(String path) { new File('redirected') }",
+            "def n = 0, file = { ignored -> new File(projectDir, 'redirected') }",
+            "groovy.lang.Closure<?> n = null, file = { ignored -> new File('redirected') }",
+            "def n = { -> 0 }, m = [1, 2], file = { ignored -> new File('redirected') }",
+            "def n = 0, m = 1, projectDir = new File('redirected')",
+            "afterEvaluate { def n = 0, file = { ignored -> new File('redirected') } }",
+            "afterEvaluate { projectDir -> println projectDir }",
+            "ext { projectDir = new File('redirected') }",
             "val file: (String) -> File = { File(\"redirected\") }",
         ).withIndex()) {
             val case = tempDir.resolve("file-shadow-$i")
             val root = case.resolve("input")
-            val kotlin = declaration.startsWith("val ")
-            writeProject(root, kotlinDsl = kotlin)
-            val file = root.resolve(if (kotlin) "build.gradle.kts" else "build.gradle")
+            val kotlinDsl = declaration.startsWith("val ")
+            writeProject(root, kotlinDsl = kotlinDsl)
+            val file = root.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
             val script = file.readText() + declaration + "\n"
             Files.createDirectories(root.resolve("extra"))
             file.writeText(script + """sourceSets.main.java.srcDir(file("extra"))""")
             kotlin.test.assertFailsWith<IllegalArgumentException> { Fabric262ProjectLayout.inspect(root) }
             refused(case, root, case.resolve("output"), false)
             file.writeText(script + """sourceSets.main.java.srcDir("extra")""")
-            assertTrue(root.resolve("extra") in Fabric262ProjectLayout.inspect(root).javaRoots)
+            kotlin.test.assertFailsWith<IllegalArgumentException> { Fabric262ProjectLayout.inspect(root) }
         }
+    }
+
+    @Test
+    fun commasInsideInitializersAndQuotedCallsDoNotDeclareGradleBindings() {
+        val root = tempDir.resolve("ordinary-declarators")
+        writeProject(root)
+        Files.createDirectories(root.resolve("extra"))
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + """
+            def n = [1, projectDir], other = new File(projectDir, 'foo'), more = file('bar')
+            def example = 'rootProject.dependencies.add("minecraft", "com.mojang:minecraft:1.21.1")'
+            sourceSets.main.java.srcDir(file('extra'))
+        """.trimIndent())
+        assertTrue(root.resolve("extra") in Fabric262ProjectLayout.inspect(root).javaRoots)
+        assertEquals(0, migrate(root).totalErrors)
     }
 
     @Test
@@ -1832,6 +1860,16 @@ class Fabric262MigrationTest {
             """@Inject(method = "set" + "Screen", at = @At("HEAD"))""",
             """@Inject(method = {}, at = @At("HEAD"))""",
             """@Redirect(method = "setScreen", at = @At(value = "INVOKE", target = NAME))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(value = NAME)))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(NAME)))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(value = "call", owner = OWNER)))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(value = "call", args = {int.class, ARG})))""",
+            """@Inject(method = "setScreen", at = @At(value = "FIELD", desc = @Desc(value = "field", ret = RET)))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(value = "call", id = NAME)))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = DYNAMIC))""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc("tick")))""",
+            """@Inject(method = "setScreen", at = {@At("HEAD"), @At(value = "INVOKE", desc = @Desc("a" + "b"))})""",
+            """@Inject(method = "setScreen", at = @At(value = "INVOKE", desc = @Desc(NAME)), require = 0)""",
             """@Invoker(NAME)""",
             """@Accessor(value = NAME)""",
             """@Inject(method = NAME, at = @At("HEAD"), require = 0)""",
@@ -1856,6 +1894,62 @@ class Fabric262MigrationTest {
                 it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION &&
                     "[AMBIGUOUS_TARGET]" in it.reason && "selector" in it.reason
             }, "$selector $result")
+        }
+    }
+
+    @Test
+    fun checksLiteralAtDescriptorsAgainstBothSdkInstructionTables() {
+        val owner = "net/minecraft/client/gui/components/PlayerTabOverlay"
+        fun makeJar(name: String, includeRemoved: Boolean): Path {
+            val jar = tempDir.resolve(name)
+            val calls = buildList {
+                add(Triple(owner, "tick", "()V"))
+                add(Triple("java/lang/String", "indexOf", "(Ljava/lang/String;I)I"))
+                add(Triple(owner, "read", "([I)Ljava/lang/Object;"))
+                if (includeRemoved) add(Triple(owner, "removed", "()V"))
+            }
+            JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                out.putNextEntry(JarEntry("$owner.class"))
+                out.write(minimalClassBytes(owner, emptyList(), listOf("render"),
+                    methodInvokes = mapOf("render" to calls)))
+                out.closeEntry()
+            }
+            return jar
+        }
+        val sdk = Fabric262SdkContext(sourceJarOverride = makeJar("source.jar", true),
+            targetJarOverride = makeJar("target.jar", false))
+        val cases = listOf(
+            """@Desc("tick")""" to null,
+            """@Desc(value = "read", args = int[].class, ret = Object.class)""" to null,
+            """@Desc(value = "indexOf", owner = String.class, args = {String.class, int.class}, ret = int.class)""" to null,
+            """@Desc(value = "tick", owner = String.class)""" to "[AMBIGUOUS_TARGET]",
+            """@Desc(value = "tick", args = int.class)""" to "[AMBIGUOUS_TARGET]",
+            """@Desc(value = "tick", ret = boolean.class)""" to "[AMBIGUOUS_TARGET]",
+            """@Desc(value = "tick", min = COUNT)""" to "[AMBIGUOUS_TARGET]",
+            """@Desc(value = "tick", next = @Next(value = NAME))""" to "[AMBIGUOUS_TARGET]",
+            """@Desc("removed")""" to "[NON_LOSSLESS_FEATURE]",
+        )
+        for ((i, pair) in cases.withIndex()) {
+            val (desc, reason) = pair
+            val root = tempDir.resolve("descriptor-$i")
+            writeProject(root, javaFiles = mapOf("M.java" to """
+                import net.minecraft.client.gui.components.PlayerTabOverlay;
+                import org.spongepowered.asm.mixin.Mixin;
+                import org.spongepowered.asm.mixin.injection.*;
+                @Mixin(PlayerTabOverlay.class) class M {
+                    static final int COUNT = 1;
+                    static final String NAME = "tick";
+                    @Inject(method = "render", at = @At(value = "INVOKE", desc = $desc))
+                    void onRender() {}
+                }
+            """.trimIndent()))
+            val before = snapshot(root)
+            val result = Fabric262ApiPass(sdk).apply(root)
+            assertEquals(before, snapshot(root))
+            if (reason == null) assertTrue(result.refusals.isEmpty(), "$desc $result")
+            else assertTrue(result.refusals.any {
+                it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && reason in it.reason
+            }, "$desc $result")
         }
     }
 
