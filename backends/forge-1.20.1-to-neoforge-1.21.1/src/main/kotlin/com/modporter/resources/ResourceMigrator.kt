@@ -7,10 +7,16 @@ import kotlinx.serialization.json.*
 import mu.KotlinLogging
 import java.awt.RenderingHints
 import java.awt.image.BufferedImage
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
+import java.nio.charset.CodingErrorAction
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import java.util.zip.ZipFile
 import javax.imageio.ImageIO
 import kotlin.io.path.*
@@ -189,6 +195,8 @@ class ResourceMigrationPass(
     override val name = "Resource Migration"
     override val order = 5
 
+    internal var layoutMutationHook: ((Path) -> Unit)? = null
+
     override fun analyze(projectDir: Path): PassResult = processResources(projectDir, dryRun = true)
     override fun apply(projectDir: Path): PassResult = processResources(projectDir, dryRun = false)
 
@@ -196,29 +204,33 @@ class ResourceMigrationPass(
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
         val renames = mappingDb.getAllResourceRenames()
+        val folderRenames = renames.filter { it.key != "META-INF/mods.toml" }
 
         // Find resource directories
         val resourceDirs = findResourceDirs(projectDir)
+        val templateDirs = listOf(
+            projectDir.resolve("src/main/templates"),
+            projectDir.resolve("src/generated/templates")
+        )
         val museumItemRegistry by lazy { LegacyMuseumItemRegistry(collectJavaSourceInfos(projectDir).map { it.content }) }
 
-        for (resourceDir in resourceDirs) {
-            // Handle mods.toml rename
-            val modsToml = resourceDir.resolve("META-INF/mods.toml")
-            if (modsToml.exists()) {
-                val target = resourceDir.resolve("META-INF/neoforge.mods.toml")
-                changes.add(Change(
-                    file = modsToml, line = 0,
-                    description = "Rename mods.toml -> neoforge.mods.toml",
-                    before = "META-INF/mods.toml",
-                    after = "META-INF/neoforge.mods.toml",
-                    confidence = Confidence.HIGH,
-                    ruleId = "res-mods-toml"
-                ))
-                if (!dryRun) {
-                    Files.move(modsToml, target, StandardCopyOption.REPLACE_EXISTING)
-                    transformModsToml(target)
-                }
+        // Preflight all layout moves, merges, tag normalizations, and mods.toml renames before any mutation.
+        val layoutPlan = planResourceLayout(resourceDirs, templateDirs, folderRenames)
+        if (!layoutPlan.accepted) {
+            return PassResult(name, layoutPlan.changes, layoutPlan.blockers)
+        }
+        changes.addAll(layoutPlan.changes)
+        if (!dryRun) {
+            try {
+                applyResourceLayout(layoutPlan, layoutMutationHook)
+            } catch (rolledBack: ResourceLayoutRolledBackException) {
+                errors.add(rolledBack.message ?: "Resource layout migration failed and rolled back cleanly")
+                return PassResult(name, emptyList(), errors)
             }
+        }
+
+        for (resourceDir in resourceDirs) {
+            val modsToml = resourceDir.resolve("META-INF/mods.toml")
             if (addToolCredit) {
                 val creditFile = resourceDir.resolve("META-INF/neoforge.mods.toml").takeIf { it.exists() }
                     ?: modsToml.takeIf { it.exists() }
@@ -227,75 +239,9 @@ class ResourceMigrationPass(
                 }
             }
 
-            // Collect all data folder renames BEFORE executing any
-            // (to avoid stale directory issues during walk)
+            // Transform JSON data files: conditions, recipe format, namespace
             val dataDir = resourceDir.resolve("data")
             if (dataDir.exists()) {
-                val folderRenames = renames.filter { it.key != "META-INF/mods.toml" }
-                val pendingMoves = mutableListOf<Pair<Path, Path>>()
-
-                // Snapshot all directories once
-                val allDirs = Files.walk(dataDir, 10)
-                    .filter { Files.isDirectory(it) }
-                    .toList()
-
-                for ((from, to) in folderRenames) {
-                    // Extract just the last segment of `to` for renaming
-                    // e.g., from="tags/items" to="tags/item" → lastSegment="item"
-                    val toLastSegment = to.substringAfterLast("/")
-                    for (dir in allDirs) {
-                        val relative = dataDir.relativize(dir).toString().replace('\\', '/')
-                        if (relative.endsWith("/$from") || relative == from) {
-                            val targetPath = dir.parent.resolve(toLastSegment)
-                            changes.add(Change(
-                                file = dir, line = 0,
-                                description = "Rename data folder: $from -> $to",
-                                before = dir.toString(),
-                                after = targetPath.toString(),
-                                confidence = Confidence.HIGH,
-                                ruleId = "res-folder-rename"
-                            ))
-                            pendingMoves.add(dir to targetPath)
-                        }
-                    }
-                }
-
-                // Execute all renames after collection
-                if (!dryRun) {
-                    for ((source, target) in pendingMoves) {
-                        if (source.exists()) {
-                            try {
-                                if (target.exists()) {
-                                    mergeDirectoryContents(source, target, errors)
-                                } else {
-                                    Files.move(source, target)
-                                }
-                            } catch (e: Exception) {
-                                errors.add("Failed to rename $source: ${e.message}")
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Migrate data/forge/ -> split between data/c/ (tags) and data/neoforge/ (non-tags)
-            val forgeDataDir = resourceDir.resolve("data/forge")
-            if (forgeDataDir.exists() && !dryRun) {
-                migrateForgeDataDir(forgeDataDir, resourceDir, changes, errors)
-            } else if (forgeDataDir.exists()) {
-                changes.add(Change(
-                    file = forgeDataDir, line = 0,
-                    description = "Migrate data/forge/ -> data/c/ (tags) + data/neoforge/ (non-tags)",
-                    before = "data/forge/",
-                    after = "data/c/ + data/neoforge/",
-                    confidence = Confidence.HIGH,
-                    ruleId = "res-forge-namespace"
-                ))
-            }
-
-            // Transform JSON data files: conditions, recipe format, namespace
-            if (dataDir.exists()) {
-                normalizeCommonTagFilePaths(resourceDir, changes, errors, dryRun)
                 if (!dryRun) {
                     transformDataJsonFiles(dataDir, projectDir, changes, errors)
                     transformDataFunctionFiles(dataDir, changes, errors)
@@ -359,8 +305,8 @@ class ResourceMigrationPass(
             generateLegacyNitrogenFuelSprites(projectDir, resourceDirs, changes, errors)
         }
 
-        // Handle template mods.toml files (used by Groovy template expansion)
-        migrateTemplateFiles(projectDir, changes, errors, dryRun)
+        // Apply optional tool credit to template mods.toml files (rename/content already handled in layoutPlan)
+        migrateTemplateFiles(templateDirs, changes, dryRun)
 
         migrateCustomEnchantmentData(projectDir, changes, errors)
 
@@ -521,47 +467,378 @@ class ResourceMigrationPass(
         return masked.concatToString()
     }
 
-    private fun mergeDirectoryContents(source: Path, target: Path, errors: MutableList<String>) {
-        target.createDirectories()
-        Files.walk(source)
-            .filter { Files.isRegularFile(it) }
-            .forEach { file ->
-                val relative = source.relativize(file)
-                val destination = target.resolve(relative)
-                try {
-                    destination.parent.createDirectories()
-                    if (destination.exists() && destination.readBytes().contentEquals(file.readBytes())) {
-                        Files.deleteIfExists(file)
+    private sealed class TagParseResult {
+        data class Valid(
+            val values: List<JsonElement>,
+            val explicitReplace: Boolean?,
+            val effectiveReplace: Boolean,
+            val extraKeys: Set<String>
+        ) : TagParseResult()
+
+        data class Invalid(val reason: String) : TagParseResult()
+    }
+
+    private sealed class TagMergeResult {
+        data class Merged(val bytes: ByteArray) : TagMergeResult()
+        data class Refused(val reason: String) : TagMergeResult()
+    }
+
+    private data class AppliedFileWrite(
+        val path: Path,
+        val existedBefore: Boolean,
+        val previousBytes: ByteArray?,
+        val writtenSha256: String
+    )
+
+    private class ResourceLayoutRolledBackException(message: String, cause: Throwable) : RuntimeException(message, cause)
+
+    private data class ResourceLayoutPlan(
+        val changes: List<Change>,
+        val createdDirs: List<Path>,
+        val writes: LinkedHashMap<Path, ByteArray>,
+        val originalHashes: Map<Path, String>,
+        val deletes: List<Path>,
+        val prunedDirs: List<Path>,
+        val blockers: List<String>
+    ) {
+        val accepted: Boolean get() = blockers.isEmpty()
+    }
+
+    private fun planResourceLayout(
+        resourceDirs: List<Path>,
+        templateDirs: List<Path>,
+        folderRenames: Map<String, String>
+    ): ResourceLayoutPlan {
+        val changes = mutableListOf<Change>()
+        val blockers = mutableListOf<String>()
+        val writes = linkedMapOf<Path, ByteArray>()
+        val originalHashes = linkedMapOf<Path, String>()
+        val deletes = linkedSetOf<Path>()
+        val requiredDirs = linkedSetOf<Path>()
+        val candidatePrunedDirs = linkedSetOf<Path>()
+
+        for (rawResourceDir in resourceDirs.map { it.toAbsolutePath().normalize() }.distinct()) {
+            // 1. META-INF/mods.toml -> META-INF/neoforge.mods.toml (fail closed on differing existing target)
+            val modsToml = rawResourceDir.resolve("META-INF/mods.toml").normalize()
+            if (Files.exists(modsToml, LinkOption.NOFOLLOW_LINKS)) {
+                val target = rawResourceDir.resolve("META-INF/neoforge.mods.toml").normalize()
+                changes.add(Change(
+                    file = modsToml, line = 0,
+                    description = "Rename mods.toml -> neoforge.mods.toml",
+                    before = "META-INF/mods.toml",
+                    after = "META-INF/neoforge.mods.toml",
+                    confidence = Confidence.HIGH,
+                    ruleId = "res-mods-toml"
+                ))
+                if (!Files.isRegularFile(modsToml, LinkOption.NOFOLLOW_LINKS)) {
+                    blockers.add("Resource migration refused [res-mods-toml] $modsToml: source mods.toml is not a regular file")
+                } else {
+                    val sourceBytes = Files.readAllBytes(modsToml)
+                    val decoded = decodeUtf8Strict(sourceBytes)
+                    if (decoded == null) {
+                        blockers.add("Resource migration refused [res-mods-toml] $modsToml: source mods.toml is not valid UTF-8")
+                    } else if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                            blockers.add(
+                                "Resource migration refused [res-mods-toml] $target: target already exists and is not a regular file"
+                            )
+                        } else {
+                            val targetBytes = Files.readAllBytes(target)
+                            if (sourceBytes.contentEquals(targetBytes)) {
+                                val transformed = transformModsTomlContent(decoded).toByteArray(Charsets.UTF_8)
+                                deletes.add(modsToml)
+                                originalHashes[modsToml] = sha256Hex(sourceBytes)
+                                if (!transformed.contentEquals(targetBytes)) {
+                                    writes[target] = transformed
+                                    originalHashes[target] = sha256Hex(targetBytes)
+                                }
+                            } else {
+                                blockers.add(
+                                    "Resource migration refused [res-mods-toml] $target: target META-INF/neoforge.mods.toml " +
+                                        "already exists with differing content from $modsToml"
+                                )
+                            }
+                        }
                     } else {
-                        Files.move(file, destination, StandardCopyOption.REPLACE_EXISTING)
+                        val transformed = transformModsTomlContent(decoded).toByteArray(Charsets.UTF_8)
+                        writes[target] = transformed
+                        deletes.add(modsToml)
+                        originalHashes[modsToml] = sha256Hex(sourceBytes)
                     }
-                } catch (e: Exception) {
-                    errors.add("Failed to merge $file into $destination: ${e.message}")
                 }
             }
-        Files.walk(source)
-            .sorted(Comparator.reverseOrder())
-            .filter { Files.isDirectory(it) }
-            .forEach { dir ->
-                try {
-                    Files.deleteIfExists(dir)
-                } catch (e: Exception) {
-                    errors.add("Failed to remove merged directory $dir: ${e.message}")
+
+            // 2. Plan data/ folder renames, data/forge/ split, and data/c/tags path normalization in memory
+            val dataDir = rawResourceDir.resolve("data").normalize()
+            if (Files.isDirectory(dataDir, LinkOption.NOFOLLOW_LINKS)) {
+                val initialDataFiles = linkedMapOf<Path, ByteArray>()
+                val allExistingDirs = mutableListOf<Path>()
+                val symlinkPaths = mutableSetOf<Path>()
+
+                Files.walk(dataDir).use { stream ->
+                    stream.sorted().forEach { entry ->
+                        val normalized = entry.toAbsolutePath().normalize()
+                        when {
+                            Files.isSymbolicLink(normalized) -> symlinkPaths.add(normalized)
+                            Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS) -> allExistingDirs.add(normalized)
+                            Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS) ->
+                                initialDataFiles[normalized] = Files.readAllBytes(normalized)
+                        }
+                    }
+                }
+
+                val workingFiles = LinkedHashMap<Path, ByteArray>(initialDataFiles)
+                val dataRequiredDirs = linkedSetOf<Path>()
+                val dataPrunedDirs = linkedSetOf<Path>()
+
+                // 2a. Data folder renames (plural -> singular)
+                val dirsWithinDepth = allExistingDirs.filter { dir ->
+                    dir == dataDir || dataDir.relativize(dir).nameCount <= 10
+                }
+                for ((from, to) in folderRenames) {
+                    val toLastSegment = to.substringAfterLast("/")
+                    for (dir in dirsWithinDepth) {
+                        val relative = dataDir.relativize(dir).toString().replace('\\', '/')
+                        if (relative.endsWith("/$from") || relative == from) {
+                            val targetPath = dir.parent.resolve(toLastSegment).normalize()
+                            changes.add(Change(
+                                file = dir, line = 0,
+                                description = "Rename data folder: $from -> $to",
+                                before = dir.toString(),
+                                after = targetPath.toString(),
+                                confidence = Confidence.HIGH,
+                                ruleId = "res-folder-rename"
+                            ))
+                            planMergeDirectory(
+                                source = dir,
+                                target = targetPath,
+                                workingFiles = workingFiles,
+                                symlinkPaths = symlinkPaths,
+                                allExistingDirs = allExistingDirs,
+                                requiredTargetDirs = dataRequiredDirs,
+                                candidatePrunedDirs = dataPrunedDirs,
+                                blockers = blockers
+                            )
+                        }
+                    }
+                }
+
+                // 2b. Migrate data/forge/ -> data/c/tags/ (strict tag merge) + data/neoforge/ (non-tag)
+                val forgeDataDir = rawResourceDir.resolve("data/forge").normalize()
+                if (Files.exists(forgeDataDir, LinkOption.NOFOLLOW_LINKS) ||
+                    workingFiles.keys.any { it.startsWith(forgeDataDir) }
+                ) {
+                    migrateForgeDataDir(
+                        forgeDataDir = forgeDataDir,
+                        resourceDir = rawResourceDir,
+                        workingFiles = workingFiles,
+                        symlinkPaths = symlinkPaths,
+                        allExistingDirs = allExistingDirs,
+                        changes = changes,
+                        blockers = blockers,
+                        requiredTargetDirs = dataRequiredDirs,
+                        candidatePrunedDirs = dataPrunedDirs
+                    )
+                }
+
+                // 2c. Normalize common tag file paths under data/c/tags/ (strict tag merge including N-to-1)
+                normalizeCommonTagFilePaths(
+                    resourceDir = rawResourceDir,
+                    workingFiles = workingFiles,
+                    symlinkPaths = symlinkPaths,
+                    changes = changes,
+                    blockers = blockers,
+                    candidatePrunedDirs = dataPrunedDirs
+                )
+
+                // Compute exact file diffs against initial snapshot
+                for ((path, bytes) in workingFiles) {
+                    val original = initialDataFiles[path]
+                    if (original == null || !original.contentEquals(bytes)) {
+                        writes[path] = bytes
+                        if (original != null) {
+                            originalHashes[path] = sha256Hex(original)
+                        }
+                    }
+                }
+                for (origPath in initialDataFiles.keys) {
+                    if (origPath !in workingFiles) {
+                        deletes.add(origPath)
+                        originalHashes[origPath] = sha256Hex(initialDataFiles.getValue(origPath))
+                    }
+                }
+
+                // Keep only target dirs that do not conflict with pruned empty dirs or still have files
+                requiredDirs.addAll(dataRequiredDirs)
+                for (dir in dataPrunedDirs) {
+                    if (dir !in dataRequiredDirs && workingFiles.keys.none { it.startsWith(dir) }) {
+                        candidatePrunedDirs.add(dir)
+                    }
                 }
             }
+        }
+
+        // 3. Template META-INF/mods.toml -> META-INF/neoforge.mods.toml (fail closed if target exists)
+        for (rawTemplateDir in templateDirs.map { it.toAbsolutePath().normalize() }.distinct()) {
+            val modsToml = rawTemplateDir.resolve("META-INF/mods.toml").normalize()
+            if (!Files.exists(modsToml, LinkOption.NOFOLLOW_LINKS)) continue
+
+            val target = rawTemplateDir.resolve("META-INF/neoforge.mods.toml").normalize()
+            changes.add(Change(
+                file = modsToml, line = 0,
+                description = "Rename template mods.toml -> neoforge.mods.toml",
+                before = "templates/META-INF/mods.toml",
+                after = "templates/META-INF/neoforge.mods.toml",
+                confidence = Confidence.HIGH,
+                ruleId = "res-template-mods-toml"
+            ))
+
+            if (!Files.isRegularFile(modsToml, LinkOption.NOFOLLOW_LINKS)) {
+                blockers.add(
+                    "Resource migration refused [res-template-mods-toml] $modsToml: source template mods.toml is not a regular file"
+                )
+                continue
+            }
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                blockers.add(
+                    "Resource migration refused [res-template-mods-toml] $target: target template META-INF/neoforge.mods.toml already exists"
+                )
+                continue
+            }
+            val sourceBytes = Files.readAllBytes(modsToml)
+            val decoded = decodeUtf8Strict(sourceBytes)
+            if (decoded == null) {
+                blockers.add(
+                    "Resource migration refused [res-template-mods-toml] $modsToml: source template mods.toml is not valid UTF-8"
+                )
+                continue
+            }
+            val transformed = transformModsTomlContent(transformTemplateVariablesContent(decoded))
+                .toByteArray(Charsets.UTF_8)
+            writes[target] = transformed
+            deletes.add(modsToml)
+            originalHashes[modsToml] = sha256Hex(sourceBytes)
+        }
+
+        // Validate target paths and parent chains on disk before approving plan
+        for (target in writes.keys) {
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                blockers.add("Resource migration refused: target $target already exists and is not a regular file")
+            }
+            var ancestor = target.parent
+            while (ancestor != null && Files.exists(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isDirectory(ancestor, LinkOption.NOFOLLOW_LINKS)) {
+                    blockers.add("Resource migration refused: ancestor $ancestor of $target is not a directory")
+                    break
+                }
+                ancestor = ancestor.parent
+            }
+        }
+        for (dir in requiredDirs) {
+            if (Files.exists(dir, LinkOption.NOFOLLOW_LINKS) &&
+                !Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)
+            ) {
+                blockers.add("Resource migration refused: target directory $dir exists and is not a directory")
+            }
+        }
+
+        val sortedWrites = LinkedHashMap<Path, ByteArray>(writes.size).apply {
+            writes.entries.sortedBy { it.key.toString() }.forEach { (k, v) -> put(k, v) }
+        }
+        val sortedPrunedDirs = candidatePrunedDirs
+            .sortedWith(compareByDescending<Path> { it.nameCount }.thenBy { it.toString() })
+
+        return ResourceLayoutPlan(
+            changes = changes,
+            createdDirs = requiredDirs.sortedBy { it.toString() },
+            writes = sortedWrites,
+            originalHashes = originalHashes,
+            deletes = deletes.filter { it !in sortedWrites }.sortedBy { it.toString() },
+            prunedDirs = sortedPrunedDirs,
+            blockers = blockers
+        )
+    }
+
+    private fun planMergeDirectory(
+        source: Path,
+        target: Path,
+        workingFiles: LinkedHashMap<Path, ByteArray>,
+        symlinkPaths: Set<Path>,
+        allExistingDirs: List<Path>,
+        requiredTargetDirs: MutableSet<Path>,
+        candidatePrunedDirs: MutableSet<Path>,
+        blockers: MutableList<String>
+    ) {
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS) && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+            blockers.add(
+                "Resource migration refused [res-folder-rename] $target: target already exists and is not a directory"
+            )
+            return
+        }
+        val sourceSymlinks = symlinkPaths.filter { it == source || it.startsWith(source) }
+        if (sourceSymlinks.isNotEmpty()) {
+            blockers.add(
+                "Resource migration refused [res-folder-rename] $source: symbolic link input is not admitted (${sourceSymlinks.first()})"
+            )
+            return
+        }
+        val targetSymlinks = symlinkPaths.filter { it == target || it.startsWith(target) }
+        if (targetSymlinks.isNotEmpty()) {
+            blockers.add(
+                "Resource migration refused [res-folder-rename] $target: symbolic link target is not admitted (${targetSymlinks.first()})"
+            )
+            return
+        }
+
+        requiredTargetDirs.add(target)
+        allExistingDirs.filter { it == source || it.startsWith(source) }.forEach { dir ->
+            candidatePrunedDirs.add(dir)
+        }
+        val sourceFiles = workingFiles.keys.filter { it.startsWith(source) }.sortedBy { it.toString() }
+        for (file in sourceFiles) {
+            val relative = source.relativize(file)
+            val destination = target.resolve(relative).normalize()
+            val incomingBytes = workingFiles.getValue(file)
+            val existingBytes = workingFiles[destination]
+            if (existingBytes == null) {
+                workingFiles[destination] = incomingBytes
+                workingFiles.remove(file)
+            } else if (existingBytes.contentEquals(incomingBytes)) {
+                workingFiles.remove(file)
+            } else {
+                blockers.add(
+                    "Resource migration refused [res-folder-rename] $destination: conflicting file content " +
+                        "while merging $file into existing $destination"
+                )
+            }
+        }
     }
 
     private fun normalizeCommonTagFilePaths(
         resourceDir: Path,
+        workingFiles: LinkedHashMap<Path, ByteArray>,
+        symlinkPaths: Set<Path>,
         changes: MutableList<Change>,
-        errors: MutableList<String>,
-        dryRun: Boolean
+        blockers: MutableList<String>,
+        candidatePrunedDirs: MutableSet<Path>
     ) {
-        val commonTagsDir = resourceDir.resolve("data/c/tags")
-        if (!commonTagsDir.exists()) return
-        val tagFiles = Files.walk(commonTagsDir)
-            .filter { Files.isRegularFile(it) && it.toString().endsWith(".json") }
-            .toList()
+        val commonTagsDir = resourceDir.resolve("data/c/tags").normalize()
+        val tagSymlinks = symlinkPaths.filter { it.startsWith(commonTagsDir) }
+        if (tagSymlinks.isNotEmpty()) {
+            blockers.add(
+                "Resource migration refused [res-common-tag-path] ${tagSymlinks.first()}: symbolic link tag input is not admitted"
+            )
+            return
+        }
+
+        val tagFiles = workingFiles.keys
+            .filter { it.startsWith(commonTagsDir) && it.toString().endsWith(".json") }
+            .sortedBy { it.toString() }
+        if (tagFiles.isEmpty()) return
+
+        val incomingByTarget = linkedMapOf<Path, MutableList<Path>>()
         for (file in tagFiles) {
             val relative = commonTagsDir.relativize(file).toString().replace('\\', '/')
             val segments = relative.split('/')
@@ -570,7 +847,7 @@ class ResourceMigrationPass(
             val tagPath = segments.drop(1).joinToString("/").removeSuffix(".json")
             val normalizedTagPath = normalizeCommonTagPath(tagPath)
             if (normalizedTagPath == tagPath) continue
-            val target = commonTagsDir.resolve(registry).resolve("$normalizedTagPath.json")
+            val target = commonTagsDir.resolve(registry).resolve("$normalizedTagPath.json").normalize()
             changes.add(Change(
                 file = file,
                 line = 0,
@@ -580,46 +857,382 @@ class ResourceMigrationPass(
                 confidence = Confidence.HIGH,
                 ruleId = "res-common-tag-path"
             ))
-            if (dryRun) continue
-            try {
-                target.parent.createDirectories()
-                if (target.exists()) {
-                    val merged = mergeTagJson(target.readText(), file.readText())
-                    if (merged != null) {
-                        target.writeText(merged)
-                        Files.deleteIfExists(file)
-                    } else {
-                        Files.move(file, target, StandardCopyOption.REPLACE_EXISTING)
+            incomingByTarget.getOrPut(target) { mutableListOf() }.add(file)
+        }
+
+        for ((target, sources) in incomingByTarget) {
+            var accumulatorBytes: ByteArray? = workingFiles[target]
+            var accumulatorLabel = target.toString()
+            var failed = false
+
+            if (accumulatorBytes == null && sources.size == 1) {
+                val src = sources.single()
+                val srcBytes = workingFiles.getValue(src)
+                when (val parsed = parseStrictTagJson(srcBytes, src.toString(), requireValuesArray = false)) {
+                    is TagParseResult.Invalid -> {
+                        blockers.add("Resource migration refused [res-common-tag-path] $src: ${parsed.reason}")
+                        failed = true
                     }
-                } else {
-                    Files.move(file, target)
+                    is TagParseResult.Valid -> {
+                        accumulatorBytes = srcBytes
+                    }
                 }
-            } catch (e: Exception) {
-                errors.add("Failed to normalize common tag $file -> $target: ${e.message}")
+            } else {
+                for (src in sources) {
+                    val srcBytes = workingFiles.getValue(src)
+                    val current = accumulatorBytes
+                    if (current == null) {
+                        when (val parsed = parseStrictTagJson(srcBytes, src.toString(), requireValuesArray = true)) {
+                            is TagParseResult.Invalid -> {
+                                blockers.add("Resource migration refused [res-common-tag-path] $target: ${parsed.reason}")
+                                failed = true
+                                break
+                            }
+                            is TagParseResult.Valid -> {
+                                accumulatorBytes = srcBytes
+                                accumulatorLabel = src.toString()
+                            }
+                        }
+                    } else {
+                        when (val merged = mergeTagJsonStrict(current, srcBytes, accumulatorLabel, src.toString())) {
+                            is TagMergeResult.Merged -> {
+                                accumulatorBytes = merged.bytes
+                                accumulatorLabel = "$accumulatorLabel + $src"
+                            }
+                            is TagMergeResult.Refused -> {
+                                blockers.add("Resource migration refused [res-common-tag-path] $target: ${merged.reason}")
+                                failed = true
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!failed && accumulatorBytes != null) {
+                workingFiles[target] = accumulatorBytes
+                for (src in sources) {
+                    workingFiles.remove(src)
+                    var parent = src.parent
+                    while (parent != null && parent.startsWith(commonTagsDir) && parent != commonTagsDir) {
+                        candidatePrunedDirs.add(parent)
+                        parent = parent.parent
+                    }
+                }
             }
         }
     }
 
-    private fun mergeTagJson(existingContent: String, incomingContent: String): String? {
-        val existing = parseResourceJson(existingContent) as? JsonObject ?: return null
-        val incoming = parseResourceJson(incomingContent) as? JsonObject ?: return null
-        val values = linkedMapOf<String, JsonElement>()
-        fun collect(root: JsonObject) {
-            val array = root["values"] as? JsonArray ?: return
-            for (value in array) values.putIfAbsent(value.toString(), value)
+    private fun parseStrictTagJson(
+        bytes: ByteArray,
+        label: String,
+        requireValuesArray: Boolean = true
+    ): TagParseResult {
+        val text = decodeUtf8Strict(bytes)
+            ?: return TagParseResult.Invalid("malformed UTF-8 in tag JSON $label")
+        val element = parseResourceJson(text)
+            ?: return TagParseResult.Invalid("malformed tag JSON in $label")
+        val root = element as? JsonObject
+            ?: return TagParseResult.Invalid("tag JSON root must be an object in $label")
+
+        val replaceElement = root["replace"]
+        val explicitReplace: Boolean? = if (replaceElement == null) {
+            null
+        } else {
+            val primitive = replaceElement as? JsonPrimitive
+            if (primitive == null || primitive.isString || primitive.booleanOrNull == null) {
+                return TagParseResult.Invalid("tag JSON 'replace' must be a boolean in $label")
+            }
+            primitive.booleanOrNull!!
         }
-        collect(existing)
-        collect(incoming)
-        val merged = linkedMapOf<String, JsonElement>()
-        for ((key, value) in existing) {
-            if (key != "values") merged[key] = value
+
+        val valuesElement = root["values"]
+        val values: List<JsonElement> = if (valuesElement == null) {
+            if (!requireValuesArray && root["remove"] is JsonArray) {
+                emptyList()
+            } else {
+                return TagParseResult.Invalid("tag JSON missing required 'values' array in $label")
+            }
+        } else {
+            val array = valuesElement as? JsonArray
+                ?: return TagParseResult.Invalid("tag JSON 'values' must be an array in $label")
+            for (entry in array) {
+                val validEntry = (entry is JsonPrimitive && entry.isString) || entry is JsonObject
+                if (!validEntry) {
+                    return TagParseResult.Invalid("tag JSON 'values' contains non-string/non-object entry in $label")
+                }
+            }
+            array.toList()
         }
-        if (existing["replace"] == null && incoming["replace"] != null) {
-            merged["replace"] = incoming["replace"]!!
-        }
-        merged["values"] = JsonArray(values.values.toList())
-        return RESOURCE_JSON.encodeToString(JsonElement.serializer(), JsonObject(merged)) + "\n"
+
+        val extraKeys = root.keys - setOf("values", "replace")
+        return TagParseResult.Valid(
+            values = values,
+            explicitReplace = explicitReplace,
+            effectiveReplace = explicitReplace ?: false,
+            extraKeys = extraKeys
+        )
     }
+
+    private fun mergeTagJsonStrict(
+        existingBytes: ByteArray,
+        incomingBytes: ByteArray,
+        existingLabel: String,
+        incomingLabel: String
+    ): TagMergeResult {
+        val existing = when (val parsed = parseStrictTagJson(existingBytes, existingLabel, requireValuesArray = true)) {
+            is TagParseResult.Invalid -> return TagMergeResult.Refused(parsed.reason)
+            is TagParseResult.Valid -> parsed
+        }
+        val incoming = when (val parsed = parseStrictTagJson(incomingBytes, incomingLabel, requireValuesArray = true)) {
+            is TagParseResult.Invalid -> return TagMergeResult.Refused(parsed.reason)
+            is TagParseResult.Valid -> parsed
+        }
+        if (existing.effectiveReplace != incoming.effectiveReplace) {
+            return TagMergeResult.Refused(
+                "conflicting 'replace' flags (${existing.effectiveReplace} in $existingLabel vs " +
+                    "${incoming.effectiveReplace} in $incomingLabel)"
+            )
+        }
+        if (existingBytes.contentEquals(incomingBytes)) {
+            return TagMergeResult.Merged(existingBytes)
+        }
+        val extraKeys = (existing.extraKeys + incoming.extraKeys).sorted()
+        if (extraKeys.isNotEmpty()) {
+            return TagMergeResult.Refused(
+                "unproven or conflicting non-values key(s) ${extraKeys.joinToString(", ")} while merging " +
+                    "$incomingLabel into $existingLabel"
+            )
+        }
+        val mergedValues = linkedSetOf<JsonElement>()
+        mergedValues.addAll(existing.values)
+        mergedValues.addAll(incoming.values)
+
+        val merged = linkedMapOf<String, JsonElement>()
+        if (existing.explicitReplace != null || incoming.explicitReplace != null) {
+            merged["replace"] = JsonPrimitive(existing.effectiveReplace)
+        }
+        merged["values"] = JsonArray(mergedValues.toList())
+        val encoded = RESOURCE_JSON.encodeToString(JsonElement.serializer(), JsonObject(merged)) + "\n"
+        return TagMergeResult.Merged(encoded.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun applyResourceLayout(plan: ResourceLayoutPlan, mutationHook: ((Path) -> Unit)? = null) {
+        require(plan.accepted) { "Resource layout plan refused: ${plan.blockers.joinToString("; ")}" }
+
+        // Pre-verify unchanged inputs before mutating anything on disk
+        for ((path, expectedSha) in plan.originalHashes) {
+            if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
+                sha256Hex(Files.readAllBytes(path)) != expectedSha
+            ) {
+                throw IllegalStateException("Resource changed after preflight planning: $path")
+            }
+        }
+        for (target in plan.writes.keys) {
+            if (target !in plan.originalHashes && Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                throw IllegalStateException("Target path appeared after preflight planning: $target")
+            }
+        }
+
+        val createdDirs = mutableListOf<Path>()
+        val writtenFiles = mutableListOf<AppliedFileWrite>()
+        val deletedFiles = mutableListOf<Pair<Path, ByteArray>>()
+        val removedDirs = mutableListOf<Path>()
+
+        fun ensureDirTracked(dir: Path) {
+            val missing = mutableListOf<Path>()
+            var cursor: Path? = dir.toAbsolutePath().normalize()
+            while (cursor != null && !Files.exists(cursor, LinkOption.NOFOLLOW_LINKS)) {
+                missing.add(cursor)
+                cursor = cursor.parent
+            }
+            for (d in missing.asReversed()) {
+                Files.createDirectory(d)
+                createdDirs.add(d)
+            }
+        }
+
+        try {
+            for (dir in plan.createdDirs) {
+                ensureDirTracked(dir)
+            }
+            for ((target, bytes) in plan.writes) {
+                ensureDirTracked(target.parent)
+                val expectedOriginalSha = plan.originalHashes[target]
+                mutationHook?.invoke(target)
+                val writtenSha = sha256Hex(bytes)
+                if (expectedOriginalSha == null) {
+                    if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IllegalStateException("Refusing to overwrite unexpected target file: $target")
+                    }
+                    writeNewFileExclusively(target, bytes)
+                    writtenFiles.add(
+                        AppliedFileWrite(
+                            path = target,
+                            existedBefore = false,
+                            previousBytes = null,
+                            writtenSha256 = writtenSha
+                        )
+                    )
+                } else {
+                    if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IllegalStateException("Refusing to overwrite missing or non-regular target file: $target")
+                    }
+                    val currentBytes = Files.readAllBytes(target)
+                    if (sha256Hex(currentBytes) != expectedOriginalSha) {
+                        throw IllegalStateException("Refusing to overwrite target modified after preflight: $target")
+                    }
+                    replaceVerifiedFileAtomically(target, expectedOriginalSha, bytes)
+                    writtenFiles.add(
+                        AppliedFileWrite(
+                            path = target,
+                            existedBefore = true,
+                            previousBytes = currentBytes,
+                            writtenSha256 = writtenSha
+                        )
+                    )
+                }
+            }
+            for (src in plan.deletes) {
+                val expectedSrcSha = requireNotNull(plan.originalHashes[src]) {
+                    "Missing preflight hash for source file scheduled for deletion: $src"
+                }
+                mutationHook?.invoke(src)
+                if (!Files.isRegularFile(src, LinkOption.NOFOLLOW_LINKS)) {
+                    throw IllegalStateException("Refusing to delete missing or non-regular source file: $src")
+                }
+                val currentBytes = Files.readAllBytes(src)
+                if (sha256Hex(currentBytes) != expectedSrcSha) {
+                    throw IllegalStateException("Refusing to delete source modified after preflight: $src")
+                }
+                Files.delete(src)
+                deletedFiles.add(src to currentBytes)
+            }
+            for (dir in plan.prunedDirs) {
+                if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                    val empty = Files.list(dir).use { !it.findFirst().isPresent }
+                    if (empty) {
+                        Files.delete(dir)
+                        removedDirs.add(dir)
+                    }
+                }
+            }
+        } catch (failure: Exception) {
+            var rollbackFailure: Throwable? = null
+            fun recordRollbackError(error: Throwable) {
+                if (rollbackFailure == null) rollbackFailure = error else rollbackFailure!!.addSuppressed(error)
+            }
+
+            for (dir in removedDirs.asReversed()) {
+                runCatching {
+                    if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) {
+                        Files.createDirectory(dir)
+                    }
+                }.onFailure(::recordRollbackError)
+            }
+            for ((path, prevBytes) in deletedFiles.asReversed()) {
+                runCatching {
+                    Files.createDirectories(path.parent)
+                    if (Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IllegalStateException(
+                            "Rollback refused to overwrite foreign file at deleted source path: $path"
+                        )
+                    }
+                    writeNewFileExclusively(path, prevBytes)
+                }.onFailure(::recordRollbackError)
+            }
+            for (write in writtenFiles.asReversed()) {
+                runCatching {
+                    if (!Files.isRegularFile(write.path, LinkOption.NOFOLLOW_LINKS)) {
+                        throw IllegalStateException(
+                            "Rollback refused: written target is missing or non-regular: ${write.path}"
+                        )
+                    }
+                    val currentSha = sha256Hex(Files.readAllBytes(write.path))
+                    if (currentSha != write.writtenSha256) {
+                        throw IllegalStateException(
+                            "Rollback refused to modify foreign content at ${write.path} " +
+                                "(expected ${write.writtenSha256}, found $currentSha)"
+                        )
+                    }
+                    if (write.existedBefore) {
+                        replaceVerifiedFileAtomically(
+                            write.path,
+                            write.writtenSha256,
+                            requireNotNull(write.previousBytes)
+                        )
+                    } else {
+                        Files.delete(write.path)
+                    }
+                }.onFailure(::recordRollbackError)
+            }
+            for (dir in createdDirs.asReversed()) {
+                runCatching {
+                    if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                        val empty = Files.list(dir).use { !it.findFirst().isPresent }
+                        if (empty) Files.delete(dir)
+                    }
+                }.onFailure(::recordRollbackError)
+            }
+
+            val rbError = rollbackFailure
+            if (rbError != null) {
+                failure.addSuppressed(rbError)
+                throw failure
+            }
+            throw ResourceLayoutRolledBackException(
+                "Resource layout migration failed and rolled back cleanly: ${failure.message}",
+                failure
+            )
+        }
+    }
+
+    private fun writeNewFileExclusively(target: Path, bytes: ByteArray) {
+        val temp = Files.createTempFile(target.parent, ".${target.fileName}.", ".modporter.tmp")
+        try {
+            Files.write(temp, bytes)
+            try {
+                Files.createLink(target, temp)
+            } catch (_: UnsupportedOperationException) {
+                Files.move(temp, target)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private fun replaceVerifiedFileAtomically(target: Path, expectedSha256: String, bytes: ByteArray) {
+        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) ||
+            sha256Hex(Files.readAllBytes(target)) != expectedSha256
+        ) {
+            throw IllegalStateException("Refusing to overwrite modified target file: $target")
+        }
+        val temp = Files.createTempFile(target.parent, ".${target.fileName}.", ".modporter.tmp")
+        try {
+            Files.write(temp, bytes)
+            try {
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    private fun decodeUtf8Strict(bytes: ByteArray): String? =
+        try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: CharacterCodingException) {
+            null
+        }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     private fun findResourceDirs(projectDir: Path): List<Path> {
         val dirs = mutableListOf<Path>()
@@ -667,56 +1280,31 @@ class ResourceMigrationPass(
     }
 
     /**
-     * Find and transform template mods.toml files (used by Groovy template expansion in build.gradle).
-     * These need the same transformations as regular mods.toml plus template variable renames.
+     * Append optional tool credits to migrated template mods.toml files (rename and content
+     * migration are preflighted and applied transactionally in [planResourceLayout]).
      */
-    private fun migrateTemplateFiles(projectDir: Path, changes: MutableList<Change>, errors: MutableList<String>, dryRun: Boolean) {
-        val templateDirs = listOf(
-            projectDir.resolve("src/main/templates"),
-            projectDir.resolve("src/generated/templates"),
-        )
-
+    private fun migrateTemplateFiles(templateDirs: List<Path>, changes: MutableList<Change>, dryRun: Boolean) {
+        if (!addToolCredit) return
         for (templateDir in templateDirs) {
             val modsToml = templateDir.resolve("META-INF/mods.toml")
-            if (!modsToml.exists()) continue
-
             val target = templateDir.resolve("META-INF/neoforge.mods.toml")
-            changes.add(Change(
-                file = modsToml, line = 0,
-                description = "Rename template mods.toml -> neoforge.mods.toml",
-                before = "templates/META-INF/mods.toml",
-                after = "templates/META-INF/neoforge.mods.toml",
-                confidence = Confidence.HIGH,
-                ruleId = "res-template-mods-toml"
-            ))
-
-            if (!dryRun) {
-                Files.move(modsToml, target, StandardCopyOption.REPLACE_EXISTING)
-                // Fix template variable references BEFORE transformModsToml
-                // (so that ${forge_version_range} becomes ${neoforge_version_range}
-                // instead of being resolved as a fixed version range)
-                transformTemplateVariables(target)
-                transformModsToml(target)
-            }
-            if (addToolCredit) {
-                val creditFile = target.takeIf { it.exists() } ?: modsToml.takeIf { it.exists() }
-                if (creditFile != null) {
-                    appendToolCredit(creditFile, changes, dryRun)
-                }
+            val creditFile = target.takeIf { it.exists() } ?: modsToml.takeIf { it.exists() }
+            if (creditFile != null) {
+                appendToolCredit(creditFile, changes, dryRun)
             }
         }
     }
 
     /**
-     * Fix Groovy template variable references in template mods.toml files.
+     * Fix Groovy template variable references in template mods.toml content.
      * e.g., ${forge_version_range} -> ${neoforge_version_range}
      *        ${forge_version} -> ${neo_forge_version}
      */
-    private fun transformTemplateVariables(file: Path) {
-        var content = file.readText()
+    private fun transformTemplateVariablesContent(rawContent: String): String {
+        var content = rawContent
         content = content.replace("\${forge_version_range}", "\${neoforge_version_range}")
         content = content.replace("\${forge_version}", "\${neo_forge_version}")
-        file.writeText(content)
+        return content
     }
 
     /**
@@ -732,7 +1320,11 @@ class ResourceMigrationPass(
      * 7. Remove clientSideOnly field
      */
     internal fun transformModsToml(file: Path) {
-        var content = file.readText()
+        file.writeText(transformModsTomlContent(file.readText()))
+    }
+
+    private fun transformModsTomlContent(rawContent: String): String {
+        var content = rawContent
 
         // 1. Update loader version range: [47,) or similar Forge ranges → [1,) (official NeoForge MDK value)
         content = content.replace(
@@ -770,7 +1362,7 @@ class ResourceMigrationPass(
         // Clean up any double blank lines left from removals
         content = content.replace(Regex("""\n{3,}"""), "\n\n")
 
-        file.writeText(content)
+        return content
     }
 
     private fun appendToolCredit(file: Path, changes: MutableList<Change>, dryRun: Boolean) {
@@ -1769,60 +2361,118 @@ class ResourceMigrationPass(
         Regex("""^\s*\[\[\s*dependencies\.[^]\r\n#]+\]\]\s*(?:#.*)?$""").matches(line)
 
     /**
-     * Split data/forge/ into data/c/ (tags) and data/neoforge/ (everything else).
+     * Split data/forge/ into data/c/ (tags) and data/neoforge/ (everything else) during preflight.
      * In NeoForge 1.21.1, forge: tags moved to the unified c: (common) namespace,
      * while non-tag data (loot modifiers, biome modifiers) uses neoforge: namespace.
      */
-    private fun migrateForgeDataDir(forgeDataDir: Path, resourceDir: Path, changes: MutableList<Change>, errors: MutableList<String>) {
-        val tagsDir = forgeDataDir.resolve("tags")
-        val cDataDir = resourceDir.resolve("data/c")
-        val neoforgeDataDir = resourceDir.resolve("data/neoforge")
+    private fun migrateForgeDataDir(
+        forgeDataDir: Path,
+        resourceDir: Path,
+        workingFiles: LinkedHashMap<Path, ByteArray>,
+        symlinkPaths: Set<Path>,
+        allExistingDirs: List<Path>,
+        changes: MutableList<Change>,
+        blockers: MutableList<String>,
+        requiredTargetDirs: MutableSet<Path>,
+        candidatePrunedDirs: MutableSet<Path>
+    ) {
+        val forgeSymlinks = symlinkPaths.filter { it == forgeDataDir || it.startsWith(forgeDataDir) }
+        if (forgeSymlinks.isNotEmpty()) {
+            blockers.add(
+                "Resource migration refused [res-forge-namespace] $forgeDataDir: symbolic link input is not admitted (${forgeSymlinks.first()})"
+            )
+            return
+        }
 
-        try {
-            // Move tags/ -> data/c/tags/
-            if (tagsDir.exists()) {
-                cDataDir.resolve("tags").createDirectories()
-                Files.walk(tagsDir).filter { Files.isRegularFile(it) }.forEach { file ->
-                    val relative = tagsDir.relativize(file)
-                    val target = cDataDir.resolve("tags").resolve(relative)
-                    target.parent.createDirectories()
-                    Files.move(file, target, StandardCopyOption.REPLACE_EXISTING)
+        val tagsDir = forgeDataDir.resolve("tags").normalize()
+        val cTagsDir = resourceDir.resolve("data/c/tags").normalize()
+        val neoforgeDataDir = resourceDir.resolve("data/neoforge").normalize()
+
+        // Any directories inside data/forge/ planned by folder renames will be moved out and pruned.
+        requiredTargetDirs.removeIf { it == forgeDataDir || it.startsWith(forgeDataDir) }
+        allExistingDirs.filter { it == forgeDataDir || it.startsWith(forgeDataDir) }.forEach { dir ->
+            candidatePrunedDirs.add(dir)
+        }
+
+        // Move/merge tags/ -> data/c/tags/
+        val forgeTagFiles = workingFiles.keys.filter { it.startsWith(tagsDir) }.sortedBy { it.toString() }
+        if (forgeTagFiles.isNotEmpty() || Files.isDirectory(tagsDir, LinkOption.NOFOLLOW_LINKS)) {
+            changes.add(Change(
+                file = tagsDir, line = 0,
+                description = "Migrate data/forge/tags/ -> data/c/tags/ (common tag namespace)",
+                before = "data/forge/tags/", after = "data/c/tags/",
+                confidence = Confidence.HIGH, ruleId = "res-forge-to-c-tags"
+            ))
+            requiredTargetDirs.add(cTagsDir)
+            for (file in forgeTagFiles) {
+                val relative = tagsDir.relativize(file)
+                val target = cTagsDir.resolve(relative).normalize()
+                val incomingBytes = workingFiles.getValue(file)
+                val existingBytes = workingFiles[target]
+                val isJson = file.toString().endsWith(".json")
+
+                if (existingBytes == null) {
+                    if (isJson) {
+                        when (val parsed = parseStrictTagJson(incomingBytes, file.toString(), requireValuesArray = false)) {
+                            is TagParseResult.Invalid -> {
+                                blockers.add("Resource migration refused [res-forge-to-c-tags] $file: ${parsed.reason}")
+                                continue
+                            }
+                            is TagParseResult.Valid -> Unit
+                        }
+                    }
+                    workingFiles[target] = incomingBytes
+                    workingFiles.remove(file)
+                } else if (isJson) {
+                    when (val merged = mergeTagJsonStrict(existingBytes, incomingBytes, target.toString(), file.toString())) {
+                        is TagMergeResult.Merged -> {
+                            workingFiles[target] = merged.bytes
+                            workingFiles.remove(file)
+                        }
+                        is TagMergeResult.Refused -> {
+                            blockers.add("Resource migration refused [res-forge-to-c-tags] $target: ${merged.reason}")
+                        }
+                    }
+                } else if (existingBytes.contentEquals(incomingBytes)) {
+                    workingFiles.remove(file)
+                } else {
+                    blockers.add(
+                        "Resource migration refused [res-forge-to-c-tags] $target: conflicting non-JSON file " +
+                            "content between $file and existing $target"
+                    )
                 }
-                changes.add(Change(
-                    file = tagsDir, line = 0,
-                    description = "Migrate data/forge/tags/ -> data/c/tags/ (common tag namespace)",
-                    before = "data/forge/tags/", after = "data/c/tags/",
-                    confidence = Confidence.HIGH, ruleId = "res-forge-to-c-tags"
-                ))
             }
+        }
 
-            // Move remaining non-tag content -> data/neoforge/
-            val remaining = Files.walk(forgeDataDir)
-                .filter { Files.isRegularFile(it) }
-                .toList()
-            if (remaining.isNotEmpty()) {
-                neoforgeDataDir.createDirectories()
-                for (file in remaining) {
-                    val relative = forgeDataDir.relativize(file)
-                    val target = neoforgeDataDir.resolve(relative)
-                    target.parent.createDirectories()
-                    Files.move(file, target, StandardCopyOption.REPLACE_EXISTING)
+        // Move remaining non-tag content -> data/neoforge/ (fail closed on differing target)
+        val remaining = workingFiles.keys
+            .filter { it.startsWith(forgeDataDir) && !it.startsWith(tagsDir) }
+            .sortedBy { it.toString() }
+        if (remaining.isNotEmpty()) {
+            changes.add(Change(
+                file = forgeDataDir, line = 0,
+                description = "Migrate data/forge/ (non-tags) -> data/neoforge/",
+                before = "data/forge/", after = "data/neoforge/",
+                confidence = Confidence.HIGH, ruleId = "res-forge-to-neoforge"
+            ))
+            requiredTargetDirs.add(neoforgeDataDir)
+            for (file in remaining) {
+                val relative = forgeDataDir.relativize(file)
+                val target = neoforgeDataDir.resolve(relative).normalize()
+                val incomingBytes = workingFiles.getValue(file)
+                val existingBytes = workingFiles[target]
+                if (existingBytes == null) {
+                    workingFiles[target] = incomingBytes
+                    workingFiles.remove(file)
+                } else if (existingBytes.contentEquals(incomingBytes)) {
+                    workingFiles.remove(file)
+                } else {
+                    blockers.add(
+                        "Resource migration refused [res-forge-to-neoforge] $target: conflicting non-tag content " +
+                            "between $file and existing $target"
+                    )
                 }
-                changes.add(Change(
-                    file = forgeDataDir, line = 0,
-                    description = "Migrate data/forge/ (non-tags) -> data/neoforge/",
-                    before = "data/forge/", after = "data/neoforge/",
-                    confidence = Confidence.HIGH, ruleId = "res-forge-to-neoforge"
-                ))
             }
-
-            // Clean up empty forge directory
-            Files.walk(forgeDataDir)
-                .sorted(Comparator.reverseOrder())
-                .filter { Files.isDirectory(it) }
-                .forEach { try { Files.deleteIfExists(it) } catch (_: Exception) {} }
-        } catch (e: Exception) {
-            errors.add("Failed to migrate data/forge: ${e.message}")
         }
     }
 
