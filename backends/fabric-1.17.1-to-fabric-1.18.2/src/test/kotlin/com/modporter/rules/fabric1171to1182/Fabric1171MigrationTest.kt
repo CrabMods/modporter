@@ -1087,6 +1087,42 @@ class Fabric1171MigrationTest {
     """
     private val forward = "$forwardCall long[] h = {32L};"
 
+    @Test fun invokedHelpersBindVerticalArgumentsToSourceParameters() {
+        val methods = """
+            Object get() {
+                return (java.util.function.IntConsumer) v -> { long n = 32L; n += v; };
+            }
+            void send(int x) { Forward.call(get(), x); }
+        """
+        val box = "$forwardCall class Box { $methods }"
+        // checkVerticalFlows also reruns each case with 7 in place of every height read.
+        checkVerticalFlows(
+            "$box new Box().send(world.floorOld()); return true;",
+            """
+                $box
+                class Relay {
+                    static void pass(Box box, int ignored, int x) { box.send(x); }
+                }
+                Relay.pass(new Box(), world.floorOld(), world.floorOld());
+                return true;
+            """,
+            """
+                $box
+                class Relay { Relay(int x) { new Box().send(x); } }
+                new Relay(world.floorOld());
+                return true;
+            """,
+            """
+                $forwardCall
+                class Base { void send(int x) {} }
+                class Box extends Base { $methods }
+                Base target = new Box();
+                target.send(world.floorOld());
+                return true;
+            """
+        )
+    }
+
     @Test fun erasedAndInlineCallbacksReceiveVerticalArguments() {
         val lambda = "(java.util.function.IntConsumer) (v -> h[0] += v)"
         val anonymous = "new java.util.function.IntConsumer() { public void accept(int v) { h[0] += v; } }"
@@ -1383,6 +1419,63 @@ class Fabric1171MigrationTest {
         """.trimIndent()))
         val result = run(preview = true)
         assertEquals(0, result.totalErrors, result.toString())
+    }
+
+    @Test fun explicitSuperInitDoesNotReachTheWrapperOverride() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            static class Base { void init() {} }
+            static class Plain extends Base {
+                final Object value = new Object();
+                Plain() { super.init(); }
+                @Override void init() { unused(); }
+                static Object unused() { return null; }
+                static Plain build(int ignored) { return new Plain(); }
+            }
+            static void consume(Object value, int y) {}
+            boolean height(World world) {
+                Object third = Plain.build(0).value;
+                consume(third, world.floorOld());
+                long n = 32L;
+                n += 1;
+                return true;
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
+        javaFile.writeText(code.replace("super.init();", "this.init();"))
+        refused("yarn", "Unresolved vertical bound")
+    }
+
+    @Test fun superCallsAndReferencesBindOnlyTheSelectedBody() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world) {
+                $forwardCall
+                class Base { void take(int v) {} }
+                class Outer extends Base {
+                    @Override void take(int v) { long n = 32L; n += v; }
+                    void run() {
+                        super.take(world.floorOld());
+                        Forward.call((java.util.function.IntConsumer) super::take, world.floorOld());
+                    }
+                    class Inner {
+                        void run() {
+                            Outer.super.take(world.floorOld());
+                            Forward.call((java.util.function.IntConsumer) Outer.super::take, world.floorOld());
+                        }
+                    }
+                }
+                Outer outer = new Outer();
+                outer.run();
+                outer.new Inner().run();
+                return true;
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
+        javaFile.writeText(code.replace("Outer.super::take", "Outer.this::take"))
+        refused("yarn", "Unresolved vertical bound")
     }
 
     @Test fun opaqueAlternativeGuardsPreviouslyVisitedFactoryScopes() {

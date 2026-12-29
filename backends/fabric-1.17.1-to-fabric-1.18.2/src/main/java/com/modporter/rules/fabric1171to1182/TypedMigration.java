@@ -385,6 +385,8 @@ final class TypedMigration {
             private final Map<Tree, Set<Element>> mutations = new IdentityHashMap<>();
             private record CallInput(TreePath path, boolean callback) {}
             private final Map<Tree, List<CallInput>> calls = new IdentityHashMap<>();
+            private record CallArg(ExecutableElement method, boolean exact, int index) {}
+            private final Map<Tree, CallArg> callArgs = new IdentityHashMap<>();
             private final List<List<CallInput>> queries = new ArrayList<>();
             private final List<List<TreePath>> stores = new ArrayList<>();
             private final Set<Tree> opaqueScopes = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -485,14 +487,31 @@ final class TypedMigration {
                     !owner.getModifiers().contains(Modifier.FINAL);
             }
 
-            // Resolve only after indexing all units. The selected declaration may have no
-            // body of its own, and a local or anonymous subclass can expose distinct storage.
-            private List<TreePath> dispatchTargets(ExecutableElement method) {
+            private static boolean isSuperReceiver(ExpressionTree receiver) {
+                return receiver instanceof IdentifierTree id && id.getName().contentEquals("super") ||
+                    receiver instanceof MemberSelectTree select && select.getIdentifier().contentEquals("super");
+            }
+
+            private static boolean isSuperDispatch(MethodInvocationTree node) {
+                return node.getMethodSelect() instanceof MemberSelectTree select && isSuperReceiver(select.getExpression());
+            }
+
+            private static boolean isSuperDispatch(MemberReferenceTree node) {
+                return isSuperReceiver(node.getQualifierExpression());
+            }
+
+            private List<TreePath> declaredBody(ExecutableElement method) {
+                TreePath declaration = declarations.get(method);
+                return declaration != null && declaration.getLeaf() instanceof MethodTree tree && tree.getBody() != null
+                    ? List.of(declaration) : List.of();
+            }
+
+            // Resolve only after indexing all units. Explicit super calls must bypass the
+            // virtual target cache even when the same declaration is also called virtually.
+            private List<TreePath> dispatchTargets(ExecutableElement method, boolean exact) {
+                if (exact) return declaredBody(method);
                 return dispatch.computeIfAbsent(method, selected -> {
-                    var bodies = new LinkedHashSet<TreePath>();
-                    TreePath declaration = declarations.get(selected);
-                    if (declaration != null && declaration.getLeaf() instanceof MethodTree tree &&
-                            tree.getBody() != null) bodies.add(declaration);
+                    var bodies = new LinkedHashSet<>(declaredBody(selected));
                     if (virtual(selected) && selected.getEnclosingElement() instanceof TypeElement base) {
                         TypeMirror erasedBase = types.erasure(base.asType());
                         for (Element element : declarations.keySet()) {
@@ -642,8 +661,9 @@ final class TypedMigration {
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     // this()/super() and void or primitive helpers can install callbacks.
                     Element selected = trees.getElement(getCurrentPath());
+                    boolean exact = isSuperDispatch(node);
                     List<TreePath> targets = selected instanceof ExecutableElement method
-                        ? dispatchTargets(method) : List.of();
+                        ? dispatchTargets(method, exact) : List.of();
                     work.addAll(targets);
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
                     if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID) {
@@ -651,7 +671,8 @@ final class TypedMigration {
                         if (selected instanceof ExecutableElement method) {
                             // An unknown implementation can expose mutable storage or another
                             // executable. A final JDK value cannot carry either one.
-                            if ((targets.isEmpty() || openDispatch(method)) && !valueType(result, false)) opaque = true;
+                            if ((targets.isEmpty() || (!exact && openDispatch(method))) &&
+                                    !valueType(result, false)) opaque = true;
                         } else opaque = true;
                     }
                     return super.visitMethodInvocation(node, p);
@@ -661,9 +682,10 @@ final class TypedMigration {
                     hasCallback = true;
                     Element target = trees.getElement(getCurrentPath());
                     if (target instanceof ExecutableElement method) {
-                        List<TreePath> targets = dispatchTargets(method);
+                        boolean exact = isSuperDispatch(node);
+                        List<TreePath> targets = dispatchTargets(method, exact);
                         work.addAll(targets);
-                        if (targets.isEmpty() || openDispatch(method)) opaque = true;
+                        if (targets.isEmpty() || (!exact && openDispatch(method))) opaque = true;
                         if (method.getKind() == ElementKind.CONSTRUCTOR) {
                             inspectConstruction((TypeElement) method.getEnclosingElement());
                         }
@@ -673,7 +695,7 @@ final class TypedMigration {
 
                 @Override public Void visitNewClass(NewClassTree node, Void p) {
                     if (trees.getElement(getCurrentPath()) instanceof ExecutableElement ctor) {
-                        work.addAll(dispatchTargets(ctor));
+                        work.addAll(dispatchTargets(ctor, true));
                         inspectConstruction((TypeElement) ctor.getEnclosingElement());
                     } else opaque = true;
                     scan(node.getEnclosingExpression(), p);
@@ -784,7 +806,7 @@ final class TypedMigration {
                     if (!result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
                             trees.getElement(getCurrentPath()) instanceof ExecutableElement method && !query(method)) {
                         // A non-functional wrapper can expose a callback through a field.
-                        for (TreePath target : dispatchTargets(method)) include(target);
+                        for (TreePath target : dispatchTargets(method, isSuperDispatch(node))) include(target);
                     }
                     return super.visitMethodInvocation(node, p);
                 }
@@ -1078,7 +1100,7 @@ final class TypedMigration {
                     if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
                             (possibleCallable(result) ||
                              trees.getElement(getCurrentPath()) instanceof ExecutableElement method &&
-                                 !dispatchTargets(method).isEmpty())) {
+                                 !dispatchTargets(method, isSuperDispatch(node)).isEmpty())) {
                         work.add(getCurrentPath());
                         return null;
                     }
@@ -1143,9 +1165,10 @@ final class TypedMigration {
                                 TreePath input = new TreePath(path, argument);
                                 if (!trees.getTypeMirror(input).getKind().isPrimitive()) scan(input, null);
                             }
-                            List<TreePath> targets = dispatchTargets(method);
+                            boolean exact = isSuperDispatch(call);
+                            List<TreePath> targets = dispatchTargets(method, exact);
                             for (TreePath target : targets) callback(target);
-                            if (targets.isEmpty() || openDispatch(method)) opaque = true;
+                            if (targets.isEmpty() || (!exact && openDispatch(method))) opaque = true;
                         } else if (node instanceof IdentifierTree && variable(path) != null) {
                             reference(variable(path));
                         } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree) {
@@ -1184,7 +1207,7 @@ final class TypedMigration {
                         ? new TreePath(new TreePath(path, select), select.getExpression()) : null;
                     if (!indexComparison(node, method, receiver)) {
                         if (returnsLiteral(node, method, trees)) literalResults.add(node);
-                        indexCall(method, receiver, node.getArguments());
+                        indexCall(method, isSuperDispatch(node), receiver, node.getArguments());
                     }
                 }
                 return super.visitMethodInvocation(node, p);
@@ -1195,12 +1218,13 @@ final class TypedMigration {
                 if (trees.getElement(path) instanceof ExecutableElement constructor) {
                     TreePath enclosing = node.getEnclosingExpression() == null ? null :
                         new TreePath(path, node.getEnclosingExpression());
-                    indexCall(constructor, enclosing, node.getArguments());
+                    indexCall(constructor, true, enclosing, node.getArguments());
                 }
                 return super.visitNewClass(node, p);
             }
 
-            private void indexCall(ExecutableElement method, TreePath receiver, List<? extends ExpressionTree> args) {
+            private void indexCall(ExecutableElement method, boolean exact, TreePath receiver,
+                                   List<? extends ExpressionTree> args) {
                 var inputs = new ArrayList<CallInput>();
                 boolean query = query(method);
                 if (receiver != null) {
@@ -1209,6 +1233,7 @@ final class TypedMigration {
                 }
                 var parameters = method.getParameters();
                 for (int i = 0; i < args.size(); i++) {
+                    callArgs.put(args.get(i), new CallArg(method, exact, i));
                     TreePath arg = new TreePath(getCurrentPath(), args.get(i));
                     int index = Math.min(i, parameters.size() - 1);
                     TypeMirror formal = parameters.get(index).asType();
@@ -1317,6 +1342,16 @@ final class TypedMigration {
                         for (Element target : mutations.getOrDefault(node, Set.of())) propagateMutation(target, mutated);
                         List<CallInput> call = calls.get(node);
                         if (call != null) propagateCall(call, mutated);
+                        // Reference propagation consumes the whole call once. Each vertical
+                        // argument still reaches its own formal, possibly on a later pass.
+                        CallArg arg = callArgs.remove(node);
+                        if (arg != null) {
+                            for (TreePath target : dispatchTargets(arg.method(), arg.exact())) {
+                                var targetMethod = (ExecutableElement) trees.getElement(target);
+                                var params = targetMethod.getParameters();
+                                if (!params.isEmpty()) taint(params.get(Math.min(arg.index(), params.size() - 1)));
+                            }
+                        }
                         definitions.getOrDefault(node, Set.of()).forEach(this::taint);
                     }
                 }
