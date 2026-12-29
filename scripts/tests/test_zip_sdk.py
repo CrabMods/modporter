@@ -1,3 +1,4 @@
+import base64
 import copy
 import json
 import os
@@ -191,6 +192,8 @@ class PublicSdkTests(unittest.TestCase):
         import cross_loader_sdk as cross
 
         def synthetic(route, work, mapping):
+            for name, content in tables.items():
+                (work / name).write_bytes(base64.b64decode(content))
             lock = self.example(route, work)
             data = json.loads(lock.read_bytes())
             for side, platform in zip(("source", "target"), route.split("-to-")):
@@ -206,7 +209,25 @@ class PublicSdkTests(unittest.TestCase):
             self.assertEqual(sdk.JDKS[route], (17,))
             recipe = sdk.module(ROOT / "backends" / route / "validation/prepare_sdk.py")
             self.assertEqual(recipe.ROUTE, route)
-            with tempfile.TemporaryDirectory() as temp, patch.object(sdk, "prepare", side_effect=synthetic) as build:
+            def properties(kind, filename):
+                path, = (ROOT / "backends" / route / "src" / kind / "resources").rglob(filename)
+                return dict(line.split("=", 1) for line in path.read_text().splitlines()
+                            if line and not line.startswith("#"))
+
+            tables = properties("test", "fixture-tables.properties")
+            production = properties("main", "mapping-pins.properties")
+            fixture = properties("test", "mapping-pins.properties")
+            version = route.split("-")[1]
+            pins = {}
+            for namespace in ("official", "yarn", "intermediary"):
+                name, algorithm, digest = cross.proof_pin(version, namespace)
+                self.assertEqual(production[namespace + ".file"], name)
+                self.assertEqual(production[namespace + ".digest"], digest)
+                self.assertNotEqual(fixture[namespace + ".digest"], digest)
+                pins[namespace] = (name, algorithm, fixture[namespace + ".digest"])
+
+            with tempfile.TemporaryDirectory() as temp, patch.object(sdk, "prepare", side_effect=synthetic) as build, \
+                    patch.object(cross, "proof_pin", side_effect=lambda v, ns: pins[ns]):
                 cache = Path(temp).resolve()
                 yarn = sdk.cached_pair(route, False, cache, "pin", "yarn")
                 self.assertEqual(yarn, sdk.cached_pair(route, True, cache, "pin", "yarn"))
@@ -222,6 +243,20 @@ class PublicSdkTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Yarn"):
                         sdk.cached_pair(route, False, cache, "pin", "official")
                     self.assertEqual(build.call_count, 1)
+
+                # A valid re-hashed archive with an unreviewed foreign class must still fail.
+                data = json.loads(yarn.read_bytes())
+                side = "source" if route in sdk.CROSS_LOADER_FABRIC_ROUTES else "target"
+                jar = yarn.parent / data[side]["path"]
+                with zipfile.ZipFile(jar, "a") as archive:
+                    archive.writestr("net/minecraft/world/item/CreativeModeTab.class", b"mixed")
+                data[side]["sha256"] = sdk.digest(jar)
+                yarn.write_text(json.dumps(data))
+                with self.assertRaisesRegex(ValueError, "namespace class"):
+                    sdk.validate(yarn, route, "yarn")
+                (yarn.parent / pins["yarn"][0]).write_bytes(b"wrong build")
+                with self.assertRaisesRegex(ValueError, "Changed mapping namespace proof"):
+                    sdk.validate(yarn, route, "yarn")
 
     def test_cross_loader_mapping_selection_requires_proof(self):
         import cross_loader_sdk as cross

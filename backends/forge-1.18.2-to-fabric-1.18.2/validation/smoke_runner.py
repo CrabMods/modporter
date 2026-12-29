@@ -1,7 +1,7 @@
-"""Standalone component gate. Uses the public recipe or an explicit verified lock."""
+"""Standalone component gate. Uses the exact public ZIP and its SDK cache."""
 import argparse
 import hashlib
-import importlib.util
+import sys
 import json
 import os
 from pathlib import Path
@@ -122,14 +122,16 @@ def digest(path):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    sys.path.insert(0, str(BACKEND.parents[1] / "scripts"))
+    from cross_loader_smoke import cold_launcher, offline_lock
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--route", required=True, choices=[ROUTE])
-    parser.add_argument("--jar", required=True, type=Path)
+    parser.add_argument("--distribution", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FORGE1182_FABRIC1182_SDK_LOCK"))
     args = parser.parse_args()
-    producer = args.jar.resolve(strict=True)
+    producer = args.distribution.resolve(strict=True)
     work = args.work.resolve(strict=True)
     jdk = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
     java = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -137,24 +139,17 @@ def main():
     env = dict(os.environ, JAVA_HOME=str(jdk), GRADLE_USER_HOME=str(home))
     src, out, report = work / "native", work / "ported", work / "report.md"
     rules = work / "rule-report.json"
-    if any(p.exists() for p in (src, out, report, rules, args.result)):
+    if args.result.resolve().parent != work or any(p.exists() for p in (src, out, report, rules, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
-    if args.sdk_lock is not None:
-        lock = args.sdk_lock.resolve(strict=True)
-    else:
-        spec = importlib.util.spec_from_file_location("route_sdk", BACKEND / "validation/prepare_sdk.py")
-        recipe = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(recipe)
-        lock = Path(recipe.prepare_sdks(work / "sdk", BACKEND.parents[1], gradle_home=home,
-                                        jdk17_home=jdk, mappings="yarn")["sdkLock"])
-    lock_hash = digest(lock)
     producer_hash = digest(producer)
     shutil.copytree(BACKEND / "src/test/resources/forge1182", src)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
     shutil.copy2(BACKEND.parents[1] / wrapper, src / wrapper)
-    subprocess.run([java, "-jar", producer, "port", "--src", src, "--out", out, "--experimental",
-                    "--from", "forge@1.18.2", "--to", "fabric@1.18.2", "--offline",
-                    "--sdk-lock", lock, "--report", report, "--rule-report", rules], env=env, cwd=work, check=True)
+    cli, endpoints, mode = cold_launcher(producer, producer_hash, ROUTE, work, src)
+    subprocess.run([cli, "port", "--src", src, "--out", out, "--experimental", *endpoints,
+                    "--report", report, "--rule-report", rules], cwd=work, check=True, timeout=3600)
+    lock = offline_lock(cli, endpoints, ROUTE, work, mode)
+    lock_hash = digest(lock)
     rules_hash, report_hash = digest(rules), digest(report)
     verify_report(rules, report)
     if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
@@ -174,7 +169,7 @@ def main():
     if (digest(producer) != producer_hash or digest(lock) != lock_hash
             or digest(rules) != rules_hash or digest(report) != report_hash):
         raise RuntimeError("Producer, SDK lock or migration reports changed during smoke")
-    receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
+    receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, mappings=mode, project="ported",
                    report="report.md", ruleReport=rules.name, ruleReportSha256=rules_hash,
                    built=[jar.relative_to(work).as_posix()])
     with args.result.open("x", encoding="utf-8") as stream:

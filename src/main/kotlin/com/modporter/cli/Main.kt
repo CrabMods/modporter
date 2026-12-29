@@ -102,6 +102,10 @@ class PortCommand : CliktCommand(
         .flag(default = false)
 
     override fun run() {
+        migrationUsage {
+            com.modporter.core.pipeline.Pipeline.requireProjectRoot(src)
+            require(out?.none { it.toString() == ".." } != false) { "Output root contains traversal" }
+        }
         val rootStage = if (stageId != null && from != null && from != "auto" && to != null && pipelineId == null)
             migrationUsage { MigrationEngine.resolveExplicitRootStage(src,from!!,to!!,stageId!!,experimental) } else null
         val request = if (rootStage == null) resolveMigrationRequest(src, from, to, pipelineId, experimental) else null
@@ -213,6 +217,7 @@ class AnalyzeCommand : CliktCommand(
     private val ruleReport by option("--rule-report", help = "Write per-rule outcomes to a JSON file").path()
 
     override fun run() {
+        migrationUsage { com.modporter.core.pipeline.Pipeline.requireProjectRoot(src) }
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")

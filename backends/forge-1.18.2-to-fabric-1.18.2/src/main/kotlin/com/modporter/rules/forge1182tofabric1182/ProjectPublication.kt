@@ -1,6 +1,7 @@
 package com.modporter.rules.forge1182tofabric1182
 
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.registry.PhysicalIdentity
 import java.io.IOException
 import java.io.OutputStream
 import java.nio.file.Files
@@ -16,13 +17,14 @@ private fun <T> readStableFile(path: Path, read: (BasicFileAttributes) -> T): T 
     fun attributes(): BasicFileAttributes {
         require(path.toRealPath() == path)
         return Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).also {
-            require(it.isRegularFile && it.fileKey() != null) { "Missing regular file identity" }
+            require(it.isRegularFile) { "Missing regular file identity" }
         }
     }
+    val identity = PhysicalIdentity.key(path)
     val first = attributes()
     val image = read(first)
     val last = attributes()
-    require(first.fileKey() == last.fileKey() && first.creationTime() == last.creationTime() &&
+    require(identity == PhysicalIdentity.key(path) && first.creationTime() == last.creationTime() &&
         first.size() == last.size() && first.lastModifiedTime() == last.lastModifiedTime())
     return image
 }
@@ -31,7 +33,7 @@ private fun <T> readStableFile(path: Path, read: (BasicFileAttributes) -> T): T 
 internal data class FileImage(val key: Any, val created: FileTime, val text: String) {
     companion object {
         fun read(path: Path): FileImage = readStableFile(path) {
-            FileImage(it.fileKey(), it.creationTime(), Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes().decodeToString(throwOnInvalidSequence = true) })
+            FileImage(PhysicalIdentity.key(path), it.creationTime(), Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes().decodeToString(throwOnInvalidSequence = true) })
         }
     }
 }
@@ -50,7 +52,7 @@ internal data class ResourceImage(val key: Any, val created: FileTime, val sha25
                     it.transferTo(OutputStream.nullOutputStream())
                 }
             }
-            ResourceImage(attributes.fileKey(), attributes.creationTime(), HexFormat.of().formatHex(digest.digest()))
+            ResourceImage(PhysicalIdentity.key(path), attributes.creationTime(), HexFormat.of().formatHex(digest.digest()))
         }
     }
 }
@@ -158,58 +160,60 @@ internal fun publish(
     require(writes.keys.all { it == JSON || it in inputs }) { "Unreviewed publication" }
     val dir = root.resolve(".modporter-forge1182-fabric1182")
     val guard = Journal(dir, (inputs.keys + writes.keys).map { root.resolve(it) })
-    // Reserve the new descriptor first. Filesystems without hard links fail before any input moves.
-    val ordered = listOf(JSON) + writes.keys.filterNot { it == JSON }
-    val steps = ordered.mapIndexed { index, key -> PublicationStep(key, root.resolve(key), inputs[key], dir, index, guard) }
-    fun cleanup() {
-        steps.forEach { it.cleanup() }
-        guard.removeDirectory()
-    }
-    try {
-        steps.forEach { it.stage(writes[it.key]) }
-        for (step in steps) {
-            beforePublish(step.key)
-            guard.verify()
-            checkProjectPath(root, step.path)
-            if (step.key == TOML) plan.verifyResources(root)
-            step.install()
+    guard.use {
+        // Reserve the new descriptor first. Filesystems without hard links fail before any input moves.
+        val ordered = listOf(JSON) + writes.keys.filterNot { it == JSON }
+        val steps = ordered.mapIndexed { index, key -> PublicationStep(key, root.resolve(key), inputs[key], dir, index, guard) }
+        fun cleanup() {
+            steps.forEach { it.cleanup() }
+            guard.removeDirectory()
         }
-        steps.forEach { it.verify() }
-        for ((key, original) in inputs) {
-            if (key !in writes) check(FileImage.read(root.resolve(key)) == original)
-        }
-        plan.verifyResources(root)
-        verifyJavaInventory(root, inputs.keys)
-        guard.verifyAll()
-        verifyLayout(dir)
-        guard.verifyAll()
-    } catch (failure: Exception) {
-        val error = IOException("Could not publish Forge to Fabric plan", failure)
-        for (step in steps.asReversed()) {
-            try {
+        try {
+            steps.forEach { it.stage(writes[it.key]) }
+            for (step in steps) {
+                beforePublish(step.key)
                 guard.verify()
-                step.rollback()
-            } catch (rollback: Exception) {
-                error.addSuppressed(rollback)
+                checkProjectPath(root, step.path)
+                if (step.key == TOML) plan.verifyResources(root)
+                step.install()
             }
-        }
-        if (error.suppressed.isEmpty()) {
-            try {
-                cleanup()
-            } catch (cleanup: Exception) {
-                error.addSuppressed(cleanup)
+            steps.forEach { it.verify() }
+            for ((key, original) in inputs) {
+                if (key !in writes) check(FileImage.read(root.resolve(key)) == original)
             }
+            plan.verifyResources(root)
+            verifyJavaInventory(root, inputs.keys)
+            guard.verifyAll()
+            verifyLayout(dir)
+            guard.verifyAll()
+        } catch (failure: Exception) {
+            val error = IOException("Could not publish Forge to Fabric plan", failure)
+            for (step in steps.asReversed()) {
+                try {
+                    guard.verify()
+                    step.rollback()
+                } catch (rollback: Exception) {
+                    error.addSuppressed(rollback)
+                }
+            }
+            if (error.suppressed.isEmpty()) {
+                try {
+                    cleanup()
+                } catch (cleanup: Exception) {
+                    error.addSuppressed(cleanup)
+                }
+            }
+            // Only a fully rolled-back resource veto can be reported as zero applied changes.
+            if (failure is ResourceConflict && error.suppressed.isEmpty()) throw failure
+            throw error
         }
-        // Only a fully rolled-back resource veto can be reported as zero applied changes.
-        if (failure is ResourceConflict && error.suppressed.isEmpty()) throw failure
-        throw error
-    }
-    // The complete plan is committed. A locked journal cannot turn it into an unapplied migration.
-    return try {
-        beforeCleanup(dir)
-        cleanup()
-        emptyList()
-    } catch (failure: Exception) {
-        listOf(ReportNote("Publication", "Migration committed. Recovery files remain in ${dir.fileName}."))
+        // The complete plan is committed. A locked journal cannot turn it into an unapplied migration.
+        return try {
+            beforeCleanup(dir)
+            cleanup()
+            emptyList()
+        } catch (failure: Exception) {
+            listOf(ReportNote("Publication", "Migration committed. Recovery files remain in ${dir.fileName}."))
+        }
     }
 }
