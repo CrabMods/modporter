@@ -1,0 +1,188 @@
+import copy
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import component_distribution as distribution
+import components
+import zip_sdk as sdk
+
+
+class PublicSdkTests(unittest.TestCase):
+    def test_routes_are_owned_and_all_public_inputs_are_packaged(self):
+        catalog = components.load(ROOT)
+        paths = distribution.sdk_files(catalog)
+        self.assertTrue(all((ROOT / s).is_file() for s in paths))
+        for route, edge in catalog.routes.items():
+            required = any(catalog.packs[k].get("requiresSdkPair") for k in edge["rulePacks"])
+            args = ["port", "--experimental", "--src", str(ROOT),
+                    "--from", edge["from"], "--to", edge["to"]]
+            self.assertEqual(sdk.requested(args, []), [route] if required else [])
+            self.assertEqual(sdk.requested(["analyze", *args[1:]], []), [route] if required else [])
+            self.assertEqual(sdk.requested([*args, "--sdk-lock", "explicit.json"], []), [])
+            self.assertEqual(sdk.requested([*args, "--sdk-lock=missing.json"], []), [])
+            self.assertEqual(sdk.requested([*args, "--help"], []), [])
+        with self.assertRaisesRegex(ValueError, "ZIP SDK recipe"):
+            with patch.dict(sdk.JDKS, {"test-new-route":(17,)}):
+                distribution.sdk_files(catalog)
+
+    def test_no_crossing_steps_or_rewriting_invalid_plans(self):
+        args = ["port", "--experimental", "--src", str(ROOT),
+                "--from", "fabric@1.20.1", "--to", "fabric@26.1.2"]
+        self.assertEqual(sdk.requested(args, []), [])
+        keys = ["fabric-1.20.1-to-fabric-1.21.1", "fabric-1.21.1-to-fabric-26.1.2"]
+        plan = dict(hops=[{},{}], requiredSdkLockKeys=keys, refusals=[dict(code="MISSING_SDK_LOCK_MAP")])
+        with patch.object(sdk.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps(plan)
+            self.assertEqual(sdk.requested(["compose", *args[1:]], []), keys)
+            self.assertEqual(sdk.requested(["compose", *args[1:], "--plan-json"], []), [])
+            plan["refusals"].append(dict(code="SOURCE_INSPECTION_CONFLICT"))
+            run.return_value.stdout = json.dumps(plan)
+            self.assertEqual(sdk.requested(["compose", *args[1:]], []), [])
+
+    @staticmethod
+    def example(route, work):
+        obj = dict(schema="modporter.sdk-pair.v1", route=route,
+                   sourceClasspath=[], targetClasspath=[])
+        for part in ["source", "target"]:
+            jar = work / (part + ".jar")
+            with zipfile.ZipFile(jar, "w") as z:
+                z.writestr("example", part)
+            obj[part] = {"path":jar.name, "sha256":sdk.digest(jar)}
+        lock = work / "sdk.json"
+        lock.write_text(json.dumps(obj), encoding="utf8")
+        return lock
+
+    def test_first_use_reuse_and_modified_cache(self):
+        route = "forge-1.16.5-to-forge-1.18.2"
+        with tempfile.TemporaryDirectory() as temp, patch.object(sdk, "prepare", side_effect=self.example) as prepare:
+            cache = Path(temp).resolve() / "empty cache"
+            with self.assertRaisesRegex(ValueError, "online first"):
+                sdk.cached_pair(route, True, cache, "first")
+            self.assertFalse(cache.exists())
+            lock = sdk.cached_pair(route, False, cache, "first")
+            self.assertEqual(sdk.cached_pair(route, True, cache, "first"), lock)
+            self.assertEqual(sdk.cached_pair(route, False, cache, "first"), lock)
+            self.assertEqual(prepare.call_count, 1)
+            with zipfile.ZipFile(lock.parent / "target.jar", "a") as z:
+                z.writestr("extra", "changed")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                sdk.cached_pair(route, False, cache, "first")
+            self.assertEqual(prepare.call_count, 1)
+
+    def test_wrong_route_and_paths_fail_before_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            route = next(iter(sdk.JDKS))
+            path = self.example(route, root)
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                sdk.validate(path, "different")
+            data = json.loads(path.read_bytes())
+            data["source"]["path"] = "../escaped.jar"
+            path.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "Unsafe"):
+                sdk.validate(path, route)
+            with patch.dict(os.environ, MODPORTER_SDK_CACHE=str(root / "inside")):
+                with self.assertRaisesRegex(ValueError, "outside"):
+                    sdk.requested(["port", "--src", str(root), "--experimental", "--from=forge@1.16.5",
+                                   "--to=forge@1.18.2"], [])
+                self.assertFalse((root / "inside").exists())
+
+    def test_creator_failure_leaves_no_cache(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(sdk, "prepare", side_effect=ValueError("setup failed")):
+            cache = Path(temp).resolve()
+            with self.assertRaisesRegex(ValueError, "setup failed"):
+                sdk.cached_pair(next(iter(sdk.JDKS)), False, cache, "first")
+            self.assertEqual(list(cache.iterdir()), [])
+
+
+    def test_fabric_mapping_survives_publication_and_is_verified_on_reuse(self):
+        from hashlib import sha256
+        content = b"mock mappings"
+        relative = Path("jars/mojang-client-mappings-1.21.1.txt")
+        for route in ["fabric-1.21.1-to-neoforge-1.21.1","fabric-1.21.1-to-fabric-26.1.2"]:
+            files = sdk.mapping_files(route)
+            self.assertEqual(files[relative],"140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec")
+
+            def prepare(key, work):
+                lock = self.example(key, work)
+                (work / relative.parent).mkdir()
+                (work / relative).write_bytes(content)
+                return lock
+
+            for change in ("missing", "changed"):
+                with tempfile.TemporaryDirectory() as temp, patch.object(sdk,"prepare",side_effect=prepare) as build, \
+                        patch.object(sdk,"mapping_files",return_value={relative:sha256(content).hexdigest()}):
+                    cache = Path(temp).resolve()
+                    lock = sdk.cached_pair(route,False,cache,"test")
+                    target = lock.parent / relative
+                    self.assertEqual(target.read_bytes(),content)
+                    self.assertEqual(sdk.cached_pair(route,True,cache,"test"),lock)
+                    if change == "missing":
+                        target.unlink()
+                    else:
+                        target.write_bytes(b"wrong")
+                    with self.assertRaisesRegex(ValueError,"SDK mapping"):
+                        sdk.cached_pair(route,True,cache,"test")
+                    self.assertEqual(build.call_count,1)
+    def test_missing_fabric_mapping_never_commits_an_incomplete_cache(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(sdk, "prepare", side_effect=self.example):
+            cache = Path(d).resolve()
+            with self.assertRaisesRegex(ValueError, "SDK mapping"):
+                sdk.cached_pair("fabric-1.21.1-to-neoforge-1.21.1",False,cache,"test")
+            self.assertEqual(list(cache.iterdir()), [])
+
+    def test_zip_sdk_route_notes_forbid_mandatory_sdk_lock_prompts(self):
+        catalog = components.load(ROOT)
+        distribution.validate_sdk_route_notes(catalog)
+        for route in sorted(sdk.JDKS):
+            note = catalog.routes[route].get("note") or ""
+            self.assertIn("--experimental", note, route)
+            self.assertNotIn("Use --experimental and --sdk-lock", note, route)
+            self.assertIn("optional", note.lower(), route)
+
+        legacy_counterexamples = [
+            "Use --experimental and --sdk-lock with named 1.20.1 and 1.21.1 Yarn Fabric development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.21.1 (Yarn or Official) and unobfuscated 26.1.2 Fabric SDKs.",
+            "Use --experimental and --sdk-lock with named Fabric 1.21.1 (Yarn or Official) and NeoForge 1.21.1 (Mojang) SDKs.",
+            "Use --experimental and --sdk-lock with named Forge 1.12.2 and 1.16.5 development SDKs and classpaths.",
+            "Use --experimental and --sdk-lock with named 1.16.5 and 1.18.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.18.2 and 1.19.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.19.2 and 1.20.1 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named 1.20.1 and 1.19.2 Forge development SDKs.",
+            "Use --experimental and --sdk-lock with named development SDKs and the source and target classpaths.",
+            "Use --experimental and --sdk-lock with named 1.8.9 and 1.12.2 Forge development SDKs.",
+            "Requires --experimental and --sdk-lock with local SDKs.",
+            "Pass --sdk-lock with named development SDKs.",
+            "--experimental and --sdk-lock are required.",
+            "Must provide --sdk-lock-map for this route.",
+            "Requires --experimental. Runs with --sdk-lock for development SDKs.",
+        ]
+        sample_route = next(iter(sdk.JDKS))
+        for bad_note in legacy_counterexamples:
+            mutated = copy.deepcopy(catalog)
+            mutated.routes[sample_route]["note"] = bad_note
+            with self.assertRaisesRegex(ValueError, "--sdk-lock", msg=bad_note):
+                distribution.validate_sdk_route_notes(mutated)
+
+        # Future newly onboarded route registered in zip_sdk.JDKS must also be checked.
+        future_route = "neoforge-26.2-to-neoforge-26.1.2"
+        with patch.dict(sdk.JDKS, {future_route: (25,)}):
+            bad_future = copy.deepcopy(catalog)
+            bad_future.routes[future_route]["note"] = "Use --experimental and --sdk-lock with NeoForge 26.2 SDKs."
+            with self.assertRaisesRegex(ValueError, future_route):
+                distribution.validate_sdk_route_notes(bad_future)
+
+            good_future = copy.deepcopy(catalog)
+            good_future.routes[future_route]["note"] = (
+                "Requires --experimental. The component ZIP prepares the NeoForge 26.2 SDKs automatically; "
+                "custom --sdk-lock is optional."
+            )
+            distribution.validate_sdk_route_notes(good_future)
