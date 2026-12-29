@@ -44,11 +44,11 @@ final class JavaMigration {
 
     record SourceEdit(String path, int line, String rule, String before, String after) {}
     record Result(Map<String, String> sources, List<String> main, List<String> client,
-                  List<String> matches, List<SourceEdit> edits, boolean hasServerOnlyHooks) {}
+                  List<String> matches, List<SourceEdit> edits, boolean provenClientOnly) {}
 
     private final String id;
     final boolean officialMappings;
-    boolean hasServerOnlyHooks;
+    private boolean inertEntry;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
     final List<String> matches = new ArrayList<>();
     private final List<SourceEdit> edits = new ArrayList<>();
@@ -77,7 +77,7 @@ final class JavaMigration {
         migration.main.add(0, migration.entry);
         migration.attribute(output, fabric, true);
         return new Result(output, migration.main, migration.client, migration.matches, migration.edits,
-                migration.hasServerOnlyHooks);
+                migration.inertEntry && migration.main.size() == 1 && !migration.client.isEmpty());
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -131,6 +131,20 @@ final class JavaMigration {
         return output;
     }
 
+    // Only a marker @Mod is safe to suppress on a server. Check the attributed
+    // source before lowering registries and common setup into generated methods.
+    private static boolean inertModEntry(Unit unit) {
+        for (var member : unit.type.getMembers()) {
+            if (member instanceof VariableTree field && unit.symbol(field) instanceof VariableElement v
+                    && v.getModifiers().contains(Modifier.STATIC) && v.getConstantValue() != null) continue;
+            if (member instanceof MethodTree method && method.getReturnType() == null
+                    && method.getBody() != null
+                    && method.getBody().getStatements().stream().allMatch(stmt -> unit.end(stmt) < 0)) continue;
+            return false;
+        }
+        return true;
+    }
+
     private void convert(Unit unit) {
         var type = unit.type;
         var annotations = type.getModifiers().getAnnotations();
@@ -147,6 +161,7 @@ final class JavaMigration {
             unit.require(entry == null && args.keySet().equals(Set.of("value")) &&
                     id.equals(unit.constant(args.get("value"))), API, annotation, "Expected a unique matching @Mod id");
             entry = qualified;
+            inertEntry = inertModEntry(unit);
             body.append(new RegistryPass(unit, id, matches).convert());
         } else {
             unit.require(args.keySet().equals(Set.of("modid", "bus")) ||

@@ -33,6 +33,12 @@ class PublicSdkTests(unittest.TestCase):
             with patch.dict(sdk.JDKS, {"test-new-route":(17,)}):
                 distribution.sdk_files(catalog)
 
+    def test_forge_to_fabric_1165_packages_its_dual_jdk_recipe(self):
+        route = "forge-1.16.5-to-fabric-1.16.5"
+        self.assertEqual(sdk.JDKS[route], (8, 17))
+        self.assertIn(f"backends/{route}/validation/prepare_sdk.py",
+                      distribution.sdk_files(components.load(ROOT)))
+
     def test_no_crossing_steps_or_rewriting_invalid_plans(self):
         args = ["port", "--experimental", "--src", str(ROOT),
                 "--from", "fabric@1.20.1", "--to", "fabric@26.1.2"]

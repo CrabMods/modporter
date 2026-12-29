@@ -669,6 +669,75 @@ class ForgeToFabric1165Test {
         refused(mixinRun, GRADLE)
     }
 
+    private fun clientProject(root: Path, body: String): Path {
+        val path = project(root)
+        Files.delete(path.resolve(hooks))
+        path.edit(TOML, "side=\"BOTH\"", "side=\"CLIENT\"")
+        Files.writeString(path.resolve(lamp), """
+            package org.example;
+            import net.minecraftforge.fml.common.Mod;
+            @Mod("signal_lamp")
+            public class Lamp {
+                public static final String ID = "signal_lamp";
+                public Lamp() { $body }
+            }
+        """.trimIndent())
+        return path
+    }
+
+    @Test fun clientDependenciesCannotSuppressCommonEffects(@TempDir root: Path) {
+        refused(clientProject(root, "System.setProperty(\"example.enabled\", \"yes\");"), METADATA)
+        val registry = project(root)
+        Files.delete(registry.resolve(hooks))
+        registry.edit(TOML, "side=\"BOTH\"", "side=\"CLIENT\"")
+        refused(registry, METADATA)
+        val data = clientProject(root, "")
+        val resource = data.resolve("src/main/resources/data/signal_lamp/loot_tables/lamp.json")
+        Files.createDirectories(resource.parent)
+        Files.writeString(resource, "{}")
+        refused(data, METADATA)
+    }
+
+    @Test fun requiresExactSourceVersionsInsideEveryRange(@TempDir root: Path) {
+        for ((from, to) in listOf(
+            "[1.16.5]" to "[1.16.4]", "[1.16.5]" to "[1.16.6,1.16.4]",
+            "[1.16.5]" to "[1.16,1.16.5)", "[1.16.5]" to "(1.16.5,1.17)",
+            "[1.16.5]" to "[1.16.5],[1.17]", "[1.16.5]" to "[1.16.5x]",
+            "versionRange=\"[36,)\"" to "versionRange=\"[36.2.43,)\"",
+            "versionRange=\"[36,)\"" to "versionRange=\"[36,36.2.42)\"",
+            "loaderVersion=\"[36,)\"" to "loaderVersion=\"[36.2.43,)\""
+        )) {
+            val path = project(root)
+            path.edit(TOML, from, to)
+            refused(path, METADATA)
+        }
+        for (range in listOf("[36.2.40,)", "[36,36.2.41]")) {
+            val path = project(root)
+            path.edit("gradle.properties", "36.2.42", "36.2.39")
+            path.edit(TOML, "versionRange=\"[36,)\"", "versionRange=\"$range\"")
+            refused(path, METADATA)
+        }
+        val ok = project(root)
+        ok.edit(TOML, "[1.16.5]", "[1.16,1.17)")
+        ok.edit(TOML, "[36,)", "[36.2.9,36.2.42]")
+        val result = pass().apply(ok)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+    }
+
+    @Test fun preservesIndependentArchiveAndProjectNames(@TempDir root: Path) {
+        val path = project(root)
+        Files.writeString(path.resolve("build.gradle"), "\narchivesBaseName = 'lamp-artifact'\n",
+            StandardOpenOption.APPEND)
+        val result = pass().apply(path)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        assertTrue("base { archivesName = 'lamp-artifact' }" in Files.readString(path.resolve("build.gradle")))
+        assertTrue("rootProject.name = 'signal-lamp'" in Files.readString(path.resolve("settings.gradle")))
+        val duplicate = project(root)
+        Files.writeString(duplicate.resolve("build.gradle"), "\narchivesBaseName = 'a'\nbase { archivesName = 'b' }\n",
+            StandardOpenOption.APPEND)
+        refused(duplicate, GRADLE)
+    }
+
     @Test fun mapsClientOnlyEnvironmentAndGuardsOfficialMappings(@TempDir root: Path) {
         fun zeroMcProject(sideForge: String, sideMc: String): Path {
             val path = project(root)
@@ -691,7 +760,8 @@ class ForgeToFabric1165Test {
             return path
         }
 
-        val clientOnly = zeroMcProject("CLIENT", "CLIENT")
+        refused(zeroMcProject("CLIENT", "CLIENT"), METADATA)
+        val clientOnly = clientProject(root, "")
         val res = pass().apply(clientOnly)
         assertEquals(0, res.errorCount, res.refusals.toString())
         val json = Json.parseToJsonElement(Files.readString(clientOnly.resolve(JSON))).jsonObject

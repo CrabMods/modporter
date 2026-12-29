@@ -12,9 +12,13 @@ or round trip has been accepted.
 
 ## Required input
 
-Use `--experimental` and a route-bound `modporter.sdk-pair.v1` lock with
-separate named Forge and Fabric jars and ordered classpaths. Supply all
-compile dependencies, including Loader and the named Fabric API modules.
+Run the component ZIP with `--experimental`. On first use it prepares the
+named Forge and Fabric SDKs and their ordered classpaths using JDKs 8 and 17.
+An offline run requires an intact prepared cache.
+
+For development, `--sdk-lock` optionally supplies a route-bound
+`modporter.sdk-pair.v1` lock with both named jars and all compile dependencies,
+including Loader and the named Fabric API modules.
 The backend runs on a full JDK 17 and attributes both projects with Java 8
 language and library constraints. It disables annotation processing and
 does not emit class files. A missing owner on either side blocks the plan.
@@ -33,12 +37,17 @@ checks that owner in the target SDK before the first migration.
 | Surface | Accepted | Refuse the whole project |
 | --- | --- | --- |
 | Build | Shared Groovy parser with exact block owners, statement order and tokens, official Forge 1.16.5 MDK blocks (`ForgeGradle` 3/4.1/5.1/6.0, optional `settings.gradle`, `runs`, `jar`, `processResources`, Java 8, Gradle 4.9–8.x wrapper) with verbatim comment preservation and `official:1.16.5` allowed only when 0 `net.minecraft.*` symbols require remapping | Extra plugins, unknown tasks, third-party repositories, MixinGradle, `mixin.*` run properties, access transformers, `apply from:`, dependency overrides, computed versions, inline block comments inside statements, duplicate keys, other modules or DSL |
-| Resources | One javafml 36 mod with matching literal or proven `processResources` / `${file.jarVersion}` metadata, optional URLs/credits/`logoFile`, verbatim TOML comment preservation under `custom`, `side="CLIENT"` mapped to `"environment": "client"` only when zero server-only hooks exist, and vanilla `loot_tables`/`advancements` nested `"conditions"` | Unbound templating, unknown keys or tables, integration dependencies, ordering, mixed or conflicting side constraints, unreferenced root PNGs, coremods, mixins, access transformers, malformed/duplicate JSON, Forge load conditions or recipe `"conditions"`, conflicting descriptors |
+| Resources | One javafml 36 mod with matching literal or proven `processResources` / `${file.jarVersion}` metadata, optional URLs/credits/`logoFile`, verbatim TOML comment preservation under `custom`, `side="CLIENT"` mapped to `"environment": "client"` only with attributed client subscribers, an inert mod entrypoint, no common subscribers and no server data, and vanilla `loot_tables`/`advancements` nested `"conditions"` | Unbound templating, unknown keys or tables, integration dependencies, ordering, mixed or conflicting side constraints, unreferenced root PNGs, coremods, mixins, access transformers, malformed/duplicate JSON, Forge load conditions or recipe `"conditions"`, conflicting descriptors |
 | Entrypoints | One public concrete `@Mod` initializes first, optionally lowering a direct `FMLCommonSetupEvent` `this::setup` mod-bus listener with an unused event parameter into `onInitialize()`. Each explicit class subscriber becomes a common or client initializer according to its bus and distribution. | Missing or conflicting ownership, ambiguous ordering, extra subscriber constructors, used `FMLCommonSetupEvent` parameters, priorities, client symbols in common code, direct calls to removed handlers, existing overloads of the generated initializer |
 | Registries | One private vanilla item or block deferred register. Unique literal paths, default item settings or rock block settings, direct factories, one exact mod-bus binding. Register in declaration order during initialization. Keep direct handle reads through a supplier. | Computed keys or factories, effectful constant receivers, aliases, escaped handles, repeated or conditional binding, interleaved initialization |
 | Common callbacks | FML server started, stopping and stopped, explicit start or end tick guards, v1 command dispatcher with an unused inferred Brigadier context and observational right-click block or item events. Return PASS after the interaction body. | Other phases, multiple listeners for one callback, event escapes, cancellation, early interaction returns, unmapped getters or command environment conversion |
 | Client callbacks | Client tick phases and tooltip lines on the Forge bus. Direct registration of static final key fields in client setup on the mod bus. Map consuming `isPressed()` to `wasPressed()` and held `isKeyDown()` to `isPressed()`. | Wrong side or bus, unregistered fields, key aliases, computed key constructors or nested event captures |
 | Ownership | Resolve imports, type references, fields and parameters with compiler symbols. Rewrite bounded source ranges and retain unrelated methods, strings, comments and files. | Missing or shadowed SDK ownership, unsupported Forge uses including capabilities and SimpleChannel, wildcard or static imports, generated-name capture, overlapping ranges or comments inside a replaced span |
+
+A single numeric exact version or interval must include Minecraft 1.16.5
+or both the declared Forge version and the configured Forge SDK version,
+as applicable. An explicit archive name is preserved independently of the
+settings project name. Duplicate archive declarations are refused.
 
 The project ID comes from the input. Source metadata, annotation values and
 registry namespaces must agree. Literal build files or TOML containing comments
@@ -64,10 +73,10 @@ project tree, contents, file identity and modification times after both preview
 and apply. The synthetic SDKs cannot establish real loader compatibility.
 
 For the Linux stage run `:backend-forge-to-fabric-1165:test`, package the
-component and standalone producer, and exercise the registered smoke runner
-with `FORGE1165_FABRIC1165_SDK_LOCK`, `MODPORTER_GATE_JAVA_17_HOME` and the
-prepared isolated `GRADLE_USER_HOME`. Use the exact project wrappers with
-the pinned dependency bootstrap. The smoke checks the generated remapped jar,
+component ZIP and exercise the registered smoke runner with `--distribution`,
+`--route`, `--work` and `--result`. Use an isolated `GRADLE_USER_HOME` and the
+pinned dependency bootstrap with the exact project wrappers. Check cold
+preparation and offline reuse without a supplied lock. The smoke checks the generated remapped jar,
 descriptor, entrypoint classes and structured rule counts. A separate
 in-place negative case verifies that an initializer overload conflict leaves
 the file tree and applied counts unchanged. Verify source and target builds, registration

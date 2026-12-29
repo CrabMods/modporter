@@ -40,7 +40,8 @@ private val VANILLA_ADVANCEMENT = Regex("""src/main/resources/data/[^/]+/advance
 
 private data class Inspection(
     val files: Map<String, ReviewedFile>,
-    val rootPngs: Set<String>
+    val rootPngs: Set<String>,
+    val hasServerData: Boolean
 )
 
 /** One invocation owns the entire plan. No shared preview state or independently flushing subpass. */
@@ -115,15 +116,11 @@ internal class ForgeToFabricPass(
                 listOf(pair.target) + pair.targetClasspath,
                 build.mappingMode == MappingMode.OFFICIAL_1165
             )
-            if (metadata.environment == "client" && result.hasServerOnlyHooks()) {
-                rule = METADATA
-                file = TOML
-                error("Client-only metadata conflicts with server-only hooks")
-            }
             result.edits().forEach { change(it.path(), it.line(), it.rule(), it.before(), it.after()) }
             result.sources().forEach { (path, text) -> if (text != input[path]) edits[path] = text }
             rule = METADATA
-            val descriptor = ForgeMetadataPass.render(metadata, result.main(), result.client())
+            file = TOML
+            val descriptor = ForgeMetadataPass.render(metadata, result, before.hasServerData)
             edits[JSON] = descriptor
             edits[TOML] = null
             change(JSON, 1, METADATA, "", descriptor)
@@ -197,7 +194,7 @@ internal class ForgeToFabricPass(
         require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
         require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
-        return Inspection(read, rootPngs)
+        return Inspection(read, rootPngs, seen.any { it.startsWith("src/main/resources/data/") })
     }
 
     /** Inspect the token stream before a map can collapse duplicate or escaped keys. */

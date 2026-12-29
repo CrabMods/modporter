@@ -12,6 +12,7 @@ internal enum class MappingMode { MCP_20210309, OFFICIAL_1165 }
 
 internal data class BuildPlan(
     val id: String?,
+    val forgeVersions: Set<String>,
     val version: String,
     val mappingMode: MappingMode,
     val jarVersionBound: Boolean,
@@ -369,6 +370,7 @@ internal object ForgeGradlePass {
 
     private data class ParsedBuild(
         val javaPlugin: String?,
+        val forgeVersion: String,
         val version: String,
         val group: String,
         val mappingMode: MappingMode,
@@ -392,7 +394,7 @@ internal object ForgeGradlePass {
         var archivesBaseName: String? = null
         var hasJava8 = false
         var mappingMode: MappingMode? = null
-        var hasForgeDep = false
+        var forgeVersion: String? = null
         var jarVersionBound = false
         var resourceExpansions: Map<String, String> = emptyMap()
 
@@ -453,11 +455,13 @@ internal object ForgeGradlePass {
                     group = resolveStringExpr(rhs, props)
                 }
                 st.trailingBlock == null && head.size >= 3 && head[0] == "archivesBaseName" && head[1] == "=" -> {
+                    require(archivesBaseName == null) { "Duplicate archive name" }
                     archivesBaseName = resolveStringExpr(head.drop(2), props)
                 }
                 head == listOf("base") && st.trailingBlock != null -> {
                     val inner = st.trailingBlock!!.statements.single().line()
                     require(inner.size >= 3 && inner[0] == "archivesName" && inner[1] == "=") { "Unsupported base block" }
+                    require(archivesBaseName == null) { "Duplicate archive name" }
                     archivesBaseName = resolveStringExpr(inner.drop(2), props)
                 }
                 st.trailingBlock == null && (
@@ -516,7 +520,8 @@ internal object ForgeGradlePass {
                     require(coord.startsWith("net.minecraftforge:forge:1.16.5-")) { "Non-1.16.5 Forge dependency $coord" }
                     val fv = coord.removePrefix("net.minecraftforge:forge:1.16.5-")
                     require(fv.matches(FORGE_VER_REGEX)) { "Unsupported Forge version $fv" }
-                    hasForgeDep = true
+                    require(forgeVersion == null) { "Duplicate Forge dependency" }
+                    forgeVersion = fv
                 }
                 (head == listOf("jar") || isTasksNamed(head, "jar", "Jar")) && st.trailingBlock != null -> {
                     val effectiveProps = props + listOfNotNull(version?.let { "version" to it }, group?.let { "group" to it })
@@ -541,7 +546,7 @@ internal object ForgeGradlePass {
             }
         }
         val resolvedMappings = requireNotNull(mappingMode) { "Missing mappings declaration in build.gradle" }
-        require(hasForgePlugin && hasJava8 && hasForgeDep) {
+        require(hasForgePlugin && hasJava8) {
             "Incomplete Forge 1.16.5 build.gradle"
         }
         val finalVersion = requireNotNull(version) { "Missing literal project version" }
@@ -551,6 +556,7 @@ internal object ForgeGradlePass {
         }
         return ParsedBuild(
             javaPlugin = javaPlugin,
+            forgeVersion = requireNotNull(forgeVersion) { "Missing Forge dependency" },
             version = finalVersion,
             group = finalGroup,
             mappingMode = resolvedMappings,
@@ -622,9 +628,9 @@ internal object ForgeGradlePass {
 
         val parsedBuild = parseBuild(input.getValue("build.gradle"), props)
         val settingsParsed = input["settings.gradle"]?.let { parseSettings(it) }
-        val projectName = settingsParsed?.first
-            ?: parsedBuild.archivesBaseName?.takeIf { it.matches(PROJECT_NAME_REGEX) }
-            ?: propModId
+        val archive = parsedBuild.archivesBaseName
+        require(archive == null || archive.matches(PROJECT_NAME_REGEX)) { "Invalid archive name" }
+        val projectName = settingsParsed?.first ?: archive ?: propModId
 
         val wrapperParsed = parseProperties(input.getValue(WRAPPER), allowComments = false)
         val wrapper = wrapperParsed.values
@@ -669,12 +675,14 @@ internal object ForgeGradlePass {
         val javaPluginLine = parsedBuild.javaPlugin?.let { "    id '$it'\n" }.orEmpty()
         val versionLine = if (parsedBuild.usesModVersionProp) "version = project.mod_version" else "version = '${parsedBuild.version}'"
         val groupLine = if (parsedBuild.usesModGroupProp) "group = project.mod_group_id" else "group = '${parsedBuild.group}'"
+        val archiveLine = archive?.let { "base { archivesName = '$it' }" }.orEmpty()
         val buildText = buildHeader + """
             plugins {
                 id 'fabric-loom' version '${target.buildPluginVersion}'
             }
             $versionLine
             $groupLine
+            $archiveLine
             java {
                 sourceCompatibility = JavaVersion.VERSION_1_8
                 targetCompatibility = JavaVersion.VERSION_1_8
@@ -707,6 +715,7 @@ internal object ForgeGradlePass {
 
         return BuildPlan(
             id = propModId,
+            forgeVersions = setOf(parsedBuild.forgeVersion, requireNotNull(context.source.loaderVersion)),
             version = parsedBuild.version,
             mappingMode = parsedBuild.mappingMode,
             jarVersionBound = parsedBuild.jarVersionBound,

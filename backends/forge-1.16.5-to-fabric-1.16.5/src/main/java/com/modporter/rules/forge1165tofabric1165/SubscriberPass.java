@@ -101,7 +101,6 @@ final class SubscriberPass {
         String suffix = "";
         Map<String, String> getters;
         if (event.startsWith(SERVER)) {
-            migration.hasServerOnlyHooks = true;
             rule = LIFECYCLE;
             callback = "event.lifecycle.v1.ServerLifecycleEvents." + switch (event) {
                 case SERVER + "ServerStartedEvent" -> "SERVER_STARTED";
@@ -127,7 +126,6 @@ final class SubscriberPass {
             phase = unit.enumValue(((BinaryTree) condition).getRightOperand(), TICKS + "Phase");
             unit.require(Set.of("START", "END").contains(phase), rule, branch, "Unsupported tick phase");
             body = (BlockTree) branch.getThenStatement();
-            if (!client) migration.hasServerOnlyHooks = true;
             callback = client ? "client.event.lifecycle.v1.ClientTickEvents." + phase + "_CLIENT_TICK" :
                     "event.lifecycle.v1.ServerTickEvents." + phase + "_SERVER_TICK";
             args = client ? "_mpClient" : "_mpServer";
@@ -143,7 +141,6 @@ final class SubscriberPass {
             suffix = block ? "return net.minecraft.util.ActionResult.PASS;" :
                     "return net.minecraft.util.TypedActionResult.pass(_mpPlayer.getStackInHand(_mpHand));";
         } else if (event.equals(EVENT + "RegisterCommandsEvent")) {
-            migration.hasServerOnlyHooks = true;
             rule = COMMAND;
             callback = "command.v1.CommandRegistrationCallback.EVENT";
             args = "_mpDispatcher, _mpDedicated";

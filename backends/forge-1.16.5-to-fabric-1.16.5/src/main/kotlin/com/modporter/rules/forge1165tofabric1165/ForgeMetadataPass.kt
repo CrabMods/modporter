@@ -17,15 +17,41 @@ internal data class ModMetadata(
     val displayUrl: String?,
     val issueTrackerUrl: String?,
     val logoFile: String?,
-    val environment: String?,
+    val clientDependencies: Boolean,
     val preservedComments: List<String>
 )
 
 /** Literal TOML subset with proven processResources expansion and verbatim comment preservation. */
 internal object ForgeMetadataPass {
     private val MOD_ID_REGEX = Regex("""[a-z][a-z0-9_]{1,63}""")
-    private val FORGE_RANGE_REGEX = Regex("""\[3[2-6](?:\.\d+){0,2},[\]\)]""")
-    private val MC_RANGE_REGEX = Regex("""\[1\.16(?:\.[0-5])?(?:,1\.17\)|])""")
+    // One numeric Maven restriction. Omitted minor/patch components compare as zero.
+    private val numeric = Regex("""(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,2}""")
+
+    private fun includes(range: String, version: String): Boolean {
+        fun parts(value: String): List<Int> {
+            require(value.matches(numeric)) { "Unsupported numeric version" }
+            return value.split('.').map { it.toInt() }
+        }
+        val source = parts(version)
+        fun compare(bound: String): Int {
+            val limit = parts(bound)
+            for (index in 0..2) {
+                val order = (source.getOrElse(index) { 0 }).compareTo(limit.getOrElse(index) { 0 })
+                if (order != 0) return order
+            }
+            return 0
+        }
+        if (range.length < 3 || range.first() !in "[(" || range.last() !in "])") return false
+        val bounds = range.substring(1, range.lastIndex).split(',')
+        if (bounds.size == 1) return range.first() == '[' && range.last() == ']' && compare(bounds.single()) == 0
+        if (bounds.size != 2 || bounds.all { it.isEmpty() }) return false
+        val (lower, upper) = bounds
+        if (lower.isEmpty() && range.first() != '(') return false
+        if (lower.isNotEmpty() && compare(lower) < (if (range.first() == '[') 0 else 1)) return false
+        // Forge MDKs use both "[36,]" and "[36,)" for an unbounded upper endpoint.
+        return upper.isEmpty() || compare(upper) <= (if (range.last() == ']') 0 else -1)
+    }
+
     private val KEY_EQ = Regex("""^([a-zA-Z][a-zA-Z0-9_]*)\s*=\s*(.*)$""")
     private val HEADER_TABLE = Regex("""^\[\[([a-zA-Z0-9_.-]+)]]$""")
 
@@ -195,7 +221,7 @@ internal object ForgeMetadataPass {
         val allowedHeaderKeys = setOf("modLoader", "loaderVersion", "license", "issueTrackerURL")
         require(expandedHeader.keys.all { it in allowedHeaderKeys } &&
             expandedHeader["modLoader"] == "javafml" &&
-            expandedHeader["loaderVersion"]?.matches(FORGE_RANGE_REGEX) == true &&
+            build.forgeVersions.all { includes(expandedHeader.getValue("loaderVersion"), it) } &&
             expandedHeader["license"]?.isNotBlank() == true) {
             "Expected javafml 36 and explicit license"
         }
@@ -227,15 +253,14 @@ internal object ForgeMetadataPass {
                 expDep["mandatory"] == "true" && expDep["ordering"] == "NONE" &&
                 side in setOf("BOTH", "CLIENT") &&
                 when (id) {
-                    "forge" -> expDep["versionRange"]?.matches(FORGE_RANGE_REGEX) == true
-                    "minecraft" -> expDep["versionRange"]?.matches(MC_RANGE_REGEX) == true
+                    "forge" -> build.forgeVersions.all { includes(expDep.getValue("versionRange"), it) }
+                    "minecraft" -> includes(expDep.getValue("versionRange"), "1.16.5")
                     else -> false
                 }) { "Unsupported dependency $id or constraint" }
             sides.add(side)
         }
         require(seen == setOf("forge", "minecraft")) { "Expected explicit Forge and Minecraft constraints" }
         require(sides.size == 1) { "Conflicting or mixed dependency sides in mods.toml" }
-        val environment = if (sides.single() == "CLIENT") "client" else null
 
         return ModMetadata(
             id = modId,
@@ -248,12 +273,17 @@ internal object ForgeMetadataPass {
             displayUrl = expandedMod["displayURL"],
             issueTrackerUrl = expandedHeader["issueTrackerURL"],
             logoFile = expandedMod["logoFile"],
-            environment = environment,
+            clientDependencies = sides.single() == "CLIENT",
             preservedComments = comments
         )
     }
 
-    fun render(mod: ModMetadata, main: List<String>, client: List<String>): String {
+    fun render(mod: ModMetadata, result: JavaMigration.Result, hasServerData: Boolean): String {
+        val main = result.main()
+        val client = result.client()
+        require(!mod.clientDependencies || (result.provenClientOnly() && !hasServerData)) {
+            "Client-sided dependencies require client subscribers and no common initialization or server data"
+        }
         require(main.isNotEmpty())
         fun strings(values: List<String>) = buildJsonArray { values.forEach { add(JsonPrimitive(it)) } }
         return buildJsonObject {
@@ -261,7 +291,7 @@ internal object ForgeMetadataPass {
             put("id", mod.id)
             put("version", mod.version)
             put("license", mod.license)
-            mod.environment?.let { put("environment", it) }
+            if (mod.clientDependencies) put("environment", "client")
             mod.displayName?.let { put("name", it) }
             mod.description?.let { put("description", it) }
             mod.authors?.let { put("authors", strings(listOf(it))) }

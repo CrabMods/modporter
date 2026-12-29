@@ -1,4 +1,4 @@
-"""Standalone component gate. Requires a prepared route-specific private SDK lock."""
+"""Standalone component smoke runner exercising the installed components.zip CLI."""
 import argparse
 import hashlib
 import json
@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 ROUTE = "forge-1.16.5-to-fabric-1.16.5"
@@ -15,6 +16,20 @@ BACKEND = Path(__file__).resolve().parents[1]
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def resolve_jdk(explicit, *env_keys):
+    exe = "java.exe" if os.name == "nt" else "java"
+    candidates = [explicit] if explicit else []
+    for key in env_keys:
+        value = os.environ.get(key, "").strip()
+        if value:
+            candidates.append(Path(value))
+    for home in candidates:
+        resolved = home.expanduser().resolve()
+        if (resolved / "bin" / exe).is_file():
+            return resolved
+    raise FileNotFoundError(f"Could not locate JDK containing bin/{exe} from {env_keys}")
 
 
 def check_report(path, work, *, refusal=False):
@@ -59,38 +74,71 @@ def snapshot(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--distribution", required=True, type=Path)
     parser.add_argument("--route", required=True, choices=[ROUTE])
-    parser.add_argument("--jar", required=True, type=Path)
     parser.add_argument("--work", required=True, type=Path)
     parser.add_argument("--result", required=True, type=Path)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FORGE1165_FABRIC1165_SDK_LOCK"))
+    parser.add_argument("--java-17", type=Path, default=None)
+    parser.add_argument("--gradle-home", type=Path, default=None)
+    parser.add_argument("--offline-build", action="store_true")
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Provide --sdk-lock or FORGE1165_FABRIC1165_SDK_LOCK for the paired 1.16.5 SDKs")
-    lock = args.sdk_lock.resolve(strict=True)
-    producer = args.jar.resolve(strict=True)
-    producer_hash, lock_hash = digest(producer), digest(lock)
-    work = args.work.resolve(strict=True)
-    jdk = Path(os.environ["MODPORTER_GATE_JAVA_17_HOME"]).resolve(strict=True)
-    java = jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
-    home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
-    env = dict(os.environ, JAVA_HOME=str(jdk), GRADLE_USER_HOME=str(home))
+
+    repo_root = BACKEND.parents[1]
+    sys.path.insert(0, str(repo_root / "scripts"))
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_hash = digest(distribution)
+    work = args.work.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
+
+    jdk17 = resolve_jdk(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME", "JAVA_HOME")
+    java17 = jdk17 / "bin" / ("java.exe" if os.name == "nt" else "java")
+    gradle_home = (args.gradle_home or Path(os.environ.get("GRADLE_USER_HOME") or (work / "gradle-user"))).resolve()
+    gradle_home.mkdir(parents=True, exist_ok=True)
+    build_env = dict(os.environ, JAVA_HOME=str(jdk17), GRADLE_USER_HOME=str(gradle_home))
+    build_env["PATH"] = str(jdk17 / "bin") + os.pathsep + build_env.get("PATH", "")
+
     src, out, report = work / "native", work / "ported", work / "report.md"
     rules, bad, negative = work / "rules.json", work / "conflict", work / "refusal.json"
-    sdk = json.loads(lock.read_text(encoding="utf-8"))
-    with zipfile.ZipFile(lock.parent / sdk["target"]["path"]) as target:
-        if "net/minecraft/client/option/KeyBinding.class" not in target.namelist():
-            raise RuntimeError("Expected Yarn 1.16.5+build.10 class_304 in named target SDK")
     if any(p.exists() for p in (src, out, report, rules, bad, negative, args.result)):
         raise FileExistsError("Smoke requires fresh input, output, report and result paths")
+
     shutil.copytree(BACKEND / "src/test/resources/forge1165", src)
     wrapper = "gradle/wrapper/gradle-wrapper.jar"
-    shutil.copy2(BACKEND.parents[1] / wrapper, src / wrapper)
-    port = [java, "-jar", producer, "port", "--experimental", "--from", "forge@1.16.5",
-            "--to", "fabric@1.16.5", "--offline", "--sdk-lock", lock]
+    shutil.copy2(repo_root / wrapper, src / wrapper)
+
+    port_cmd = [
+        cli, "port",
+        "--experimental",
+        "--from", "forge@1.16.5",
+        "--to", "fabric@1.16.5",
+    ]
+    subprocess.run(
+        [*port_cmd, "--src", str(src), "--out", str(out), "--report", str(report), "--rule-report", str(rules)],
+        cwd=work, check=True,
+    )
+    if not sdk_lock.is_file():
+        raise RuntimeError(f"Public zero-lock port did not populate expected SDK cache: {sdk_lock}")
+    sdk = json.loads(sdk_lock.read_text(encoding="utf-8"))
+    with zipfile.ZipFile(sdk_lock.parent / sdk["target"]["path"]) as target:
+        if "net/minecraft/client/option/KeyBinding.class" not in target.namelist():
+            raise RuntimeError("Expected Yarn 1.16.5+build.10 class_304 in named target SDK")
+    lock_hash = digest(sdk_lock)
+    check_report(rules, work)
+    if str(work) in report.read_text(encoding="utf-8"):
+        raise RuntimeError("Nonportable Markdown report")
+    if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
+        raise RuntimeError("Incomplete migration or empty report")
+
     shutil.copytree(src, bad)
     lamp = bad / "src/main/java/org/example/Lamp.java"
-    lamp.write_text("""package org.example;
+    mod_id = dict(line.split("=", 1) for line in (src / "gradle.properties").read_text().splitlines() if line)["mod_id"]
+    lamp.write_text(
+        """package org.example;
 import net.minecraftforge.fml.common.Mod;
 @Mod(Lamp.ID)
 public class Lamp {
@@ -98,33 +146,37 @@ public class Lamp {
     public Lamp() { onInitialize(); }
     static void onInitialize(Object... args) {}
 }
-""" % dict(line.split("=", 1) for line in (src / "gradle.properties").read_text().splitlines()
-           if line)["mod_id"], encoding="utf-8")
+""" % mod_id,
+        encoding="utf-8",
+    )
     before = snapshot(bad)
-    rejected = subprocess.run([*port, "--src", bad, "--out", bad, "--rule-report", negative], env=env, cwd=work)
+    rejected = subprocess.run(
+        [*port_cmd, "--offline", "--src", str(bad), "--out", str(bad), "--rule-report", str(negative)],
+        cwd=work,
+    )
     if rejected.returncode == 0 or snapshot(bad) != before:
         raise RuntimeError("Initializer conflict was accepted or changed the input")
     check_report(negative, work, refusal=True)
-    subprocess.run([*port, "--src", src, "--out", out, "--report", report, "--rule-report", rules],
-                   env=env, cwd=work, check=True)
-    check_report(rules, work)
-    if str(work) in report.read_text(encoding="utf-8"):
-        raise RuntimeError("Nonportable Markdown report")
-    if (out / "src/main/resources/META-INF/mods.toml").exists() or not report.stat().st_size:
-        raise RuntimeError("Incomplete migration or empty report")
-    subprocess.run([java, "-cp", out / wrapper, "org.gradle.wrapper.GradleWrapperMain",
-                    "remapJar", "--offline", "--no-daemon", "--console=plain", "--max-workers=2"],
-                   cwd=out, env=env, check=True)
+
+    remap_cmd = [
+        str(java17), "-cp", str(out / wrapper), "org.gradle.wrapper.GradleWrapperMain",
+        "remapJar", "--no-daemon", "--console=plain", "--max-workers=2",
+    ]
+    if args.offline_build:
+        remap_cmd.append("--offline")
+    subprocess.run(remap_cmd, cwd=out, env=build_env, check=True)
     jar, = [f for f in (out / "build/libs").glob("*.jar")
             if not f.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
-    props = dict(line.split("=", 1) for line in (src / "gradle.properties").read_text(encoding="utf-8").splitlines()
-                 if line)
+    props = dict(line.split("=", 1) for line in (src / "gradle.properties").read_text().splitlines() if line)
     verify_package(jar, props)
-    if digest(producer) != producer_hash or digest(lock) != lock_hash:
-        raise RuntimeError("Producer or SDK lock changed during smoke")
-    receipt = dict(passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
-                   report="report.md", ruleReport="rules.json", atomicRefusal=True,
-                   refusal="refusal.json", built=[jar.relative_to(work).as_posix()])
+    if digest(distribution) != producer_hash or digest(sdk_lock) != lock_hash:
+        raise RuntimeError("Distribution or SDK lock changed during smoke")
+    receipt = dict(
+        passed=True, producer=producer_hash, sdkLock=lock_hash, project="ported",
+        report="report.md", ruleReport="rules.json", atomicRefusal=True,
+        refusal="refusal.json", built=[jar.relative_to(work).as_posix()],
+    )
+    args.result.parent.mkdir(parents=True, exist_ok=True)
     with args.result.open("x", encoding="utf-8") as stream:
         json.dump(receipt, stream, indent=2)
         stream.write("\n")
