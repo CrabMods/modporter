@@ -17,9 +17,11 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import java.net.URLClassLoader
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
+import javax.tools.ToolProvider
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -37,6 +39,8 @@ class FabricToForge1201Test {
     private val toml = "src/main/resources/META-INF/mods.toml"
     private val pack = "src/main/resources/pack.mcmeta"
     private val wrapper = "gradle/wrapper/gradle-wrapper.properties"
+    private val itemConstruction = "new net.minecraft.world.item.Item(new net.minecraft.world.item.Item.Properties())"
+    private val itemRegistration = "Registries.ITEM, mpKey, () -> $itemConstruction"
 
     private val sdk by lazy { FixtureSdks.create(Files.createTempDirectory(temp, "sdk-"), context) }
     private fun pass(): Pass = RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = sdk)).single()
@@ -135,7 +139,8 @@ class FabricToForge1201Test {
         assertTrue("instance.mpModBus = mpContext.getModEventBus();" in forge && "instance.onInitialize();" in forge)
         assertFalse("FMLJavaModLoadingContext.get()" in common + forge)
         assertTrue("ResourceLocation.fromNamespaceAndPath(\"route_fixture\", \"token\")" in common)
-        assertTrue("RegisterEvent mpEvent" in common && "Registries.ITEM" in common && "new net.minecraft.world.item.Item(" in common)
+        assertTrue("RegisterEvent mpEvent" in common && itemRegistration in common)
+        assertFalse("mpItem" in common)
         assertTrue("MinecraftForge.EVENT_BUS.addListener" in common && "ServerStartedEvent" in common)
         assertTrue("ServerTickEvent" in common && "Phase.END" in common && "mpEvent.getServer()" in common)
         assertTrue("BuildCreativeModeTabContentsEvent" in common && "getTabKey()" in common && "Items.STICK" in common)
@@ -405,22 +410,98 @@ class FabricToForge1201Test {
         }
     }
 
-    @Test fun capturesEachKeyThenItemBeforeTheListenerAndNextCallback() {
+    private fun twoItemProject(): Path {
         val root = project()
         val first = root.read(main).lines().single { "Registry.register(" in it }.trim()
         root.change(main, first, first + "\n        " + first.replace("token", "second"))
+        return root
+    }
+
+    @Test fun capturesEachKeyAndConstructsItsItemOnlyInsideTheRegisterEventSupplier() {
+        val root = twoItemProject()
         assertEquals(0, pass().apply(root).errorCount)
         val text = root.read(main)
-        val item = "new net.minecraft.world.item.Item("
-        val publish = "Registries.ITEM, mpKey, () -> mpItem"
+        assertFalse("mpItem" in text)
+        val listener = "this.mpModBus.addListener((net.minecraftforge.registries.RegisterEvent mpEvent)"
         var offset = 0
-        for (part in listOf("\"token\"", item, "RegisterEvent mpEvent", publish, "\"second\"", item,
-            "RegisterEvent mpEvent", publish, "ServerStartedEvent")) {
+        for (part in listOf("\"token\"", listener, itemRegistration, "\"second\"", listener,
+            itemRegistration, "ServerStartedEvent")) {
             val next = text.indexOf(part, offset)
             assertTrue(next >= offset, "Missing or reordered $part in $text")
             offset = next + part.length
         }
-        for (part in listOf("fromNamespaceAndPath(", item, publish)) assertEquals(2, text.split(part).size - 1)
+        for (part in listOf("fromNamespaceAndPath(", listener, "new net.minecraft.world.item.Item(", itemRegistration))
+            assertEquals(2, text.split(part).size - 1)
+    }
+
+    @Test fun frozenRegistryOpensOnlyForTheMatchingItemEvent() {
+        val root = twoItemProject()
+        // This bus dispatches RegisterEvent only. Keep the two real registrations and no other listeners.
+        root.put(main, root.read(main).lines().filterNot {
+            "ServerLifecycleEvents." in it || "ServerTickEvents." in it || "ItemGroupEvents." in it
+        }.joinToString("\n"))
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val probe = Files.writeString(temp.resolve("RegistryProbe.java"), """
+            import java.util.ArrayList;
+            import java.util.List;
+            import java.util.function.Consumer;
+            import net.minecraft.core.registries.Registries;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.eventbus.api.IEventBus;
+            import net.minecraftforge.registries.RegisterEvent;
+            import org.example.BootstrapForgeEntry;
+
+            public final class RegistryProbe implements IEventBus {
+                private final List<Consumer<RegisterEvent>> listeners = new ArrayList<>();
+                private final List<String> registered = new ArrayList<>();
+                private int suppliers;
+
+                @Override @SuppressWarnings("unchecked")
+                public <T> void addListener(Consumer<T> listener) {
+                    listeners.add((Consumer<RegisterEvent>) listener);
+                }
+
+                private void dispatch(Object registry) {
+                    Item.registryOpen = registry == Registries.ITEM;
+                    try {
+                        RegisterEvent event = (key, id, supplier) -> {
+                            if (key != registry) return;
+                            suppliers++;
+                            Item item = (Item) supplier.get();
+                            registered.add(id + "#" + item.sequence);
+                        };
+                        listeners.forEach(listener -> listener.accept(event));
+                    } finally {
+                        Item.registryOpen = false;
+                    }
+                }
+
+                public static List<String> run() {
+                    RegistryProbe bus = new RegistryProbe();
+                    new BootstrapForgeEntry(() -> bus);
+                    if (bus.listeners.size() != 2 || Item.constructions != 0)
+                        throw new AssertionError("Expected two listeners and no items during CONSTRUCT");
+                    bus.dispatch(new Object());
+                    if (bus.suppliers != 0 || Item.constructions != 0 || !bus.registered.isEmpty())
+                        throw new AssertionError("Non-ITEM event created or registered an item");
+                    bus.dispatch(Registries.ITEM);
+                    if (bus.suppliers != 2 || Item.constructions != 2)
+                        throw new AssertionError("Expected exactly two supplier calls and two item constructions");
+                    return bus.registered;
+                }
+            }
+        """.trimIndent())
+        val classes = Files.createDirectory(temp.resolve("registry-classes"))
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-proc:none", "--release", "17",
+            "-classpath", sdk.target.toString(), "-d", classes.toString(),
+            root.resolve(main).toString(), root.resolve(adapter).toString(), probe.toString()))
+        val urls = arrayOf(classes.toUri().toURL(), sdk.target.toUri().toURL())
+        URLClassLoader(urls, ClassLoader.getPlatformClassLoader()).use { loader ->
+            val registered = loader.loadClass("RegistryProbe").getMethod("run").invoke(null) as List<*>
+            assertEquals(listOf("route_fixture:token#1", "route_fixture:second#2"), registered)
+        }
     }
 
     @Test fun groovyScopesAndRenderedScriptsMustMatchTheWholeContract() {

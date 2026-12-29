@@ -217,11 +217,13 @@ final class FabricApi {
                 key.getArgument(1).isStringLiteralExpr(), key, rule, "Expected a literal key in the declared namespace");
         String path = key.getArgument(1).asStringLiteralExpr().getValue();
         require(path.matches("[a-z0-9_./-]+") && registeredItems.add(path), key, rule, "Invalid or duplicate item key");
-        // A separate block per registration keeps captures local even with several items.
+        // Forge unfreezes the item registry only during its RegisterEvent. Capture the key now,
+        // but construct the item in the supplier that register invokes only for Registries.ITEM.
         replace(statement, rule, "{ final var mpKey = " + LOCATION + ".fromNamespaceAndPath(\"" + id +
-                "\", \"" + path + "\"); final var mpItem = new " + ITEM + "(new " + ITEM + ".Properties()); " +
+                "\", \"" + path + "\"); " +
                 MOD_BUS + ".addListener((" + FORGE + "registries.RegisterEvent mpEvent) -> " +
-                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, mpKey, () -> mpItem)); }");
+                "mpEvent.register(net.minecraft.core.registries.Registries.ITEM, mpKey, () -> new " + ITEM +
+                "(new " + ITEM + ".Properties()))); }");
     }
 
     private void group(Statement statement, MethodCallExpr call, MethodCallExpr factory) {

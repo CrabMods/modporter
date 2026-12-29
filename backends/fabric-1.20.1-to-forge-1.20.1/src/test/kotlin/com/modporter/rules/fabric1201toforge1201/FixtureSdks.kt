@@ -74,14 +74,30 @@ internal object FixtureSdks {
             "public class ClientboundCustomPayloadPacket { public ClientboundCustomPayloadPacket(Object id, Object buf) {} }",
         "net.minecraft.network.protocol.game.ServerboundCustomPayloadPacket" to
             "public class ServerboundCustomPayloadPacket { public ServerboundCustomPayloadPacket(Object id, Object buf) {} }",
-        "net.minecraft.world.item.Item" to "public class Item { public Item(Properties p) {} public static class Properties {} }",
+        "net.minecraft.world.item.Item" to """
+            public class Item {
+                public static boolean registryOpen;
+                public static int constructions;
+                public final int sequence;
+                public Item(Properties p) {
+                    sequence = ++constructions;
+                    if (!registryOpen) throw new IllegalStateException("Registry is already frozen");
+                }
+                public static class Properties {}
+            }
+        """,
         "net.minecraft.world.item.CreativeModeTabs" to "public class CreativeModeTabs { public static Object INGREDIENTS; }",
         "net.minecraft.world.item.Items" to "public class Items { public static Object DIAMOND, STICK; }",
         "net.minecraft.resources.ResourceLocation" to """
-            public class ResourceLocation { public static ResourceLocation fromNamespaceAndPath(String a, String b) { return null; } }
+            public class ResourceLocation {
+                private final String id;
+                private ResourceLocation(String id) { this.id = id; }
+                public static ResourceLocation fromNamespaceAndPath(String a, String b) { return new ResourceLocation(a + ":" + b); }
+                public String toString() { return id; }
+            }
         """,
         "net.minecraft.core.registries.BuiltInRegistries" to "public class BuiltInRegistries { public static Object ITEM; }",
-        "net.minecraft.core.registries.Registries" to "public class Registries { public static Object ITEM; }",
+        "net.minecraft.core.registries.Registries" to "public class Registries { public static final Object ITEM = new Object(); }",
         "net.minecraft.core.Registry" to "public class Registry { public static void register(Object a, Object b, Object c) {} }",
         "net.minecraft.network.chat.Component" to "public class Component { public static Component literal(String s) { return null; } }",
         "net.minecraftforge.fml.common.Mod" to """
