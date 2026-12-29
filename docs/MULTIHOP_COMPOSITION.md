@@ -18,7 +18,7 @@ ModPorter's default `port` command (`MigrationEngine`) executes **one registered
 Inspect an ordered multi-hop plan, its required SDK lock keys, loader/mapping/Java transitions, and any upfront refusal codes without touching `--src` or executing Hop 1:
 
 ```bash
-java -jar modporter-all.jar compose --plan-json \
+./modporter-cli/modporter compose --plan-json \
   --from forge@1.16.5 --to neoforge@26.1.2 \
   --experimental \
   [--src ./my-mod] \
@@ -65,7 +65,7 @@ java -jar modporter-all.jar compose --plan-json \
 - `UNEXPECTED_SDK_LOCK` — `--sdk-lock-map` supplied a lock for a route that does not consume `--sdk-lock`
 - `SOURCE_INSPECTION_CONFLICT` — `--src` inspection failed or contradicted `--from`
 
-## 2. Per-Hop SDK Lock Map (`--sdk-lock-map`)
+## 2. Optional custom SDK lock map (`--sdk-lock-map`)
 
 Supply a JSON object mapping exact registered `<route-id>` keys to their `modporter.sdk-pair.v1` lock files (relative paths resolve against the lock map's parent directory):
 
@@ -82,13 +82,17 @@ Supply a JSON object mapping exact registered `<route-id>` keys to their `modpor
 
 ## 3. Executing Multi-Hop Composition
 
+Run the extracted ZIP launcher online to prepare each required SDK automatically.
+The launcher supplies the ordered SDK map for a valid plan. Explicit maps take
+precedence and are validated before the first hop. Dry-run planning only reports
+requirements and never downloads missing inputs.
+
 ```bash
-java -jar modporter-all.jar compose \
+./modporter-cli/modporter compose \
   --src ./my-mod-1165 \
   --from forge@1.16.5 --to neoforge@26.1.2 \
   --intermediate-root ./work/my-mod-hops \
   --out ./my-mod-2612 \
-  --sdk-lock-map ./sdk-locks.json \
   --experimental \
   --offline
 ```
@@ -97,7 +101,7 @@ Optional flags:
 - `--edges <id1,id2,...>`: specify an explicit sequence of registered adjacent route IDs instead of shortest-path selection.
 - `--receipt <path>`: override receipt path (defaults to `<intermediate-root>/multihop-receipt.json`).
 - `--port-catalog <catalog.json>`: pinned local ModPorter dependency candidates (verified upfront for every hop's target).
-- `--producer-jar <jar>`: explicit producer JAR when running outside the packaged fat JAR.
+- `--producer-jar <jar>`: legacy override for replaying older receipts. Leave it unset when using the ZIP launcher.
 
 ### Intermediate Directory Layout
 
@@ -126,7 +130,7 @@ Every completed (or fail-closed partial) run emits `modporter.multihop-receipt.v
 ### Verify with the ModPorter CLI
 
 ```bash
-java -jar modporter-all.jar compose \
+./modporter-cli/modporter compose \
   --verify-multihop-receipt ./work/my-mod-hops/multihop-receipt.json \
   --expected-producer-sha256 <64-hex-sha256>
 ```
@@ -151,7 +155,7 @@ Both verifiers use bit-for-bit identical directory inventory SHA-256 hashing and
 
 | Chain | Hops | Required SDK Lock Keys | Key Transitions | Status |
 | --- | --- | --- | --- | --- |
-| `forge@1.7.10 -> forge@1.16.5` | 3 (`1.7.10->1.8.9->1.12.2->1.16.5`) | All 3 hops | `forge`, `mcp-srg`, Java `8` | Valid (`--experimental` + `--sdk-lock-map`) |
-| `forge@1.16.5 -> neoforge@26.1.2` | 5 (`1.16.5->1.18.2->1.19.2->1.20.1->neo@1.21.1->neo@26.1.2`) | Hops 1–3 only (hops 4–5 none) | `mcp-srg -> mojang-mapped -> unobfuscated`; `forge -> neoforge`; Java `8 -> 17 -> 21 -> 25` | Valid (`--experimental` + `--sdk-lock-map`) |
-| `fabric@1.20.1 -> fabric@26.1.2` | 2 (`1.20.1->1.21.1->26.1.2`) | Both hops | `fabric`, `yarn -> unobfuscated`, Java `17 -> 21 -> 25` | Valid (`--experimental` + `--sdk-lock-map`) |
+| `forge@1.7.10 -> forge@1.16.5` | 3 (`1.7.10->1.8.9->1.12.2->1.16.5`) | All 3 hops | `forge`, `mcp-srg`, Java `8` | Valid with automatic SDK setup and `--experimental` |
+| `forge@1.16.5 -> neoforge@26.1.2` | 5 (`1.16.5->1.18.2->1.19.2->1.20.1->neo@1.21.1->neo@26.1.2`) | Hops 1–3 only (hops 4–5 none) | `mcp-srg -> mojang-mapped -> unobfuscated`; `forge -> neoforge`; Java `8 -> 17 -> 21 -> 25` | Valid with automatic SDK setup and `--experimental` |
+| `fabric@1.20.1 -> fabric@26.1.2` | 2 (`1.20.1->1.21.1->26.1.2`) | Both hops | `fabric`, `yarn -> unobfuscated`, Java `17 -> 21 -> 25` | Valid with automatic SDK setup and `--experimental` |
 | `forge@1.19.2 -> forge@1.20.1 -> forge@1.19.2` | 2 (round-trip) | Both hops | `forge`, `mojang-mapped`, Java `17` | **Refused (`CYCLE_DETECTED`)** — run as two single-hop `port` calls |

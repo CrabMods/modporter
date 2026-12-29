@@ -170,18 +170,23 @@ def _find_built_jars(project_dir: Path) -> list[Path]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
@@ -198,10 +203,7 @@ def main(argv: list[str] | None = None) -> int:
     offline_args = ["--offline"] if os.getenv("MODPORTER_SMOKE_OFFLINE") == "1" else []
     subprocess.run(
         [
-            java21,
-            "-jar",
-            str(jar_path),
-            "port",
+            cli, "port",
             "--src",
             str(input_dir),
             "--out",

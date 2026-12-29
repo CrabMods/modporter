@@ -1,5 +1,6 @@
 from pathlib import Path
 import json
+import io
 import os
 import sys
 import tempfile
@@ -100,6 +101,14 @@ class LegacyRuleScopeTest(unittest.TestCase):
             self.assertEqual([], list(findings(root)))
 
 
+def route_zip(path, rows):
+    core = io.BytesIO()
+    with ZipFile(core, "w") as jar:
+        jar.writestr("routes/migrations.json", json.dumps(rows))
+    with ZipFile(path, "w") as archive:
+        archive.writestr("core/engine.jar", core.getvalue())
+
+
 class StandaloneRouteCoverageTest(unittest.TestCase):
     def test_gate_rejects_enabled_route_without_cold_verification(self):
         with tempfile.TemporaryDirectory() as scratch:
@@ -111,21 +120,17 @@ class StandaloneRouteCoverageTest(unittest.TestCase):
                 for source, target in component_runners()
             ]
             extra = {"from": "forge@1.7.10", "to": "forge@1.8.9", "status": "PLANNED"}
-            jar = Path(scratch) / "candidate.jar"
-            with ZipFile(jar, "w") as candidate:
-                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
+            jar = Path(scratch) / "candidate.zip"
+            route_zip(jar, [*plan, extra])
             self.assertEqual((False, False), verify_release_route_coverage(jar))
             extra["status"] = "EXPERIMENTAL"
-            with ZipFile(jar, "w") as candidate:
-                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
+            route_zip(jar, [*plan, extra])
             self.assertEqual((True, False), verify_release_route_coverage(jar))
             extra_1122 = {"from": "forge@1.8.9", "to": "forge@1.12.2", "status": "EXPERIMENTAL"}
-            with ZipFile(jar, "w") as candidate:
-                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra, extra_1122]))
+            route_zip(jar, [*plan, extra, extra_1122])
             self.assertEqual((True, True), verify_release_route_coverage(jar))
             extra["to"] = "forge@1.9.4"
-            with ZipFile(jar, "w") as candidate:
-                candidate.writestr("routes/migrations.json", json.dumps([*plan, extra]))
+            route_zip(jar, [*plan, extra])
             with self.assertRaisesRegex(RuntimeError, "No standalone coverage for forge@1.7.10"):
                 verify_release_route_coverage(jar)
 
