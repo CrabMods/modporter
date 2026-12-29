@@ -2538,6 +2538,71 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun implicitCallsRefuseConflictingInheritedOwnersInEitherOrder() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        for ((i, source) in listOf(
+            "abstract class Both implements Left, Right { void run() { probe(1); } }",
+            "abstract class Both implements Right, Left { void run() { probe(1); } }",
+            "abstract class Both implements Left, Right { class Inner { void run() { probe(1); } } }",
+            "abstract class Both implements Left, Right { Runnable r = new Runnable() { public void run() { probe(1); } }; }",
+        ).withIndex()) {
+            val root = tempDir.resolve("implicit-conflict-$i")
+            writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+                package demo;
+                import $left;
+                import $right;
+                $source
+            """.trimIndent()))
+            assertAmbiguousWithoutWrites(root, testSdk(conflictingProbeMappings(left, right)), "method candidates for probe")
+        }
+    }
+
+    @Test
+    fun implicitCallsUseOnlyTheNearestProvidingInstance() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        val root = tempDir.resolve("implicit-single-owner")
+        writeNeoForgeProject(root, mapOf("demo/Outer.java" to """
+            package demo;
+            import $left;
+            import $right;
+            abstract class Outer implements Left {
+                void run() { probe(1); }
+                class Inner { void run() { probe(2); } }
+                abstract class LocalOwner implements Right { void run() { probe(3); } }
+                static abstract class Nested implements Right { void run() { probe(4); } }
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(testSdk(conflictingProbeMappings(left, right))).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Outer.java").readText()
+        assertTrue("alpha(1);" in text && "alpha(2);" in text, text)
+        assertTrue("beta(3);" in text && "beta(4);" in text, text)
+        assertFalse("probe(" in text, text)
+    }
+
+    @Test
+    fun implicitInstanceCallsCannotCrossStaticBoundaries() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        for ((i, member) in listOf(
+            "static void run() { probe(1); }",
+            "static class Nested { void run() { probe(1); } }",
+            "static Runnable r = () -> probe(1);",
+            "static { probe(1); }",
+        ).withIndex()) {
+            val root = tempDir.resolve("implicit-static-$i")
+            writeNeoForgeProject(root, mapOf("demo/Outer.java" to """
+                package demo;
+                import $left;
+                abstract class Outer implements Left { $member }
+            """.trimIndent()))
+            assertAmbiguousWithoutWrites(root, testSdk(conflictingProbeMappings(left, right)), "method candidates for probe")
+        }
+    }
+
+    @Test
     fun streamForEachAndGenericRecordAccessorsUseConcreteReceiverArguments() {
         val root = tempDir.resolve("generic-stream")
         writeNeoForgeProject(root, mapOf(

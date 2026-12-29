@@ -6,7 +6,9 @@ import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumConstantDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
+import com.github.javaparser.ast.body.InitializerDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -40,6 +42,7 @@ import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.BreakStmt
 import com.github.javaparser.ast.stmt.CatchClause
 import com.github.javaparser.ast.stmt.ContinueStmt
+import com.github.javaparser.ast.stmt.ExplicitConstructorInvocationStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.IfStmt
@@ -336,6 +339,50 @@ internal class NeoForgeToFabricMappingsPass(
         if (type.isReferenceType || type.isTypeVariable) {
             for (bound in receiverBounds(type)) hierarchy(bound.typeDeclaration.orElseThrow())
         }
+    }
+
+    private fun implicitReceiver(
+        call: MethodCallExpr, solver: CombinedTypeSolver, staticCall: Boolean,
+    ): ResolvedReferenceType {
+        // The nearest scope supplying the name wins, even if no overload there
+        // applies. Never use the selected method's owner to narrow that scope.
+        fun suppliesName(root: ResolvedReferenceTypeDeclaration) =
+            hierarchy(root).any { owner -> owner.declaredMethods.any { it.name == call.nameAsString } }
+
+        var child: Node = call
+        while (true) {
+            val node = child.parentNode.orElse(null) ?: break
+            val anonymousBody = node is ObjectCreationExpr &&
+                node.anonymousClassBody.orElse(null)?.any { it === child } == true
+            if (node is TypeDeclaration<*> || anonymousBody) {
+                val root = JavaParserFacade.get(solver).getTypeDeclaration(node)
+                if (suppliesName(root)) return ReferenceTypeImpl(root)
+            }
+            if (!staticCall) {
+                // A static nested class has its own this, but no enclosing this.
+                val parent = node.parentNode.orElse(null)
+                val inInterface = parent is ClassOrInterfaceDeclaration && parent.isInterface
+                val boundary = when (node) {
+                    is MethodDeclaration -> node.isStatic
+                    is FieldDeclaration -> node.isStatic || inInterface
+                    is InitializerDeclaration -> node.isStatic
+                    is ClassOrInterfaceDeclaration -> node.isStatic || node.isInterface || inInterface
+                    is TypeDeclaration<*>, is EnumConstantDeclaration, is ExplicitConstructorInvocationStmt -> true
+                    else -> false
+                }
+                check(!boundary) { "No enclosing instance for implicit method" }
+            }
+            child = node
+        }
+
+        // A static import supplies a type scope, not an enclosing instance.
+        check(staticCall) { "Unproven implicit receiver" }
+        val unit = child as? CompilationUnit ?: error("Missing compilation unit")
+        val imports = unit.imports.filter { it.isStatic }
+        val named = imports.filter { !it.isAsterisk && it.name.identifier == call.nameAsString }
+        val owners = if (named.isNotEmpty()) named.map { it.nameAsString.substringBeforeLast('.') }
+            else imports.filter { it.isAsterisk }.map { it.nameAsString }
+        return ReferenceTypeImpl(owners.distinct().map { solver.solveType(it) }.filter(::suppliesName).single())
     }
 
     private fun candidates(receiver: ResolvedReferenceType, call: MethodCallExpr): List<ResolvedMethodDeclaration> {
@@ -1176,7 +1223,7 @@ internal class NeoForgeToFabricMappingsPass(
                                 bounds.single()
                             }
                             scopeExpr != null -> error("Unresolved method receiver")
-                            selected != null -> ReferenceTypeImpl(selected.declaringType())
+                            selected != null -> implicitReceiver(call, active, selected.isStatic)
                             else -> error("Unresolved implicit method")
                         }
                         resolveMethodOnProvenTypes(call, target, active, selected)
