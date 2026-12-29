@@ -186,6 +186,15 @@ class ResourceMigratorCollisionSafetyTest {
     }
 
     @Test
+    fun `malformed vertex shader stops the full pipeline before Java build or layout writes`() {
+        val project = projectWithPendingChanges("invalid-vertex-shader")
+        val shader = project.resolve("src/main/resources/assets/probe/shaders/core/bad.vsh")
+        Files.createDirectories(shader.parent)
+        Files.write(shader, byteArrayOf(0xC3.toByte(), 0x28))
+        assertPreflightRefusal(project, "malformed UTF-8 in vertex shader")
+    }
+
+    @Test
     fun `escaped GLM and nested advancement keys collide before layout publication`() {
         val keys = listOf(
             """"conditi\u006fns":[],"neoforge:conditions":[]""",

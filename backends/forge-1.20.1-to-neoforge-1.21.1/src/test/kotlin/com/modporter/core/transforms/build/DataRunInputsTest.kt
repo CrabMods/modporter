@@ -178,6 +178,83 @@ class DataRunInputsTest {
     }
 
     @Test
+    fun `shared Kotlin action requires every use to be consumed before removing its declaration`() {
+        val file = root.resolve("build.gradle.kts")
+        fun shared(second: String, local: Boolean = false): String {
+            val binding = """val common = Action<RunConfig> { arg("--shared") }"""
+            return """
+                import net.minecraftforge.gradle.userdev.UserDevExtension
+                import net.minecraftforge.gradle.common.util.RunConfig
+                import org.gradle.api.Action
+                plugins { id("net.minecraftforge.gradle") }
+                ${if (local) "" else binding}
+                configure<UserDevExtension>() {
+                    runs {
+                        ${if (local) binding else ""}
+                        create("client", common)
+                        $second
+                    }
+                }
+            """.trimIndent() + "\n"
+        }
+        for (local in listOf(false, true)) {
+            val valid = shared("""create("server", common) // common""", local) + "println(\"common\")\n"
+            file.writeText(valid)
+            ForgeGradleKotlinModule.migrate(file, "sample", "21.1.1", dryRun = false)
+            val out = file.readText()
+            assertFalse("val common" in out)
+            assertEquals(2, out.lines().count { it.trim() == """programArgument("--shared")""" }, out)
+
+            for (extra in listOf(
+                """create("server", (common))""",
+                """create("server", this.common)""",
+                """val alias = common""",
+                """other.create("server", common)""",
+                """other { create("server", common) }""",
+                """val saved = create("server", common)""",
+                """println("${'$'}common")""",
+                """println("${'$'}{common.toString()}")"""
+            )) {
+                val original = shared(extra, local)
+                file.writeText(original)
+                val before = snapshotProject(root)
+                val failure = assertFailsWith<IllegalArgumentException> {
+                    ForgeGradleKotlinModule.preflightRunConfigs(original)
+                }
+                assertContains(failure.message.orEmpty(), "common")
+                for (dryRun in listOf(true, false)) {
+                    assertFails { ForgeGradleKotlinModule.migrate(file, "sample", "21.1.1", dryRun) }
+                    assertEquals(before, snapshotProject(root), extra)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `typed and destructured lambda bindings shadow only their own property receivers`() {
+        val pass = BuildSystemPass()
+        val keys = mapOf("mc_version" to "minecraft_version")
+        for (parameters in listOf(
+            "project: Config, index: Int",
+            "index: Int, project: Map<String, Any>",
+            "(name, project): Pair<String, Config>, index: Int",
+            "index: Int, (project, value)",
+            "fn: (String) -> Unit, project: Config"
+        )) {
+            val script = """
+                configs.forEachIndexed { $parameters ->
+                    project.property("mc_version")
+                    rootProject.property("mc_version")
+                }
+                project.property("mc_version")
+            """.trimIndent()
+            val expected = script.replace("""rootProject.property("mc_version")""", """rootProject.property("minecraft_version")""")
+                .replace("\nproject.property(\"mc_version\")", "\nproject.property(\"minecraft_version\")")
+            assertEquals(expected, pass.replaceQuotedGradlePropertyLookups(script, keys), parameters)
+        }
+    }
+
+    @Test
     fun `quoted property rewrites require project or immediate run ownership`() {
         val project = root.resolve("closure-property").createDirectories()
         project.resolve("gradle.properties").writeText("mod_id=sample\nmc_version=1.20.1\nforge_version=47.2.0\n")
@@ -193,6 +270,11 @@ class DataRunInputsTest {
                     rootProject.property('mc_version')
                 }
                 configs.each { project -> project.property('mc_version') }
+                configs.eachWithIndex { project, i -> project.property('mc_version') }
+                configs.eachWithIndex { entry, i -> project.property('mc_version') }
+                configs.eachWithIndex { Map<String, Object> entry, int rootProject -> rootProject.property('mc_version') }
+                configs.eachWithIndex { project, i -> nested.each { project.providers.gradleProperty('mc_version') } }
+                configs.eachWithIndex { entry, i -> rootProject.property('mc_version') }
                 neoForge.runs {
                     client {
                         it.property('mc_version')
@@ -209,6 +291,11 @@ class DataRunInputsTest {
         assertContains(out, "rootProject.property('minecraft_version')")
         assertContains(out, "other.project.property('mc_version')")
         assertContains(out, "configs.each { project -> project.property('mc_version') }")
+        assertContains(out, "configs.eachWithIndex { project, i -> project.property('mc_version') }")
+        assertContains(out, "configs.eachWithIndex { entry, i -> project.property('minecraft_version') }")
+        assertContains(out, "int rootProject -> rootProject.property('mc_version')")
+        assertContains(out, "nested.each { project.providers.gradleProperty('mc_version') }")
+        assertContains(out, "configs.eachWithIndex { entry, i -> rootProject.property('minecraft_version') }")
         assertContains(out, "configs.each { it.property('mc_version') }")
         assertEquals(2, Regex("""\bit\.property\('mc_version'\)""").findAll(out).count(), out)
         assertContains(out, "it.property('minecraft_version')")

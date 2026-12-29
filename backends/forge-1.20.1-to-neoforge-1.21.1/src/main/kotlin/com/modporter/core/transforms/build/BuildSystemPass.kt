@@ -7,6 +7,7 @@ import com.modporter.platforms.PlatformProfiles
 import com.modporter.core.transforms.structural.FinalCapabilityCompatMigration
 import com.modporter.core.transforms.shared.HolderLookupProviderPropagationMigration
 import com.modporter.core.transforms.shared.LegacyArmorTextureOverrides
+import com.modporter.core.transforms.util.JavaSourceText
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.jsonArray
@@ -451,13 +452,47 @@ class BuildSystemPass(
         return rewritten
     }
 
+    // null means implicit parameters. An explicit list (even an empty one) disables implicit it.
+    private fun closureParameters(code: String, open: Int): List<String>? {
+        var depth = 0
+        var typed = false
+        var end = open + 1
+        while (end < code.length) {
+            when (code[end]) {
+                '{', '}', ';' -> return null
+                '(', '[', '<' -> depth++
+                ')', ']', '>' -> depth--
+                ':' -> if (depth == 0) typed = true
+                ',' -> if (depth == 0) typed = false
+                '-' -> if (code.getOrNull(end + 1) == '>') {
+                    // A Kotlin function type can itself contain an arrow.
+                    if (depth == 0 && !(typed && code.substring(open + 1, end).trimEnd().endsWith(')'))) break
+                    end++
+                }
+            }
+            end++
+        }
+        if (end == code.length) return null
+        val name = Regex("""[A-Za-z_]\w*$""")
+        fun names(list: String): List<String> = JavaSourceText.splitTopLevelArgs(list).flatMap { parameter ->
+            // Kotlin puts the type after ':', Groovy before the variable name.
+            if (parameter.startsWith('(') && ')' in parameter) {
+                names(parameter.substring(1, parameter.lastIndexOf(')')))
+            } else {
+                val binding = parameter.substringBefore('=').substringBefore(':').trimEnd().removeSuffix("`")
+                listOfNotNull(name.find(binding)?.value)
+            }
+        }
+        return names(code.substring(open + 1, end))
+    }
+
     /**
      * Rewrite exact Gradle property lookups in executable code (e.g. `project.property('mc_version')`,
      * `findProperty("mc_version")`, `hasProperty('mc_version')`, `providers.gradleProperty('mc_version')`,
      * `project.properties['mc_version']`, `ext['mc_version']`) WITHOUT touching file path literals
      * such as `file('src/mc_version/out')` or quoted example strings.
      */
-    private fun replaceQuotedGradlePropertyLookups(
+    internal fun replaceQuotedGradlePropertyLookups(
         text: String,
         lookups: Map<String, String>
     ): String {
@@ -466,16 +501,16 @@ class BuildSystemPass(
         val callHeadPattern = Regex("""\b((?:find|has|gradle)?[Pp]roperty\s*\(|(?:properties|ext)\s*\[)""")
         val exactQuotedKey = Regex("""^\s*(['"])($keysPattern)\1(?=\s*[)\]])""")
         // Resolve the innermost closure only. A nested each/configure closure rebinds it.
-        data class Closure(val owner: String, val parameter: String?)
+        data class Closure(val owner: String, val parameters: List<String>?)
         val closures = mutableListOf<Closure>()
+        fun shadowed(name: String) = closures.any { name in it.parameters.orEmpty() }
+        val providerOwner = Regex("""(?<![.\w])(project|rootProject)\s*\.\s*$""")
         var cursor = 0
         val runBlock = Regex("""(?:client|clientWorld|server|data|gameTestServer|configureEach|all|(?:register|create|named|maybeCreate)\s*\(\s*\))""")
-        val parameter = Regex("""\s*(?:[\w.]+\s+)?([A-Za-z_]\w*)\s*->""")
         fun enterClosure(open: Int) {
             val start = codeOnly.lastIndexOfAny(charArrayOf('{', '}', ';', '\n'), open - 1) + 1
             val header = codeOnly.substring(start, open).trim()
             val parent = closures.lastOrNull()?.owner
-            val name = parameter.matchAt(codeOnly, open + 1)?.groupValues?.get(1)
             val owner = when {
                 parent == null && header in setOf("minecraft", "legacyForge", "neoForge") -> "extension"
                 parent == "extension" && header == "runs" -> "runs"
@@ -483,7 +518,7 @@ class BuildSystemPass(
                 parent == "runs" && runBlock.matches(header) -> "run"
                 else -> "unknown"
             }
-            closures.add(Closure(owner, name))
+            closures.add(Closure(owner, closureParameters(codeOnly, open)))
         }
         val edits = mutableListOf<Triple<Int, Int, String>>()
         for (head in callHeadPattern.findAll(codeOnly)) {
@@ -513,12 +548,12 @@ class BuildSystemPass(
                 while (recvStart >= 0 && codeOnly[recvStart].isWhitespace()) recvStart--
                 val chained = codeOnly.getOrNull(recvStart) == '.'
                 val receiverAllowed = when {
-                    headText.startsWith("gradleProperty") -> receiver == "providers" && closures.none { it.parameter == receiver } &&
-                        (!chained || Regex("""(?<![.\w])(?:project|rootProject)\s*\.\s*$""")
-                            .containsMatchIn(codeOnly.substring(0, recvStart + 1)))
+                    headText.startsWith("gradleProperty") -> receiver == "providers" && !shadowed(receiver) &&
+                        (!chained || providerOwner.find(codeOnly.substring(0, recvStart + 1))
+                            ?.let { !shadowed(it.groupValues[1]) } == true)
                     chained -> false
-                    closure?.owner == "run" && receiver == (closure.parameter ?: "it") -> true
-                    receiver == "project" || receiver == "rootProject" -> closures.none { it.parameter == receiver }
+                    receiver == "project" || receiver == "rootProject" -> !shadowed(receiver)
+                    closure?.owner == "run" -> receiver == (closure.parameters ?: listOf("it")).singleOrNull()
                     else -> false
                 }
                 if (!receiverAllowed) continue

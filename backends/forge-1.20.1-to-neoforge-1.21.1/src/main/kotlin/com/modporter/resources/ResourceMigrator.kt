@@ -706,10 +706,13 @@ class ResourceMigrationPass(
                         val normalized = entry.toAbsolutePath().normalize()
                         if (Files.isSymbolicLink(normalized)) {
                             blockers.add("Resource migration refused: symbolic link inside assets directory $normalized")
-                        } else if (normalized.toString().endsWith(".json") &&
-                            Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)
-                        ) {
-                            preflightJson(normalized, Files.readAllBytes(normalized), blockers)
+                        } else if (Files.isRegularFile(normalized, LinkOption.NOFOLLOW_LINKS)) {
+                            val name = normalized.fileName.toString()
+                            when {
+                                name.endsWith(".json") -> preflightJson(normalized, Files.readAllBytes(normalized), blockers)
+                                name.endsWith(".vsh") && decodeUtf8Strict(Files.readAllBytes(normalized)) == null ->
+                                    blockers.add("Resource migration refused: malformed UTF-8 in vertex shader $normalized")
+                            }
                         }
                     }
                 }

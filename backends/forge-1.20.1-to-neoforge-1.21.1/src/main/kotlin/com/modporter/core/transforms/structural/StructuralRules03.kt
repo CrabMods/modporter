@@ -5,9 +5,11 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.RecordDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.type.ClassOrInterfaceType
@@ -1015,6 +1017,19 @@ internal fun StructuralRefactorPass.migrateLiquidBlockSupplierLambdaArguments(so
         else -> unit.imports.any { !it.isStatic && it.isAsterisk && it.nameAsString == vanilla.substringBeforeLast('.') }
     }
 
+    // An inherited member type takes precedence over an on-demand import. Check the
+    // lexical ancestors of this use, including outer classes and anonymous bodies.
+    fun mayInheritMemberType(ctor: ObjectCreationExpr): Boolean =
+        generateSequence(ctor.parentNode.orElse(null)) { it.parentNode.orElse(null) }.any { owner ->
+            when (owner) {
+                is ClassOrInterfaceDeclaration -> owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()
+                is EnumDeclaration -> owner.implementedTypes.isNotEmpty()
+                is RecordDeclaration -> owner.implementedTypes.isNotEmpty()
+                is ObjectCreationExpr -> owner.anonymousClassBody.isPresent
+                else -> false
+            }
+        }
+
     val typing = SourceValueTypes(this, source)
     val lineStarts = buildList {
         add(0)
@@ -1025,6 +1040,7 @@ internal fun StructuralRefactorPass.migrateLiquidBlockSupplierLambdaArguments(so
         if (ctor.scope.isPresent || ctor.arguments.size != 2) continue
         val type = ctor.type.nameWithScope
         if (type != vanilla && !(type == "LiquidBlock" && ownsSimpleName)) continue
+        if (type == "LiquidBlock" && explicit.isEmpty() && mayInheritMemberType(ctor)) continue
         val lambda = ctor.arguments[0] as? LambdaExpr ?: continue
         if (lambda.parameters.isNotEmpty()) continue
         val value = lambda.expressionBody.orElse(null) ?: continue

@@ -136,44 +136,109 @@ internal object ForgeGradleKotlinModule {
 
     // A declaration becomes removable only after every statement has a target representation.
     private fun planRunConfigs(statements: List<String>, classpathParents: List<String>): RunConfigs {
-        val userDev = statements.firstOrNull {
-            DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn(JavaSourceText.maskCommentsAndLiterals(it))
-        } ?: return RunConfigs()
-        val code = JavaSourceText.maskCommentsAndLiterals(userDev)
+        val maskedStatements = statements.map(JavaSourceText::maskCommentsAndLiterals)
+        val userDevIndex = maskedStatements.indexOfFirst { DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn(it) }
+        if (userDevIndex < 0) return RunConfigs()
+        val userDev = statements[userDevIndex]
+        val code = maskedStatements[userDevIndex]
         val extras = linkedMapOf<String, List<String>>()
         val consumed = linkedSetOf<String>()
+        // Only the binding and the exact argument tokens we successfully translated may disappear.
+        val proven = mutableMapOf<String, MutableSet<Pair<Int, Int>>>()
+        val extensionOpen = DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.find(code)!!.range.last
+        val runsHeader = Regex("""(?:^|[;{\n])\s*runs\s*\{""")
+        val nesting = mutableListOf<Int>()
+        var cursor = 0
         val reference = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"(client|server)"\s*,\s*(\w+)\s*\)""")
         for (ref in reference.findAll(userDev)) {
             if (code[ref.range.first] != userDev[ref.range.first]) continue
             val (run, variable) = ref.destructured
+            // A same-named call on another receiver or inside a nested expression is not a run declaration.
+            while (cursor < ref.range.first) {
+                when (code[cursor]) {
+                    '{', '(', '[' -> nesting.add(cursor)
+                    '}', ')', ']' -> if (nesting.isNotEmpty()) nesting.removeAt(nesting.lastIndex)
+                }
+                cursor++
+            }
+            val prefix = code.take(cursor)
+            val lineStart = prefix.lastIndexOfAny(charArrayOf('{', ';', '\n')) + 1
+            require(nesting.size == 2 && nesting.first() == extensionOpen &&
+                runsHeader.findAll(code).any { it.range.last == nesting.last() } &&
+                prefix.substring(lineStart).isBlank() && prefix.trimEnd().lastOrNull() != '.') {
+                "Unproven RunConfig call for $variable"
+            }
             require(run !in extras) { "Ambiguous RunConfig actions for $run" }
-            val declaration = Regex("""\bval\s+${Regex.escape(variable)}\s*=\s*Action(?:\s*<\s*(?:[\w.]+\.)?RunConfig\s*>)?\s*\{""")
-            val candidates = statements.mapNotNull { statement ->
-                val masked = JavaSourceText.maskCommentsAndLiterals(statement)
+            val declaration = Regex("""\bval\s+(${Regex.escape(variable)})\s*=\s*Action(?:\s*<\s*(?:[\w.]+\.)?RunConfig\s*>)?\s*\{""")
+            val candidates = maskedStatements.mapIndexedNotNull { index, masked ->
                 val matches = declaration.findAll(masked).toList()
                 require(matches.size <= 1) { "Ambiguous RunConfig declaration $variable" }
-                val match = matches.singleOrNull() ?: return@mapNotNull null
-                if (statement !== userDev && masked.take(match.range.first).isNotBlank()) return@mapNotNull null
-                Triple(statement, masked, match.range.last)
+                val match = matches.singleOrNull() ?: return@mapIndexedNotNull null
+                if (index != userDevIndex && masked.take(match.range.first).isNotBlank()) return@mapIndexedNotNull null
+                index to match
             }
-            val (statement, masked, open) = requireNotNull(candidates.singleOrNull()) {
+            val (index, binding) = requireNotNull(candidates.singleOrNull()) {
                 "Cannot prove RunConfig action $variable for $run"
             }
+            val statement = statements[index]
+            val masked = maskedStatements[index]
+            val open = binding.range.last
             val close = JavaSourceText.matchingBrace(masked, open)
             require(close > open) { "Unbalanced RunConfig action $variable" }
             extras[run] = extractRunConfigStatements(statement.substring(open + 1, close), classpathParents)
-            if (statement !== userDev) {
+            val offsets = proven.getOrPut(variable) { mutableSetOf() }
+            offsets.add(index to binding.groups[1]!!.range.first)
+            offsets.add(userDevIndex to ref.groups[2]!!.range.first)
+            if (index != userDevIndex) {
                 require(masked.substring(close + 1).trim().removeSuffix(";").isBlank()) {
                     "Unconsumed code after RunConfig action $variable"
                 }
-                val otherUse = Regex("""\b${Regex.escape(variable)}\b""")
-                require(statements.none {
-                    it !== statement && it !== userDev && otherUse.containsMatchIn(JavaSourceText.maskCommentsAndLiterals(it))
-                }) { "RunConfig action $variable is still referenced outside the migrated block" }
                 consumed += statement
             }
         }
+        val directive = Regex("""\s*(?:import|package)\s+[\w.*]+\s*;?\s*""")
+        for ((variable, offsets) in proven) {
+            val identifier = Regex("""\b${Regex.escape(variable)}\b""")
+            for ((index, masked) in maskedStatements.withIndex()) {
+                // A package segment such as gradle.common.util is not a variable use.
+                if (directive.matches(masked)) continue
+                require(identifier.findAll(masked).all { (index to it.range.first) in offsets } &&
+                    !referencesInTemplate(statements[index], masked, identifier)) {
+                    "Unconsumed reference to RunConfig action $variable"
+                }
+            }
+        }
         return RunConfigs(extras, consumed)
+    }
+
+    // The ordinary code mask leaves the opening quote but blanks Kotlin interpolation.
+    // No interpolation is a consumed run argument, including inside raw strings.
+    private fun referencesInTemplate(source: String, masked: String, identifier: Regex): Boolean {
+        if ('$' !in source || !identifier.containsMatchIn(source)) return false
+        var cursor = 0
+        while (cursor < source.length) {
+            val start = masked.indexOf('"', cursor)
+            if (start < 0) return false
+            val raw = source.startsWith("\"\"\"", start)
+            val delimiter = if (raw) "\"\"\"" else "\""
+            cursor = start + delimiter.length
+            while (cursor < source.length && !source.startsWith(delimiter, cursor)) {
+                when {
+                    !raw && source[cursor] == '\\' -> cursor += 2
+                    source[cursor] != '$' -> cursor++
+                    source.getOrNull(cursor + 1) == '{' -> {
+                        val expression = source.substring(cursor + 1)
+                        val end = JavaSourceText.matchingBrace(JavaSourceText.maskCommentsAndLiterals(expression), 0)
+                        if (end < 0 || identifier.containsMatchIn(expression.substring(1, end))) return true
+                        cursor += end + 2
+                    }
+                    identifier.matchAt(source, cursor + 1) != null -> return true
+                    else -> cursor++
+                }
+            }
+            cursor += delimiter.length
+        }
+        return false
     }
 
     private fun extractRunConfigStatements(body: String, classpathParents: List<String>): List<String> {
