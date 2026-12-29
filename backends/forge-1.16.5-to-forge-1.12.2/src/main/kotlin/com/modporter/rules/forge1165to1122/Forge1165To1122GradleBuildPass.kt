@@ -466,6 +466,9 @@ internal class SourceForgeCoordinate private constructor(val game: String, val f
 /** Only consume complete statements under their actual DSL owners. Unknown behavior blocks regeneration. */
 internal class ForgeBuildModel(text: String, private val props: Map<String, String>) {
     private val root = statements(text)
+    private val forgeRepository = "maven { url = 'https://maven.minecraftforge.net/' }"
+    private val pluginBuildRepositories = listOf(forgeRepository, "mavenCentral()")
+    private var hasPluginManagement = false
     val projectRepositories = mutableListOf<String>()
     val buildRepositories = mutableListOf<String>()
     val testDependencies = mutableListOf<String>()
@@ -524,7 +527,12 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
                 "Unsupported settings.gradle statement: ${stmt.rawText}"
             }
             val repos = requireNotNull(stmt.block("pluginManagement").singleOrNull()) { "Expected only repositories in pluginManagement" }
-            repositories(repos, "settings")
+            // Only remove settings repositories when their exact lookup order survives
+            // the plugins DSL -> ForgeGradle 3 buildscript conversion.
+            require(stmt === entries.first() && repositories(repos, "settings") == pluginBuildRepositories) {
+                "Unsupported pluginManagement repository order or contents"
+            }
+            hasPluginManagement = true
         }
         require(entries.size <= 2) { "Duplicate pluginManagement" }
         require(name.tokens.dropWhile { it.text != "=" }.drop(1).singleOrNull()?.literal() != null) {
@@ -533,12 +541,11 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
         return assignment(name)
     }
 
-    private fun repositories(stmt: GradleDslStatement, owner: String) {
-        for (repo in stmt.block("repositories")) {
+    private fun repositories(stmt: GradleDslStatement, owner: String): List<String> =
+        stmt.block("repositories").map { repo ->
             val words = repo.tokens.map { it.text }
             val valid = when {
                 repo.trailingBlock == null && words == listOf("mavenCentral", "(", ")") -> true
-                repo.trailingBlock == null && words == listOf("gradlePluginPortal", "(", ")") -> owner == "settings"
                 repo.trailingBlock == null && words == listOf("mavenLocal", "(", ")") -> owner == "project"
                 words == listOf("maven") && repo.trailingBlock != null -> {
                     val url = repo.block("maven").singleOrNull()
@@ -549,16 +556,11 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
                 else -> false
             }
             require(valid) { "Unmapped third-party repository: ${repo.rawText}" }
-            val rendered = when (words.first()) {
-                "maven" -> "maven { url = 'https://maven.minecraftforge.net/' }"
+            when (words.first()) {
+                "maven" -> forgeRepository
                 else -> "${words.first()}()"
             }
-            when (owner) {
-                "project" -> projectRepositories += rendered
-                "buildscript" -> buildRepositories += rendered
-            }
         }
-    }
 
     private fun dependency(stmt: GradleDslStatement) {
         val failure = "Unmapped third-party dependency: ${stmt.rawText}"
@@ -584,7 +586,7 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
     private fun buildscript(stmt: GradleDslStatement) {
         for (child in stmt.block("buildscript")) {
             if (child.tokens.singleOrNull()?.text == "repositories") {
-                repositories(child, "buildscript")
+                buildRepositories += repositories(child, "buildscript")
                 continue
             }
             for (entry in child.block("dependencies")) {
@@ -621,7 +623,7 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
             require(name != null && blocks.add(name)) { "Duplicate or unsupported block: $words" }
             when (name) {
                 "buildscript" -> buildscript(stmt)
-                "repositories" -> repositories(stmt, "project")
+                "repositories" -> projectRepositories += repositories(stmt, "project")
                 "dependencies" -> stmt.block(name).forEach(::dependency)
                 "plugins" -> {
                     val id = requireNotNull(stmt.block(name).singleOrNull())
@@ -641,11 +643,11 @@ internal class ForgeBuildModel(text: String, private val props: Map<String, Stri
             }
         }
         require(plugin + applied == 1 && classpath == applied && (applied == 0 || buildRepositories.isNotEmpty())) { "Unproven Forge plugin or Minecraft dependency" }
+        require(!hasPluginManagement || plugin == 1) { "pluginManagement requires the Forge plugins DSL" }
         if (plugin == 1) {
             // Explicit plugins DSL -> ForgeGradle 3 buildscript conversion.
             require("buildscript" !in blocks) { "Conflicting Gradle plugin owners" }
-            buildRepositories += "maven { url = 'https://maven.minecraftforge.net/' }"
-            buildRepositories += "mavenCentral()"
+            buildRepositories += pluginBuildRepositories
         }
         return requireNotNull(minecraft) { "Missing Minecraft dependency" }
     }

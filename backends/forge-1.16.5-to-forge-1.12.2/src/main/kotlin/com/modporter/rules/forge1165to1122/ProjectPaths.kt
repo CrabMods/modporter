@@ -8,6 +8,8 @@ import java.nio.file.attribute.BasicFileAttributes
 /** Validate the original spelling before normalization and every existing component before use. */
 internal class ProjectPaths(project: Path) {
     val root: Path = project.toAbsolutePath().normalize()
+    // Windows JDK 21 returns fileKey() == null. Fail closed pending shared PhysicalFileIdentity
+    // adoption for the project root, journal, directories and file snapshots.
     private val identity = requireNotNull(attributes(root).fileKey()) { "Missing project root identity" }
 
     init {

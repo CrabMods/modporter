@@ -57,6 +57,86 @@ class ProjectPublicationTest {
     }
 
     @Test
+    fun occupiedHardLinkBackupIsNeverAcquiredByCleanup() {
+        val file = Files.writeString(root.resolve("one"), "old")
+        val original = key(file)
+        val error = assertThrows(IllegalStateException::class.java) {
+            publish(mapOf(file to "new"), before = {
+                Files.createLink(journal().resolve("original-0"), file)
+            })
+        }
+        assertTrue("Occupied destination" in error.message.orEmpty())
+        assertTrue(error.suppressed.any { "Journal retained" in it.message.orEmpty() })
+        assertEquals(original, key(file))
+        assertTrue(Files.isSameFile(file, journal().resolve("original-0")))
+        assertEquals("old", Files.readString(file))
+        assertFalse(Files.exists(journal().resolve("new-0")))
+    }
+
+    @Test
+    fun occupiedOrdinaryBackupIsNeverAcquiredByCleanup() {
+        val file = Files.writeString(root.resolve("one"), "old")
+        val original = key(file)
+        val error = assertThrows(IllegalStateException::class.java) {
+            publish(mapOf(file to "new"), before = {
+                Files.writeString(journal().resolve("original-0"), "foreign")
+            })
+        }
+        assertTrue("Occupied destination" in error.message.orEmpty())
+        assertEquals(original, key(file))
+        assertEquals("old", Files.readString(file))
+        assertEquals("foreign", Files.readString(journal().resolve("original-0")))
+    }
+
+    @Test
+    fun faultAfterRollbackVacatesOutputRestoresOriginalAndRetainsFailure() {
+        val file = Files.writeString(root.resolve("one"), "old")
+        val original = key(file)
+        var installed: Any? = null
+        val error = assertThrows(IOException::class.java) {
+            publish(mapOf(file to "new")) { step, path ->
+                when (step) {
+                    "install" -> {
+                        installed = key(path)
+                        throw IOException("forward fault")
+                    }
+                    "rollback-vacate" -> throw IOException("vacated")
+                    else -> Unit
+                }
+            }
+        }
+        assertEquals("forward fault", error.message)
+        assertTrue(error.suppressed.any { it.message == "vacated" })
+        assertTrue(error.suppressed.any { "Journal retained" in it.message.orEmpty() })
+        assertEquals(original, key(file))
+        assertEquals("old", Files.readString(file))
+        assertEquals(installed, key(journal().resolve("new-0")))
+        assertFalse(Files.exists(journal().resolve("original-0")))
+    }
+
+    @Test
+    fun rollbackVacateFaultCannotOverwriteAnInterveningFile() {
+        val file = Files.writeString(root.resolve("one"), "old")
+        val original = key(file)
+        val error = assertThrows(IOException::class.java) {
+            publish(mapOf(file to "new")) { step, _ ->
+                when (step) {
+                    "install" -> throw IOException("forward fault")
+                    "rollback-vacate" -> {
+                        Files.writeString(file, "foreign")
+                        throw IOException("vacated")
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        assertTrue(error.suppressed.any { it.message == "vacated" })
+        assertEquals("foreign", Files.readString(file))
+        assertEquals(original, key(journal().resolve("original-0")))
+        assertEquals("new", Files.readString(journal().resolve("new-0")))
+    }
+
+    @Test
     fun swappedJournalCannotInstallEvenAnIdenticalMovedStage() {
         val file = root.resolve("new")
         val saved = root.resolve("saved")

@@ -2823,6 +2823,38 @@ class Forge1165To1122RulesTest {
     }
 
     @Test
+    fun pluginManagementRequiresMatchingForgePluginAndExactRepositoryOrder() {
+        val forge = "maven { url = 'https://maven.minecraftforge.net/' }"
+        val name = "rootProject.name = 'samplemod'\n"
+        fun settings(repos: String) = "pluginManagement { repositories { $repos } }\n$name"
+        val plugins = "plugins { id 'net.minecraftforge.gradle' version '5.1.+' }\n" +
+            baseBuildGradle().substringAfter("apply plugin: 'net.minecraftforge.gradle'\n")
+        val files = mapOf("build.gradle" to plugins, "settings.gradle" to settings("$forge; mavenCentral()"),
+            "src/main/resources/META-INF/mods.toml" to baseModsToml())
+        val (dir, result) = runPipeline(files)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertEquals(name, dir.resolve("settings.gradle").readText())
+        val rendered = dir.resolve("build.gradle").readText()
+        assertTrue("buildscript {\n    repositories {\n        $forge\n        mavenCentral()\n    }" in rendered, rendered)
+
+        for (case in listOf(
+            "settings.gradle" to settings("mavenCentral(); $forge"),
+            "settings.gradle" to settings("gradlePluginPortal(); $forge"),
+            "settings.gradle" to settings("$forge; mavenCentral(); mavenCentral()"),
+            "settings.gradle" to settings(forge),
+            "settings.gradle" to settings(""),
+            "settings.gradle" to name + "pluginManagement { repositories { $forge; mavenCentral() } }",
+            "build.gradle" to baseBuildGradle(),
+        )) {
+            val inputs = files + case
+            val (project, refused) = runPipeline(inputs)
+            assertTrue(refused.totalErrors > 0, case.toString())
+            assertEquals(0, refused.totalChanges)
+            assertUnchanged(project, inputs)
+        }
+    }
+
+    @Test
     fun pinnedSourceAndMetadataMustAgreeBeforeDiscardingToml() {
         val path = "src/main/resources/META-INF/mods.toml"
         val exact = baseModsToml().replace("versionRange=\"[36,)\"", "versionRange=\"[36.2.42]\"")
