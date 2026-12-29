@@ -1,0 +1,302 @@
+{
+  "schema": "modporter.fabric1192-observations.v1",
+  "from": "fabric@1.19.2",
+  "to": "fabric@1.20.1",
+  "routeStatus": "EXPERIMENTAL",
+  "tag": "v0.5.21",
+  "producerSha256": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
+  "componentsZipSha256": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
+  "sdkLockSha256": "a11a4919f21b1095dc98b4b6e8604efbe34fdd985369c26606f4b5908ee0e3c5",
+  "producerCommit": "9d45a0f5f484022b094dd0dbd42fd286c16d28d9",
+  "producerRun": 52217617976,
+  "policy": "verified-upstream-and-vanilla.v2",
+  "host": "Windows",
+  "baselineProof": {
+    "schema": "modporter.baseline-control-proof.v1",
+    "origin": "vanilla-sdk",
+    "sha256": "ef4c68cd56eb86b36813520a05b40fff49f406b7d43c5403f61e48b08fea1adc",
+    "minecraft": "1.20.1",
+    "loader": "fabric",
+    "loaderVersion": "0.16.10",
+    "javaMajor": 17,
+    "persistence": {
+      "worldConfigSha256": "4fdcd690a49a30b388b6295545159e279cd5d581a9cb8c2da9a0861c651df054",
+      "savedWorldSha256": "cad71bab4df9bee3e78d9b46768c0e197df1b10f3eac52067c7d015e33c2c7e7",
+      "reopenedWorldSha256": "cad71bab4df9bee3e78d9b46768c0e197df1b10f3eac52067c7d015e33c2c7e7",
+      "commandStorageSha256": "44765e778d286c4c96b4416a771058832b73a744a80499023143705fb0c145b7",
+      "logs": [
+        {
+          "consoleSha256": "fa9b4e8720a358ba38ab2129e7f4b1f8ec2c53394d5ec8e6868e7cbbef7e1cc8",
+          "gameLogSha256": "8a9a189f891359a13b93b35370edf1c1b4079bb78ff1bb5a3eea23dc00d695b3"
+        },
+        {
+          "consoleSha256": "f85dce4dbd21d9055f69a06e1fd737b74b1043d729c3155bb61093387bc648b2",
+          "gameLogSha256": "8da7bfe4a257573157e8633e0bdf5c6efc6eef67be34753aa82159d5fdec8654"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "id": "flint-tools",
+      "source": "44fcbac0cbd6a711db45957e6b81d12f24a7fb43",
+      "sourceTreeSha256": "33c942deed4091fc48dce5401b35943c99b5e46cff51a7cca5a8c5dd5c4689bc",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
+      "reportSha256": "b641a089b82b8dab5dc0355849501466d464684b7e5d732c8ad7faaf4a09e013",
+      "projectDigest": "ad7e81345e347a4cc4c360146288e2bc3b3e0ab589cac78230277b5d5454de97",
+      "jarSha256": "894073f0988a27e713b5322d7477e3f27f27ae4b338a26e1d7a9d589777e4f2c",
+      "testedJar": "894073f0988a27e713b5322d7477e3f27f27ae4b338a26e1d7a9d589777e4f2c",
+      "builtPayload": "60035e843eba7095635cce98f09047517d33ba357961f573e017b9940ac971ac",
+      "testedPayload": "60035e843eba7095635cce98f09047517d33ba357961f573e017b9940ac971ac",
+      "runtimeKey": "2ffb1950fb90de8b5ea9f675a08db5918fe7a2aae2d60b1b27bf606cc6536100",
+      "dependencyPayloads": [
+        "0ece50476da3692111ab04b75945c5458e70d98cd069eefc044ab3e57977deeb"
+      ],
+      "serverBoot1Sha256": "d6431fce40b4283e70a7d30129b9d4c0b93ad1c618021d8101bfdea884ed0f25",
+      "serverBoot2Sha256": "33efc88cf7b4fbc23a880492510127a9c52bac1dc447378d120022325b9094a2",
+      "clientSha256": "825d63c13a924f12c8921f80abaa5b514272cf689726a91ef00b5e0aaed842f7",
+      "rawLogSha256": {
+        "serverBoot1Log": "d6431fce40b4283e70a7d30129b9d4c0b93ad1c618021d8101bfdea884ed0f25",
+        "serverBoot1GameLog": "2c91d14f50a80ccc0d1e6bfbc1f4d7462b13d4ec9253289dcd61a59e013ff89c",
+        "serverBoot2Log": "33efc88cf7b4fbc23a880492510127a9c52bac1dc447378d120022325b9094a2",
+        "serverBoot2GameLog": "579b55504a366441009510d7446b34c64d2ce28fb22b599fa966119354128b01",
+        "clientLog": "928302d6c573eb06adfbea3e2edd01bcc6f222cc1aa8804ae706e8bc777fdd0f",
+        "clientGameLog": "d2fbdf2b9d6e115b3b6c257eb3fdfe05474a6ebe2d4d9660e1d124bf92dc719e"
+      },
+      "persistence": {
+        "worldConfigSha256": "4fdcd690a49a30b388b6295545159e279cd5d581a9cb8c2da9a0861c651df054",
+        "savedWorldSha256": "122fc3f470ef6ff9f1b9babe08316dc3ba8c75944b9ec17bd4536157065caffe",
+        "reopenedWorldSha256": "122fc3f470ef6ff9f1b9babe08316dc3ba8c75944b9ec17bd4536157065caffe",
+        "commandStorageSha256": "840903bd5ba1127bb6b7029a044d79f52c0e240882fa8d82c7510a87ad5ea183",
+        "logs": [
+          {
+            "consoleSha256": "7163bd4a8c468805118be3b862a008267f81a9b92f64d3342f9c18c48182aed4",
+            "gameLogSha256": "2a202b970d99837e8e9115ce5851c79b804104d1c73a3329c8ebfee34efb9d38"
+          },
+          {
+            "consoleSha256": "1417a45e7118febe1fe2b6d4f6c7c2ab7a0e76b0c61a3da4d259c5511534610f",
+            "gameLogSha256": "e7f3f8ef8135e1dc86848b0ff9dc757becc5ad5aa5566e1d3f6587830c1182fb"
+          }
+        ]
+      },
+      "clientProbeSha256": "caad5216dd7e4ddd458a6efa41d2dbbe7b3a6678f05bbb4b2991e916e8815600",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "fffa44f9aebf9e34763244a821df25b6a31f993d8edcb4524d78857a681dddac",
+          "consoleSha256": "bd106720ba6e94d557db15d10d59591182065b515bfe58f9247b6d5b01b7ff51",
+          "gameLogSha256": "e7a53bdcfb94422bee48dae1aad2f936bb799654434015e8521fb455e373158d",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "758bd0d5375822771b92e5234401762ea915310de47cd79ec1bad1957ee52529",
+          "screenshotSha256s": [
+            "673026af4acce1436f9e8bb599eade4a8496efb4a283c73ac74a7d28f101895b",
+            "32aacb0c27d5229bf50993c15636e7e997d9deb2cfd7f5d35bd3b154e0c84cb5"
+          ]
+        },
+        {
+          "probeReceiptSha256": "4739578eb1f07ebca6d865ce1a596497d19719e108354dfd4fbd564b82eb51ca",
+          "consoleSha256": "c5e5f5fa9710bcb1f59780aea77980741613c23e3c0dc73b075eeb823c9c684a",
+          "gameLogSha256": "a62f0d47df91dc03caf8f85fc51f7335c8d061d386a1fa12cddc1a0a4c0ff015",
+          "priorWorldSha256": "758bd0d5375822771b92e5234401762ea915310de47cd79ec1bad1957ee52529",
+          "savedWorldSha256": "5cf00ecd9c7ec316808ebe2f8ab70ed3e998edb7ef95b54d1750b7b5ccebdfcf",
+          "screenshotSha256s": [
+            "b46bd372bff069b19fa48125244aa11d607d72231a1f2d7e8f60f89a043aef46",
+            "72c88fa1dede6b3b56f28f9e57297002af8449dbcb0a0d4be111caaee7278248"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "ef79760d70ea26294c1520b5bdb53396dd6412739dd9676360cfa2d0cf795a71",
+          "consoleSha256": "928302d6c573eb06adfbea3e2edd01bcc6f222cc1aa8804ae706e8bc777fdd0f",
+          "gameLogSha256": "d2fbdf2b9d6e115b3b6c257eb3fdfe05474a6ebe2d4d9660e1d124bf92dc719e",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "41bb8b6585c4551195880059e08666d8495fe8a0f1516e1e19b9dd31afa6a2bb",
+          "screenshotSha256s": [
+            "edb72a390692455d5dd9e23d9dc13ad99f1553a90ab7594d3e23b28b2b4c3c67",
+            "6c6018e7776683a6ec959b69b4fc318e7bbb018c5c522a49a28172473e158188"
+          ]
+        },
+        {
+          "probeReceiptSha256": "4492e8a9d8e6362c29ea30580758491e200be4e70fe68332ba34dcc8c75595de",
+          "consoleSha256": "88264bf6e64cd218aff2e089bf74ac727298850369f17aa5214288d227368575",
+          "gameLogSha256": "f4db9af7b37e9b1597e9b6dd55193f366539e72e33d383ee143f610a6b611d89",
+          "priorWorldSha256": "41bb8b6585c4551195880059e08666d8495fe8a0f1516e1e19b9dd31afa6a2bb",
+          "savedWorldSha256": "f743d3b87c7135e53e84a3aaae9c0bc86fead5accdd95eff75c384abff9b42e7",
+          "screenshotSha256s": [
+            "8d597a448a7ed62e140bbcb3a6099ca8883650a75e533614fba5b611690a7f02",
+            "7cc03d274810dfc4d617efb016b906272abee2ee22c828bf0b856a05cbb60189"
+          ]
+        }
+      ],
+      "observed": "Six items and seven recipes loaded. The flint pickaxe could be crafted at each stage and took mining damage. The hoe tilled dirt. Mining speeds varied with the equipped tool and block as expected.",
+      "recipeLifecycle": "Wooden and stone pickaxes could not be crafted after world start. Reloading restored both recipes until restart. Lookup by recipe ID still returned both recipes at each stage. The original removal hook runs only at server start.",
+      "recipeEvidenceSha256": "a24a10e67b18ada84f1fc678ca0aa3f61ccd55a99cf00407ff2578b3eaf9626f",
+      "crafting": [
+        {
+          "phase": "boot1_preReload",
+          "woodenPickaxe": false,
+          "stonePickaxe": false,
+          "flintPickaxe": true
+        },
+        {
+          "phase": "boot1_postReload",
+          "woodenPickaxe": true,
+          "stonePickaxe": true,
+          "flintPickaxe": true
+        },
+        {
+          "phase": "boot2_reopen",
+          "woodenPickaxe": false,
+          "stonePickaxe": false,
+          "flintPickaxe": true
+        }
+      ]
+    },
+    {
+      "id": "cactusnerf",
+      "source": "c6374839b6ee8615e479bd16881f05d97c099445",
+      "sourceTreeSha256": "4e3da3bd4098468bbcb1514f8b116c8148d36430279d38a3815d101a8594b36c",
+      "passed": true,
+      "clientStrictVerified": true,
+      "serverBoot1Passed": true,
+      "serverBoot2Passed": true,
+      "blockingErrors": [],
+      "atomicZeroDiskDiff": true,
+      "verification": "fresh",
+      "testedProducer": "0070a8ef001f78a293d59054e15ef7c8d3a531db9332384390e79a59e7b866e5",
+      "reportSha256": "b54813d134f8ad25f3d8478b3e00d89f2cc5cbd194ec71b764b1dc710311f289",
+      "projectDigest": "72d548d8abc44e131eb696a13d00e376e3cd2942d594c98c08734abdefd656bc",
+      "jarSha256": "e06de8ac5eb3846a51935d932bf9494a3f139ebb02c48867a694927f5c894ec2",
+      "testedJar": "e06de8ac5eb3846a51935d932bf9494a3f139ebb02c48867a694927f5c894ec2",
+      "builtPayload": "b72815ce1a6fd763fc6c401d519c1518b499e347bd1fa6cff7a4292dd9765f7c",
+      "testedPayload": "b72815ce1a6fd763fc6c401d519c1518b499e347bd1fa6cff7a4292dd9765f7c",
+      "runtimeKey": "c66089ca9b168db5d480fbbb7f77b416202eac7c6c38dadd983ab3224799cd7b",
+      "dependencyPayloads": [
+        "0ece50476da3692111ab04b75945c5458e70d98cd069eefc044ab3e57977deeb"
+      ],
+      "serverBoot1Sha256": "299c272467d56de1a8b2bdc75154829f7047b22c468fa4e9ff531497a4f60e08",
+      "serverBoot2Sha256": "0e175ff85877cfdf975e92a49eab595ca70ce73ee36734fa3c9595c0c5cff632",
+      "clientSha256": "3fcc146a06bb77bd8459d4fce23add74b0166cbcd65a868a567e48359eb54e9a",
+      "rawLogSha256": {
+        "serverBoot1Log": "299c272467d56de1a8b2bdc75154829f7047b22c468fa4e9ff531497a4f60e08",
+        "serverBoot1GameLog": "fc50ce7afddb49e0d02315666f51b1370f262540a340d3f48ce0ee93f13e27f7",
+        "serverBoot2Log": "0e175ff85877cfdf975e92a49eab595ca70ce73ee36734fa3c9595c0c5cff632",
+        "serverBoot2GameLog": "c6e465f1d0aaf6f91c5d0c5d473984c51df3b8de972815fc9284207151e5c6f5",
+        "clientLog": "f2f016656df0e031b3083eb1ca622208fa6c7654c270736f3b41f511f11e7df7",
+        "clientGameLog": "d4582e33ae9c41abe243c0a07c1aed768e3e48c6de7b02d3f93879f156105608"
+      },
+      "persistence": {
+        "worldConfigSha256": "4fdcd690a49a30b388b6295545159e279cd5d581a9cb8c2da9a0861c651df054",
+        "savedWorldSha256": "10138c12b48deed4a0e34957e77a976ad7a14c34efab26c832f98c0fa2ffd9c1",
+        "reopenedWorldSha256": "10138c12b48deed4a0e34957e77a976ad7a14c34efab26c832f98c0fa2ffd9c1",
+        "commandStorageSha256": "4fc1e54c90e39ad76517573e42cea3bb055ffa865af2764cb31de67bf4d67f10",
+        "logs": [
+          {
+            "consoleSha256": "2ea86796475549eb11ddeee316840b9975af75c25e111b8772e8f1915abd31ad",
+            "gameLogSha256": "a9c6d300f6b3f8f35c88a91c20e04ec39f4926cfb7b6e4d85e8b10d634e63343"
+          },
+          {
+            "consoleSha256": "eed9c5bef1f2a94995c5abb314ca9481b717649b97f41092cf1463b552075cc2",
+            "gameLogSha256": "27c571fb7ff43a6e961e27c7f7a6aa43178ac7786cacdf9e2f40644fcf391efd"
+          }
+        ]
+      },
+      "clientProbeSha256": "00c85a139cc85f14a98f51e816d3fcfae129c8955c32d4181923b369c366fa32",
+      "clientControl": [
+        {
+          "probeReceiptSha256": "2e18fa70c646d6b677290b246e9508a9ca615fdbac8a12e1c1f581d8106e457b",
+          "consoleSha256": "e3d135dde2a5994653d6366c62a2247163f009b9537d3bf71ad5a3460654d849",
+          "gameLogSha256": "421483e6b6c117ffbc0b02dd461a67120b8d58d50a56cd5b04386aa4057650f9",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "9d7379853eee80a070ef07c3d3873f2fa83898762eb1d9f98e003755c77b48ba",
+          "screenshotSha256s": [
+            "c64c877d3c5b0e091104d18666caf516ee954e6ac7e680c6186fad17d708c140",
+            "ea58a800d3157d1ca3bb533ad5bae67d8cebc3375826ba84d65fa6e65a2532d9"
+          ]
+        },
+        {
+          "probeReceiptSha256": "f6c8ba7c73bf53df9fcd2058b03c5b0461f14951efe4ec48beab743e402cf792",
+          "consoleSha256": "ca6dbecc975e9a75433d9bec112eda4c16d80f420765a1922523bc41125e5184",
+          "gameLogSha256": "d884c2a9ab60de6fc2e52b58855867178a21c9c85447642c67011dd438f36054",
+          "priorWorldSha256": "9d7379853eee80a070ef07c3d3873f2fa83898762eb1d9f98e003755c77b48ba",
+          "savedWorldSha256": "8b4727f5624591deea1dccaf62c68060d4d3057fae376a06925bb9fdf8a8eb7b",
+          "screenshotSha256s": [
+            "83ba1febd9d2143d089368aa6c9883b0f5c6e3a2b32a78d66aa9401d4432ee33",
+            "c4980d7514472fd9ab83d53248ce5aa226c735d106fee338510c0db2ed85fea8"
+          ]
+        }
+      ],
+      "clientBoots": [
+        {
+          "probeReceiptSha256": "2e3bb405082cb9651b06ecdd7c984d5184359dd4dbb01f4ecb6ded7db1ddaad0",
+          "consoleSha256": "f2f016656df0e031b3083eb1ca622208fa6c7654c270736f3b41f511f11e7df7",
+          "gameLogSha256": "d4582e33ae9c41abe243c0a07c1aed768e3e48c6de7b02d3f93879f156105608",
+          "priorWorldSha256": null,
+          "savedWorldSha256": "5dc54eed6d1cfb9cfe01a97ec4a8815be57f072f22e42904aa41b054279c6c45",
+          "screenshotSha256s": [
+            "c87b79eba4520b1612c21c3015310770620d040a9ffa7257ac54bf7bb9f55d68",
+            "4e5ddcb2ee40ba419616500d5a5a741839873ebdd90ba81a6946e0dbdfede689"
+          ]
+        },
+        {
+          "probeReceiptSha256": "1a3e3863574fe4a3b604533cb6f42c8a4cf7bbcf23806079a4be89a138014657",
+          "consoleSha256": "ae22287e99ce20b7a3f5da5aec302bdfac58fa0f5534ce92b649a9c281c257cc",
+          "gameLogSha256": "9d68aedc4e97c16dd5553ae15e64fa8c07e554fc9f2b43b8ad3030fccc0f2bea",
+          "priorWorldSha256": "5dc54eed6d1cfb9cfe01a97ec4a8815be57f072f22e42904aa41b054279c6c45",
+          "savedWorldSha256": "eda9609c216710acd867b6bb2f3991e699d5fba50468e21fe6010826799a86eb",
+          "screenshotSha256s": [
+            "726056468abcdc8e6a6ce2f18cce880c16e08bafc8b19dc291a0c84260c35504",
+            "cd8b8735d106b2deb9d5b573a7d5b5d28b6c89a5b1562b5a833f33bfea517e77"
+          ]
+        }
+      ],
+      "observed": "A cactus with one blocked neighbor above stayed at age 15. With four open neighbors it grew a second block, which remained after reopening the world."
+    }
+  ],
+  "refusals": [
+    {
+      "id": "negative-declaration",
+      "source": "90c148ee1c00e3e852793567c9f82146f2e68a216f56aba13751ee00ce676afc",
+      "reportSha256": "f26d181064123cc9acb2430ff3ab148acba7439bde790f9384c23662245635e8",
+      "portExit": 1,
+      "errors": 1,
+      "atomicZeroDiskDiff": true
+    },
+    {
+      "id": "skyblock-creator",
+      "source": "830ee1609c02d888a03cd767f3abeb60ac46c2ee",
+      "reportSha256": "f714a30884b1a07db8c0f76f700afecfed2eead375a215cec3d2ef51ae328902",
+      "portExit": 1,
+      "errors": 9,
+      "atomicZeroDiskDiff": true
+    }
+  ],
+  "serverHost": "Linux",
+  "payloadAlgorithm": "modporter.strict_artifacts.runtime_payload.v1",
+  "serverPersistenceEvidenceSha256": "b6dae6bc185767bd00f31b5642d1d402be8e0a5fb3eaef77cf6c204ea23181f6",
+  "serverPersistenceArchiveSha256": "e167ddb56a07a28bab178c298caccfe50bd4a925c8484b2bd43ce93b282f4a5a",
+  "serverEvidenceSha256": "d44af48ff8241dae246a6d07cdaf2e0af0cb0b8c10e2837bb130377a62af7d70",
+  "clientProfileSha256": "18382235bfe1ad1a1cd06b7714bf2ec23743b4c091db4ceb7c4d5ca914823f38",
+  "checks": [
+    "SDK preparation from the extracted ZIP and offline reuse",
+    "Dedicated server save, reload and restart",
+    "Windows client with integrated server, item and block checks, reload and world reopen"
+  ],
+  "limits": [
+    "Crafting checks used a native 3 by 3 crafting inventory on the integrated server. Manual mouse interaction and creative tab navigation were outside the test.",
+    "Mining checks measured break speed and durability, without timing continuous mouse input.",
+    "Audio playback was not tested.",
+    "The original recipe lifecycle was checked against source and recipe manager bytecode. The gameplay runs used Minecraft 1.20.1."
+  ],
+  "diagnostics": {
+    "dedicatedServer": "Both servers and the matched control showed the four offline-mode notices on each start. The persistence check also recorded one vanilla overload warning per server during the first reload.",
+    "client": "The isolated clients reproduced the offline authentication error, two missing vanilla sound events and the shader sampler warning seen in the corresponding control. Reopening the world also reproduced the control warning about the disabled vanilla bundle pack."
+  }
+}

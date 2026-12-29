@@ -363,30 +363,33 @@ def _verify_controls_preserved(ported_dir: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--java-21", type=Path, default=None)
     parser.add_argument("--java-25", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
     jdk17_home = _resolve_java_home(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME")
-    jdk21_home = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+    _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
     jdk25_home = _resolve_java_home(args.java_25, "MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
 
     gradle_home_raw = args.gradle_home or (
@@ -401,19 +404,7 @@ def main(argv: list[str] | None = None) -> int:
     gradle_home = gradle_home_raw.resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FABRIC1211_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FABRIC1211_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        # Clean-environment cold-start: bootstrap pinned public SDKs directly under --work/sdk
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from prepare_sdk import prepare_sdks
-
-        spec = prepare_sdks(work / "sdk", repo_root, jdk17_home, jdk25_home, gradle_home)
-        sdk_lock_raw = Path(spec["sdkLock"])
-    sdk_lock = sdk_lock_raw.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
@@ -441,10 +432,7 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     port_cmd = [
-        _java_exe(jdk21_home),
-        "-jar",
-        str(jar_path),
-        "port",
+        cli, "port",
         "--src",
         str(input_dir),
         "--out",
@@ -454,9 +442,6 @@ def main(argv: list[str] | None = None) -> int:
         "--to",
         "fabric@1.21.1",
         "--experimental",
-        "--offline",
-        "--sdk-lock",
-        str(sdk_lock),
         "--report",
         str(report_path),
     ]
