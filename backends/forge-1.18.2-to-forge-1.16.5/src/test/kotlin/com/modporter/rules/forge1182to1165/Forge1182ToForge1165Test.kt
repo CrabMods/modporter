@@ -2806,7 +2806,7 @@ class Forge1182ToForge1165Test {
                 @Shadow
                 private Button deleteButton;
 
-                @Inject(at = @At("TAIL"), method = "onSelectedChange")
+                @Inject(at = @At("TAIL"), method = "onSelectedChange()V")
                 private void onSelect(CallbackInfo ci) {
                     Object local = this.serverSelectionList;
                     Object btn = deleteButton;
@@ -2842,7 +2842,7 @@ class Forge1182ToForge1165Test {
 
                 @Inject(
                     at = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/screens/multiplayer/ServerSelectionList;refreshEntries()V"),
-                    method = "updateOnlineServers"
+                    method = "updateOnlineServers(Lnet/minecraft/client/multiplayer/ServerList;)V"
                 )
                 private void onUpdate(ServerList list, CallbackInfo ci) {
                     this.onlineServers.clear();
@@ -2897,7 +2897,7 @@ class Forge1182ToForge1165Test {
         assertTrue("@Mixin(MultiplayerScreen.class)" in mpOut, mpOut)
         assertTrue("protected ServerSelectionList serverListSelector;" in mpOut, mpOut)
         assertTrue("private Button btnDeleteServer;" in mpOut, mpOut)
-        assertTrue("method = \"func_214295_b\"" in mpOut, mpOut)
+        assertTrue("method = \"func_214295_b()V\"" in mpOut, mpOut)
         assertTrue("this.serverListSelector;" in mpOut, mpOut)
         assertTrue("Object btn = btnDeleteServer;" in mpOut, mpOut)
 
@@ -2959,7 +2959,7 @@ class Forge1182ToForge1165Test {
                 @Shadow
                 private int onlyIn1182Field;
 
-                @Inject(at = @At("HEAD"), method = "onlyIn1182Method")
+                @Inject(at = @At("HEAD"), method = "onlyIn1182Method()V")
                 private void onMissing(CallbackInfo ci) {}
             }
             """.trimIndent(),
@@ -3830,7 +3830,7 @@ class Forge1182ToForge1165Test {
 
             @Mixin(Minecraft.class)
             public class MinecraftAttackMixin {
-                @Inject(method = "startAttack", at = @At("HEAD"), cancellable = true)
+                @Inject(method = "startAttack()Z", at = @At("HEAD"), cancellable = true)
                 private void onStartAttack(CallbackInfoReturnable<Boolean> cir) {
                     cir.setReturnValue(false);
                 }
@@ -3840,7 +3840,7 @@ class Forge1182ToForge1165Test {
 
         val pass = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(pair))
         val res = pass.analyze(project)
-        assertTrue(res.errors.any { "[NON_LOSSLESS_FEATURE]" in it && "CallbackInfoReturnable" in it && "clickMouse" in it }, res.errors.toString())
+        assertTrue(res.errors.any { "[MISSING_TARGET_SDK]" in it && "startAttack()Z" in it }, res.errors.toString())
     }
 
     @Test
@@ -5825,6 +5825,7 @@ class Forge1182ToForge1165Test {
             seen += path.fileName.toString()
             if (seen.last() == failAt) throw java.io.IOException("injected $failAt")
         }
+        context.bind(tempDir)
         context.stageWrite(first, "modified")
         context.stageWrite(generated, "created")
         context.stageDelete(deleted)
@@ -5855,6 +5856,7 @@ class Forge1182ToForge1165Test {
         val last = Files.writeString(tempDir.resolve("last"), "last")
         var touched = false
         val context = Forge1182BackportSdkContext(deferFlush = true) { touched = true }
+        context.bind(tempDir)
         context.stageWrite(first, "updated")
         context.stageDelete(last)
         Files.writeString(last, "concurrent edit")
@@ -6005,5 +6007,105 @@ class Forge1182ToForge1165Test {
         assertTrue(result.changes.isEmpty(), result.changes.toString())
         assertEquals(broken, Files.readString(buildFile))
         assertEquals("minecraft_version=1.18.2\n", Files.readString(propsFile))
+    }
+
+    @Test
+    fun traversalAndLinkedParentsCannotReachExternalModuleOrStagedFile() {
+        val project = Files.createDirectory(tempDir.resolve("project"))
+        val external = Files.createDirectory(tempDir.resolve("external"))
+        val sentinel = Files.writeString(external.resolve("build.gradle"), "apply plugin: 'net.minecraftforge.gradle'")
+        val layout = Forge1182BackportJavaLayout
+        for (id in listOf(":..:external", "../external", "/external", "C:/external", "a::b")) {
+            Files.writeString(project.resolve("settings.gradle"), "include '$id'")
+            assertThrows(IllegalArgumentException::class.java) { layout.forgeModuleRoot(project) }
+        }
+        Files.writeString(project.resolve("settings.gradle"), "include ':linked'")
+        val linked = Files.createSymbolicLink(project.resolve("linked"), external)
+        assertThrows(IllegalArgumentException::class.java) { layout.forgeModuleRoot(project) }
+        val ctx = Forge1182BackportSdkContext()
+        ctx.bind(project)
+        for (path in listOf(sentinel, linked.resolve("build.gradle"), project.resolve("../external/build.gradle"))) {
+            assertThrows(IllegalArgumentException::class.java) { ctx.readText(path) }
+            assertThrows(IllegalArgumentException::class.java) { ctx.stageWrite(path, "overwritten") }
+        }
+        assertEquals("apply plugin: 'net.minecraftforge.gradle'", Files.readString(sentinel))
+    }
+
+    @Test
+    fun publicationRejectsLateLinkedParent() {
+        val project = Files.createDirectory(tempDir.resolve("project"))
+        val external = Files.createDirectory(tempDir.resolve("external"))
+        val ctx = Forge1182BackportSdkContext(deferFlush = true) {
+            Files.createSymbolicLink(project.resolve("late"), external)
+        }
+        ctx.bind(project)
+        ctx.stageWrite(project.resolve("late/generated"), "unsafe")
+        assertThrows(IllegalArgumentException::class.java) { ctx.flushStaged() }
+        assertFalse(Files.exists(external.resolve("generated")))
+    }
+
+    @Test
+    fun invalidUtf8AndMissingOrBrokenSolverInputsAreRefused() {
+        assertThrows(java.nio.charset.CharacterCodingException::class.java) {
+            Forge1182BackportJavaLayout.decodeSource(byteArrayOf(0xff.toByte()))
+        }
+        val pair = makeSdkPair()
+        val ctx = Forge1182BackportSdkContext(pair)
+        Files.writeString(pair.source, "corrupt")
+        assertTrue(assertThrows(IllegalArgumentException::class.java) { ctx.createSourceSolver(tempDir) }
+            .message.orEmpty().contains(pair.source.toString()))
+        Files.delete(pair.source)
+        assertThrows(IllegalArgumentException::class.java) { ctx.createSourceSolver(tempDir) }
+    }
+
+    @Test
+    fun incompatibleOverloadsReturnTypesAndStaticnessNeverProveIdentity() {
+        val owner = "example.Api"
+        fun index(name: String, desc: String, static: Boolean = false) = Forge1182BackportSdkIndex.of(
+            buildSyntheticJar(tempDir.resolve("$name.jar"), listOf(owner to classBytes(owner,
+                methods = listOf("call" to desc), staticMethods = if (static) setOf("call") else emptySet()))))
+        val source = index("source", "(I)V")
+        val mappings = Forge1182ToForge1165Mappings.INSTANCE
+        for (target in listOf(index("param", "(J)V"), index("result", "(I)I"), index("static", "(I)V", true))) {
+            assertNull(mappings.mapMethodByArity(owner, "call", 1, source, target))
+            assertNull(mappings.mapMethodAnyArity(owner, "call", source, target))
+            assertNull(mappings.selectorTarget(owner, "call", "(I)V", source, target))
+        }
+        assertEquals("call", mappings.mapMethodByArity(owner, "call", 1, source, index("exact", "(I)V")))
+    }
+
+    @Test
+    fun descriptorlessInjectionCannotBorrowAnUnrelatedOverload() {
+        val dir = Files.createDirectories(tempDir.resolve("src/main/java/demo"))
+        val source = """
+            package demo;
+            import net.minecraft.client.gui.screens.multiplayer.ServerSelectionList;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+            @Mixin(ServerSelectionList.class)
+            class Unsafe {
+                @Inject(method = "updateOnlineServers", at = @At("HEAD"))
+                private void hook(CallbackInfo ci) {}
+            }
+        """.trimIndent()
+        val input = Files.writeString(dir.resolve("Unsafe.java"), source)
+        val result = Forge1182ToForge1165TypedApiPass(Forge1182BackportSdkContext(makeSdkPair())).apply(tempDir)
+        assertTrue(result.errors.any { "requires a JVM descriptor" in it }, result.errors.toString())
+        assertEquals(source, Files.readString(input))
+    }
+
+    @Test
+    fun packRequiresReviewedIntegerFormatsBeforeEditing() {
+        val pass = Forge1182ToForge1165ResourcePass(Forge1182BackportSdkContext())
+        for (fields in listOf("", "\"pack_format\":7,\"pack_format\":8", "\"pack_format\":\"8\"", "\"pack_format\":true", "\"pack_format\":7",
+            "\"pack_format\":8,\"forge:data_pack_format\":8", "\"pack_format\":8,\"forge:resource_pack_format\":null",
+            "\"pack_format\":8,\"forge:data_pack_format\":\"9\"")) {
+            val source = """{"pack":{$fields}}"""
+            val (result, error) = pass.rewritePackMcmeta(source)
+            assertNotNull(error, source)
+            assertEquals(source, result)
+        }
     }
 }

@@ -515,16 +515,14 @@ internal object Forge1182MixinRewriter {
         val hasPrefix = prefix.isNotEmpty() && rawMethodName.startsWith(prefix)
         val srcMethodName = if (hasPrefix) rawMethodName.removePrefix(prefix) else rawMethodName
         val arity = md.parameters.size
-        val paramHints = md.parameters.map { astTypeToHint(it.type, resolveTypeFqn) }
 
         val resolvedNames = LinkedHashSet<String>()
         for (target in targets) {
-            val mapped = verifyAndMapMethodByArity(
+            val mapped = verifyDeclaredMethod(
                 target = target,
                 methodName = srcMethodName,
-                arity = arity,
-                paramHints = paramHints,
-                allowAnyArityFallback = false,
+                declaration = md,
+                resolveTypeFqn = resolveTypeFqn,
                 rel = rel,
                 line = line,
                 contextLabel = "@Shadow method '$rawMethodName'",
@@ -571,16 +569,14 @@ internal object Forge1182MixinRewriter {
         val line = md.begin.map { it.line }.orElse(1)
         val srcMethodName = md.nameAsString
         val arity = md.parameters.size
-        val paramHints = md.parameters.map { astTypeToHint(it.type, resolveTypeFqn) }
 
         val resolvedNames = LinkedHashSet<String>()
         for (target in targets) {
-            val mapped = verifyAndMapMethodByArity(
+            val mapped = verifyDeclaredMethod(
                 target = target,
                 methodName = srcMethodName,
-                arity = arity,
-                paramHints = paramHints,
-                allowAnyArityFallback = false,
+                declaration = md,
+                resolveTypeFqn = resolveTypeFqn,
                 rel = rel,
                 line = line,
                 contextLabel = "@Overwrite method '$srcMethodName'",
@@ -645,10 +641,10 @@ internal object Forge1182MixinRewriter {
                 null
             }
             for (target in targets) {
-                val ctors = targetIndex.declaredMethods(target.tgt1165).filter {
-                    it.name == "<init>" && it.arity == arity && (expectedParamsStr == null || it.params == expectedParamsStr)
-                }
-                if (ctors.isEmpty()) {
+                val ctor = sourceIndex.declaredMethods(target.src1182).filter { it.name == "<init>" }
+                    .mapNotNull { mappings.verifiedMethod(target.src1182, it, sourceIndex, targetIndex) }
+                    .singleOrNull { it.desc == "${expectedParamsStr}V" && !it.isStatic }
+                if (!md.isStatic || expectedParamsStr == null || ctor == null) {
                     errors += "$rel:$line: [MISSING_TARGET_SDK] @Invoker(\"<init>\") with ${expectedParamsStr ?: "$arity parameter(s)"} has no matching constructor on 1.16.5 target '${target.tgt1165}'"
                     return
                 }
@@ -656,15 +652,13 @@ internal object Forge1182MixinRewriter {
             return
         }
 
-        val paramHints = md.parameters.map { astTypeToHint(it.type, resolveTypeFqn) }
         val resolvedNames = LinkedHashSet<String>()
         for (target in targets) {
-            val mapped = verifyAndMapMethodByArity(
+            val mapped = verifyDeclaredMethod(
                 target = target,
                 methodName = srcMethodName,
-                arity = arity,
-                paramHints = paramHints,
-                allowAnyArityFallback = false,
+                declaration = md,
+                resolveTypeFqn = resolveTypeFqn,
                 rel = rel,
                 line = line,
                 contextLabel = "@Invoker '${md.nameAsString}'",
@@ -719,19 +713,6 @@ internal object Forge1182MixinRewriter {
         } else {
             null
         }
-        val injectParamHints: List<String?>? = if (annSimple == "Inject") {
-            val beforeCi = mutableListOf<String?>()
-            for (p in md.parameters) {
-                val simple = p.typeAsString.substringBefore('<').substringAfterLast('.')
-                if (simple in CALLBACK_SIMPLE_NAMES) break
-                if (p.annotations.any { it.nameAsString.substringAfterLast('.') == "Local" }) break
-                beforeCi += astTypeToHint(p.type, resolveTypeFqn)
-            }
-            beforeCi
-        } else {
-            null
-        }
-
         for (lit in methodLiterals) {
             val raw = lit.value.trim()
             val line = lit.begin.map { it.line }.orElse(md.begin.map { it.line }.orElse(1))
@@ -767,7 +748,6 @@ internal object Forge1182MixinRewriter {
                 val remapped = verifyAndMapInjectorMethod(
                     target = effectiveTarget,
                     parsed = parsed,
-                    injectParamHints = injectParamHints,
                     rawSelector = raw,
                     annSimple = annSimple,
                     rel = rel,
@@ -783,15 +763,8 @@ internal object Forge1182MixinRewriter {
                 }
                 if (annSimple == "Inject" && injectCallbackSimple != null) {
                     val remappedParsed = parseSelector(remapped)
-                    val tgtMethods = if (remappedParsed.desc != null) {
-                        targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
-                            .filter { it.desc == remappedParsed.desc }
-                    } else if (injectParamHints != null) {
-                        val byArity = targetIndex.findMethodByArity(effectiveTarget.tgt1165, remappedParsed.name, injectParamHints.size)
-                        if (byArity.isNotEmpty()) byArity else targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
-                    } else {
-                        targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
-                    }
+                    val tgtMethods = targetIndex.findMethodsByName(effectiveTarget.tgt1165, remappedParsed.name)
+                        .filter { it.desc == remappedParsed.desc }
                     if (tgtMethods.isNotEmpty()) {
                         if (injectCallbackSimple == "CallbackInfoReturnable" && tgtMethods.all { it.returnType == "V" }) {
                             errors += "$rel:$line: [NON_LOSSLESS_FEATURE] @Inject handler uses CallbackInfoReturnable, but 1.16.5 target '${effectiveTarget.tgt1165}#${remappedParsed.name}' returns void"
@@ -939,7 +912,6 @@ internal object Forge1182MixinRewriter {
             val remapped = verifyAndMapInjectorMethod(
                 target = targetPair,
                 parsed = parsed,
-                injectParamHints = null,
                 rawSelector = raw,
                 annSimple = "At",
                 rel = rel,
@@ -965,7 +937,6 @@ internal object Forge1182MixinRewriter {
     private fun verifyAndMapInjectorMethod(
         target: ResolvedMixinTarget,
         parsed: ParsedSelector,
-        injectParamHints: List<String?>?,
         rawSelector: String,
         annSimple: String,
         rel: Path,
@@ -983,136 +954,23 @@ internal object Forge1182MixinRewriter {
         val methodName = parsed.name
         val desc1182 = parsed.desc
 
-        // Constructor / static initializer targets
-        if (methodName == "<init>" || methodName == "<clinit>") {
-            if (desc1182 != null) {
-                val mappedDesc = mapJvmMethodDescriptor(desc1182, mappings, targetIndex, rel, line, "@$annSimple '$rawSelector'", errors)
-                    ?: return null
-                val mappedParams = mappedDesc.substring(0, mappedDesc.indexOf(')') + 1)
-                val match = targetIndex.declaredMethods(target.tgt1165).firstOrNull { it.name == methodName && it.params == mappedParams }
-                if (match == null) {
-                    errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple constructor '$methodName$mappedDesc' not found on 1.16.5 target '${target.tgt1165}'"
-                    return null
-                }
-                return "$ownerPrefix$methodName$mappedDesc"
-            }
-            if (methodName == "<init>" && injectParamHints != null && injectParamHints.isNotEmpty()) {
-                val match = targetIndex.declaredMethods(target.tgt1165).any { it.name == "<init>" && it.arity == injectParamHints.size }
-                if (!match) {
-                    errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple constructor '<init>' with ${injectParamHints.size} arg(s) not found on 1.16.5 target '${target.tgt1165}'"
-                    return null
-                }
-            } else if (targetIndex.declaredMethods(target.tgt1165).none { it.name == methodName }) {
-                errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple target '$methodName' not found on 1.16.5 target '${target.tgt1165}'"
-                return null
-            }
-            return "$ownerPrefix$methodName"
+        if (desc1182 == null) {
+            errors += "$rel:$line: [AMBIGUOUS_TARGET] @$annSimple selector '$rawSelector' requires a JVM descriptor"
+            return null
         }
-
-        // Exact JVM descriptor provided in selector (e.g. "swap(II)V")
-        if (desc1182 != null) {
-            val mappedDesc = mapJvmMethodDescriptor(desc1182, mappings, targetIndex, rel, line, "@$annSimple '$rawSelector'", errors)
-                ?: return null
-            val mappedParams = mappedDesc.substring(0, mappedDesc.indexOf(')') + 1)
-            val arity = Forge1182BackportSdkIndex.descriptorArity(desc1182)
-            val srcParams = desc1182.substring(0, desc1182.indexOf(')') + 1)
-            val srcExists = sourceIndex.findMethod(target.src1182, methodName, srcParams) != null
-
-            if (srcExists) {
-                for (anc in sourceIndex.ancestors(target.src1182)) {
-                    val excl = mappings.methodExclusion(anc, methodName, desc1182)
-                    if (excl != null) {
-                        errors += "$rel:$line: [AMBIGUOUS_TARGET] @$annSimple target '$rawSelector' is excluded due to ambiguity (${excl.candidates})"
-                        return null
-                    }
-                    mappings.methodRenames[Forge1182ToForge1165Mappings.MethodKey(anc, methodName, desc1182)]?.let { rev ->
-                        val tgtName = rev.mcpName.ifEmpty { rev.srgName }
-                        val found = targetIndex.findMethod(target.tgt1165, tgtName, mappedParams)
-                        if (found != null && found.desc == mappedDesc) {
-                            return "$ownerPrefix$tgtName$mappedDesc"
-                        }
-                    }
-                    Forge1182ToForge1165Mappings.FORGE_REVERSE_METHOD_RENAMES[Triple(anc, methodName, arity)]?.let { forgeName ->
-                        val found = targetIndex.findMethod(target.tgt1165, forgeName, mappedParams)
-                        if (found != null && found.desc == mappedDesc) {
-                            return "$ownerPrefix$forgeName$mappedDesc"
-                        }
-                    }
-                }
-                val unchanged = targetIndex.findMethod(target.tgt1165, methodName, mappedParams)
-                if (unchanged != null && unchanged.desc == mappedDesc) {
-                    return "$ownerPrefix$methodName$mappedDesc"
-                }
-                errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple target '$rawSelector' (mapped desc '$mappedDesc') has no matching method on 1.16.5 target '${target.tgt1165}'"
-                return null
-            } else {
-                // Target-only match (e.g. explicit 1.16.5 MCP/SRG name)
-                val direct = targetIndex.findMethod(target.tgt1165, methodName, mappedParams)
-                if (direct != null && direct.desc == mappedDesc) {
-                    return "$ownerPrefix$methodName$mappedDesc"
-                }
-                errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple target '$rawSelector' not found on 1.18.2 '${target.src1182}' or 1.16.5 '${target.tgt1165}'"
-                return null
-            }
+        val match = mappings.selectorTarget(target.src1182, methodName, desc1182, sourceIndex, targetIndex)
+        if (match == null || match.owner !in targetIndex.ancestors(target.tgt1165)) {
+            errors += "$rel:$line: [MISSING_TARGET_SDK] @$annSimple '$rawSelector' has no unique descriptor and staticness proof on '${target.tgt1165}'"
+            return null
         }
-
-        // Plain method name selector (no descriptor)
-        val mappedName = if (injectParamHints != null) {
-            val hasSourceOfArity = sourceIndex.findMethodByArity(target.src1182, methodName, injectParamHints.size).isNotEmpty()
-            if (hasSourceOfArity) {
-                verifyAndMapMethodByArity(
-                    target = target,
-                    methodName = methodName,
-                    arity = injectParamHints.size,
-                    paramHints = injectParamHints,
-                    allowAnyArityFallback = false,
-                    rel = rel,
-                    line = line,
-                    contextLabel = "@$annSimple target '$rawSelector'",
-                    sourceIndex = sourceIndex,
-                    targetIndex = targetIndex,
-                    mappings = mappings,
-                    errors = errors,
-                )
-            } else {
-                verifyAndMapMethodByArity(
-                    target = target,
-                    methodName = methodName,
-                    arity = injectParamHints.size,
-                    paramHints = injectParamHints,
-                    allowAnyArityFallback = injectParamHints.isEmpty(),
-                    rel = rel,
-                    line = line,
-                    contextLabel = "@$annSimple target '$rawSelector'",
-                    sourceIndex = sourceIndex,
-                    targetIndex = targetIndex,
-                    mappings = mappings,
-                    errors = errors,
-                )
-            }
-        } else {
-            verifyAndMapMethodAnyArity(
-                target = target,
-                methodName = methodName,
-                rel = rel,
-                line = line,
-                contextLabel = "@$annSimple target '$rawSelector'",
-                sourceIndex = sourceIndex,
-                targetIndex = targetIndex,
-                mappings = mappings,
-                errors = errors,
-            )
-        } ?: return null
-
-        return "$ownerPrefix$mappedName"
+        return "$ownerPrefix${match.name}${match.desc}"
     }
 
-    private fun verifyAndMapMethodByArity(
+    private fun verifyDeclaredMethod(
         target: ResolvedMixinTarget,
         methodName: String,
-        arity: Int,
-        paramHints: List<String?>,
-        allowAnyArityFallback: Boolean,
+        declaration: MethodDeclaration,
+        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
         rel: Path,
         line: Int,
         contextLabel: String,
@@ -1121,78 +979,31 @@ internal object Forge1182MixinRewriter {
         mappings: Forge1182ToForge1165Mappings,
         errors: MutableList<String>,
     ): String? {
-        val srcMatches = sourceIndex.findMethodByArity(target.src1182, methodName, arity)
-        if (srcMatches.isNotEmpty()) {
-            val excl = srcMatches
-                .filter { m -> mappings.descriptorMatchesHints(m.desc, paramHints, sourceIndex) }
-                .firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
-            if (excl != null) {
-                errors += "$rel:$line: [AMBIGUOUS_TARGET] $contextLabel on '${target.src1182}#$methodName/$arity' has ambiguous reverse mapping (${excl.candidates})"
-                return null
+        fun descriptor(type: Type): String? {
+            if (type.isVoidType) return "V"
+            if (type is ArrayType) return descriptor(type.componentType)?.let { "[$it" }
+            if (type is ClassOrInterfaceType) {
+                val fqn = resolveTypeFqn(type) ?: STDLIB_IMPLICIT_TYPES[type.nameAsString] ?: return null
+                val binary = sourceIndex.resolveBinaryName(fqn) ?: fqn.takeIf { it.startsWith("java.") } ?: return null
+                return "L${binary.replace('.', '/')};"
             }
-            val mapped = mappings.mapMethodByArity(target.src1182, methodName, arity, sourceIndex, targetIndex, paramHints)
-            if (mapped != null && targetIndex.findMethodByArity(target.tgt1165, mapped, arity).isNotEmpty()) {
-                return mapped
-            }
-            // Check whether multiple conflicting overloads caused mapMethodByArity to return null vs missing in target
-            if (targetIndex.findMethodByArity(target.tgt1165, methodName, arity).isNotEmpty()) {
-                return methodName
-            }
-            errors += "$rel:$line: [MISSING_TARGET_SDK] $contextLabel '${target.src1182}#$methodName/$arity' has no verified matching method on 1.16.5 target '${target.tgt1165}'"
+            return mapOf("boolean" to "Z", "byte" to "B", "char" to "C", "short" to "S",
+                "int" to "I", "long" to "J", "float" to "F", "double" to "D")[type.asString()]
+        }
+        val params = declaration.parameters.map { p ->
+            descriptor(p.type)?.let { if (p.isVarArgs) "[$it" else it }
+        }
+        val result = descriptor(declaration.type)
+        val source = sourceIndex.findMethodsByName(target.src1182, methodName).singleOrNull {
+            it.isStatic == declaration.isStatic && result != null && params.none { param -> param == null } &&
+                it.desc == "(${params.joinToString("")})$result"
+        }
+        val match = source?.let { mappings.verifiedMethod(target.src1182, it, sourceIndex, targetIndex) }
+        if (match == null || match.owner !in targetIndex.ancestors(target.tgt1165)) {
+            errors += "$rel:$line: [MISSING_TARGET_SDK] $contextLabel has no unique verified descriptor on '${target.tgt1165}'"
             return null
         }
-
-        if (allowAnyArityFallback && sourceIndex.findMethodsByName(target.src1182, methodName).isNotEmpty()) {
-            return verifyAndMapMethodAnyArity(target, methodName, rel, line, contextLabel, sourceIndex, targetIndex, mappings, errors)
-        }
-
-        // Not present in 1.18.2 sourceIndex: accept ONLY if already verified on 1.16.5 targetIndex (e.g. explicit 1.16.5 MCP/SRG name)
-        val tgtByArity = targetIndex.findMethodByArity(target.tgt1165, methodName, arity)
-        if (tgtByArity.isNotEmpty()) return methodName
-        if (allowAnyArityFallback && targetIndex.findMethodsByName(target.tgt1165, methodName).isNotEmpty()) return methodName
-
-        errors += "$rel:$line: [MISSING_TARGET_SDK] $contextLabel method '$methodName' not found on 1.18.2 '${target.src1182}' or 1.16.5 '${target.tgt1165}'"
-        return null
-    }
-
-    private fun verifyAndMapMethodAnyArity(
-        target: ResolvedMixinTarget,
-        methodName: String,
-        rel: Path,
-        line: Int,
-        contextLabel: String,
-        sourceIndex: Forge1182BackportSdkIndex,
-        targetIndex: Forge1182BackportSdkIndex,
-        mappings: Forge1182ToForge1165Mappings,
-        errors: MutableList<String>,
-    ): String? {
-        val srcMethods = sourceIndex.findMethodsByName(target.src1182, methodName)
-        if (srcMethods.isNotEmpty()) {
-            val excl = srcMethods.firstNotNullOfOrNull { m -> mappings.methodExclusion(m.owner, m.name, m.desc) }
-            if (excl != null) {
-                errors += "$rel:$line: [AMBIGUOUS_TARGET] $contextLabel on '${target.src1182}#$methodName' has ambiguous reverse mapping (${excl.candidates})"
-                return null
-            }
-            val mapped = mappings.mapMethodAnyArity(target.src1182, methodName, sourceIndex, targetIndex)
-            if (mapped != null && targetIndex.findMethodsByName(target.tgt1165, mapped).isNotEmpty()) {
-                return mapped
-            }
-            // If all source overloads are unchanged on target
-            val anyRenamed = sourceIndex.ancestors(target.src1182).any { anc ->
-                mappings.methodsByOwnerName[anc to methodName].orEmpty().isNotEmpty()
-            }
-            if (!anyRenamed && targetIndex.findMethodsByName(target.tgt1165, methodName).isNotEmpty()) {
-                return methodName
-            }
-            errors += "$rel:$line: [MISSING_TARGET_SDK] $contextLabel '${target.src1182}#$methodName' has no unique verified method on 1.16.5 target '${target.tgt1165}'"
-            return null
-        }
-
-        if (targetIndex.findMethodsByName(target.tgt1165, methodName).isNotEmpty()) {
-            return methodName
-        }
-        errors += "$rel:$line: [MISSING_TARGET_SDK] $contextLabel method '$methodName' not found on 1.18.2 '${target.src1182}' or 1.16.5 '${target.tgt1165}'"
-        return null
+        return match.name
     }
 
     private enum class FieldCheckMode { ACCESSOR_GETTER, ACCESSOR_SETTER, SHADOW_EXACT }
@@ -1341,49 +1152,6 @@ internal object Forge1182MixinRewriter {
             }
             else -> null
         }
-    }
-
-    private fun astTypeToHint(
-        astType: Type,
-        resolveTypeFqn: (ClassOrInterfaceType?) -> String?,
-    ): String? = when (astType) {
-        is PrimitiveType -> astType.asString()
-        is ArrayType -> astTypeToHint(astType.componentType, resolveTypeFqn)?.let { "$it[]" }
-        is ClassOrInterfaceType -> resolveTypeFqn(astType) ?: astType.nameAsString
-        else -> null
-    }
-
-    private fun mapJvmMethodDescriptor(
-        desc: String,
-        mappings: Forge1182ToForge1165Mappings,
-        targetIndex: Forge1182BackportSdkIndex,
-        rel: Path,
-        line: Int,
-        label: String,
-        errors: MutableList<String>,
-    ): String? {
-        val end = desc.indexOf(')')
-        if (!desc.startsWith("(") || end < 0) {
-            errors += "$rel:$line: [NON_LOSSLESS_FEATURE] malformed JVM method descriptor '$desc' in $label"
-            return null
-        }
-        val sb = StringBuilder()
-        var i = 0
-        while (i < desc.length) {
-            val ch = desc[i]
-            if (ch == 'L') {
-                val semi = desc.indexOf(';', i)
-                if (semi < 0) return null
-                val mappedToken = mapJvmClassToken(desc.substring(i, semi + 1), mappings, targetIndex, rel, line, label, errors)
-                    ?: return null
-                sb.append(mappedToken)
-                i = semi + 1
-            } else {
-                sb.append(ch)
-                i++
-            }
-        }
-        return sb.toString()
     }
 
     private fun mapJvmTypeDescriptor(

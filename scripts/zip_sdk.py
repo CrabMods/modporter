@@ -22,6 +22,7 @@ JDKS = {
     "forge-1.8.9-to-forge-1.12.2": (8,),
     "forge-1.12.2-to-forge-1.16.5": (8, 17),
     "forge-1.16.5-to-forge-1.18.2": (8, 17),
+    "forge-1.18.2-to-forge-1.16.5": (8, 17),
     "forge-1.18.2-to-forge-1.19.2": (17,),
     "forge-1.19.2-to-forge-1.20.1": (17,),
     "forge-1.20.1-to-forge-1.19.2": (17,),
@@ -102,6 +103,8 @@ def prepare(route, work):
         return module(backend / "smoke_runner.py").bootstrap(work, ROOT, java[8], java[17], dict(os.environ))
     if route == "forge-1.16.5-to-forge-1.18.2":
         return module(backend / "smoke_runner.py")._bootstrap_sdks(work, ROOT, java[17])
+    if route == "forge-1.18.2-to-forge-1.16.5":
+        return module(backend / "smoke_runner.py")._bootstrap_sdks(work, ROOT, java[17], java[8], gradle)
     if route == "forge-1.18.2-to-forge-1.19.2":
         from prepare_forge1192_sdk import bootstrap_sdks
         return bootstrap_sdks(work / "bootstrap", work / "sdk/sdk.json", ROOT, java[17], gradle)

@@ -166,14 +166,53 @@ internal class Forge1182ToForge1165Mappings private constructor(
         return null
     }
 
-    /**
-     * Resolve a 1.18.2 method call on [owner1182] with [mojName] and [arity] to its unique 1.16.5 MCP name.
-     * Collects ALL distinct-descriptor overloads across the full ancestor chain (including unchanged
-     * identity overloads present on both source and target SDKs) so a subclass overload rename can never
-     * hijack an unchanged superclass overload of the same arity. Uses [paramTypeHints] (exact 1.18.2
-     * FQNs, primitive names, simple names, "<null>", or "<lambda>") to disambiguate when multiple
-     * overloads map to different target names; fails closed if still ambiguous.
-     */
+    /** Resolve one actual source declaration, then prove the complete mapped JVM signature. */
+    fun verifiedMethod(
+        owner: String,
+        source: Forge1182BackportSdkIndex.Member,
+        sourceIndex: Forge1182BackportSdkIndex,
+        targetIndex: Forge1182BackportSdkIndex,
+    ): Forge1182BackportSdkIndex.Member? {
+        if (classExclusion(owner) != null) return null
+        val targetOwner = mapClassName(owner, targetIndex) ?: owner.takeIf(targetIndex::has) ?: return null
+        val desc = mapJvmMethodDescriptor(source.desc, targetIndex).first ?: return null
+        val names = linkedSetOf<String>()
+        for (ancestor in sourceIndex.ancestors(owner)) {
+            if (methodExclusion(ancestor, source.name, source.desc) != null) return null
+            methodRenames[MethodKey(ancestor, source.name, source.desc)]?.let {
+                names += it.mcpName.ifEmpty { it.srgName }
+            }
+            FORGE_REVERSE_METHOD_RENAMES[Triple(ancestor, source.name, source.arity)]?.let { names += it }
+        }
+        val name = if (names.isEmpty()) source.name else names.singleOrNull() ?: return null
+        val candidates = if (name == "<init>" || name == "<clinit>") {
+            targetIndex.declaredMethods(targetOwner).filter { it.name == name }
+        } else targetIndex.findMethodsByName(targetOwner, name)
+        return candidates.singleOrNull { it.desc == desc && it.isStatic == source.isStatic }
+    }
+
+    /** A target spelling needs a unique, explicit reverse relationship in addition to bytecode. */
+    fun selectorTarget(
+        owner: String, name: String, desc: String,
+        sourceIndex: Forge1182BackportSdkIndex, targetIndex: Forge1182BackportSdkIndex,
+    ): Forge1182BackportSdkIndex.Member? {
+        val declared = name == "<init>" || name == "<clinit>"
+        val sources = if (declared) sourceIndex.declaredMethods(owner).filter { it.name == name }
+            else sourceIndex.findMethodsByName(owner, name)
+        if (sources.isNotEmpty()) {
+            val source = sources.singleOrNull { it.desc == desc } ?: return null
+            return verifiedMethod(owner, source, sourceIndex, targetIndex)
+        }
+        if (declared) return null
+        val matches = sourceIndex.ancestors(owner).flatMap(sourceIndex::declaredMethods).filter { method ->
+            val reverse = methodRenames[MethodKey(method.owner, method.name, method.desc)]
+            (reverse != null && reverse.mcpName.ifEmpty { reverse.srgName } == name) ||
+                FORGE_REVERSE_METHOD_RENAMES[Triple(method.owner, method.name, method.arity)] == name
+        }.filter { mapJvmMethodDescriptor(it.desc, targetIndex).first == desc }
+        val source = matches.singleOrNull() ?: return null
+        return verifiedMethod(owner, source, sourceIndex, targetIndex)?.takeIf { it.name == name && it.desc == desc }
+    }
+
     fun mapMethodByArity(
         owner1182: String,
         mojName: String,
@@ -183,71 +222,11 @@ internal class Forge1182ToForge1165Mappings private constructor(
         paramTypeHints: List<String?>? = null,
         projectSubtypeCheck: ((String, String) -> Boolean)? = null,
     ): String? {
-        val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
-        val ancestors = sourceIndex.ancestors(owner1182)
-        for (anc1182 in ancestors) {
-            FORGE_REVERSE_METHOD_RENAMES[Triple(anc1182, mojName, arity)]?.let { forgeTarget ->
-                if (targetIndex.findMethodByArity(targetOwner, forgeTarget, arity).isNotEmpty()) {
-                    return forgeTarget
-                }
-            }
-            // Varargs BlockEntityType.Builder.of(supplier, Block...) -> TileEntityType.Builder.create(supplier, Block...)
-            if (anc1182 == "net.minecraft.world.level.block.entity.BlockEntityType\$Builder" && mojName == "of" && arity >= 2) {
-                if (targetIndex.findMethodByArity(targetOwner, "create", 2).isNotEmpty()) {
-                    return "create"
-                }
-            }
-        }
-
-        // Collect all distinct-descriptor reverse rename entries across all ancestors
-        val descToTarget = LinkedHashMap<String, String>()
-        val descExcluded = HashSet<String>()
-        for (anc1182 in ancestors) {
-            val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
-            for ((desc, rev) in entries) {
-                if (Forge1182BackportSdkIndex.descriptorArity(desc) != arity) continue
-                if ("$anc1182#$mojName$desc" in excludedEntries) {
-                    descExcluded += desc
-                    continue
-                }
-                if (desc !in descToTarget) {
-                    val targetName = rev.mcpName.ifEmpty { rev.srgName }
-                    if (targetName.isNotEmpty() && targetIndex.findMethodByArity(targetOwner, targetName, arity).isNotEmpty()) {
-                        descToTarget[desc] = targetName
-                    }
-                }
-            }
-        }
-
-        // Also include unchanged identity overloads declared in the 1.18.2 SDK when target 1.16.5 keeps the same name
-        val targetKeepsSameName = targetIndex.findMethodByArity(targetOwner, mojName, arity).isNotEmpty()
-        if (targetKeepsSameName) {
-            for (srcMethod in sourceIndex.findMethodByArity(owner1182, mojName, arity)) {
-                if (srcMethod.desc !in descToTarget && srcMethod.desc !in descExcluded) {
-                    descToTarget[srcMethod.desc] = mojName
-                }
-            }
-        }
-
-        if (descExcluded.isNotEmpty() && paramTypeHints == null) return null
-        if (descToTarget.isEmpty()) return null
-
-        val uniqueNames = descToTarget.values.toCollection(LinkedHashSet())
-        if (uniqueNames.size == 1 && descExcluded.isEmpty()) {
-            return uniqueNames.single()
-        }
-
-        // Disambiguate using parameter/argument type hints (subtype-aware against 1.18.2 sourceIndex + project hierarchy)
-        if (paramTypeHints != null && paramTypeHints.size == arity) {
-            if (descExcluded.any { descriptorMatchesHints(it, paramTypeHints, sourceIndex, projectSubtypeCheck) }) return null
-            val narrowed = descToTarget.entries
-                .filter { (desc, _) -> descriptorMatchesHints(desc, paramTypeHints, sourceIndex, projectSubtypeCheck) }
-                .mapTo(LinkedHashSet()) { it.value }
-            if (narrowed.size == 1) {
-                return narrowed.single()
-            }
-        }
-        return null
+        val candidates = sourceIndex.findMethodByArity(owner1182, mojName, arity)
+        val source = candidates.singleOrNull { method ->
+            paramTypeHints == null || descriptorMatchesHints(method.desc, paramTypeHints, sourceIndex, projectSubtypeCheck)
+        } ?: return null
+        return verifiedMethod(owner1182, source, sourceIndex, targetIndex)?.name
     }
 
     internal fun descriptorMatchesHints(
@@ -357,7 +336,7 @@ internal class Forge1182ToForge1165Mappings private constructor(
 
     /**
      * Unambiguous arity-independent method rename lookup (used for MethodReferenceExpr).
-     * Returns non-null ONLY if every matching overload maps to a single MCP name present in targetIndex.
+     * Requires one source declaration and one exact target descriptor.
      */
     fun mapMethodAnyArity(
         owner1182: String,
@@ -365,30 +344,8 @@ internal class Forge1182ToForge1165Mappings private constructor(
         sourceIndex: Forge1182BackportSdkIndex,
         targetIndex: Forge1182BackportSdkIndex,
     ): String? {
-        val targetOwner = mapClassName(owner1182, targetIndex) ?: owner1182.takeIf { targetIndex.has(it) } ?: return null
-        val candidates = LinkedHashSet<String>()
-        for (anc1182 in sourceIndex.ancestors(owner1182)) {
-            val forgeMatches = FORGE_REVERSE_METHOD_RENAMES.entries
-                .filter { (k, _) -> k.first == anc1182 && k.second == mojName }
-                .mapTo(LinkedHashSet()) { it.value }
-            if (forgeMatches.size == 1) {
-                val ft = forgeMatches.single()
-                if (targetIndex.findMethodsByName(targetOwner, ft).isNotEmpty()) return ft
-            }
-            val entries = methodsByOwnerName[anc1182 to mojName].orEmpty()
-            for ((desc, rev) in entries) {
-                if ("$anc1182#$mojName$desc" in excludedEntries) return null
-                val targetName = rev.mcpName.ifEmpty { rev.srgName }
-                if (targetName.isNotEmpty()) candidates += targetName
-            }
-            if (candidates.size > 1) return null
-            if (candidates.size == 1) {
-                val mcp = candidates.single()
-                if (targetIndex.findMethodsByName(targetOwner, mcp).isNotEmpty()) return mcp
-                candidates.clear()
-            }
-        }
-        return null
+        val source = sourceIndex.findMethodsByName(owner1182, mojName).singleOrNull() ?: return null
+        return verifiedMethod(owner1182, source, sourceIndex, targetIndex)?.name
     }
 
     /** Strictly 1-to-1 reverse package relocations for wildcard imports (never ambiguous merged packages). */

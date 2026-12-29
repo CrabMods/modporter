@@ -147,6 +147,7 @@ internal class Forge1182ToForge1165TypedApiPass(
     )
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        sdkContext.bind(project)
         val sourceIndex = sdkContext.sourceIndex
         val targetIndex = sdkContext.targetIndex
         if (sourceIndex == null || targetIndex == null) {

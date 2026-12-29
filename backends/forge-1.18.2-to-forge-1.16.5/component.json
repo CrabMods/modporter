@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.16.5-backport-experimental",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental and --sdk-lock with named 1.18.2 and 1.16.5 Forge development SDKs."
+      "note": "Use --experimental. The ZIP launcher automatically prepares the Forge 1.18.2 and 1.16.5 SDKs. An explicit --sdk-lock is optional."
     }
   ],
   "packs": [

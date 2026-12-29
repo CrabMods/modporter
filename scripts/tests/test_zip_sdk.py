@@ -16,6 +16,13 @@ import zip_sdk as sdk
 
 
 class PublicSdkTests(unittest.TestCase):
+    def test_forge_1165_backport_sdk_closure(self):
+        route = "forge-1.18.2-to-forge-1.16.5"
+        paths = distribution.sdk_files(components.load(ROOT))
+        self.assertEqual(sdk.JDKS[route], (8, 17))
+        self.assertIn("scripts/prepare_forge1165_backport_sdk.py", paths)
+        self.assertIn(f"backends/{route}/validation/smoke_runner.py", paths)
+
     def test_routes_are_owned_and_all_public_inputs_are_packaged(self):
         catalog = components.load(ROOT)
         paths = distribution.sdk_files(catalog)

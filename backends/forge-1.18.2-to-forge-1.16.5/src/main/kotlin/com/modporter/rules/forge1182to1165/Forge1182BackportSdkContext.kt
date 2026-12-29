@@ -39,12 +39,22 @@ internal class Forge1182BackportSdkContext(
     var hasPriorRefusal: Boolean = false
         private set
 
+    private var bound: ProjectPaths? = null
+    private val paths get() = checkNotNull(bound) { "Project root required before staging" }
+
+    fun bind(project: Path) {
+        if (bound == null) bound = ProjectPaths(project)
+        require(paths.root == paths.check(project)) { "Project root changed during migration" }
+    }
+
     fun resetRunState() {
+        bound = null
         discardStaged()
         hasPriorRefusal = false
     }
 
     private fun snapshot(path: Path): Original {
+        paths.check(path)
         if (Files.notExists(path, NOFOLLOW_LINKS)) return Original(null, null)
         val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         check(attrs.isRegularFile) { "Expected regular input: ${path.fileName}" }
@@ -52,7 +62,7 @@ internal class Forge1182BackportSdkContext(
     }
 
     private fun original(path: Path): Original {
-        val key = path.toAbsolutePath().normalize()
+        val key = paths.check(path)
         return originals.getOrPut(key) { snapshot(key) }
     }
 
@@ -65,16 +75,16 @@ internal class Forge1182BackportSdkContext(
 
     fun stageWrite(path: Path, content: String) {
         original(path)
-        stagedWrites[path.toAbsolutePath().normalize()] = content
+        stagedWrites[paths.check(path)] = content
     }
 
     fun stageDelete(path: Path) {
         check(original(path).bytes != null) { "Missing deletion input: ${path.fileName}" }
-        stagedWrites[path.toAbsolutePath().normalize()] = null
+        stagedWrites[paths.check(path)] = null
     }
 
     fun readStagedOrDisk(path: Path): String {
-        val key = path.toAbsolutePath().normalize()
+        val key = paths.check(path)
         if (key in stagedWrites) return checkNotNull(stagedWrites[key]) { "Read of staged deletion" }
         return readSource(key)
     }
@@ -134,10 +144,11 @@ internal class Forge1182BackportSdkContext(
         val undo = ArrayDeque<() -> Unit>()
         val backups = mutableListOf<Path>()
         fun ensureParent(dir: Path) {
+            paths.check(dir)
             if (Files.isDirectory(dir, NOFOLLOW_LINKS)) return
             ensureParent(dir.parent)
             Files.createDirectory(dir)
-            undo.addFirst { Files.delete(dir) }
+            undo.addFirst { Files.delete(paths.check(dir)) }
         }
         try {
             for ((path, content) in stagedWrites.entries.sortedBy { it.value == null }) {
@@ -148,44 +159,45 @@ internal class Forge1182BackportSdkContext(
                 val next = if (content == null) null else Files.createTempFile(path.parent, ".mp-", ".new")
                 try {
                     if (next != null) {
-                        if (existed) Files.copy(path, next, REPLACE_EXISTING, COPY_ATTRIBUTES)
-                        Files.writeString(next, checkNotNull(content), UTF_8)
+                        if (existed) Files.copy(paths.check(path), paths.check(next), REPLACE_EXISTING, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+                        Files.writeString(paths.check(next), checkNotNull(content), UTF_8, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, NOFOLLOW_LINKS)
                     }
                     if (existed) {
                         val backup = Files.createTempFile(path.parent, ".mp-", ".original")
                         try {
-                            Files.move(path, backup, REPLACE_EXISTING)
+                            Files.move(paths.check(path), paths.check(backup), REPLACE_EXISTING)
                         } catch (failure: Throwable) {
-                            Files.deleteIfExists(backup)
+                            Files.deleteIfExists(paths.check(backup))
                             throw failure
                         }
                         backups.add(backup)
                         undo.addFirst {
-                            if (Files.notExists(backup, NOFOLLOW_LINKS)) {
+                            if (Files.notExists(paths.check(backup), NOFOLLOW_LINKS)) {
                                 // Cleanup may already have removed a prior backup. Its byte snapshot
                                 // remains live until the last deletion has succeeded.
                                 val input = originals.getValue(path)
-                                Files.write(path, checkNotNull(input.bytes), java.nio.file.StandardOpenOption.CREATE_NEW)
-                                Files.setLastModifiedTime(path, checkNotNull(input.attributes).lastModifiedTime())
+                                Files.write(paths.check(path), checkNotNull(input.bytes), java.nio.file.StandardOpenOption.CREATE_NEW)
+                                Files.setLastModifiedTime(paths.check(path), checkNotNull(input.attributes).lastModifiedTime())
                             } else {
-                                Files.move(backup, path)
+                                check(originals.getValue(path).matches(snapshot(backup))) { "Backup changed: $backup" }
+                                Files.move(paths.check(backup), paths.check(path))
                             }
                         }
                         check(originals.getValue(path).matches(snapshot(backup))) { "Input changed during publication: ${path.fileName}" }
                     }
                     if (next != null) {
                         val replacement = snapshot(next)
-                        Files.move(next, path)
+                        Files.move(paths.check(next), paths.check(path))
                         undo.addFirst {
                             check(replacement.matches(snapshot(path))) { "Published file changed during rollback: ${path.fileName}" }
                             Files.delete(path)
                         }
                     }
                 } finally {
-                    if (next != null) Files.deleteIfExists(next)
+                    if (next != null) Files.deleteIfExists(paths.check(next))
                 }
             }
-            backups.forEach { Files.delete(it) }
+            backups.forEach { Files.delete(paths.check(it)) }
         } catch (failure: Throwable) {
             // A failed restoration must remain visible. Leave its backup intact for recovery.
             for (restore in undo) {
@@ -216,15 +228,18 @@ internal class Forge1182BackportSdkContext(
         val solver = CombinedTypeSolver(ReflectionTypeSolver(true))
         val cfg = ParserConfiguration().setCharacterEncoding(UTF_8).setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_17)
         for (rel in Forge1182BackportJavaLayout.sourceRoots(project, includeTests = false, resources = false)) {
-            val dir = project.resolve(rel)
+            val dir = ProjectPaths(project).resolve(rel)
             if (Files.isDirectory(dir)) {
                 solver.add(JavaParserTypeSolver(dir, cfg))
             }
         }
         fun addJar(jar: Path) {
-            if (!Files.isRegularFile(jar)) return
-            runCatching {
+            require(Files.isRegularFile(jar) && Files.isReadable(jar)) { "Missing or unreadable solver JAR: $jar" }
+            try {
+                java.util.jar.JarFile(jar.toFile()).use { require(it.size() > 0) { "Empty solver JAR: $jar" } }
                 Files.newInputStream(jar).use { solver.add(JarTypeSolver(it)) }
+            } catch (failure: Exception) {
+                throw IllegalArgumentException("Cannot register solver JAR: $jar", failure)
             }
         }
         addJar(pair.source)
@@ -234,14 +249,14 @@ internal class Forge1182BackportSdkContext(
 
     fun detectModId(project: Path): String? {
         for (root in Forge1182BackportJavaLayout.resourceRoots(project)) {
-            val modsToml = root.resolve("META-INF/mods.toml")
+            val modsToml = ProjectPaths(project).check(root.resolve("META-INF/mods.toml"))
             if (Files.isRegularFile(modsToml)) {
                 val text = Files.readString(modsToml)
                 val m = Regex("""(?m)^\s*modId\s*=\s*["']([a-z0-9_.-]+)["']""").find(text)
                 if (m != null) return m.groupValues[1]
             }
         }
-        val props = project.resolve("gradle.properties")
+        val props = ProjectPaths(project).resolve("gradle.properties")
         if (Files.isRegularFile(props)) {
             val text = Files.readString(props)
             val m = Regex("""(?m)^\s*mod_?[iI]d\s*=\s*([a-z0-9_.-]+)""").find(text)

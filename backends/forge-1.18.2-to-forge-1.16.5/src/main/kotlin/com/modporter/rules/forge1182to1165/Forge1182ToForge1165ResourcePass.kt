@@ -58,6 +58,8 @@ internal class Forge1182ToForge1165ResourcePass(
     override fun finishProject(projectDir: Path) = Unit
 
     private fun run(project: Path, apply: Boolean): PassResult {
+        sdkContext.bind(project)
+        val paths = ProjectPaths(project)
         if (sdkContext.sdkPair == null) {
             return PassResult(name, emptyList(), registeredRuleIds = registeredRuleIds)
         }
@@ -66,7 +68,7 @@ internal class Forge1182ToForge1165ResourcePass(
         val pendingWrites = LinkedHashMap<Path, String>()
 
         for (root in Forge1182BackportJavaLayout.resourceRoots(project)) {
-            val mcmeta = root.resolve("pack.mcmeta")
+            val mcmeta = paths.check(root.resolve("pack.mcmeta"))
             if (Files.isRegularFile(mcmeta)) {
                 val before = sdkContext.readText(mcmeta)
                 val (after, refusal) = rewritePackMcmeta(before)
@@ -87,13 +89,13 @@ internal class Forge1182ToForge1165ResourcePass(
             }
 
             // Reverse-map Forge Access Transformers (META-INF/accesstransformer.cfg and *_at.cfg)
-            val metaInf = root.resolve("META-INF")
+            val metaInf = paths.check(root.resolve("META-INF"))
             val sourceIndex = sdkContext.sourceIndex
             val targetIndex = sdkContext.targetIndex
             if (Files.isDirectory(metaInf) && sourceIndex != null && targetIndex != null) {
                 Files.list(metaInf).use { stream ->
                     stream.filter {
-                        Files.isRegularFile(it) && (
+                        Files.isRegularFile(paths.check(it)) && (
                             it.fileName.toString() == "accesstransformer.cfg" ||
                                 it.fileName.toString().endsWith("_at.cfg")
                             )
@@ -121,15 +123,15 @@ internal class Forge1182ToForge1165ResourcePass(
 
             // Scan data/ and assets/ JSON files for 1.17/1.18-only vanilla IDs and negative min_y worldgen
             for (sub in listOf("data", "assets")) {
-                val subDir = root.resolve(sub)
+                val subDir = paths.check(root.resolve(sub))
                 if (!Files.isDirectory(subDir)) continue
                 Files.walk(subDir).use { stream ->
-                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }
+                    stream.filter { Files.isRegularFile(paths.check(it)) && it.fileName.toString().endsWith(".json") }
                         .sorted()
                         .forEach { jsonFile ->
                             val rel = project.relativize(jsonFile).toString().replace('\\', '/')
                             // This scan only searches ASCII identifiers. Never transcode a user's language file.
-                            val text = String(Files.readAllBytes(jsonFile), Charsets.UTF_8)
+                            val text = sdkContext.readText(jsonFile)
                             for (resId in Forge1182ToForge1165Mappings.UNSUPPORTED_117_118_RESOURCE_IDS) {
                                 if (Regex(""""${Regex.escape(resId)}"""").containsMatchIn(text)) {
                                     errors += "$rel: [NON_LOSSLESS_FEATURE] references 1.17/1.18-only vanilla ID '$resId' (no 1.16.5 equivalent)"
@@ -159,34 +161,25 @@ internal class Forge1182ToForge1165ResourcePass(
         val packObj = parsed["pack"] as? JsonObject
             ?: return source to "Missing 'pack' object in pack.mcmeta"
 
-        val fmt = (packObj["pack_format"] as? JsonPrimitive)?.content?.toIntOrNull()
-        if (fmt != null && fmt > 9) {
-            return source to "Unsupported future pack_format=$fmt (expected <= 9 for 1.18.2 -> 1.16.5)"
+        val reviewed = mapOf("pack_format" to "8", "forge:data_pack_format" to "9", "forge:resource_pack_format" to "8")
+        // JsonObject keeps the last duplicate. Count decoded key tokens before trusting its view.
+        val keys = Regex("""("(?:[^"\\]|\\.)*")\s*(?=:)""").findAll(source).map {
+            (Json.parseToJsonElement(it.groupValues[1]) as JsonPrimitive).content
+        }.groupingBy { it }.eachCount()
+        if (keys["pack"] != 1 || reviewed.keys.any { (keys[it] ?: 0) != (if (it in packObj) 1 else 0) }) {
+            return source to "Duplicate or misplaced pack format metadata"
         }
-        val dataFmt = (packObj["forge:data_pack_format"] as? JsonPrimitive)?.content?.toIntOrNull()
-        if (dataFmt != null && dataFmt > 9) {
-            return source to "Unsupported future forge:data_pack_format=$dataFmt (expected <= 9 for 1.18.2 -> 1.16.5)"
-        }
-
-        val updatedPack = LinkedHashMap<String, JsonElement>(packObj)
-        var changed = false
-        if (fmt != 6 && fmt != null) {
-            updatedPack["pack_format"] = JsonPrimitive(6)
-            changed = true
-        }
-        if ("forge:data_pack_format" in updatedPack) {
-            updatedPack.remove("forge:data_pack_format")
-            changed = true
-        }
-        if ("forge:resource_pack_format" in updatedPack) {
-            val resFmt = (updatedPack["forge:resource_pack_format"] as? JsonPrimitive)?.content?.toIntOrNull()
-            if (resFmt != null && resFmt > 8) {
-                return source to "Unsupported future forge:resource_pack_format=$resFmt (expected <= 8 for 1.18.2 -> 1.16.5)"
+        for ((key, expected) in reviewed) {
+            if (key != "pack_format" && key !in packObj) continue
+            val value = packObj[key] as? JsonPrimitive
+            if (value == null || value.isString || value.content != expected) {
+                return source to "Missing or invalid $key in pack.mcmeta (expected integer $expected)"
             }
-            updatedPack.remove("forge:resource_pack_format")
-            changed = true
         }
-        if (!changed) return source to null
+        val updatedPack = LinkedHashMap<String, JsonElement>(packObj)
+        updatedPack["pack_format"] = JsonPrimitive(6)
+        updatedPack.remove("forge:data_pack_format")
+        updatedPack.remove("forge:resource_pack_format")
         val updatedRoot = LinkedHashMap<String, JsonElement>(parsed)
         updatedRoot["pack"] = JsonObject(updatedPack)
         return prettyJson.encodeToString(JsonObject.serializer(), JsonObject(updatedRoot)) + "\n" to null

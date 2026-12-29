@@ -216,7 +216,13 @@ def _with_en_us_locale(
     return env
 
 
-def _bootstrap_sdks(work: Path, repository: Path, java17: Path, java8: Path, gradle_home: Path) -> Path:
+def _bootstrap_sdks(
+    work: Path,
+    repository: Path,
+    java17: Path,
+    java8: Path,
+    gradle_home: Path | None = None,
+) -> Path:
     """Resolve named 1.18.2 and 1.16.5 Forge SDKs and pin sdk.json via prepare_forge1165_backport_sdk."""
     scripts_dir = str(repository / "scripts")
     if scripts_dir not in sys.path:
@@ -229,7 +235,12 @@ def _bootstrap_sdks(work: Path, repository: Path, java17: Path, java8: Path, gra
     distribution = f"gradle-{source_profile['gradleVersion']}-bin.zip"
     jdk17_home = java17.parent.parent
     jdk8_home = java8.parent.parent
-    env = _with_en_us_locale(java_home=jdk17_home, gradle_home=gradle_home)
+    resolved_gradle_home = (
+        gradle_home.resolve()
+        if gradle_home is not None
+        else Path(os.environ.get("GRADLE_USER_HOME", str(work / "gradle-home"))).resolve()
+    )
+    env = _with_en_us_locale(java_home=jdk17_home, gradle_home=resolved_gradle_home)
 
     def prepare(label: str, forge: str, mapping: str, version: str, toolchain_major: int):
         folder = work / "sdk-bootstrap" / label
@@ -284,7 +295,7 @@ apply plugin: 'net.minecraftforge.gradle'
                 "--max-workers=3",
                 "--console=plain",
                 "-Dorg.gradle.jvmargs=-Xmx3g",
-                f"-Porg.gradle.java.installations.paths={jdk8_home},{jdk17_home}",
+                f"-Porg.gradle.java.installations.paths={jdk8_home.as_posix()},{jdk17_home.as_posix()}",
             ],
             cwd=folder,
             env=env,
@@ -314,11 +325,10 @@ apply plugin: 'net.minecraftforge.gradle'
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-8", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
@@ -328,11 +338,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    repo_root = Path(__file__).resolve().parents[3]
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import zip_consumer
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    repo_root = Path(__file__).resolve().parents[3]
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     java17 = _resolve_java(
         args.java_17,
@@ -372,18 +390,6 @@ def main(argv: list[str] | None = None) -> int:
         effective_gradle_home = (work / "gradle-home").resolve()
         effective_gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FORGE1165_BACKPORT_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FORGE1165_BACKPORT_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        sdk_lock = _bootstrap_sdks(work, repo_root, java17, java8, effective_gradle_home)
-        sdk_mode = "bootstrapped"
-    else:
-        sdk_lock = sdk_lock_raw.resolve(strict=True)
-        sdk_mode = "explicit"
-
     using_default_fixture = args.source is None
     if args.source is None:
         input_dir = work / "input-smoke"
@@ -397,18 +403,12 @@ def main(argv: list[str] | None = None) -> int:
         raise FileExistsError(ported_dir)
 
     port_cmd = [
-        str(cli_java),
-        "-jar",
-        str(jar_path),
-        "port",
+        cli, "port",
         "--from",
         "forge@1.18.2",
         "--to",
         "forge@1.16.5",
         "--experimental",
-        "--offline",
-        "--sdk-lock",
-        str(sdk_lock),
         "--src",
         str(input_dir),
         "--out",
@@ -418,6 +418,8 @@ def main(argv: list[str] | None = None) -> int:
     ]
     cli_env = _with_en_us_locale(java_home=cli_java.parent.parent)
     subprocess.run(port_cmd, env=cli_env, check=True)
+    if not sdk_lock.is_file():
+        raise RuntimeError(f"First-use CLI did not populate expected public SDK cache lock: {sdk_lock}")
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
         raise RuntimeError(f"Port report recorded errors in {report_path}")
@@ -443,9 +445,9 @@ def main(argv: list[str] | None = None) -> int:
         "--max-workers=3",
         "--console=plain",
         "-Dorg.gradle.jvmargs=-Xmx3g",
-        f"-Porg.gradle.java.installations.paths={jdk8_home},{jdk17_home}",
+        f"-Porg.gradle.java.installations.paths={jdk8_home.as_posix()},{jdk17_home.as_posix()}",
     ]
-    if gradle_home_raw is not None and sdk_lock_raw is not None:
+    if gradle_home_raw is not None:
         build_cmd.append("--offline")
     subprocess.run(build_cmd, cwd=str(ported_dir), env=gradle_env, check=True)
 
@@ -465,13 +467,13 @@ def main(argv: list[str] | None = None) -> int:
             if using_default_fixture and "com/example/smoke1182/SmokeMod.class" not in names:
                 raise RuntimeError(f"Built artifact is missing SmokeMod.class: {built}")
 
-    if _sha256(jar_path) != producer_sha:
-        raise RuntimeError("Producer JAR bytes changed during smoke run")
+    if _sha256(distribution) != producer_sha:
+        raise RuntimeError("Distribution ZIP bytes changed during smoke run")
 
     result_payload = {
         "route": ROUTE_ID,
         "passed": True,
-        "sdkMode": sdk_mode,
+        "sdkMode": "public-cache",
         "sdkLock": _sha256(sdk_lock),
         "producer": producer_sha,
         "report": report_path.relative_to(work).as_posix(),

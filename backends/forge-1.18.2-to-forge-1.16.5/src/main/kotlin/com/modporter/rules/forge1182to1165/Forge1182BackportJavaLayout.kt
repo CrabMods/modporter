@@ -8,7 +8,6 @@ import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.GradleStringQuoteStyle
 import java.nio.ByteBuffer
-import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -25,56 +24,48 @@ internal object Forge1182BackportJavaLayout {
     fun javaFiles(project: Path, includeTests: Boolean = false): List<Path> =
         collectFiles(project, sourceRoots(project, includeTests, resources = false), ".java")
 
-    fun javaRoots(project: Path): List<Path> {
-        val realProject = project.toRealPath()
-        return sourceRoots(project, includeTests = false, resources = false).mapNotNull { name ->
-            val rel = Path.of(name)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) return@mapNotNull null
-            val path = project.resolve(rel)
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().startsWith(realProject)) path else null
-        }
-    }
+    fun javaRoots(project: Path): List<Path> = directories(project, false)
 
-    fun resourceRoots(project: Path): List<Path> {
-        val realProject = project.toRealPath()
-        return sourceRoots(project, includeTests = false, resources = true).mapNotNull { name ->
-            val rel = Path.of(name)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) return@mapNotNull null
-            val path = project.resolve(rel)
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().startsWith(realProject)) path else null
-        }
+    fun resourceRoots(project: Path): List<Path> = directories(project, true)
+
+    private fun directories(project: Path, resources: Boolean): List<Path> {
+        val paths = ProjectPaths(project)
+        return sourceRoots(project, resources = resources).map { paths.resolve(it) }
+            .filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
     }
 
     fun settingsSubprojects(project: Path): List<String> {
-        val settingsFile = project.resolve("settings.gradle")
+        val settingsFile = ProjectPaths(project).resolve("settings.gradle")
         if (!Files.isRegularFile(settingsFile)) return emptyList()
         val raw = Files.readString(settingsFile)
         val doc = GradleDslParser.parse(raw, GradleDslDialect.GROOVY)
+        require(doc.diagnostics.isEmpty()) { "Malformed settings.gradle" }
         val out = linkedSetOf<String>()
         for (stmt in doc.calls(ownerChain = emptyList(), target = "include")) {
-            val argsSpan = stmt.callArgumentsSpan ?: continue
-            for (tok in stmt.tokens) {
-                if (tok.kind != GradleDslTokenKind.STRING) continue
-                if (tok.startOffset < argsSpan.startOffset || tok.endOffset > argsSpan.endOffset) continue
-                val colonPath = tok.unquotedLiteralOrNull(GradleDslDialect.GROOVY)?.trim()?.trimStart(':') ?: continue
-                if (colonPath.isNotEmpty() && !colonPath.startsWith("$")) {
-                    out += ":$colonPath"
-                }
+            val span = requireNotNull(stmt.callArgumentsSpan) { "Missing include arguments" }
+            val args = stmt.tokens.filter { it.startOffset >= span.startOffset && it.endOffset <= span.endOffset }
+                .filterNot { it.text in setOf("(", ")", ",") }
+            require(args.isNotEmpty()) { "Empty project include" }
+            for (tok in args) {
+                val name = requireNotNull(tok.unquotedLiteralOrNull(GradleDslDialect.GROOVY)) { "Dynamic project include" }
+                subprojectDir(project, name)
+                out += ":" + name.removePrefix(":")
             }
         }
         return out.toList()
     }
 
     fun subprojectDir(project: Path, gradlePath: String): Path {
-        val parts = gradlePath.trimStart(':').split(':').filter { it.isNotEmpty() }
-        var cur = project
-        for (p in parts) cur = cur.resolve(p)
-        return cur
+        val parts = gradlePath.removePrefix(":").split(':')
+        require(parts.all { it.matches(Regex("[A-Za-z0-9_.-]+")) && it != "." && it != ".." }) {
+            "Unsafe subproject: $gradlePath"
+        }
+        return ProjectPaths(project).resolve(parts.joinToString("/"))
     }
 
     fun isForgeModule(dir: Path): Boolean {
         if (!Files.isDirectory(dir)) return false
-        val build = dir.resolve("build.gradle")
+        val build = ProjectPaths(dir).resolve("build.gradle")
         if (Files.isRegularFile(build)) {
             val doc = GradleDslParser.parse(Files.readString(build), GradleDslDialect.GROOVY)
             val hasForgePluginOrDep = doc.allStatements.any { stmt ->
@@ -86,12 +77,13 @@ internal object Forge1182BackportJavaLayout {
             } || doc.allQualifiedNames.any { it.name.contains("net.minecraftforge.gradle") }
             if (hasForgePluginOrDep) return true
         }
-        return Files.isRegularFile(dir.resolve("src/main/resources/META-INF/mods.toml"))
+        return Files.isRegularFile(ProjectPaths(dir).resolve("src/main/resources/META-INF/mods.toml"))
     }
 
     fun forgeModuleRoot(project: Path): Path {
+        val modules = settingsSubprojects(project)
         if (isForgeModule(project)) return project
-        for (sp in settingsSubprojects(project)) {
+        for (sp in modules) {
             val dir = subprojectDir(project, sp)
             if (isForgeModule(dir)) return dir
         }
@@ -101,7 +93,7 @@ internal object Forge1182BackportJavaLayout {
     fun sourceRoots(project: Path, includeTests: Boolean = false, resources: Boolean = false): List<String> {
         val forgeRoot = forgeModuleRoot(project)
         val prefix = if (forgeRoot == project) "" else project.relativize(forgeRoot).toString().replace('\\', '/').trimEnd('/') + "/"
-        val build = forgeRoot.resolve("build.gradle")
+        val build = ProjectPaths(forgeRoot).resolve("build.gradle")
         val buildText = if (Files.isRegularFile(build)) Files.readString(build) else ""
         val kind = if (resources) "resources" else "java"
         val mainDefaults = if (resources) listOf("src/main/resources", "resources") else listOf("src/main/java", "java")
@@ -142,7 +134,7 @@ internal object Forge1182BackportJavaLayout {
 
         if (!replacedMain) {
             val defaultMain = mainDefaults.first()
-            if (Files.isDirectory(forgeRoot.resolve(defaultMain)) && defaultMain !in configured) {
+            if (Files.isDirectory(ProjectPaths(forgeRoot).resolve(defaultMain)) && defaultMain !in configured) {
                 val combined = linkedSetOf(defaultMain)
                 combined.addAll(configured)
                 configured.clear()
@@ -150,45 +142,30 @@ internal object Forge1182BackportJavaLayout {
             }
         }
         if (configured.isEmpty()) {
-            configured.addAll(mainDefaults.filter { Files.isDirectory(forgeRoot.resolve(it)) }.ifEmpty { listOf(mainDefaults.first()) })
+            configured.addAll(mainDefaults.filter { Files.isDirectory(ProjectPaths(forgeRoot).resolve(it)) }.ifEmpty { listOf(mainDefaults.first()) })
         }
         val apiDefault = "src/api/$kind"
-        if (Files.isDirectory(forgeRoot.resolve(apiDefault)) && apiDefault !in configured) {
+        if (Files.isDirectory(ProjectPaths(forgeRoot).resolve(apiDefault)) && apiDefault !in configured) {
             configured.add(apiDefault)
         }
         val raw = (if (includeTests) configured + test else configured).distinct()
+        raw.forEach { ProjectPaths(forgeRoot).resolve(it) }
         return if (prefix.isEmpty()) raw else raw.map { "$prefix$it" }
     }
 
-    fun readUtf8(file: Path): String = decodeSource(Files.readAllBytes(file))
-
-    fun decodeSource(bytes: ByteArray): String {
-        decodeStrict(bytes, StandardCharsets.UTF_8)?.let { return it.trimStart('\uFEFF') }
-        for (csName in listOf("GB18030", "windows-1252")) {
-            val cs = runCatching { Charset.forName(csName) }.getOrNull() ?: continue
-            decodeStrict(bytes, cs)?.let { return it }
-        }
-        return String(bytes, StandardCharsets.ISO_8859_1)
-    }
-
-    private fun decodeStrict(bytes: ByteArray, charset: Charset): String? = runCatching {
-        charset.newDecoder()
-            .onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT)
-            .decode(ByteBuffer.wrap(bytes))
-            .toString()
-    }.getOrNull()
+    fun decodeSource(bytes: ByteArray): String = StandardCharsets.UTF_8.newDecoder()
+        .onMalformedInput(CodingErrorAction.REPORT)
+        .onUnmappableCharacter(CodingErrorAction.REPORT)
+        .decode(ByteBuffer.wrap(bytes)).toString().trimStart('\uFEFF')
 
     private fun collectFiles(project: Path, roots: List<String>, ext: String): List<Path> {
-        val realProject = project.toRealPath()
+        val paths = ProjectPaths(project)
         val seen = linkedSetOf<Path>()
         for (name in roots) {
-            val rel = Path.of(name)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) continue
-            val root = project.resolve(rel)
-            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS) || !root.toRealPath().startsWith(realProject)) continue
+            val root = paths.resolve(name)
+            if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) continue
             Files.walk(root).use { stream ->
-                stream.filter { Files.isRegularFile(it, LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().endsWith(ext) }
+                stream.filter { Files.isRegularFile(paths.check(it), LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().endsWith(ext) }
                     .sorted()
                     .forEach { seen.add(it) }
             }
@@ -229,11 +206,10 @@ internal object Forge1182BackportJavaLayout {
                     if (pDepth == 0 && bDepth == 0 && (tok.text == "include" || tok.text == "exclude")) break
                 }
                 GradleDslTokenKind.STRING -> {
-                    val literal = extractSourcePathLiteral(tok) ?: continue
+                    val literal = requireNotNull(extractSourcePathLiteral(tok)) { "Unsupported source path: ${tok.text}" }
                     val normalized = literal.trim().replace('\\', '/').replace(rootDirPrefix, "").trimEnd('/')
-                    if (normalized.isNotEmpty() && '$' !in normalized) {
-                        out += normalized
-                    }
+                    require(normalized.isNotEmpty() && '$' !in normalized) { "Unsafe source path: $literal" }
+                    out += normalized
                 }
                 else -> Unit
             }

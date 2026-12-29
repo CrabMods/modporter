@@ -132,15 +132,15 @@ def sdk_files(catalog):
     paths = {"scripts/" + name for name in (
         "zip_sdk.py", "prepare_legacy_sdk.py", "legacy_forge_standalone.py", "legacy_forge_inputs.json",
         "forge1122_standalone.py", "standalone_release_inputs.py", "prepare_forge1165_sdk.py",
-        "prepare_forge1182_sdk.py", "prepare_forge1192_sdk.py", "prepare_forge1201_sdk.py",
-        "prepare_forge1192_backport_sdk.py")}
+        "prepare_forge1182_sdk.py", "prepare_forge1165_backport_sdk.py", "prepare_forge1192_sdk.py",
+        "prepare_forge1201_sdk.py", "prepare_forge1192_backport_sdk.py")}
     paths.add("gradle/wrapper/gradle-wrapper.jar")
     for route in sdk_routes:
         prefix = f"backends/{route}/"
         paths.add(prefix + "component.json")
         if route.startswith("fabric-"):
             paths.add(prefix + "validation/prepare_sdk.py")
-        if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2"}:
+        if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2", "forge-1.18.2-to-forge-1.16.5"}:
             paths.add(prefix + "validation/smoke_runner.py")
     return sorted(paths)
 

@@ -84,6 +84,8 @@ internal class Forge1182ToForge1165GradleBuildPass(
 
     private fun run(project: Path, apply: Boolean): PassResult {
         sdkContext.resetRunState()
+        sdkContext.bind(project)
+        val paths = ProjectPaths(project)
         if (sdkContext.sdkPair == null) {
             sdkContext.recordRefusal()
             return PassResult(
@@ -97,7 +99,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         val errors = mutableListOf<String>()
         val pendingWrites = LinkedHashMap<Path, String>()
 
-        if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
+        if (Files.isRegularFile(paths.check(project.resolve("build.gradle.kts")))) {
             sdkContext.recordRefusal()
             return PassResult(
                 name,
@@ -108,7 +110,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         }
 
         val forgeRoot = Forge1182BackportJavaLayout.forgeModuleRoot(project)
-        val buildFile = forgeRoot.resolve("build.gradle")
+        val buildFile = paths.check(forgeRoot.resolve("build.gradle"))
         if (Files.isRegularFile(buildFile)) {
             val before = sdkContext.readText(buildFile)
             val after = try {
@@ -131,7 +133,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
             }
         }
 
-        val settingsFile = project.resolve("settings.gradle")
+        val settingsFile = paths.check(project.resolve("settings.gradle"))
         if (Files.isRegularFile(settingsFile)) {
             val before = sdkContext.readText(settingsFile)
             val after = try {
@@ -155,10 +157,10 @@ internal class Forge1182ToForge1165GradleBuildPass(
         }
 
         for (dir in listOf(project, forgeRoot).distinct()) {
-            val gradleSubdir = dir.resolve("gradle")
+            val gradleSubdir = paths.check(dir.resolve("gradle"))
             if (Files.isDirectory(gradleSubdir)) {
                 Files.list(gradleSubdir).use { stream ->
-                    stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".gradle") }
+                    stream.filter { Files.isRegularFile(paths.check(it)) && it.fileName.toString().endsWith(".gradle") }
                         .sorted()
                         .forEach { helperScript ->
                             val before = sdkContext.readText(helperScript)
@@ -184,7 +186,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                 }
             }
             for (propsName in listOf("gradle.properties", "build.properties")) {
-                val propsFile = dir.resolve(propsName)
+                val propsFile = paths.check(dir.resolve(propsName))
                 if (Files.isRegularFile(propsFile)) {
                     val before = sdkContext.readText(propsFile)
                     val after = rewriteProperties(before)
@@ -202,7 +204,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
                     }
                 }
             }
-            val wrapperFile = dir.resolve("gradle/wrapper/gradle-wrapper.properties")
+            val wrapperFile = paths.check(dir.resolve("gradle/wrapper/gradle-wrapper.properties"))
             if (Files.isRegularFile(wrapperFile)) {
                 val before = sdkContext.readText(wrapperFile)
                 val after = rewriteWrapperProperties(before)
@@ -235,7 +237,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
         for (resource in declared.distinct()) {
             val valid = resource.split('/').none { it.isEmpty() || it == "." || it == ".." }
             if (!valid || declared.count { it == resource } != 1 ||
-                roots.count { Files.isRegularFile(it.resolve(resource), java.nio.file.LinkOption.NOFOLLOW_LINKS) } != 1
+                roots.count { Files.isRegularFile(paths.check(it.resolve(resource)), java.nio.file.LinkOption.NOFOLLOW_LINKS) } != 1
             ) {
                 errors += "[AMBIGUOUS_TARGET] missing or ambiguous Mixin configuration '$resource'"
             }
@@ -245,7 +247,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
             mixinVersion(listOf(pair.source) + pair.sourceClasspath) to mixinVersion(listOf(pair.target) + pair.targetClasspath)
         }
         for (root in roots) {
-            val modsToml = root.resolve("META-INF/mods.toml")
+            val modsToml = paths.check(root.resolve("META-INF/mods.toml"))
             if (Files.isRegularFile(modsToml)) {
                 val before = sdkContext.readText(modsToml)
                 val after = rewriteModsToml(before)
@@ -264,7 +266,7 @@ internal class Forge1182ToForge1165GradleBuildPass(
             }
             Files.walk(root).use { stream ->
                 stream.filter {
-                    Files.isRegularFile(it) && (
+                    Files.isRegularFile(paths.check(it)) && (
                         root.relativize(it).joinToString("/") in declared ||
                             it.fileName.toString().endsWith(".mixins.json") ||
                             (it.fileName.toString().startsWith("mixins.") && it.fileName.toString().endsWith(".json"))
