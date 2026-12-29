@@ -21,9 +21,12 @@ TITLES = {
     "fog-looks-good-now": "Fog Looks Good Now", "illagers-plus": "Illagers Plus",
     "astikor-carts": "Astikor Carts", "ardinyos-dishes": "Ardinyo’s Dishes",
     "engineers-decor": "Engineer’s Decor", "flint-tools": "Flint Tools", "cactusnerf": "CactusNerf",
+    "grind-enchantments": "Grind Enchantments", "custom-portal-api": "Custom Portal API",
+    "bee-fix": "Bee Fix", "player-pressure-plates": "Player Pressure Plates",
 }
 REPORT = re.compile(r"(strict|verification)-(\d+\.\d+\.\d+)(?:-[a-zA-Z0-9_-]+)?\.json")
 OBSERVATIONS = {
+    "modporter.fabric1182-observations.v1": gate.verify_fabric1182_publication,
     "modporter.fabric1192-observations.v1": gate.verify_fabric1192_publication,
     "modporter.forge1165-observations.v1": gate.verify_forge1165_publication,
     "modporter.forge1201-observations.v1": gate.verify_forge1201_publication,
