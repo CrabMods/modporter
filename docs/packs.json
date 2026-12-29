@@ -219,6 +219,20 @@
     ]
   },
   {
+    "id": "fabric2612-fabric262",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "fabric@26.1.2",
+    "to": "fabric@26.2",
+    "previewOnProjectCopy": false,
+    "validationPatterns": [
+      "com.mojang.blaze3d",
+      "net.minecraft.client.renderer",
+      "net.minecraft.client.gui",
+      "net.fabricmc.fabric.api"
+    ]
+  },
+  {
     "id": "fabric1211-neoforge1211",
     "revision": 1,
     "requiresSdkPair": true,

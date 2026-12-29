@@ -6,9 +6,10 @@ import kotlin.io.path.*
 
 /** Copy project inputs, without carrying previous Gradle outputs or Minecraft worlds into a new port. */
 object ProjectCopy {
-    fun copy(source: Path, destination: Path) = copy(source, destination) {}
+    fun copy(source: Path, destination: Path) = copy(source, destination, {})
 
-    internal fun copy(source: Path, destination: Path, checkEntry: (Path) -> Unit) {
+    internal fun copy(source: Path, destination: Path, checkEntry: (Path) -> Unit,
+                      created: ((Path) -> Unit)? = null) {
         val root = source.toRealPath()
         val target = resolveDestination(destination)
         require(!target.startsWith(root)) { "Output must not be inside the source project" }
@@ -21,14 +22,17 @@ object ProjectCopy {
                     dir.parent?.resolve("build.gradle.kts")?.isRegularFile() == true
                 if (dir != root && parentBuild && dir.name in generated) return FileVisitResult.SKIP_SUBTREE
                 if (dir == root.resolve(".modporter/tmp")) return FileVisitResult.SKIP_SUBTREE
-                target.resolve(root.relativize(dir)).createDirectories()
+                val copy = target.resolve(root.relativize(dir))
+                if (created == null) copy.createDirectories() else created(Files.createDirectory(copy))
                 return FileVisitResult.CONTINUE
             }
             override fun visitFile(file: Path, attrs: BasicFileAttributes): FileVisitResult {
                 checkEntry(file)
                 require(!attrs.isSymbolicLink) { "Linked project input needs an explicit source copy: $file" }
                 if (file.parent == root && file.name == ".git") return FileVisitResult.CONTINUE
-                Files.copy(file, target.resolve(root.relativize(file)), StandardCopyOption.REPLACE_EXISTING)
+                val copy = target.resolve(root.relativize(file))
+                if (created == null) Files.copy(file, copy, StandardCopyOption.REPLACE_EXISTING)
+                else created(Files.copy(file, copy))
                 return FileVisitResult.CONTINUE
             }
         })

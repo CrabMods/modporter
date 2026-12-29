@@ -615,6 +615,12 @@ class Fabric262MigrationTest {
         val sdkDir = tempDir.resolve("sdk")
         Files.createDirectories(sdkDir)
         val dstJar = writeSyntheticTargetJar(sdkDir)
+        val srcJar = sdkDir.resolve("src.jar")
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jar ->
+            jar.putNextEntry(JarEntry("net/minecraft/client/gui/Gui.class"))
+            jar.write(minimalClassBytes("net/minecraft/client/gui/Gui", emptyList(), listOf("extractFood", "extractHearts", "setScreen")))
+            jar.closeEntry()
+        }
         writeProject(
             proj,
             javaFiles = mapOf(
@@ -637,7 +643,7 @@ class Fabric262MigrationTest {
                 """.trimIndent() + "\n"
             ),
         )
-        val res = Fabric262ApiPass(Fabric262SdkContext(targetJarOverride = dstJar)).apply(proj)
+        val res = Fabric262ApiPass(Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)).apply(proj)
         assertEquals(0, res.refusals.size, "Unexpected refusals: ${res.refusals}")
         val out = proj.resolve("src/main/java/com/synth/demo/mixin/GuiMixin.java").readText()
         assertTrue(out.contains("@Mixin(Hud.class)"))
@@ -651,6 +657,12 @@ class Fabric262MigrationTest {
         val sdkDir = tempDir.resolve("sdk-mixed")
         Files.createDirectories(sdkDir)
         val dstJar = writeSyntheticTargetJar(sdkDir)
+        val srcJar = sdkDir.resolve("src.jar")
+        JarOutputStream(Files.newOutputStream(srcJar)).use { jar ->
+            jar.putNextEntry(JarEntry("net/minecraft/client/gui/Gui.class"))
+            jar.write(minimalClassBytes("net/minecraft/client/gui/Gui", emptyList(), listOf("extractFood", "extractHearts", "setScreen")))
+            jar.closeEntry()
+        }
         writeProject(
             proj,
             javaFiles = mapOf(
@@ -673,7 +685,7 @@ class Fabric262MigrationTest {
                 """.trimIndent() + "\n"
             ),
         )
-        val res = Fabric262ApiPass(Fabric262SdkContext(targetJarOverride = dstJar)).apply(proj)
+        val res = Fabric262ApiPass(Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)).apply(proj)
         assertTrue(
             res.refusals.any {
                 it.ruleId == Fabric262ApiPass.RULE_MIXIN_GUI_TO_HUD &&
@@ -1119,7 +1131,7 @@ class Fabric262MigrationTest {
 
         val ctx = Fabric262SdkContext(sourceJarOverride = srcJar, targetJarOverride = dstJar)
 
-        // Case 1: Missing @At(INVOKE), missing target method, missing @Shadow field -> all refused with [MISSING_TARGET_SDK]
+        // Case 1: Missing @At(INVOKE), missing target method, missing @Shadow field -> all refused with [NON_LOSSLESS_FEATURE]
         val projBad = tempDir.resolve("mixin-verify-bad")
         writeProject(
             projBad,
@@ -1149,15 +1161,15 @@ class Fabric262MigrationTest {
         )
         val resBad = Fabric262ApiPass(ctx).apply(projBad)
         assertTrue(
-            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("isEncrypted") },
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("isEncrypted") },
             "Expected missing @At(INVOKE) refusal, got: ${resBad.refusals}"
         )
         assertTrue(
-            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("removedHelper") },
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("removedHelper") },
             "Expected missing target method refusal, got: ${resBad.refusals}"
         )
         assertTrue(
-            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[MISSING_TARGET_SDK]") && it.reason.contains("gui") },
+            resBad.refusals.any { it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION && it.reason.contains("[NON_LOSSLESS_FEATURE]") && it.reason.contains("gui") },
             "Expected missing @Shadow field refusal, got: ${resBad.refusals}"
         )
 
@@ -1650,6 +1662,151 @@ class Fabric262MigrationTest {
         assertTrue(resBad.passResults.flatMap { it.refusals }.any {
             it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
         })
+    }
+
+    @Test
+    fun java25UnnamedVariablesPassBothParsers() {
+        val root = tempDir.resolve("java25")
+        writeProject(root, javaFiles = mapOf("Sample.java" to """
+            class Sample {
+                void run(java.util.List<String> list) {
+                    list.forEach(_ -> {});
+                    try { int _ = list.size(); } catch (RuntimeException _) {}
+                }
+            }
+        """.trimIndent()))
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(result.passResults.any { it.passName.endsWith("Validation") })
+    }
+
+    @Test
+    fun missingBindingsForeignReceiversAndShadowedInputsVetoTheWholePort() {
+        val edits = listOf<(String) -> String>(
+            { it.replace(Regex("(?m)^ +minecraft .*"), "    minecraft(libs.minecraft)") },
+            { it.replace(Regex("(?m)^ +id .*"), "    alias(libs.plugins.loom)") },
+            { it.replace("minecraft \"com.mojang", "implementation \"com.mojang") },
+            { it.replace("dependencies {", "other.dependencies {") },
+            { it + "version = other.minecraft_version\n" },
+            { it + "version = other.project.minecraft_version\n" },
+            { it + "def inputs = other\nprocessResources { expand inputs.properties }\n" },
+            { it + "processResources { def inputs = other; expand inputs.properties }\n" },
+            { it + "other.processResources { expand inputs.properties }\n" },
+            { it + "processResources { expand other.inputs.properties }\n" },
+        )
+        for ((i, mutate) in edits.withIndex()) {
+            val case = tempDir.resolve("binding-$i")
+            val root = case.resolve("input")
+            writeProject(root)
+            val file = root.resolve("build.gradle")
+            val before = file.readText()
+            val changed = mutate(before)
+            assertTrue(before != changed)
+            file.writeText(changed)
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
+            }, result.toString())
+        }
+    }
+
+    @Test
+    fun multilinePropertyBelongsToGradlePhase() {
+        val root = tempDir.resolve("input")
+        writeProject(root)
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText() + "value=one\\\ntwo\n")
+        val pass = refused(tempDir, root, null, false).passResults.last()
+        assertTrue(pass.passName.endsWith("Gradle & Resources"))
+        assertEquals(Path.of("gradle.properties"), pass.refusals.single().file)
+        assertTrue(pass.refusals.single().reason.contains("multiline Gradle property"))
+    }
+
+    @Test
+    fun parsedSourceRootsRespectReplacementAdditionAndClientScope() {
+        val root = tempDir.resolve("roots")
+        writeProject(root, javaFiles = mapOf("Excluded.java" to "class Excluded {"))
+        for (dir in listOf("src/client/java", "old", "alternate", "additional", "more")) {
+            Files.createDirectories(root.resolve(dir))
+        }
+        val build = root.resolve("build.gradle")
+        build.writeText(build.readText() + """
+            loom { mods { demo { sourceSet sourceSets.main } } }
+            sourceSets.main.java.srcDirs = [file('old')]
+            sourceSets { main { java { setSrcDirs(['alternate']) } } }
+            sourceSets.main.java.srcDir file('additional')
+            sourceSets.main.java.srcDirs('more')
+        """.trimIndent())
+        assertEquals(listOf("alternate", "additional", "more", "src/client/java").map { root.resolve(it) },
+            Fabric262ProjectLayout.inspect(root).javaRoots)
+        root.resolve("alternate/Good.java").writeText(convertible)
+        assertEquals(0, migrate(root).totalErrors)
+        assertTrue("Vec3.atCenterOf(pos)" in root.resolve("alternate/Good.java").readText())
+        assertEquals("class Excluded {", root.resolve("src/main/java/Excluded.java").readText())
+        build.writeText(build.readText() + "\nsourceSets.main.java.srcDirs = ['missing']\n")
+        assertEquals(listOf(root.resolve("src/client/java")), Fabric262ProjectLayout.inspect(root).javaRoots)
+    }
+
+    @Test
+    fun rejectsForeignAndDynamicSourceSets() {
+        for ((i, declaration) in listOf(
+            "other.sourceSets.main.java.srcDir('extra')",
+            "subprojects { sourceSets { main { java.srcDirs = ['extra'] } } }",
+            "sourceSets[which].java.setSrcDirs(['extra'])",
+            "sourceSets { main { java.srcDir(file(variable)) } }",
+            "sourceSets.main.resources.srcDirs = generated",
+            "sourceSets.main.java.srcDir('valid' + suffix)",
+            "sourceSets { configureEach { java.srcDir('extra') } }",
+        ).withIndex()) {
+            val case = tempDir.resolve("roots-$i")
+            val root = case.resolve("input")
+            writeProject(root)
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + declaration)
+            refused(case, root, null, false)
+        }
+    }
+
+    @Test
+    fun requiredMixinTargetsNeedUniqueResolutionAndBothMemberTables() {
+        val prefix = "import org.spongepowered.asm.mixin.Mixin;\n"
+        for ((i, annotation) in listOf("@Mixin(Unknown.class)", "@Mixin(targets = name)",
+            """@Mixin(targets = {"demo.A", "demo.B"})""", """@Mixin(targets = "demo.Absent")""").withIndex()) {
+            val case = tempDir.resolve("mixin-proof-$i")
+            val root = case.resolve("input")
+            writeProject(root, javaFiles = mapOf("M.java" to "$prefix$annotation class M {}"))
+            val result = refused(case, root, null, false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262ApiPass.RULE_MIXIN_TARGET_VERIFICATION &&
+                    it.reason.contains(if (i == 3) "[MISSING_SDK_TABLE]" else "[AMBIGUOUS_TARGET]")
+            })
+        }
+        val root = tempDir.resolve("optional-mixin")
+        writeProject(root, javaFiles = mapOf(
+            "Foreign.java" to "import other.Mixin; @Mixin(Unknown.class) class Foreign {}",
+            "Soft.java" to prefix + """@org.spongepowered.asm.mixin.Pseudo @Mixin(targets = "other.Soft") class Soft {}""",
+            "Optional.java" to "package com.synth.demo.mixin;\n" + prefix + "@Mixin(Unknown.class) class Optional {}",
+        ))
+        root.resolve("src/main/resources/demo.mixins.json").writeText(
+            """{"required":false,"package":"com.synth.demo.mixin","mixins":["Optional"]}""")
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+    }
+
+    @Test
+    fun duplicateSdkIdsAreRejectedEvenAtTheSameVersion() {
+        val jars = (1..2).map { i ->
+            val path = tempDir.resolve("library-$i.jar")
+            JarOutputStream(Files.newOutputStream(path)).use { jar ->
+                jar.putNextEntry(JarEntry("fabric.mod.json"))
+                jar.write("""{"id":"library","version":"1.0"}""".toByteArray())
+                jar.closeEntry()
+            }
+            path
+        }
+        val sdk = Fabric262SdkContext()
+        assertEquals("1.0", sdk.indexMods(jars.take(1)).getValue("library").version)
+        kotlin.test.assertFailsWith<IllegalArgumentException> { sdk.indexMods(jars) }
     }
 
     @Test

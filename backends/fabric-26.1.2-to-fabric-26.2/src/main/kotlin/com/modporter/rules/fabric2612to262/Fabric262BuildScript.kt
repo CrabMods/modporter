@@ -43,6 +43,21 @@ internal class Fabric262BuildScript(
             if (stmt.isEmpty()) continue
             val offset = parsedStmt.startOffset + raw.takeWhile { it.isWhitespace() }.length
             val chain = parsedStmt.ownerChain
+            if (chain.size == 1 && chain.single() in setOf("plugins", "dependencies", "base")) {
+                val block = requireNotNull(document.allBlocks.singleOrNull {
+                    offset in it.bodyStartOffset until it.bodyEndOffset
+                }) { "Unproven Gradle owner" }
+                require(block.qualifiedHeader == chain.single() && block.closureParameters.isEmpty()) {
+                    "Foreign or shadowed Gradle block"
+                }
+            }
+            if (parsedStmt.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION ||
+                parsedStmt.statementKind == GradleDslStatementKind.ASSIGNMENT) {
+                val lhs = parsedStmt.tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }
+                require(lhs.lastOrNull()?.text !in setOf("project", "dependencies", "plugins", "inputs", "tasks", "processResources")) {
+                    "Shadowed Gradle receiver"
+                }
+            }
             if ("dependencies" in chain && coordinates.keys.any { it in stmt }) {
                 require(chain == listOf("dependencies")) { "Nested or split Gradle dependency statement" }
             }
@@ -52,8 +67,14 @@ internal class Fabric262BuildScript(
             if (chain.size == 1) {
                 when (chain.single()) {
                     "plugins" -> {
+                        require(parsedStmt.headName != "alias") { "Unproven plugin alias" }
                         val plugin = loom.matchEntire(stmt)
                         if (plugin != null) {
+                            val header = parsedStmt.tokens.map { it.text }
+                            require(parsedStmt.trailingBlock == null &&
+                                (header.size == 4 || header.size == 6 && header[1] == "(" && header[3] == ")")) {
+                                "Opaque Loom plugin declaration"
+                            }
                             val version = plugin.groups[3]!!
                             require('$' !in version.value || plugin.groupValues[2] == "\"") {
                                 "Non-interpolating Loom property"
@@ -64,6 +85,9 @@ internal class Fabric262BuildScript(
                     "dependencies" -> {
                         val match = dependency.matchEntire(stmt)
                         val known = coordinates.keys.any { it in stmt }
+                        if (parsedStmt.headName == "minecraft") {
+                            require(known) { "Indirect Minecraft binding" }
+                        }
                         if (known) {
                             require(match != null && match.groupValues[1].isEmpty() == match.groupValues[4].isEmpty()) {
                                 "Opaque Gradle dependency statement"
@@ -72,6 +96,9 @@ internal class Fabric262BuildScript(
                             val prefix = coordinates.keys.singleOrNull { arg.value.startsWith(it) }
                             require(prefix != null) { "Ambiguous dependency coordinate" }
                             val (owner, artifact) = coordinates.getValue(prefix)
+                            require((owner == "minecraft") == (parsedStmt.headName == "minecraft")) {
+                                "Unproven Minecraft configuration"
+                            }
                             val version = arg.value.removePrefix(prefix)
                             require(!version.contains('$') || match.groupValues[2] == "\"") { "Non-interpolating dependency" }
                             add(owner, artifact, version, offset + arg.range.first, arg.value)
@@ -80,10 +107,12 @@ internal class Fabric262BuildScript(
                 }
             }
         }
+        require(bindings.any { it.owner == "minecraft" }) { "Missing proven Minecraft dependency" }
+        require(bindings.count { it.owner == "loom" } == 1) { "Expected one proven Loom plugin" }
         // No first-owner decision. Each property must have one proven producer and no other uses.
         for ((key, uses) in bindings.filter { it.key != null }.groupBy { it.key!! }) {
             val owner = uses.map { it.owner }.distinct().singleOrNull()
-            require(owner != null && key in info.properties) { "Conflicting or missing Gradle property '$key'" }
+            require(owner != null && key.matches(Regex("[A-Za-z0-9_]+")) && key in info.properties) { "Conflicting or missing Gradle property '$key'" }
             val definition = Regex("""(?m)^[ \t]*${Regex.escape(key)}[ \t]*=[ \t]*[\w.+-]+[ \t]*$""")
             require(definition.containsMatchIn(Files.readString(info.root.resolve("gradle.properties")))) {
                 "Opaque Gradle property definition"
@@ -115,7 +144,7 @@ internal class Fabric262BuildScript(
 
             var safe = true
             var usesMcKey = false
-            for (tok in rhsTokens) {
+            for ((index, tok) in rhsTokens.withIndex()) {
                 when (tok.kind) {
                     GradleDslTokenKind.STRING -> {
                         for (interp in tok.interpolations) {
@@ -137,7 +166,12 @@ internal class Fabric262BuildScript(
                         if (tok.text in nonMcMigrated) safe = false
                         if (tok.text in mcKeys) usesMcKey = true
                     }
-                    GradleDslTokenKind.DOT -> Unit
+                    GradleDslTokenKind.DOT -> {
+                        // Only a single project.<key> receiver is proven.
+                        if (rhsTokens.getOrNull(index - 1)?.text != "project" ||
+                            rhsTokens.getOrNull(index - 2)?.kind == GradleDslTokenKind.DOT ||
+                            rhsTokens.getOrNull(index + 1)?.kind != GradleDslTokenKind.IDENTIFIER) safe = false
+                    }
                     GradleDslTokenKind.OPERATOR -> if (tok.text != "+") safe = false
                     else -> safe = false
                 }
@@ -164,14 +198,34 @@ internal class Fabric262BuildScript(
         for (index in range) consumed.setCharAt(index, ' ')
     }
 
+    private fun consumeTaskInputs() {
+        for (stmt in document.allStatements) {
+            if (stmt.headName != "expand" || stmt.trailingBlock != null) continue
+            val blocks = document.allBlocks.filter { stmt.startOffset in it.bodyStartOffset until it.bodyEndOffset }
+                .sortedBy { it.depth }
+            if (blocks.size !in 1..2 || blocks.any { it.closureParameters.isNotEmpty() } ||
+                blocks.first().qualifiedHeader !in setOf("processResources", "tasks.processResources") ||
+                blocks.size == 2 && !Regex("""filesMatching\s*\(\s*(['"])[^'"]+\1\s*\)""")
+                    .matches(blocks.last().qualifiedHeader)) continue
+            val tokens = stmt.tokens
+            for ((i, token) in tokens.withIndex()) {
+                if (token.text != "properties" || tokens.getOrNull(i - 1)?.text != "." ||
+                    tokens.getOrNull(i - 2)?.text != "inputs" ||
+                    tokens.getOrNull(i - 3)?.text !in setOf("expand", "(", ":", ",")) continue
+                for (offset in token.startOffset until token.endOffset) consumed.setCharAt(offset, ' ')
+            }
+        }
+    }
+
     private fun verifyConsumers() {
         consumeSafeMinecraftMetadata()
+        consumeTaskInputs()
         val keys = owners.keys + info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
         if (keys.isEmpty()) return
         val usages = Regex("""(?<![\w])(?:${keys.joinToString("|") { Regex.escape(it) }})(?![\w])""")
         fun verify(text: String) {
             require(!usages.containsMatchIn(text) &&
-                !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|(?<!\binputs\.)\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
+                !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
                     .containsMatchIn(text)) { "Unproven Gradle property consumer" }
         }
         verify(consumed.toString())

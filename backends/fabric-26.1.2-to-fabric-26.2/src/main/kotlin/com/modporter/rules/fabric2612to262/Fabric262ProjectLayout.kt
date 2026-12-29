@@ -2,6 +2,7 @@ package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -36,13 +37,11 @@ internal object Fabric262ProjectLayout {
         val fabricModJson: Path?,
         val modId: String?,
         val mixinDeclarations: List<MixinDeclaration>,
-        val properties: Map<String, String>,
         val buildGradleFile: Path?,
         val buildGradleText: String?,
         val isKotlinDsl: Boolean,
     ) {
-        val primaryJavaRoot: Path get() = javaRoots.firstOrNull() ?: root.resolve("src/main/java")
-        val primaryResourceRoot: Path get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
+        val properties by lazy { parseProperties(root) }
         val allJavaFiles: List<Path>
             get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
                 buildList<Path> { collectJava(root, dir, this) }
@@ -59,12 +58,6 @@ internal object Fabric262ProjectLayout {
         }
     }
 
-    private val SOURCE_PATH = Regex(
-        """\bsourceSets\.main\.(java|resources)\.srcDirs?\s*(?:\+=|=)?\s*(?:\(\s*)?(?:\[\s*)?((?:(?:file\s*\(\s*['"][^'"\r\n]+['"]\s*\)|['"][^'"\r\n]+['"])[ \t]*,?[ \t]*)+)(?:][ \t]*)?(?:\)[ \t]*)?(?=$|[;}\r\n])""",
-        RegexOption.MULTILINE
-    )
-    private val QUOTED = Regex("""['"]([^'"]+)['"]""")
-
     private fun child(root: Path, base: Path, raw: String): Path {
         // Treat Windows roots, drive-relative paths, ADS, and separators identically on Unix.
         require(raw.isNotBlank() && raw == raw.trim() && !raw.startsWith('/') &&
@@ -76,24 +69,91 @@ internal object Fabric262ProjectLayout {
         return StagedProject.owned(root, target)
     }
 
-    private fun sourceRoots(text: String, dialect: GradleDslDialect, java: MutableSet<String>, resources: MutableSet<String>) {
-        val code = GradleDslParser.maskCode(text, dialect, maskStrings = true)
-        val statements = GradleDslParser.maskCode(text, dialect, maskStrings = false)
-        val declarations = SOURCE_PATH.findAll(statements).filter { code.startsWith("sourceSets", it.range.first) }.toList()
-        for (use in Regex("""\bsrcDirs?\b""").findAll(code)) {
-            require(declarations.any { use.range.first in it.range }) { "Opaque Gradle source root declaration" }
+    private fun sourceRoots(root: Path, text: String, dialect: GradleDslDialect): Map<String, List<Path>> {
+        val roots = listOf("main", "client").flatMap { scope ->
+            listOf("java", "resources").map { kind ->
+                "sourceSets.$scope.$kind" to linkedSetOf(child(root, root, "src/$scope/$kind"))
+            }
+        }.toMap()
+        val doc = GradleDslParser.parse(text, dialect).requireBalanced()
+        val operations = setOf("srcDir", "srcDirs", "setSrcDirs")
+        val message = "Opaque Gradle source root declaration"
+
+        fun visit(statements: List<GradleDslStatement>, parent: String) {
+            for (stmt in statements) {
+                val tokens = stmt.tokens
+                val head = stmt.headName.orEmpty()
+                val receiver = if (parent.isEmpty()) head else "$parent.$head"
+                val inSources = parent == "sourceSets" || parent.startsWith("sourceSets.")
+                val relevant = inSources || tokens.any { it.text == "sourceSets" || it.text in operations }
+                val block = stmt.trailingBlock
+                if (block != null) {
+                    if (relevant) {
+                        require(block.closureParameters.isEmpty() && tokens.joinToString("") { it.text } == head &&
+                            roots.keys.any { it == receiver || it.startsWith("$receiver.") }) { message }
+                    }
+                    visit(block.statements, receiver.ifEmpty { "<unknown>" })
+                    continue
+                }
+                if (!relevant) continue
+                // Loom's mods block can consume these sets without changing their roots.
+                if (parent.startsWith("loom.mods.") && head == "sourceSet") {
+                    val args = tokens.drop(1).map { it.text }
+                    if (listOf("main", "client").any { scope ->
+                        val ref = listOf("sourceSets", ".", scope)
+                        args == ref || args == listOf("(") + ref + ")"
+                    }) continue
+                }
+                val method = receiver.substringAfterLast('.')
+                val selected = roots[receiver.substringBeforeLast('.')]
+                require(selected != null && method in operations) { message }
+                var i = head.split('.').size * 2 - 1
+                require(tokens.take(i).joinToString("") { it.text } == head) { message }
+                fun take(value: String): Boolean {
+                    if (tokens.getOrNull(i)?.text != value) return false
+                    i++
+                    return true
+                }
+                val assign = take("=")
+                val append = take("+=")
+                require(!(assign || append) || method == "srcDirs") { message }
+                val call = take("(")
+                val list = take("[")
+                val factory = !list && (take("listOf") || take("setOf"))
+                if (factory) require(take("(")) { message }
+                val values = mutableListOf<Path>()
+                do {
+                    val file = take("file")
+                    if (file) require(take("(")) { message }
+                    val tok = requireNotNull(tokens.getOrNull(i++)) { message }
+                    require('\\' !in tok.text) { message }
+                    val literal = requireNotNull(tok.unquotedLiteralOrNull(dialect)) { message }
+                    values.add(child(root, root, literal))
+                    if (file) require(take(")")) { message }
+                } while (take(","))
+                if (list) require(take("]")) { message }
+                if (factory) require(take(")")) { message }
+                if (call) require(take(")")) { message }
+                require(i == tokens.size && (method != "srcDir" || values.size == 1)) { message }
+                if (assign || method == "setSrcDirs") selected.clear()
+                selected.addAll(values)
+            }
         }
-        for (match in declarations) {
-            val roots = if (match.groupValues[1] == "java") java else resources
-            for (literal in QUOTED.findAll(match.groupValues[2])) roots.add(literal.groupValues[1])
+        visit(doc.topLevelStatements, "")
+        return listOf("java", "resources").associateWith { kind ->
+            roots.filterKeys { it.endsWith(".$kind") }.values.flatten().distinct().filter { it.isDirectory() }
         }
     }
 
     fun parseProperties(projectDir: Path): Map<String, String> {
         val f = child(projectDir, projectDir, "gradle.properties")
         if (!f.isRegularFile()) return emptyMap()
+        return parseProperties(f.readText())
+    }
+
+    fun parseProperties(text: String): Map<String, String> {
         val out = linkedMapOf<String, String>()
-        for (raw in f.readText().lineSequence()) {
+        for (raw in text.lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             require(!line.endsWith('\\')) { "Opaque multiline Gradle property" }
@@ -120,16 +180,10 @@ internal object Fabric262ProjectLayout {
         val buildText = buildFile?.readText()
         val isKotlinDsl = buildFile?.fileName?.toString() == "build.gradle.kts"
 
-        val javaRels = linkedSetOf("src/main/java", "src/client/java")
-        val resRels = linkedSetOf("src/main/resources", "src/client/resources")
-        if (buildText != null) {
-            val dialect = GradleDslDialect.fromFileName(buildFile.fileName.toString())
-            sourceRoots(buildText, dialect, javaRels, resRels)
-        }
-        val javaRoots = javaRels.map { child(root, root, it) }.filter { it.isDirectory() }
-            .ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = resRels.map { child(root, root, it) }.filter { it.isDirectory() }
-            .ifEmpty { listOf(root.resolve("src/main/resources")) }
+        val roots = sourceRoots(root, buildText.orEmpty(),
+            if (isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY)
+        val javaRoots = roots.getValue("java")
+        val resRoots = roots.getValue("resources")
         val descriptors = resRoots.map { child(root, it, "fabric.mod.json") }.filter { it.isRegularFile() }
         require(descriptors.size <= 1) { "Ambiguous fabric.mod.json source roots" }
         val fmj = descriptors.singleOrNull()
@@ -187,7 +241,6 @@ internal object Fabric262ProjectLayout {
             fabricModJson = fmj,
             modId = modId,
             mixinDeclarations = mixins,
-            properties = parseProperties(root),
             buildGradleFile = buildFile,
             buildGradleText = buildText,
             isKotlinDsl = isKotlinDsl,

@@ -168,6 +168,13 @@ internal class Fabric262GradleAndResourcePass(
         }
 
         // 2. gradle.properties -> update minecraft_version, loom_version, & dependency versions from 26.2 SDK lock
+        val propsFile = root.resolve("gradle.properties")
+        try {
+            info.properties
+        } catch (failure: IllegalArgumentException) {
+            exec.match(RULE_GRADLE_PROPERTIES, propsFile, 1).refuse("[AMBIGUOUS_TARGET] ${failure.message}")
+            return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
+        }
         val script = try {
             Fabric262BuildScript(info, DEP_MOD_BY_COORD).also { plan ->
                 for ((key, owner) in plan.owners) {
@@ -181,7 +188,6 @@ internal class Fabric262GradleAndResourcePass(
             )
             return exec.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds))
         }
-        val propsFile = root.resolve("gradle.properties")
         if (propsFile.isRegularFile()) {
             val orig = propsFile.readText()
             val nl = if (orig.contains("\r\n")) "\r\n" else "\n"
@@ -283,6 +289,21 @@ internal class Fabric262GradleAndResourcePass(
                 }
                 project.replace(buildFile, updated)
             }
+        }
+
+        // Re-parse the actual overlay. Both route-critical bindings must reach their target versions.
+        val stagedBuild = requireNotNull(buildFile)
+        val staged = Fabric262BuildScript(info.copy(buildGradleText = project.text(stagedBuild)), DEP_MOD_BY_COORD)
+        val properties = if (propsFile.isRegularFile()) Fabric262ProjectLayout.parseProperties(project.text(propsFile))
+            else emptyMap()
+        for (binding in staged.bindings) {
+            val expected = when (binding.owner) {
+                "minecraft" -> TARGET_MC_VERSION
+                "loom" -> TARGET_LOOM_VERSION
+                else -> continue
+            }
+            val actual = if (binding.key == null) binding.version else properties[binding.key]
+            require(actual == expected) { "Unverified staged ${binding.owner} version" }
         }
 
         // 4. fabric.mod.json -> update depends.minecraft (26.1.x / ~26.1.2 -> 26.2) & depends.java

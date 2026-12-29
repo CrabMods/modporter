@@ -48,24 +48,16 @@ internal class Fabric262SdkContext(
     private val sourceMemberCache = mutableMapOf<String, ClassMembers?>()
     private val targetMemberCache = mutableMapOf<String, ClassMembers?>()
 
-    val targetModsById: Map<String, ModInfo> by lazy {
-        val pair = sdkPair ?: return@lazy emptyMap()
-        val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.targetClasspath) {
-            val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
-        }
-        map
-    }
+    // Validate both classpaths before any solver can select a first match.
+    val sourceModsById = indexMods(sdkPair?.sourceClasspath.orEmpty())
+    val targetModsById = indexMods(sdkPair?.targetClasspath.orEmpty())
 
-    val sourceModsById: Map<String, ModInfo> by lazy {
-        val pair = sdkPair ?: return@lazy emptyMap()
-        val map = linkedMapOf<String, ModInfo>()
-        for (jar in pair.sourceClasspath) {
+    internal fun indexMods(jars: List<Path>): Map<String, ModInfo> = buildMap {
+        for (jar in jars) {
             val info = readFabricModInfo(jar) ?: continue
-            map.putIfAbsent(info.id, info)
+            require(info.id !in this) { "[AMBIGUOUS_TARGET] Duplicate SDK mod id '${info.id}'" }
+            put(info.id, info)
         }
-        map
     }
 
     fun createSourceSolver(info: Fabric262ProjectLayout.ProjectInfo): CombinedTypeSolver? {
@@ -440,7 +432,7 @@ internal class Fabric262SdkContext(
         val solver = CombinedTypeSolver(ReflectionTypeSolver(true))
         val cfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
-            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
         for (dir in info.javaRoots) {
             if (dir.isDirectory()) solver.add(JavaParserTypeSolver(dir, cfg))
         }
@@ -471,17 +463,14 @@ internal class Fabric262SdkContext(
         }
     }
 
-    private fun readFabricModInfo(jar: Path): ModInfo? {
-        if (!jar.isRegularFile()) return null
-        return runCatching {
-            JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("fabric.mod.json") ?: return null
-                val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
-                val obj = Json.parseToJsonElement(text).jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return null
-                val version = obj["version"]?.jsonPrimitive?.content ?: return null
-                ModInfo(id, version, jar)
-            }
-        }.getOrNull()
-    }
+    private fun readFabricModInfo(jar: Path): ModInfo? =
+        JarFile(jar.toFile()).use { jf ->
+            val entry = jf.getJarEntry("fabric.mod.json") ?: return@use null
+            val text = jf.getInputStream(entry).bufferedReader(UTF_8).use { it.readText() }
+            val obj = Json.parseToJsonElement(text).jsonObject
+            val id = obj["id"]?.jsonPrimitive?.content
+            val version = obj["version"]?.jsonPrimitive?.content
+            require(!id.isNullOrBlank() && !version.isNullOrBlank()) { "Incomplete SDK mod identity" }
+            ModInfo(id, version, jar)
+        }
 }

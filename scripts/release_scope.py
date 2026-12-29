@@ -25,6 +25,7 @@ FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
 FABRIC_TO_NEO1211 = ("fabric@1.21.1", "neoforge@1.21.1")
+FABRIC262 = ("fabric@26.1.2", "fabric@26.2")
 FABRIC1182 = ("fabric@1.18.2", "fabric@1.19.2")
 FABRIC1192 = ("fabric@1.19.2", "fabric@1.20.1")
 NEOFORGE_262_TO_2612 = ("neoforge@26.2", "neoforge@26.1.2")
@@ -729,6 +730,57 @@ def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
                                "modporter.fabric-to-neoforge-1211-observations.v1", "21.1.230", 21)
 
 
+def fabric262_plan(tag):
+    # Reviewed pins live separately from producer observations and survive later releases.
+    directory = Path(__file__).resolve().parents[1] / "backends/fabric-26.1.2-to-fabric-26.2/validation"
+    path = directory / f"acceptance-inputs-{tag}.json"
+    check(path.is_file(), f"Missing reviewed Fabric 26.2 input pins for {tag}")
+    return path.read_bytes().replace(b"\r\n", b"\n")
+
+
+def verify_fabric262_publication(suite, producer, tag):
+    verify_fabric_observations(suite, producer, tag, FABRIC262,
+                               "modporter.fabric262-observations.v1", "0.20.1", 25)
+    check(suite["componentsZipSha256"] == producer, "Fabric 26.2 requires the accepted ZIP")
+    raw = fabric262_plan(tag)
+    plan = json.loads(raw, object_pairs_hook=zip_consumer.unique)
+    check(isinstance(plan, dict) and plan.get("schema") == "modporter.fabric262-inputs.v1"
+          and plan.get("tag") == tag and plan.get("route") == "fabric-26.1.2-to-fabric-26.2"
+          and suite.get("sourcePlanSha256") == hashlib.sha256(raw).hexdigest(),
+          "Wrong Fabric 26.2 source plan")
+    cases, refusals = suite["cases"], suite["refusals"]
+    sources = {r["id"]: r["source"] for r in cases}
+    controls = {r["id"]: r["source"] for r in refusals}
+    check(sources == plan.get("cases") and controls == plan.get("refusals")
+          and sources.keys().isdisjoint(controls)
+          and {"servux", "zmor", "lifesteal", "cheesebridge", "betterloadingscreen"} <= sources.keys()
+          and "vmp-fabric" in controls, "Missing, overlapping or unpinned Fabric 26.2 input")
+
+    def digest(value):
+        return isinstance(value, str) and bool(re.fullmatch("[a-f0-9]{64}", value)) and value != "0" * 64
+
+    rows = cases + refusals
+    for row in rows:
+        check(re.fullmatch("[a-z0-9_-]+", row["id"]) and row["source"].strip("0")
+              and row.get("testedProducer") == producer and row.get("sdkLockSha256") == suite["sdkLockSha256"]
+              and digest(row.get("portLogSha256")), "Unbound Fabric 26.2 invocation")
+    for row in refusals:
+        check(type(row["portExit"]) is int and digest(row.get("beforeTreeSha256"))
+              and row["beforeTreeSha256"] == row.get("afterTreeSha256"),
+              "Missing paired full-tree refusal digests")
+    for row in cases:
+        check(row["dependencyPayloads"] and row.get("gameTestsPassed") is True
+              and row.get("worldContentRestored") is True and row.get("diagnosticsPassed") is True
+              and all(digest(row.get(k)) for k in ("gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256")),
+              "Incomplete native Fabric 26.2 evidence")
+    for group, fields in ((rows, ("source", "reportSha256", "portLogSha256")),
+                          (refusals, ("beforeTreeSha256",)),
+                          (cases, ("jarSha256", "runtimeKey", "projectDigest", "builtPayload",
+                                   "gameTestsSha256", "worldReceiptSha256", "diagnosticsSha256"))):
+        for field in fields:
+            check(len({r[field] for r in group}) == len(group), f"Replayed Fabric 26.2 {field}")
+
+
 def verify_fabric1182_publication(suite, producer, tag):
     verify_fabric_zip_publication(suite, producer, tag, FABRIC1182, "fabric1182", {
         "grind-enchantments": "55ab540b0e6cfa950a452331e95a47db059c137a",
@@ -1303,6 +1355,7 @@ def main():
         backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
         verify_neo2612_backport_publication(backport, digest, args.tag)
     for pair, suffix, verify in (
+        (FABRIC262, "fabric262", verify_fabric262_publication),
         (FABRIC1182, "fabric1182", verify_fabric1182_publication),
         (FABRIC1192, "fabric1192", verify_fabric1192_publication),
     ):

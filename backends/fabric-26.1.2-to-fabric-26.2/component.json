@@ -1,6 +1,7 @@
 {
   "module": "backend-fabric-262",
   "api": 1,
+  "isolated": true,
   "version": "1.0.0",
   "order": 14,
   "routes": [

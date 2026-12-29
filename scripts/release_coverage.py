@@ -26,6 +26,7 @@ TITLES = {
 }
 REPORT = re.compile(r"(strict|verification)-(\d+\.\d+\.\d+)(?:-[a-zA-Z0-9_-]+)?\.json")
 OBSERVATIONS = {
+    "modporter.fabric262-observations.v1": gate.verify_fabric262_publication,
     "modporter.fabric1182-observations.v1": gate.verify_fabric1182_publication,
     "modporter.fabric1192-observations.v1": gate.verify_fabric1192_publication,
     "modporter.forge1165-observations.v1": gate.verify_forge1165_publication,

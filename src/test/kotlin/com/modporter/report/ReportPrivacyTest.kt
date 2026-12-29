@@ -19,6 +19,13 @@ class ReportPrivacyTest {
     @TempDir lateinit var temp: Path
 
     @Test
+    fun preservesParserOperatorsBesideRealPaths() {
+        val expected = """Expected one of "/" "/=" "*" "+" "<<" ">>" ">=" """
+        val cleaned = ReportPaths.clean(expected + "at '/tmp/private/Bad.java'")
+        assertTrue(cleaned == expected + "at '[host-path]'", cleaned)
+    }
+
+    @Test
     fun redactsUnixWindowsAndUncInDecisionsDiagnosticsAndSnippets() {
         val roots = listOf("/tmp/modporter-preview-privateRoot/project", "/home/privateRoot/dev",
             """D:\privateRoot\repo""", "C:/privateRoot/checkout", """\\privateRoot\share""")

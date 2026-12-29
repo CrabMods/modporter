@@ -75,7 +75,7 @@ internal class Fabric262ValidationPass(
         val parser = JavaParser(
             ParserConfiguration()
                 .setCharacterEncoding(UTF_8)
-                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+                .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
         )
 
         val parsed = linkedMapOf<Path, CompilationUnit>()

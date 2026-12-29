@@ -167,6 +167,17 @@
     "note": "Active implementation. Native strict acceptance is not yet complete; --experimental is required."
   },
   {
+    "id": "fabric-26.1.2-to-fabric-26.2",
+    "from": "fabric@26.1.2",
+    "to": "fabric@26.2",
+    "rulePacks": [
+      "fabric2612-fabric262"
+    ],
+    "validationProfile": "fabric-26.2",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares the unobfuscated 26.1.2 and 26.2 Fabric SDKs automatically. A custom --sdk-lock is optional."
+  },
+  {
     "id": "neoforge-26.1.2-to-neoforge-1.21.1",
     "from": "neoforge@26.1.2",
     "to": "neoforge@1.21.1",

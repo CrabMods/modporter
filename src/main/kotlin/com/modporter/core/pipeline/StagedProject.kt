@@ -1,6 +1,5 @@
 package com.modporter.core.pipeline
 
-import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
@@ -24,9 +23,20 @@ interface StagedPass : Pass {
 /** Existing text inputs only. Preview and validation share an in-memory overlay. */
 class StagedProject internal constructor(
     val root: Path,
-    private val move: (Path, Path) -> Unit = { from, to -> Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING) },
+    private val move: (Path, Path) -> Unit = { from, to ->
+        if (Files.isDirectory(from, NOFOLLOW_LINKS)) Files.move(from, to)
+        else Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING)
+    },
 ) {
     private data class Edit(val original: ByteArray, val text: String)
+    private val directories = mutableMapOf<Path, EntryIdentity>()
+
+    private fun bindDirectory(path: Path) {
+        val id = directories.getOrPut(path) { EntryIdentity.read(path) }
+        require(id.directory) { "Expected a transaction directory" }
+        id.verify(path)
+    }
+
     private val edits = linkedMapOf<Path, Edit>()
 
     fun text(file: Path): String = edits[owned(root, file)]?.text ?: Files.readString(file)
@@ -34,6 +44,7 @@ class StagedProject internal constructor(
     fun replace(file: Path, text: String) {
         val path = owned(root, file)
         require(Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Expected an owned regular file" }
+        bindDirectory(path.parent)
         val edit = edits[path]
         require(edit == null || edit.text == text) { "Conflicting staged edits" }
         if (edit == null) edits[path] = Edit(Files.readAllBytes(path), text)
@@ -50,19 +61,28 @@ class StagedProject internal constructor(
         val prepared = linkedMapOf<Path, Path>()
         val backups = linkedMapOf<Path, Path>()
         val published = mutableListOf<Path>()
+        val temporary = linkedMapOf<Path, EntryIdentity>()
         try {
             for ((file, edit) in edits) {
+                bindDirectory(file.parent)
                 owned(root, file)
                 val backup = Files.createTempFile(file.parent, ".modporter-original-", ".bak")
                 backups[file] = backup
                 Files.copy(file, backup, REPLACE_EXISTING, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
+                temporary[backup] = EntryIdentity.read(backup)
+                require(Files.readAllBytes(backup).contentEquals(edit.original)) { "Input changed during backup" }
                 val next = Files.createTempFile(file.parent, ".modporter-next-", ".tmp")
                 prepared[file] = next
                 Files.copy(backup, next, REPLACE_EXISTING, COPY_ATTRIBUTES)
+                temporary[next] = EntryIdentity.read(next)
                 Files.writeString(next, edit.text)
             }
             for ((file, next) in prepared) {
-                owned(root, file)
+                bindDirectory(file.parent)
+                temporary.getValue(next).verify(next)
+                val edit = edits.getValue(file)
+                require(Files.readString(next) == edit.text &&
+                    Files.readAllBytes(owned(root, file)).contentEquals(edit.original)) { "Project changed before replacement" }
                 move(next, file)
                 published.add(file)
             }
@@ -70,6 +90,13 @@ class StagedProject internal constructor(
             for (file in published.asReversed()) {
                 val backup = backups.remove(file)!!
                 try {
+                    bindDirectory(file.parent)
+                    temporary.getValue(backup).verify(backup)
+                    temporary.getValue(prepared.getValue(file)).verify(file)
+                    val edit = edits.getValue(file)
+                    require(Files.readString(file) == edit.text && Files.readAllBytes(backup).contentEquals(edit.original)) {
+                        "Project changed before rollback"
+                    }
                     move(backup, owned(root, file))
                 } catch (restore: Exception) {
                     // Never discard the only recovery copy, even if another restore fails too.
@@ -81,7 +108,14 @@ class StagedProject internal constructor(
             }
             throw failure
         } finally {
-            cleanup(prepared.values + backups.values)
+            cleanup {
+                for (path in prepared.values + backups.values) {
+                    if (Files.notExists(path, NOFOLLOW_LINKS)) continue
+                    bindDirectory(path.parent)
+                    temporary.getValue(path).verify(path)
+                    Files.delete(path)
+                }
+            }
         }
     }
 
@@ -89,41 +123,72 @@ class StagedProject internal constructor(
         require(!destination.startsWith(root) && !root.startsWith(destination)) { "Overlapping source and output" }
         val parent = requireNotNull(destination.parent)
         checkComponents(destination)
-        val existed = Files.exists(destination, NOFOLLOW_LINKS)
-        require(!existed || Files.isDirectory(destination, NOFOLLOW_LINKS) &&
-            Files.list(destination).use { it.findAny().isEmpty }) { "Output must be new or empty" }
+        val original = if (Files.notExists(destination, NOFOLLOW_LINKS)) null else EntryIdentity.read(destination)
+        fun verifyEmpty(path: Path, id: EntryIdentity) {
+            id.verify(path)
+            require(id.directory && Files.list(path).use { it.findAny().isEmpty }) { "Output must be empty" }
+        }
+        if (original != null) verifyEmpty(destination, original)
         val missing = generateSequence(parent) { it.parent }.takeWhile { Files.notExists(it, NOFOLLOW_LINKS) }.toList()
-        val created = mutableListOf<Path>()
-        var scratch: Path? = null
+        val ancestor = missing.lastOrNull()?.parent ?: parent
+        bindDirectory(ancestor)
+        val created = linkedMapOf<Path, EntryIdentity>()
+        val scratch = linkedMapOf<Path, EntryIdentity>()
         var complete = false
+        var retain = false
         try {
-            for (dir in missing.asReversed()) created.add(Files.createDirectory(dir))
+            for (dir in missing.asReversed()) {
+                bindDirectory(dir.parent)
+                created[dir] = EntryIdentity.read(Files.createDirectory(dir))
+                directories[dir] = created.getValue(dir)
+            }
+            bindDirectory(parent)
             val work = Files.createTempDirectory(parent, ".modporter-port-")
-            scratch = work
+            val workId = EntryIdentity.read(work)
+            scratch[work] = workId
             val copy = work.resolve("project")
-            ProjectCopy.copy(root, copy, ::checkEntry)
+            ProjectCopy.copy(root, copy, { entry ->
+                checkEntry(entry)
+                val target = copy.resolve(root.relativize(entry))
+                scratch.getValue(target.parent).verify(target.parent)
+            }) { path -> scratch[path] = EntryIdentity.read(path) }
             for ((file, edit) in edits) {
                 val target = owned(copy, copy.resolve(root.relativize(file)))
+                scratch.getValue(target).verify(target)
                 require(Files.readAllBytes(target).contentEquals(edit.original)) { "Copy does not match input" }
                 Files.writeString(target, edit.text)
             }
             val saved = work.resolve("original")
-            checkComponents(destination)
-            if (existed) move(destination, saved)
+            bindDirectory(parent)
+            workId.verify(work)
+            if (original != null) {
+                verifyEmpty(destination, original)
+                require(Files.notExists(saved, NOFOLLOW_LINKS)) { "Recovery path occupied" }
+                move(destination, saved)
+            }
             try {
-                if (existed) {
-                    checkEntry(saved)
-                    require(Files.list(saved).use { it.findAny().isEmpty }) { "Output is no longer empty" }
-                }
+                if (original != null) verifyEmpty(saved, original)
+                scratch.forEach { (path, id) -> id.verify(path) }
+                bindDirectory(parent)
+                workId.verify(work)
+                scratch.getValue(copy).verify(copy)
                 require(Files.notExists(destination, NOFOLLOW_LINKS)) { "Output changed during migration" }
                 move(copy, destination)
+                scratch.getValue(copy).verify(destination)
                 complete = true
+                scratch.keys.removeIf { it.startsWith(copy) }
+                if (original != null) scratch[saved] = original
             } catch (failure: Exception) {
-                if (existed) {
+                if (original != null) {
                     try {
+                        bindDirectory(parent)
+                        workId.verify(work)
+                        verifyEmpty(saved, original)
+                        require(Files.notExists(destination, NOFOLLOW_LINKS)) { "Rollback destination occupied" }
                         move(saved, destination)
+                        original.verify(destination)
                     } catch (restore: Exception) {
-                        scratch = null
+                        retain = true
                         failure.addSuppressed(restore)
                         throw IllegalStateException("Output rollback incomplete. Retained .modporter-port-*/original.", failure)
                     }
@@ -131,23 +196,27 @@ class StagedProject internal constructor(
                 throw failure
             }
         } finally {
-            scratch?.let { dir ->
-                val files = try {
-                    Files.walk(dir).use { it.sorted(Comparator.reverseOrder()).toList() }
-                } catch (failure: IOException) {
-                    throw IllegalStateException("Cannot inspect transaction cleanup directory.", failure)
+            if (!retain) cleanup {
+                // Never walk an untrusted scratch path or remove entries absent from our creation ledger.
+                for ((path, id) in scratch.entries.toList().asReversed()) {
+                    bindDirectory(parent)
+                    scratch[path.parent]?.verify(path.parent)
+                    id.verify(path)
+                    Files.delete(path)
                 }
-                cleanup(files)
+                if (!complete) for ((dir, id) in created.entries.toList().asReversed()) {
+                    id.verify(dir)
+                    Files.delete(dir)
+                }
             }
-            if (!complete) cleanup(created.asReversed())
         }
     }
 
-    // A cleanup failure after publication cannot truthfully be reported as a zero-write veto.
-    private fun cleanup(files: Collection<Path>) {
+    // A cleanup failure after publication cannot be reported as a zero-write veto.
+    private fun cleanup(action: () -> Unit) {
         try {
-            files.forEach { Files.deleteIfExists(it) }
-        } catch (failure: IOException) {
+            action()
+        } catch (failure: Exception) {
             throw IllegalStateException("Transaction cleanup incomplete. Inspect retained temporary files.", failure)
         }
     }

@@ -114,6 +114,67 @@ class FabricToNeoForge1211PublicationTest(unittest.TestCase):
             rs.verify_fabric_to_neoforge_1211_publication(leaked, suite["producerSha256"], "v0.5.16")
 
 
+class Fabric262PublicationTest(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        s = self.suite = _valid_suite(tag="v1.2.3")
+        s.update(schema="modporter.fabric262-observations.v1", componentsZipSha256=s["producerSha256"])
+        s["from"], s["to"] = rs.FABRIC262
+        s["baselineProof"].update(loader="fabric", minecraft="26.2", javaMajor=25, loaderVersion="0.20.1")
+        first = s["cases"].pop()
+        for i, name in enumerate(("servux", "zmor", "lifesteal", "cheesebridge", "betterloadingscreen"), 1):
+            n = i * 1000
+            s["cases"].append(dict(first, id=name, source=_hex(n, 40), dependencyPayloads=[_hex(7)],
+                sdkLockSha256=s["sdkLockSha256"], portLogSha256=_hex(n+1), reportSha256=_hex(n+2),
+                jarSha256=_hex(n+3), testedJar=_hex(n+3), projectDigest=_hex(n+4), runtimeKey=_hex(n+5),
+                builtPayload=_hex(n+6), testedPayload=_hex(n+6), serverBoot1Sha256=_hex(n+7),
+                serverBoot2Sha256=_hex(n+8), clientSha256=_hex(n+9), gameTestsPassed=True,
+                diagnosticsPassed=True, worldContentRestored=True, gameTestsSha256=_hex(n+10),
+                worldReceiptSha256=_hex(n+11), diagnosticsSha256=_hex(n+12),
+                rawLogSha256={key: _hex(n+j) for j, key in enumerate(first["rawLogSha256"], 100)}))
+        s["refusals"][0].update(testedProducer=s["producerSha256"], sdkLockSha256=s["sdkLockSha256"],
+            beforeTreeSha256=_hex(60), afterTreeSha256=_hex(60), portLogSha256=_hex(61))
+        plan = dict(schema="modporter.fabric262-inputs.v1", route="fabric-26.1.2-to-fabric-26.2", tag=s["tag"])
+        for field in ("cases", "refusals"):
+            plan[field] = {r["id"]: r["source"] for r in s[field]}
+        raw = json.dumps(plan).encode()
+        s["sourcePlanSha256"] = hashlib.sha256(raw).hexdigest()
+        reader = patch.object(rs, "fabric262_plan", return_value=raw)
+        reader.start()
+        self.addCleanup(reader.stop)
+
+    def test_coverage_requires_verified_successes_and_excludes_refusals(self):
+        import release_coverage
+        s = self.suite
+        path = Path("verification-1.2.3-fabric262.json")
+        rows = list(release_coverage.report_rows(path, s, s["tag"]))
+        self.assertEqual([r[2]["id"] for r in rows], [r["id"] for r in s["cases"]])
+        s["refusals"][0]["afterTreeSha256"] = _hex(999)
+        with self.assertRaises(ValueError):
+            list(release_coverage.report_rows(path, s, s["tag"]))
+
+    def test_refuses_missing_or_unbound_inputs_and_native_receipts(self):
+        s = self.suite
+        verify = rs.verify_fabric262_publication
+        with self.assertRaises(ValueError):
+            verify(s, _hex(999), s["tag"])
+        for change in (dict(refusals=[]), dict(cases=s["cases"][1:]), dict(sourcePlanSha256=_hex(999)),
+                       dict(componentsZipSha256=_hex(999)), dict(producerSha256=_hex(999))):
+            with self.subTest(fields=list(change)), self.assertRaises(ValueError):
+                verify(dict(s, **change), s["producerSha256"], s["tag"])
+        for group, changes in (
+            ("cases", [dict(testedProducer=_hex(999)), dict(clientStrictVerified=False),
+                       dict(worldContentRestored=False), dict(diagnosticsPassed=False), dict(source=_hex(99, 40))]),
+            ("refusals", [dict(testedProducer=_hex(999)), dict(source=_hex(99, 40)), dict(errors=0),
+                          dict(portExit=0), dict(atomicZeroDiskDiff=False), dict(sdkLockSha256=_hex(999)),
+                          dict(afterTreeSha256=_hex(999)), dict(beforeTreeSha256=None, afterTreeSha256=None)])):
+            for change in changes:
+                bad = copy.deepcopy(s)
+                bad[group][0].update(change)
+                with self.subTest(group=group, change=change), self.assertRaises(ValueError):
+                    verify(bad, s["producerSha256"], s["tag"])
+
+
 class Fabric1192PublicationTest(unittest.TestCase):
     def setUp(self):
         suite = self.suite = _valid_suite(tag="v0.5.21")

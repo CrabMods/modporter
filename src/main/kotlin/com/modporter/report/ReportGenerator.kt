@@ -11,7 +11,7 @@ import kotlin.io.path.writeText
 /** Redact before JSON escaping. Paths may be from a different OS than the reporter. */
 internal object ReportPaths {
     private val absolute = Regex(
-        """(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]|\\\\|(?<![\w./\\])(?:(?<!:)//|/(?![/\s*]))|(?<![\w.\\])\\(?=\w))[^\r\n"'<>\x60|]*"""
+        """(?i)(?:file:/+|(?<!\w)[a-z]:[\\/]|\\\\|(?<![\w./\\])(?:(?<!:)//(?=[\p{L}\p{N}_.~-])|/(?=[\p{L}\p{N}_.~-]))|(?<![\w.\\])\\(?=\w))[^\r\n"'<>\x60|]*"""
     )
 
     fun clean(text: String): String = absolute.replace(text, "[host-path]")
@@ -26,7 +26,11 @@ internal object ReportPaths {
 /**
  * Generates detailed migration reports in Markdown format.
  */
-class ReportGenerator {
+class ReportGenerator(private val createNew: Boolean = false) {
+    private fun write(path: Path, text: String) {
+        if (createNew) java.nio.file.Files.writeString(path, text, java.nio.file.StandardOpenOption.CREATE_NEW)
+        else path.writeText(text)
+    }
 
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
@@ -45,7 +49,7 @@ class ReportGenerator {
                 })
             }
         )
-        outputPath.writeText(Json { prettyPrint = true; encodeDefaults = true }.encodeToString(RuleReport.serializer(), report))
+        write(outputPath, Json { prettyPrint = true; encodeDefaults = true }.encodeToString(RuleReport.serializer(), report))
     }
 
     fun generate(result: PipelineResult, outputPath: Path) {
@@ -216,7 +220,7 @@ class ReportGenerator {
             }
         }
 
-        outputPath.writeText(ReportPaths.clean(report))
+        write(outputPath, ReportPaths.clean(report))
     }
 }
 

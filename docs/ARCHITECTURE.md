@@ -25,6 +25,7 @@ backends/
   fabric-1.21.1-to-fabric-26.1.2/        fabric@1.21.1 -> fabric@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-2612, automatic SDK setup)
   neoforge-1.21.1-to-forge-1.20.1/       neoforge@1.21.1 -> forge@1.20.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-1211-to-forge-1201)
   neoforge-1.21.1-to-neoforge-26.1.2/    neoforge@1.21.1 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612)
+  fabric-26.1.2-to-fabric-26.2/          fabric@26.1.2 -> fabric@26.2 (EXPERIMENTAL; Gradle subproject :backend-fabric-262, automatic SDK setup)
   neoforge-26.1.2-to-neoforge-1.21.1/    neoforge@26.1.2 -> neoforge@1.21.1 (EXPERIMENTAL; Gradle subproject :backend-neoforge-2612-to-1211)
   neoforge-26.2-to-neoforge-26.1.2/      neoforge@26.2 -> neoforge@26.1.2 (EXPERIMENTAL; Gradle subproject :backend-neoforge-262-to-2612)
 ```
@@ -82,6 +83,7 @@ components. Registered profiles (synced from `platforms/profiles.json`):
 | `fabric@1.21.1` | Java `21` | `yarn` | `0.18.4` | Gradle `9.7.0`, net.fabricmc.fabric-loom-remap `1.18.2` | data `48`, res `34` |
 | `neoforge@26.1.2` | Java `25` | `unobfuscated` | `26.1.2.126` | Gradle `9.2.1`, ModDevGradle `2.0.148` | data `101.1`, res `84.0` |
 | `fabric@26.1.2` | Java `25` | `unobfuscated` | `0.19.5` | Gradle `9.5.0`, net.fabricmc.fabric-loom `1.17.21` | data `101.1`, res `84.0` |
+| `fabric@26.2` | Java `25` | `unobfuscated` | `0.20.1` | Gradle `9.9.4`, net.fabricmc.fabric-loom `1.20.2` | data `107.1`, res `88.0` |
 | `neoforge@26.2` | Java `25` | `unobfuscated` | `26.2.0.95` | Gradle `9.2.1`, ModDevGradle `2.0.151` | data `107.1`, res `88.0` |
 <!-- modporter:auto:arch-profiles:end -->
 
@@ -115,6 +117,7 @@ The current registered routes (synced from `routes/migrations.json` and `rules/p
 | `fabric@1.21.1` | `fabric@26.1.2` | `EXPERIMENTAL` | `fabric1211-fabric2612` | `fabric-26.1.2` | `--experimental` |
 | `neoforge@1.21.1` | `forge@1.20.1` | `EXPERIMENTAL` | `neoforge1211-forge1201` | `forge-1.20.1-backport-strict` | `--experimental` |
 | `neoforge@1.21.1` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge1211-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
+| `fabric@26.1.2` | `fabric@26.2` | `EXPERIMENTAL` | `fabric2612-fabric262` | `fabric-26.2` | `--experimental` |
 | `neoforge@26.1.2` | `neoforge@1.21.1` | `EXPERIMENTAL` | `neoforge2612-neoforge1211` | `neoforge-1.21.1-backport-strict` | `--experimental` |
 | `neoforge@26.2` | `neoforge@26.1.2` | `EXPERIMENTAL` | `neoforge262-neoforge2612` | `neoforge-26.1.2` | `--experimental` |
 <!-- modporter:auto:arch-routes:end -->

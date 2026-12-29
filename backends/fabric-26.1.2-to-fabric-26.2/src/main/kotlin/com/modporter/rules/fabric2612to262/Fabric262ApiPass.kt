@@ -165,7 +165,7 @@ internal class Fabric262ApiPass(
         val targetSolver = sdk.createTargetSolver(info)
         val parserCfg = ParserConfiguration()
             .setCharacterEncoding(UTF_8)
-            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_25)
         if (sourceSolver != null) {
             parserCfg.setSymbolResolver(JavaSymbolSolver(sourceSolver))
         } else if (targetSolver != null) {
@@ -272,16 +272,18 @@ internal class Fabric262ApiPass(
 
             // B. SDK-backed @Mixin(Gui.class) -> @Mixin(Hud.class) retargeting, @Inject appended-param migration, and bytecode target verification
             val allClassRenames = classRenames + BLEND_FACTOR_MERGES
+            val retargeted = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<TypeDeclaration<*>, Boolean>())
             if (guiTargetMembers != null && hudTargetMembers != null) {
-                if (retargetGuiMixinsToHud(file, cu, resolver, guiTargetMembers, hudTargetMembers, exec, changes)) {
+                if (retargetGuiMixinsToHud(file, cu, resolver, guiTargetMembers, hudTargetMembers, retargeted, exec, changes)) {
                     fileModified = true
                     potentiallyOrphanedImports.add("net.minecraft.client.gui.Gui")
                 }
             }
-            if (migrateInjectAppendedParams(file, cu, resolver, classRenames, exec, changes)) {
+            val mixins = proveMixins(file, cu, resolver, info, retargeted, allClassRenames, exec)
+            if (migrateInjectAppendedParams(file, cu, resolver, mixins, classRenames, exec, changes)) {
                 fileModified = true
             }
-            if (verifyAndMigrateMixinTargets(file, cu, resolver, allClassRenames, methodRenames, exec, changes)) {
+            if (verifyAndMigrateMixinTargets(file, mixins, allClassRenames, methodRenames, exec, changes)) {
                 fileModified = true
             }
 
@@ -615,13 +617,13 @@ internal class Fabric262ApiPass(
         resolver: Fabric262AstResolver,
         guiMembers: Fabric262SdkContext.ClassMembers,
         hudMembers: Fabric262SdkContext.ClassMembers,
+        retargeted: MutableSet<TypeDeclaration<*>>,
         exec: RuleExecution,
         changes: MutableList<Change>,
     ): Boolean {
         var changed = false
         for (td in cu.findAll(TypeDeclaration::class.java)) {
-            val targets = resolver.resolveExactMixinTargets(td) ?: continue
-            if (targets != setOf("net.minecraft.client.gui.Gui")) continue
+            if (resolver.resolveMixinTargets(td) != setOf("net.minecraft.client.gui.Gui")) continue
 
             val referencedMethods = linkedSetOf<String>()
             val referencedFields = linkedSetOf<String>()
@@ -679,7 +681,7 @@ internal class Fabric262ApiPass(
             when {
                 missing.isNotEmpty() -> {
                     exec.match(RULE_MIXIN_GUI_TO_HUD, file, line).refuse(
-                        "[MISSING_TARGET_SDK] @Mixin(Gui.class) references member(s) absent from both Gui and Hud in 26.2 SDK: ${missing.joinToString(", ")}"
+                        "[NON_LOSSLESS_FEATURE] @Mixin(Gui.class) references member(s) absent from both Gui and Hud in 26.2 SDK: ${missing.joinToString(", ")}"
                     )
                 }
                 anyGuiOnly && anyHudOnly -> {
@@ -701,6 +703,7 @@ internal class Fabric262ApiPass(
                     }
                     val replaced = replaceMixinGuiClassExpr(mixinAnn, resolver, newType)
                     if (replaced) {
+                        retargeted.add(td)
                         val match = exec.match(RULE_MIXIN_GUI_TO_HUD, file, line)
                         changes.add(
                             Change(
@@ -759,6 +762,55 @@ internal class Fabric262ApiPass(
         return afterOwner.substringBefore('*').trim()
     }
 
+    private data class ProvenMixin(
+        val declaration: TypeDeclaration<*>,
+        val source: String,
+        val destination: String,
+        val sourceMembers: Fabric262SdkContext.ClassMembers,
+        val targetMembers: Fabric262SdkContext.ClassMembers,
+    )
+
+    private fun proveMixins(
+        file: Path,
+        cu: CompilationUnit,
+        resolver: Fabric262AstResolver,
+        info: Fabric262ProjectLayout.ProjectInfo,
+        retargeted: Set<TypeDeclaration<*>>,
+        renames: Map<String, String>,
+        exec: RuleExecution,
+    ): List<ProvenMixin> = buildList {
+        for (td in cu.findAll(TypeDeclaration::class.java)) {
+            val line = td.begin.map { it.line }.orElse(1)
+            val fqn = td.fullyQualifiedName.orElse(null)
+            val configs = info.mixinDeclarations.filter { config ->
+                (config.commonMixins + config.clientMixins + config.serverMixins).any {
+                    listOfNotNull(config.packageName, it).joinToString(".") == fqn
+                }
+            }
+            val optional = configs.isNotEmpty() && configs.none { it.required }
+            val target = resolver.resolveExactMixinTarget(td)
+            if (target is Fabric262AstResolver.MixinTarget.Unrelated) continue
+            if (target !is Fabric262AstResolver.MixinTarget.Exact) {
+                if (!optional) exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, line).refuse(
+                    "[AMBIGUOUS_TARGET] Required @Mixin needs exactly one resolved target."
+                )
+                continue
+            }
+            val source = if (td in retargeted) "net.minecraft.client.gui.Gui" else target.owner
+            val destination = if (td in retargeted) "net.minecraft.client.gui.Hud" else renames[source] ?: source
+            val src = sdk.declaredMembersInSource(source)
+            val dst = sdk.declaredMembersInTarget(destination)
+            if (src == null || dst == null) {
+                if (!optional && !target.optional) exec.match(RULE_MIXIN_TARGET_VERIFICATION, file, line).refuse(
+                    "[MISSING_SDK_TABLE] Required @Mixin lacks " +
+                        (if (src == null) "source members for $source" else "target members for $destination")
+                )
+                continue
+            }
+            add(ProvenMixin(td, source, destination, src, dst))
+        }
+    }
+
     /**
      * SDK-backed Mixin `@Inject` signature verifier & migrator.
      *
@@ -775,19 +827,13 @@ internal class Fabric262ApiPass(
         file: Path,
         cu: CompilationUnit,
         resolver: Fabric262AstResolver,
+        mixins: List<ProvenMixin>,
         classRenames: Map<String, String>,
         exec: RuleExecution,
         changes: MutableList<Change>,
     ): Boolean {
         var changed = false
-        for (td in cu.findAll(TypeDeclaration::class.java)) {
-            val targets = resolver.resolveExactMixinTargets(td) ?: continue
-            if (targets.size != 1) continue
-            val rawTarget = targets.single().replace('$', '.')
-            val dstTarget = classRenames[rawTarget] ?: rawTarget
-            val srcMembers = sdk.declaredMembersInSource(rawTarget) ?: continue
-            val dstMembers = sdk.declaredMembersInTarget(dstTarget) ?: continue
-
+        for ((td, rawTarget, _, srcMembers, dstMembers) in mixins) {
             for (md in td.members.filterIsInstance<MethodDeclaration>()) {
                 val injectAnn = md.annotations.firstOrNull {
                     it.nameAsString == "Inject" || it.nameAsString == "org.spongepowered.asm.mixin.injection.Inject"
@@ -924,14 +970,13 @@ internal class Fabric262ApiPass(
      * Strictly requires proof in BOTH source 26.1.2 and target 26.2 SDK bytecode:
      * - If a target method, `@Shadow`/`@Accessor` field, or `@At(INVOKE/FIELD)` bytecode instruction
      *   existed in 26.1.2 and vanished from 26.2 (and is not `require = 0`), fails closed with
-     *   `[MISSING_TARGET_SDK]` at port time instead of allowing a silent runtime client/server crash.
+     *   `[NON_LOSSLESS_FEATURE]` at port time instead of allowing a silent runtime client/server crash.
      * - If a 1-to-1 class rename in `allClassRenames` transforms an explicit method descriptor or
      *   `@At(INVOKE/FIELD)` target into a bytecode-verified 26.2 target, migrates it losslessly.
      */
     private fun verifyAndMigrateMixinTargets(
         file: Path,
-        cu: CompilationUnit,
-        resolver: Fabric262AstResolver,
+        mixins: List<ProvenMixin>,
         allClassRenames: Map<String, String>,
         methodRenames: Map<Triple<String, String, Int>, String>,
         exec: RuleExecution,
@@ -946,16 +991,7 @@ internal class Fabric262ApiPass(
             }
         }
 
-        for (td in cu.findAll(TypeDeclaration::class.java)) {
-            val targets = resolver.resolveExactMixinTargets(td) ?: continue
-            if (targets.size != 1) continue
-            val rawTarget = targets.single().replace('$', '.')
-            val dstTarget = allClassRenames[rawTarget] ?: rawTarget
-            val srcMembers = sdk.declaredMembersInSource(rawTarget)
-                ?: if (rawTarget == "net.minecraft.client.gui.Hud") sdk.declaredMembersInSource("net.minecraft.client.gui.Gui") else null
-            val dstMembers = sdk.declaredMembersInTarget(dstTarget)
-            if (srcMembers == null || dstMembers == null) continue
-
+        for ((td, rawTarget, dstTarget, srcMembers, dstMembers) in mixins) {
             // 1. Verify @Shadow fields
             for (fd in td.members.filterIsInstance<FieldDeclaration>()) {
                 if (fd.annotations.none { it.nameAsString.substringAfterLast('.') == "Shadow" }) continue
@@ -966,7 +1002,7 @@ internal class Fabric262ApiPass(
                         refuseOnce(
                             line,
                             "shadow-field:$fName",
-                            "[MISSING_TARGET_SDK] @Shadow field '$fName' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                            "[NON_LOSSLESS_FEATURE] @Shadow field '$fName' on $dstTarget no longer exists in Minecraft 26.2 SDK."
                         )
                     }
                 }
@@ -988,7 +1024,7 @@ internal class Fabric262ApiPass(
                             refuseOnce(
                                 annLine,
                                 "accessor:$explicitField",
-                                "[MISSING_TARGET_SDK] @Accessor field '$explicitField' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                                "[NON_LOSSLESS_FEATURE] @Accessor field '$explicitField' on $dstTarget no longer exists in Minecraft 26.2 SDK."
                             )
                         }
                         continue
@@ -1058,7 +1094,7 @@ internal class Fabric262ApiPass(
                                 refuseOnce(
                                     annLine,
                                     "method:$methodName",
-                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target method '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                                    "[NON_LOSSLESS_FEATURE] Mixin @$annSimple target method '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
                                 )
                                 continue
                             }
@@ -1091,7 +1127,7 @@ internal class Fabric262ApiPass(
                                     refuseOnce(
                                         annLine,
                                         "method-desc:$rawSpec",
-                                        "[MISSING_TARGET_SDK] Mixin @$annSimple target descriptor '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
+                                        "[NON_LOSSLESS_FEATURE] Mixin @$annSimple target descriptor '$rawSpec' on $dstTarget no longer exists in Minecraft 26.2 SDK."
                                     )
                                     continue
                                 } else {
@@ -1172,7 +1208,7 @@ internal class Fabric262ApiPass(
                                 refuseOnce(
                                     atLine,
                                     "at:$atValue:$rawAtTarget",
-                                    "[MISSING_TARGET_SDK] Mixin @$annSimple target $dstTarget.$activeMethodName no longer contains @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.2 SDK bytecode."
+                                    "[NON_LOSSLESS_FEATURE] Mixin @$annSimple target $dstTarget.$activeMethodName no longer contains @At(value=\"$atValue\", target=\"$rawAtTarget\") in Minecraft 26.2 SDK bytecode."
                                 )
                             }
                         }

@@ -60,4 +60,84 @@ class StagedProjectTest {
         assertEquals(setOf(root, output), Files.list(temp).use { it.toList().toSet() })
         assertEquals(0L, Files.list(output).use { it.count() })
     }
+
+    @Test
+    fun refusesLateContentMutationAndRestoresOnlyOurWrites() {
+        val a = Files.writeString(temp.resolve("a"), "old-a")
+        val b = Files.writeString(temp.resolve("b"), "old-b")
+        val project = StagedProject(temp) { from, to ->
+            Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING)
+            if (to == a && Files.readString(a) == "new-a") Files.writeString(b, "concurrent")
+        }
+        project.replace(a, "new-a")
+        project.replace(b, "new-b")
+        assertFailsWith<IllegalArgumentException> { project.publish(null) }
+        assertEquals("old-a", Files.readString(a))
+        assertEquals("concurrent", Files.readString(b))
+    }
+
+    @Test
+    fun refusesReplacementOfEmptyOutputDuringMove() {
+        val root = Files.createDirectory(temp.resolve("input"))
+        val output = Files.createDirectory(temp.resolve("output"))
+        val original = temp.resolve("moved-aside")
+        val project = StagedProject(root) { from, to ->
+            if (from == output) {
+                Files.move(output, original)
+                Files.createDirectory(output)
+            }
+            Files.move(from, to)
+        }
+        assertFailsWith<IllegalStateException> { project.publish(output) }
+        assertEquals(true, Files.isDirectory(original))
+        val scratch = Files.list(temp).use { entries ->
+            entries.toList().single { it.fileName.toString().startsWith(".modporter-port-") }
+        }
+        assertEquals(true, Files.isDirectory(scratch.resolve("original")))
+    }
+
+    @Test
+    fun neverOverwritesForeignRollbackDestination() {
+        val root = Files.createDirectory(temp.resolve("input"))
+        val output = Files.createDirectory(temp.resolve("output"))
+        val id = EntryIdentity.read(output)
+        val project = StagedProject(root) { from, to ->
+            if (to == output) {
+                Files.createDirectory(output)
+                Files.writeString(output.resolve("sentinel"), "foreign")
+                throw IOException("injected conflict")
+            }
+            Files.move(from, to)
+        }
+        assertFailsWith<IllegalStateException> { project.publish(output) }
+        assertEquals("foreign", Files.readString(output.resolve("sentinel")))
+        val work = Files.list(temp).use { list -> list.toList().single { it != root && it != output } }
+        id.verify(work.resolve("original"))
+    }
+
+    @Test
+    fun neverWalksReplacedScratchDuringCleanup() {
+        val root = Files.createDirectory(temp.resolve("input"))
+        val sentinel = temp.resolve("kept")
+        val project = StagedProject(root) { from, _ ->
+            Files.move(from.parent, sentinel)
+            Files.createDirectory(from.parent)
+            Files.writeString(from.parent.resolve("foreign"), "untouched")
+            throw IOException("scratch replaced")
+        }
+        assertFailsWith<IllegalStateException> { project.publish(temp.resolve("output")) }
+        val work = Files.list(temp).use { list -> list.toList().single { it != root && it != sentinel } }
+        assertEquals("untouched", Files.readString(work.resolve("foreign")))
+        assertEquals(true, Files.isDirectory(sentinel.resolve("project")))
+    }
+
+    @Test
+    fun nullFileKeyStillDistinguishesReplacedDirectories() {
+        val dir = Files.createDirectory(temp.resolve("directory"))
+        val id = EntryIdentity.identityKey(dir, null)
+        val moved = Files.move(dir, temp.resolve("original"))
+        assertEquals(id, EntryIdentity.identityKey(moved, null))
+        Files.createDirectory(dir)
+        kotlin.test.assertNotEquals(id, EntryIdentity.identityKey(dir, null))
+    }
 }

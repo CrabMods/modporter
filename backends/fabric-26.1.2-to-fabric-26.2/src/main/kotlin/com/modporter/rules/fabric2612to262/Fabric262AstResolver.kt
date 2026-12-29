@@ -338,79 +338,55 @@ internal class Fabric262AstResolver(
         return null
     }
 
-    fun resolveMixinTargets(td: TypeDeclaration<*>): Set<String> {
-        val result = linkedSetOf<String>()
-        for (ann in td.annotations) {
-            if (ann.nameAsString != "Mixin" && ann.nameAsString != "org.spongepowered.asm.mixin.Mixin") continue
-            when (ann) {
-                is SingleMemberAnnotationExpr -> extractClassOrTarget(ann.memberValue, result, isTargets = false)
-                is NormalAnnotationExpr -> {
-                    for (pair in ann.pairs) {
-                        when (pair.nameAsString) {
-                            "value" -> extractClassOrTarget(pair.value, result, isTargets = false)
-                            "targets" -> extractClassOrTarget(pair.value, result, isTargets = true)
-                        }
-                    }
-                }
-            }
-        }
-        return result
+    sealed interface MixinTarget {
+        object Unrelated : MixinTarget
+        object Unresolved : MixinTarget
+        data class Exact(val owner: String, val optional: Boolean) : MixinTarget
     }
 
-    private fun extractClassOrTarget(expr: Expression, out: MutableSet<String>, isTargets: Boolean) {
-        when (expr) {
-            is ArrayInitializerExpr -> expr.values.forEach { extractClassOrTarget(it, out, isTargets) }
-            is ClassExpr -> resolveTypeFqn(expr.type)?.let { out.add(it) }
-            is StringLiteralExpr -> if (isTargets) out.add(expr.value.trim().removePrefix("L").removeSuffix(";").replace('/', '.'))
-            else -> Unit
-        }
+    private fun mixinAnnotation(name: String, simple: String, td: TypeDeclaration<*>): Boolean {
+        val qualified = "org.spongepowered.asm.mixin.$simple"
+        if (name == qualified) return true
+        if (name != simple) return false
+        val resolved = resolveUnqualifiedType(simple, td)
+        if (resolved != null) return resolved == qualified
+        // An unknown Mixin cannot be ignored. Optionality needs positive proof.
+        return simple == "Mixin" || wildcardPackages.singleOrNull() == "org.spongepowered.asm.mixin"
     }
 
-    fun resolveExactMixinTargets(td: TypeDeclaration<*>): Set<String>? {
+    fun resolveMixinTargets(td: TypeDeclaration<*>): Set<String> =
+        (resolveExactMixinTarget(td) as? MixinTarget.Exact)?.let { setOf(it.owner) }.orEmpty()
+
+    fun resolveExactMixinTarget(td: TypeDeclaration<*>): MixinTarget {
+        val annotations = td.annotations.filter { mixinAnnotation(it.nameAsString, "Mixin", td) }
+        if (annotations.isEmpty()) return MixinTarget.Unrelated
+        val ann = annotations.singleOrNull() ?: return MixinTarget.Unresolved
         val result = linkedSetOf<String>()
-        var sawMixin = false
-        for (ann in td.annotations) {
-            if (ann.nameAsString != "Mixin" && ann.nameAsString != "org.spongepowered.asm.mixin.Mixin") continue
-            sawMixin = true
-            when (ann) {
-                is SingleMemberAnnotationExpr -> {
-                    if (!extractExactClassOrTarget(ann.memberValue, result, isTargets = false)) return null
-                }
-                is NormalAnnotationExpr -> {
-                    var sawTargetAttr = false
-                    for (pair in ann.pairs) {
-                        when (pair.nameAsString) {
-                            "value" -> {
-                                sawTargetAttr = true
-                                if (!extractExactClassOrTarget(pair.value, result, isTargets = false)) return null
-                            }
-                            "targets" -> {
-                                sawTargetAttr = true
-                                if (!extractExactClassOrTarget(pair.value, result, isTargets = true)) return null
-                            }
-                        }
-                    }
-                    if (!sawTargetAttr) return null
-                }
-                else -> return null
+        val exact = when (ann) {
+            is SingleMemberAnnotationExpr -> extractExactClassOrTarget(ann.memberValue, result, false)
+            is NormalAnnotationExpr -> {
+                val pair = ann.pairs.singleOrNull { it.nameAsString in setOf("value", "targets") }
+                pair != null && extractExactClassOrTarget(pair.value, result, pair.nameAsString == "targets")
             }
+            else -> false
         }
-        return if (sawMixin && result.isNotEmpty()) result else null
+        if (!exact || result.size != 1) return MixinTarget.Unresolved
+        return MixinTarget.Exact(result.single(), td.annotations.any { mixinAnnotation(it.nameAsString, "Pseudo", td) })
     }
 
     private fun extractExactClassOrTarget(expr: Expression, out: MutableSet<String>, isTargets: Boolean): Boolean =
         when (expr) {
-            is ArrayInitializerExpr -> expr.values.isNotEmpty() && expr.values.all { extractExactClassOrTarget(it, out, isTargets) }
+            is ArrayInitializerExpr -> expr.values.size == 1 && expr.values.all { extractExactClassOrTarget(it, out, isTargets) }
             is ClassExpr -> {
                 val fqn = resolveTypeFqn(expr.type)
-                if (fqn.isNullOrBlank() || fqn.startsWith("<typevar>:") || !fqn.contains('.')) false
+                if (isTargets || fqn.isNullOrBlank() || fqn.startsWith("<typevar>:") || !fqn.contains('.')) false
                 else {
                     out.add(fqn)
                     true
                 }
             }
             is StringLiteralExpr -> {
-                val norm = expr.value.trim().removePrefix("L").removeSuffix(";").replace('/', '.')
+                val norm = expr.value.trim().removeSurrounding("L", ";").replace('/', '.')
                 if (!isTargets || norm.isEmpty() || !norm.matches(Regex("[A-Za-z0-9_.$]+"))) false
                 else {
                     out.add(norm)

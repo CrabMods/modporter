@@ -11,13 +11,15 @@ import com.github.ajalt.clikt.parameters.types.path
 import com.modporter.AppInfo
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PipelineResult
+import com.modporter.core.pipeline.StagedProject
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.LegacyRoutes as PipelineRegistry
 import com.modporter.report.ReportGenerator
 import com.modporter.routes.MigrationEngine
 import com.modporter.rules.OptInPortStage
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import kotlin.io.path.createDirectories
 
 fun main(args: Array<String>) {
     ModPorter().subcommands(
@@ -111,14 +113,6 @@ class PortCommand : CliktCommand(
         val stage = stageId?.let { id ->
             migrationUsage { MigrationEngine.requireOptInStage(context, id) }
             if (portCatalog != null) throw UsageError("--stage cannot be combined with --port-catalog.")
-            listOfNotNull(report, ruleReport).forEach { reportPath ->
-                val destination = reportPath.toAbsolutePath().normalize()
-                val parent = runCatching { destination.parent.toRealPath() }.getOrNull()
-                if (parent == null || parent != destination.parent || parent.startsWith(sourceRoot.toRealPath()) ||
-                    java.nio.file.Files.exists(destination, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    throw UsageError("Use a new report file in a canonical existing directory outside the source project.")
-                }
-            }
             val input = stageInput?.toAbsolutePath() ?: throw UsageError("--stage requires --stage-input.")
             val destination = out?.toAbsolutePath()?.normalize() ?: throw UsageError("--stage requires --out.")
             echo("Opt-in stage $id: original project sources will not be copied.")
@@ -128,6 +122,7 @@ class PortCommand : CliktCommand(
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
         val suffix = if (request?.legacy == true) "neoforge" else "${context.target.coordinate.loader}-${context.target.coordinate.minecraft}"
         val projectDir = out ?: sourceRoot.resolveSibling("${sourceRoot.fileName}-$suffix")
+        val reports = MigrationReports(report, ruleReport, listOf(src, sourceRoot, projectDir))
         if (request?.legacy == true) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val confidence = parseConfidence(minConfidence)
 
@@ -174,7 +169,7 @@ class PortCommand : CliktCommand(
         else migrationUsage { MigrationEngine.runOptInStage(sourceRoot, context, stage, dryRun, confidence) }
         echo(result.summary())
 
-        writeMigrationReports(result, report, ruleReport)
+        reports.write(result) { echo(it) }
 
         failOnBlockingMigrationResult(result)
     }
@@ -211,6 +206,7 @@ class AnalyzeCommand : CliktCommand(
     override fun run() {
         val request = resolveMigrationRequest(src, from, to, pipelineId, experimental)
         val context = request.context
+        val reports = MigrationReports(report, ruleReport, listOf(src, request.sourceRoot))
         if (request.legacy) echo("Deprecated pipeline selection: use --from ${context.source.platform} --to ${context.target.platform}")
         val candidates = loadPortCandidates(portCatalog, context.target.coordinate)
         val sdk = migrationUsage { com.modporter.registry.SdkPair.resolve(sdkLock, context) }
@@ -218,7 +214,7 @@ class AnalyzeCommand : CliktCommand(
         val result = MigrationEngine.run(request.sourceRoot, context, PipelineOptions(portCandidates = candidates, sdkPair = sdk), dryRun = true)
         echo(result.summary())
 
-        writeMigrationReports(result, report, ruleReport)
+        reports.write(result) { echo(it) }
 
         failOnBlockingMigrationResult(result)
     }
@@ -301,17 +297,44 @@ private fun resolvePipeline(pipelineId: String, projectDir: Path) =
             ?: throw UsageError("Unknown pipeline: $pipelineId. Use 'modporter routes' to see available routes.")
     }
 
-private fun CliktCommand.writeMigrationReports(result: PipelineResult, report: Path?, ruleReport: Path?) {
-    val generator = ReportGenerator()
-    report?.let {
-        it.parent?.createDirectories()
-        generator.generate(result, it)
-        echo("Report written to: $it")
+/** Preflight both destinations before running any pass. Recheck immediately before CREATE_NEW. */
+private class MigrationReports(report: Path?, rules: Path?, private val protectedTrees: List<Path>) {
+    private val markdown = report?.toAbsolutePath()?.normalize()
+    private val json = rules?.toAbsolutePath()?.normalize()
+
+    init {
+        if (markdown != null && markdown == json) throw UsageError("Reports require distinct files.")
+        listOfNotNull(markdown, json).forEach(::validate)
     }
-    ruleReport?.let {
-        it.parent?.createDirectories()
-        generator.generateRuleReport(result, it)
-        echo("Rule report written to: $it")
+
+    private fun validate(path: Path) {
+        val valid = runCatching {
+            StagedProject.checkComponents(path)
+            val parent = path.parent.toRealPath()
+            Files.isDirectory(parent) && parent == path.parent && Files.notExists(path, NOFOLLOW_LINKS) &&
+                protectedTrees.none { tree ->
+                    val absolute = tree.toAbsolutePath().normalize()
+                    var prefix = absolute
+                    while (Files.notExists(prefix, NOFOLLOW_LINKS)) prefix = requireNotNull(prefix.parent)
+                    val canonical = prefix.toRealPath().resolve(prefix.relativize(absolute))
+                    path.startsWith(canonical) || canonical.startsWith(path) || path.startsWith(absolute)
+                }
+        }.getOrDefault(false)
+        if (!valid) throw UsageError("Use a new report file in a canonical existing directory outside the source project and output.")
+    }
+
+    fun write(result: PipelineResult, echo: (String) -> Unit) {
+        val generator = ReportGenerator(createNew = true)
+        markdown?.let {
+            validate(it)
+            generator.generate(result, it)
+            echo("Report written to: $it")
+        }
+        json?.let {
+            validate(it)
+            generator.generateRuleReport(result, it)
+            echo("Rule report written to: $it")
+        }
     }
 }
 

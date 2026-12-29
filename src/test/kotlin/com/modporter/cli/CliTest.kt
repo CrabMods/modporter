@@ -287,6 +287,24 @@ class CliTest {
     }
 
     @Test
+    fun protectedReportsAreRejectedBeforeAnOrdinaryPort() {
+        val source = setupBrokenForgeMod()
+        val input = source.resolve("existing.txt")
+        java.nio.file.Files.writeString(input, "untouched")
+        val output = tempDir.resolve("absent-output")
+        for (flag in listOf("--report", "--rule-report")) {
+            for (path in listOf(input, source.resolve("new.json"), output.resolve("new.json"), output)) {
+                val error = assertFailsWith<UsageError> {
+                    PortCommand().parse(listOf("--src", source.toString(), "--out", output.toString(), flag, path.toString()))
+                }
+                assertTrue(error.message.orEmpty().contains("new report file"))
+                assertTrue(!output.exists() && !source.resolve("new.json").exists())
+                assertTrue(input.readText() == "untouched")
+            }
+        }
+    }
+
+    @Test
     fun `port command rejects skipped source shapes after writing report`() {
         val projectDir = setupBrokenForgeMod()
         val outDir = tempDir.resolve("brokenmod-neoforge")
