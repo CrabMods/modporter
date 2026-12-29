@@ -1993,6 +1993,35 @@ class Fabric1201To1192MigrationTest {
     }
 
     @Test
+    fun `source set receivers cannot escape through aliases or closures`() {
+        val project = Files.createDirectory(tempDir.resolve("source-alias"))
+        val build = project.resolve("build.gradle")
+        for (script in listOf(
+            "def j = sourceSets.main.java; j.source(sourceSets.test.java)",
+            "def j = sourceSets.main.java; j.source(other)",
+            "def sets = project.sourceSets; sets.main.resources.setFrom(other)",
+            "def read = { sourceSets.main.java }; read().source(other)",
+            "configure(sourceSets.main.resources) { from(other) }",
+            "sourceSets { main { def j = java; later { j.source(other) } } }",
+            "def j = project.getSourceSets().main.java",
+            "def j = project['sourceSets'].main.java",
+            "def j = project.property('sourceSets').main.java",
+            "def s = \"\${capture(sourceSets.main.java)}\"",
+            "sourceSets.main.java.srcDirs += 'extra'; capture(sourceSets.main.java)",
+        )) {
+            build.writeText(script)
+            val sdk = Fabric1201To1192SdkContext()
+            val result = Fabric1201To1192GradleBuildPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric1201To1192ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        kts.writeText("""val j = sourceSets["main"].java; afterEvaluate { j.source(other) }""")
+        assertFailsWith<Fabric1201To1192ProjectLayout.UnsupportedRoots> { Fabric1201To1192ProjectLayout.inspect(project) }
+    }
+
+    @Test
     fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
         val project = Files.createDirectory(tempDir.resolve("project"))
         val resources = Files.createDirectories(project.resolve("src/main/resources"))

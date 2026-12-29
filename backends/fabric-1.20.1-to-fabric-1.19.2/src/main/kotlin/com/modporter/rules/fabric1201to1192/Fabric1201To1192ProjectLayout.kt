@@ -80,13 +80,21 @@ internal object Fabric1201To1192ProjectLayout {
         // Account for every directory declaration, including nested closures and expressions
         // that the parser cannot classify as standalone statements.
         val approved = mutableSetOf<Int>()
-        for (statement in doc.topLevelStatements) {
+        for (statement in doc.allStatements) {
             val t = statement.tokens
+            // A copy task consumes compiled output without exposing a mutable source set.
+            if (statement.trailingBlock == null && t.map { it.text } ==
+                listOf("from", "(", "sourceSets", ".", "main", ".", "output", ")")) {
+                approved.add(t[2].startOffset)
+                continue
+            }
+            if (statement.depth != 0) continue
             val target = when (t.take(8).map { it.text }) {
                 listOf("sourceSets", ".", "main", ".", "java", ".", "srcDirs", "+=") -> java
                 listOf("sourceSets", ".", "main", ".", "resources", ".", "srcDirs", "+=") -> resources
                 else -> continue
             }
+            approved.add(t[0].startOffset)
             approved.add(t[6].startOffset)
             require(doc.diagnostics.isEmpty() && statement.trailingBlock == null) { "Malformed source set" }
             val args = t.drop(8)
@@ -105,33 +113,33 @@ internal object Fabric1201To1192ProjectLayout {
                 }
             }
         }
+        val sourceReceivers = setOf("sourceSets", "getSourceSets")
         val directoryMethods = setOf("srcDir", "srcDirs", "setSrcDirs", "setSrcDir")
         val code = doc.tokens.filterNot { it.isTrivia || it.text.isBlank() }
         for ((i, token) in code.withIndex()) {
             if (token.startOffset in approved) continue
             val name = token.text.trim('`')
-            val member = if (code.getOrNull(i - 1)?.text in setOf(".", "?.")) {
+            val previous = code.getOrNull(i - 1)?.text
+            val member = if (previous in setOf(".", "?.")) {
                 token.unquotedLiteralOrNull(dialect) ?: name
             } else name
+            // Once a receiver escapes into a variable, argument or closure we cannot
+            // prove what will mutate it. Account for the reference at its origin.
+            val lookup = (previous == "[" && code.getOrNull(i - 2)?.text == "project") ||
+                (previous == "(" && code.getOrNull(i - 2)?.text in setOf("property", "findProperty", "getByName"))
+            require(member !in sourceReceivers && !(lookup && token.unquotedLiteralOrNull(dialect) == "sourceSets")) {
+                "Unproven Gradle source set reference"
+            }
+            for (span in token.interpolations) {
+                val expression = GradleDslParser.lex(span.slice(script).drop(1), dialect).first
+                require(expression.none { it.text.trim('`') in sourceReceivers }) { "Source set in interpolation" }
+            }
             if (member !in directoryMethods) continue
             // A local binding and a read of the existing directories do not add roots.
-            val previous = code.getOrNull(i - 1)?.text
             val next = code.getOrNull(i + 1)?.text
             if (previous in setOf("def", "val", "var") && next == "=") continue
             if (next in setOf(null, ")", ",", ";", "}") && (member == "srcDirs" || previous != ".")) continue
             throw IllegalArgumentException("Unsupported Gradle source directory declaration")
-        }
-        for (statement in doc.allStatements) {
-            val names = statement.tokens.map { it.text.trim('`') }
-            val inSourceSet = statement.ownerChain.any { it.substringBefore('.') == "sourceSets" }
-            val receiver = names.indexOf("sourceSets")
-            if (inSourceSet || receiver >= 0) {
-                val members = if (receiver >= 0) names.drop(receiver + 1) else names
-                require(members.none { it in setOf("setSource", "setFrom", "source", "from", "create", "register", "maybeCreate") } &&
-                    statement.assignmentTarget?.substringAfterLast('.') !in setOf("java", "resources", "sourceSets")) {
-                    "Unsupported Gradle source set mutation"
-                }
-            }
         }
     }
 
