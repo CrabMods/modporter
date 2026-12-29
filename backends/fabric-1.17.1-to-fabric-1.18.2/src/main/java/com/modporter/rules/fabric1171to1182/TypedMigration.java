@@ -521,7 +521,8 @@ final class TypedMigration {
                         if (!(types.asElement(parents.removeFirst()) instanceof TypeElement base) || !seen.add(base)) continue;
                         parents.addAll(base.getInterfaces());
                         for (var inherited : ElementFilter.methodsIn(base.getEnclosedElements())) {
-                            if (inherited.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(inherited) &&
+                            if (!inherited.getModifiers().contains(Modifier.STATIC) &&
+                                    !inherited.getModifiers().contains(Modifier.PRIVATE) && !objectMethod(inherited) &&
                                     methods.stream().anyMatch(method -> elements.overrides(method, inherited, owner))) {
                                 contracts.add(inherited);
                             }
@@ -800,7 +801,7 @@ final class TypedMigration {
                         boolean exact = isSuperDispatch(node);
                         TreePath qualifier = new TreePath(getCurrentPath(), node.getQualifierExpression());
                         if (!exact && abstractSam(trees.getTypeMirror(qualifier), method) &&
-                                !(trees.getElement(qualifier) instanceof TypeElement)) {
+                                !isTypeReferenceQualifier(qualifier)) {
                             receivers.add(qualifier);
                             return scan(node.getQualifierExpression(), p);
                         }
@@ -1388,7 +1389,16 @@ final class TypedMigration {
 
             private boolean abstractSam(TypeMirror receiverType, ExecutableElement method) {
                 return method.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(method) &&
-                    (functional(method.getEnclosingElement().asType()) || functional(receiverType));
+                    (functional(method.getEnclosingElement().asType()) ||
+                        boundTypes(receiverType).stream().anyMatch(elements::isFunctionalInterface));
+            }
+
+            private boolean isTypeReferenceQualifier(TreePath qualifier) {
+                Tree leaf = qualifier.getLeaf();
+                if (leaf instanceof ParameterizedTypeTree || leaf instanceof ArrayTypeTree ||
+                        leaf instanceof PrimitiveTypeTree || leaf instanceof AnnotatedTypeTree) return true;
+                Element element = trees.getElement(qualifier);
+                return element instanceof TypeElement || element instanceof TypeParameterElement;
             }
 
             private boolean possibleCallable(TypeMirror result) {
@@ -1507,8 +1517,26 @@ final class TypedMigration {
                 });
             }
 
-            // A functional subtype can implement a non-functional base's abstract
-            // method with a lambda or another reference. Each unbound hop consumes a receiver.
+            private boolean hasSamCallbacks(ExecutableElement method) {
+                return !samLambdas.getOrDefault(method, List.of()).isEmpty() ||
+                    !samReferences.getOrDefault(method, List.of()).isEmpty();
+            }
+
+            // A functional subtype can re-abstract an inherited default method.
+            private boolean shouldExpandContract(ExecutableElement method, boolean exact) {
+                return !exact && !objectMethod(method) &&
+                    (method.getModifiers().contains(Modifier.ABSTRACT) || hasSamCallbacks(method));
+            }
+
+            private static int normalizeArgIndex(ExecutableElement method, int index) {
+                if (index < 0) return -1;
+                int count = method.getParameters().size();
+                if (count == 0) return -1;
+                if (method.isVarArgs()) return Math.min(index, count - 1);
+                return index < count ? index : -1;
+            }
+
+            // Pack expanded varargs before consuming the receiver of each unbound reference.
             private void expandContract(Set<VariableElement> out, ExecutableElement rootMethod, int rootIndex) {
                 if (rootIndex < 0) return;
                 var work = new ArrayDeque<OpaqueSam>();
@@ -1517,9 +1545,11 @@ final class TypedMigration {
                 while (!work.isEmpty()) {
                     OpaqueSam target = work.removeFirst();
                     if (!seen.add(target)) continue;
-                    for (TreePath body : dispatchTargets(target.method(), false)) addFormal(out, body, target.index());
+                    int normalized = normalizeArgIndex(target.method(), target.index());
+                    if (normalized < 0) continue;
+                    for (TreePath body : dispatchTargets(target.method(), false)) addFormal(out, body, normalized);
                     for (TreePath lambda : samLambdas.getOrDefault(target.method(), List.of())) {
-                        addLambdaFormal(out, lambda, target.index(), target.method().isVarArgs());
+                        addLambdaFormal(out, lambda, normalized, target.method().isVarArgs());
                     }
                     for (TreePath path : samReferences.getOrDefault(target.method(), List.of())) {
                         if (!(trees.getElement(path) instanceof ExecutableElement refMethod)) continue;
@@ -1528,10 +1558,10 @@ final class TypedMigration {
                         TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
                         boolean unbound = refMethod.getKind() == ElementKind.METHOD &&
                             !refMethod.getModifiers().contains(Modifier.STATIC) &&
-                            trees.getElement(qualifier) instanceof TypeElement;
-                        int nextIndex = target.index() - (unbound ? 1 : 0);
+                            isTypeReferenceQualifier(qualifier);
+                        int nextIndex = normalized - (unbound ? 1 : 0);
                         if (nextIndex < 0) continue;
-                        if (!exact && refMethod.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(refMethod)) {
+                        if (shouldExpandContract(refMethod, exact)) {
                             work.add(new OpaqueSam(refMethod, nextIndex));
                         } else {
                             for (TreePath body : dispatchTargets(refMethod, exact)) addFormal(out, body, nextIndex);
@@ -1599,33 +1629,34 @@ final class TypedMigration {
                         addLambdaFormal(result, path, step.index(), step.method().isVarArgs());
                     } else if (node instanceof MemberReferenceTree ref &&
                             trees.getElement(path) instanceof ExecutableElement method) {
+                        int normalized = normalizeArgIndex(step.method(), step.index());
+                        if (normalized < 0) continue;
                         TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
                         boolean exact = isSuperDispatch(ref);
-                        boolean typeQualifier = trees.getElement(qualifier) instanceof TypeElement;
+                        boolean typeQualifier = isTypeReferenceQualifier(qualifier);
                         boolean unbound = method.getKind() == ElementKind.METHOD &&
                             !method.getModifiers().contains(Modifier.STATIC) && typeQualifier;
+                        int index = normalized - (unbound ? 1 : 0);
                         if (!exact && abstractSam(trees.getTypeMirror(qualifier), method)) {
                             if (!typeQualifier) {
-                                work.add(new SamStep(qualifier, method, step.firstArg(), step.index()));
+                                work.add(new SamStep(qualifier, method, step.firstArg(), normalized));
                                 continue;
                             }
                             if (unbound) {
                                 TreePath site = arg.path().getParentPath();
-                                if (step.index() > 0 && site.getLeaf() instanceof MethodInvocationTree siteCall &&
+                                if (index >= 0 && site.getLeaf() instanceof MethodInvocationTree siteCall &&
                                         step.firstArg() < siteCall.getArguments().size()) {
                                     TreePath actual = new TreePath(site, siteCall.getArguments().get(step.firstArg()));
-                                    work.add(new SamStep(actual, method, step.firstArg() + 1, step.index() - 1));
+                                    work.add(new SamStep(actual, method, step.firstArg() + 1, index));
                                 } else markOpaque.run();
                                 continue;
                             }
                         }
                         var targets = dispatchTargets(method, exact);
-                        boolean contract = !exact && method.getModifiers().contains(Modifier.ABSTRACT) &&
-                            !objectMethod(method);
-                        boolean hasCallback = contract && (!samLambdas.getOrDefault(method, List.of()).isEmpty() ||
-                            !samReferences.getOrDefault(method, List.of()).isEmpty());
+                        boolean contract = shouldExpandContract(method, exact);
+                        boolean hasCallback = contract && hasSamCallbacks(method);
                         if ((targets.isEmpty() && !hasCallback) || (!exact && openDispatch(method))) markOpaque.run();
-                        int index = step.index() - (unbound ? 1 : 0);
+                        if (index < 0) continue;
                         if (contract) {
                             expandContract(result, method, index);
                         } else {

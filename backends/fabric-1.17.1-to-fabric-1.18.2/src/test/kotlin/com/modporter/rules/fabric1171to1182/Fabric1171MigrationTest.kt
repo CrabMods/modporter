@@ -2102,6 +2102,79 @@ class Fabric1171MigrationTest {
         )
     }
 
+    private fun adaptedSinkWrite(
+        interfaces: String, factory: String, call: String, start: String = "void start(Sink s)"
+    ) = """
+        $interfaces
+        class Relay {
+            static Sink make(World world) {
+                $factory
+            }
+            static $start {
+                int[] box = {7};
+                $call
+                long n = 32L;
+                n += box[0];
+            }
+        }
+        Relay.start(Relay.make(world));
+        return true;
+    """
+
+    @Test fun reabstractedDefaultReachesWriterThroughBaseDispatchAndReferences() {
+        val interfaces = """
+            interface Base { default void send(int[] dest) {} }
+            interface Sink extends Base { @Override void send(int[] dest); }
+        """
+        checkVerticalFlows(
+            adaptedSinkWrite(interfaces, writerFactory, "Base b = s; b.send(box);"),
+            adaptedSinkWrite(interfaces, writerFactory, """
+                java.util.function.BiConsumer<Base, int[]> send = Base::send;
+                send.accept(s, box);
+            """),
+            adaptedSinkWrite(interfaces, writerFactory, """
+                java.util.List.of((java.util.function.BiConsumer<Base, int[]>) Base::send).get(0).accept(s, box);
+            """)
+        )
+    }
+
+    @Test fun typeVariableReferenceConsumesTheReceiverBeforeBindingTheArray() {
+        val interfaces = """
+            interface Base { void send(int a, int[] dest, int b); void reset(); }
+            interface Sink extends Base { default void reset() {} }
+            interface Quad<R> { void accept(R r, int a, int[] d, int b); }
+        """
+        val factory = """
+            class Writer {
+                void write(int a, int[] dest, int b) { dest[0] = world.floorOld(); }
+            }
+            return new Writer()::write;
+        """
+        val start = "<T extends Base> void start(T s)"
+        checkVerticalFlows(
+            adaptedSinkWrite(interfaces, factory, "Quad<T> f = T::send; f.accept(s, 0, box, 0);", start),
+            adaptedSinkWrite(interfaces, factory, """
+                java.util.List.of((Quad<T>) T::send).get(0).accept(s, 0, box, 0);
+            """, start)
+        )
+    }
+
+    @Test fun expandedVarargsReachTheArrayFormalAcrossABoundSamReference() {
+        val interfaces = """
+            interface Base { void send(int[]... dest); void reset(); }
+            interface Sink extends Base { default void reset() {} }
+            interface Target { void write(int[][] dest); }
+        """
+        val factory = """
+            Target t = dest -> dest[1][0] = world.floorOld();
+            return t::write;
+        """
+        checkVerticalFlows(
+            adaptedSinkWrite(interfaces, factory, "Base b = s; b.send(new int[1], box);"),
+            adaptedSinkWrite(interfaces, factory, "s.send(new int[1], box);")
+        )
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
