@@ -2675,6 +2675,60 @@ class NeoForgeToFabric1211Test {
         assertTrue("alpha(\"x\");" in text && "probe(obj);" in text, text)
     }
 
+    private fun assertSpecializedProbeConflict(
+        interfaceMethod: String, erasedParameter: String, concreteParameter: String, typeArgument: String = "String",
+    ) {
+        val root = Files.createTempDirectory(tempDir, "specialized-probe-")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            final class Both extends External implements Left<$typeArgument> {
+                Integer run($concreteParameter xs) { return probe(xs); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk(
+            "($erasedParameter)Ljava/lang/Number;",
+            "class External { public Integer probe($concreteParameter s) { return 1; } }",
+        ) { "interface $it<T> { $interfaceMethod }" }
+        assertAmbiguousWithoutWrites(root, sdk, "method candidates for probe")
+    }
+
+    @Test
+    fun concreteSuperclassCannotMaskSpecializedArrayOrVarargOwners() {
+        assertSpecializedProbeConflict("Number probe(T[] s);", "[Ljava/lang/Object;", "String[]")
+        assertSpecializedProbeConflict("Number probe(T[][] s);", "[[Ljava/lang/Object;", "String[][]")
+        assertSpecializedProbeConflict("Number probe(T... s);", "[Ljava/lang/Object;", "String[]")
+        assertSpecializedProbeConflict("Number probe(T[] s);", "[Ljava/lang/Object;", "String[][]", "String[]")
+    }
+
+    @Test
+    fun concreteSuperclassCannotMaskReceiverBoundMethodParameters() {
+        assertSpecializedProbeConflict("<U extends T> Number probe(U s);", "Ljava/lang/Object;", "String")
+        assertSpecializedProbeConflict("<U extends T> Number probe(U[] s);", "[Ljava/lang/Object;", "String[]")
+    }
+
+    @Test
+    fun distinctInheritedArrayOverloadsRenameOnlyTheMappedStringArrayCall() {
+        val root = tempDir.resolve("distinct-inherited-array-overloads")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            abstract class Both extends External implements Left {
+                void run(String[] xs, Object[] objects) { probe(xs); probe(objects); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk(
+            "([Ljava/lang/String;)V",
+            "class External { public void probe(Object[] s) {} }",
+        ) { "interface $it { void probe(String[] s); }" }
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Both.java").readText()
+        assertTrue("alpha(xs);" in text && "probe(objects);" in text, text)
+    }
+
     // Keep these declarations on the solver's fixture path, outside projectOwners.
     private fun externalProbeSdk(covariant: Boolean = false): NeoForgeToFabricSdkContext {
         val left = "net.minecraft.test.Left"

@@ -31,8 +31,10 @@ import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 import com.github.javaparser.resolution.logic.FunctionalInterfaceLogic
 import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl
+import com.github.javaparser.resolution.types.ResolvedArrayType
 import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.github.javaparser.resolution.types.ResolvedType
+import com.github.javaparser.resolution.types.ResolvedWildcard
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
@@ -542,13 +544,52 @@ internal class NeoForgeToFabricMappingsPass(
         return calculated()
     }
 
+    // JavaParser's receiver substitution does not descend into array components.
+    private fun specializeType(
+        receiver: ResolvedReferenceType, type: ResolvedType, seen: MutableSet<String> = hashSetOf(),
+    ): ResolvedType = when {
+        type.isArray -> ResolvedArrayType(specializeType(receiver, type.asArrayType().componentType, seen))
+        type.isWildcard -> {
+            val wildcard = type.asWildcard()
+            if (!wildcard.isBounded) type else {
+                val bound = specializeType(receiver, wildcard.boundedType, seen)
+                if (wildcard.isExtends) ResolvedWildcard.extendsBound(bound) else ResolvedWildcard.superBound(bound)
+            }
+        }
+        type.isTypeVariable -> {
+            val variable = type.asTypeVariable().asTypeParameter().qualifiedName
+            check(seen.add(variable)) { "Cyclic substitution of $variable" }
+            val sub = receiver.useThisTypeParametersOnTheGivenType(type)
+            if (sub != type) specializeType(receiver, sub, seen) else type
+        }
+        else -> receiver.useThisTypeParametersOnTheGivenType(type)
+    }
+
+    // For <U extends T>, erasing U exposes T, which can still be bound by the receiver.
+    // Keep this comparison separate from the declaration descriptor used for SDK lookup.
+    private fun specializedJvmTypeDescriptor(receiver: ResolvedReferenceType, type: ResolvedType): String {
+        val seen = hashSetOf<String>()
+        fun descriptor(current: ResolvedType): String {
+            var erased = current
+            while (erased.isTypeVariable) {
+                val variable = erased.asTypeVariable().asTypeParameter().qualifiedName
+                check(seen.add(variable)) { "Cyclic specialized erasure of $variable" }
+                val sub = receiver.useThisTypeParametersOnTheGivenType(erased)
+                erased = if (sub != erased) sub else erased.erasure()
+            }
+            return if (erased.isArray) "[" + descriptor(erased.asArrayType().componentType)
+                else jvmTypeDescriptor(erased)
+        }
+        return descriptor(type)
+    }
+
     private fun specializedParamDescriptor(
         receiver: ResolvedReferenceType,
         declaration: ResolvedMethodDeclaration,
     ): String = buildString {
         append('(')
         for (i in 0 until declaration.numberOfParams) {
-            append(jvmTypeDescriptor(receiver.useThisTypeParametersOnTheGivenType(declaration.getParam(i).type)))
+            append(specializedJvmTypeDescriptor(receiver, declaration.getParam(i).type))
         }
         append(')')
     }
@@ -569,7 +610,7 @@ internal class NeoForgeToFabricMappingsPass(
             val variadic = method.hasVariadicParameter()
             var matchesAll = true
             for ((index, arg) in args.withIndex()) {
-                val param = receiver.useThisTypeParametersOnTheGivenType(method.getParam(minOf(index, last)).type)
+                val param = specializeType(receiver, method.getParam(minOf(index, last)).type)
                 val matched = if (variadic && index >= last) {
                     val component = param.asArrayType().componentType
                     val packed = args.size == last + 1 && param.isAssignableBy(arg)
