@@ -153,5 +153,54 @@ class Fabric1192PublicationTest(unittest.TestCase):
                 rs.verify_fabric1192_publication(dict(s, **change), producer, s["tag"])
 
 
+class Fabric1182PublicationTest(unittest.TestCase):
+    def setUp(self):
+        s = self.suite = _valid_suite(tag="v0.5.22")
+        s.update(schema="modporter.fabric1182-observations.v1", componentsZipSha256=s["producerSha256"])
+        s["from"], s["to"] = rs.FABRIC1182
+        s["baselineProof"].update(loader="fabric", minecraft="1.19.2", loaderVersion="0.16.10", javaMajor=17)
+        case = s["cases"].pop()
+        for n, (slug, commit) in enumerate((
+            ("grind-enchantments", "55ab540b0e6cfa950a452331e95a47db059c137a"),
+            ("custom-portal-api", "d8eb986528d59d58a599eb61df996d6fede0496c"),
+            ("bee-fix", "ed83b68a50121dc96038470f622d31a4a1fb5b6e"),
+            ("player-pressure-plates", "61260f4bead6adfa8d07b358d5428054ad17cd3a"),
+        ), 1):
+            seed = 100 * n
+            logs = {key: _hex(i) for i, key in enumerate(case["rawLogSha256"], seed)}
+            s["cases"].append(dict(case, id=slug, source=commit, rawLogSha256=logs,
+                                   jarSha256=_hex(seed+10), testedJar=_hex(seed+10),
+                                   testedPayload=_hex(seed+11), builtPayload=_hex(seed+11),
+                                   runtimeKey=_hex(seed+12), projectDigest=_hex(seed+13),
+                                   reportSha256=_hex(seed+14), dependencyPayloads=[_hex(30)],
+                                   serverBoot1Sha256=logs["serverBoot1Log"], serverBoot2Sha256=logs["serverBoot2Log"],
+                                   clientSha256=_hex(seed+15)))
+        negative = s["refusals"].pop()
+        for i, name in enumerate(("konkrete", "appleskin", "natures-compass", "simplechat", "dark-matter",
+                                  "synth-range-negative", "synth-malformed-gradle-dsl"), 500):
+            s["refusals"].append(dict(negative, id=name, source=_hex(i, 40), reportSha256=_hex(i+20)))
+
+    def test_published_projects_come_only_from_verified_inputs(self):
+        import release_coverage
+        s = self.suite
+        rows = release_coverage.report_rows(Path("verification-0.5.22-fabric1182.json"), s, s["tag"])
+        self.assertEqual([(a, b, case["id"], kind) for a, b, case, kind in rows],
+                         [(*rs.FABRIC1182, case["id"], "observation") for case in s["cases"]])
+
+    def test_wrong_producer_route_sources_or_incomplete_runtime_are_rejected(self):
+        s = self.suite
+        a, b, *rest = s["cases"]
+        for update in (dict(componentsZipSha256=_hex(909)), dict(to="fabric@1.20.1"),
+                       dict(cases=s["cases"][:-1]), dict(refusals=s["refusals"][:-1]),
+                       dict(baselineProof=dict(s["baselineProof"], minecraft="1.20.1")),
+                       dict(refusals=[dict(s["refusals"][0], atomicZeroDiskDiff=False), *s["refusals"][1:]]),
+                       *(dict(cases=[a, dict(b, **{key: a[key]}), *rest])
+                         for key in ("source", "reportSha256", "projectDigest", "runtimeKey", "rawLogSha256")),
+                       dict(cases=[a, dict(b, dependencyPayloads=[]), *rest]),
+                       dict(cases=[a, dict(b, clientStrictVerified=False), *rest])):
+            with self.subTest(fields=list(update)), self.assertRaises(ValueError):
+                rs.verify_fabric1182_publication(dict(s, **update), s["producerSha256"], s["tag"])
+
+
 if __name__ == "__main__":
     unittest.main()
