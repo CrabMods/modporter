@@ -1928,6 +1928,40 @@ class Fabric1171MigrationTest {
         """)
     }
 
+    @Test fun opaqueConsumerFollowsTheReferencedMethodParameter() {
+        val relay = "java.util.function.Consumer<java.util.function.IntConsumer>"
+        checkVerticalFlows("""
+            class Relay {
+                void fire(java.util.function.IntConsumer a) {
+                    a.accept(world.floorOld());
+                }
+                static void start($relay r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(java.util.List.of(($relay) new Relay()::fire).get(0));
+            return true;
+        """)
+    }
+
+    @Test fun opaqueConsumerWritesThroughTheCallersArray() {
+        checkVerticalFlows("""
+            class Relay {
+                static java.util.function.Consumer<int[]> make(World world) {
+                    return dest -> dest[0] = world.floorOld();
+                }
+                static void start(java.util.function.Consumer<int[]> r) {
+                    int[] box = {7};
+                    r.accept(box);
+                    long n = 32L;
+                    n += box[0];
+                }
+            }
+            Relay.start(java.util.List.of(Relay.make(world)).get(0));
+            return true;
+        """)
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
