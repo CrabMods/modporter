@@ -1297,18 +1297,55 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun factoriesRetainInheritedCallbacksThroughWrapperConstructors() {
+        val original = javaFile.readText()
+        val consumer = "java.util.function.IntConsumer"
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        fun checkFactory(build: String, access: String) {
+            javaFile.writeText(original.replace("class Example {", """
+                class Example {
+                    static class Holder<T> {
+                        final T value;
+                        Holder(T value) { this.value = value; }
+                    }
+                    static class StaticHolder extends Holder<$consumer> {
+                        StaticHolder() { super(v -> { long n = 32L; n += v; }); }
+                    }
+                    static class Factory { $build }
+            """.trimIndent()))
+            checkVerticalFlows("$forwardCall $access $call")
+        }
+        checkFactory(
+            "static Holder<$consumer> build() { return new StaticHolder(); }",
+            "Object alias = Factory.build().value;"
+        )
+        checkFactory(
+            """
+                static class A {
+                    final Holder<$consumer> b;
+                    A(Holder<$consumer> b) { this.b = b; }
+                }
+                static A build() { return new A(new StaticHolder()); }
+            """,
+            "Factory.A a = Factory.build(); Object alias = a.b.value;"
+        )
+    }
+
     @Test fun pureWrapperFieldsDoNotGuardUnrelatedArithmetic() {
         javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             static class Plain {
                 final Object value = new Object();
                 static Plain build() { return new Plain(); }
+                static Plain build(int ignored) { return new Plain(); }
             }
             static void consume(Object value, int y) {}
             boolean height(World world) {
                 Object first = Plain.build().value;
                 Object second = new Plain().value;
+                Object third = Plain.build(0).value;
                 consume(first, world.floorOld());
                 consume(second, world.floorOld());
+                consume(third, world.floorOld());
                 long n = 32L;
                 n += 1;
                 return true;

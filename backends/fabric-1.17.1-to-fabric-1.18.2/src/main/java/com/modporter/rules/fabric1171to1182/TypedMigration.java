@@ -522,9 +522,10 @@ final class TypedMigration {
                 final Set<Element> parameters = new HashSet<>();
                 final Set<Tree> scopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 final Deque<TreePath> work = new ArrayDeque<>();
+                boolean hasCallback;
                 boolean opaque;
 
-                boolean mayCarryCallback() { return !parameters.isEmpty() || opaque; }
+                boolean mayCarryCallback() { return hasCallback || opaque; }
 
                 Closure(TreePath root) {
                     Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -551,6 +552,7 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitLambdaExpression(LambdaExpressionTree node, Void p) {
+                    hasCallback = true;
                     for (VariableTree parameter : node.getParameters()) {
                         parameters.add(trees.getElement(new TreePath(getCurrentPath(), parameter)));
                     }
@@ -560,6 +562,7 @@ final class TypedMigration {
                 @Override public Void visitMethod(MethodTree node, Void p) {
                     scopes.add(node);
                     if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) {
+                        if (possibleCallable(method.getReturnType())) hasCallback = true;
                         parameters.addAll(method.getParameters());
                     }
                     return scan(node.getBody(), p);
@@ -568,6 +571,7 @@ final class TypedMigration {
                 @Override public Void visitClass(ClassTree node, Void p) {
                     if (trees.getElement(getCurrentPath()) instanceof TypeElement owner) {
                         for (TypeMirror type : types.directSupertypes(owner.asType())) {
+                            if (functional(type)) hasCallback = true;
                             TreePath parent = declarations.get(types.asElement(type));
                             if (parent != null) work.add(parent);
                         }
@@ -578,6 +582,7 @@ final class TypedMigration {
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
                     if (result != null && !result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID) {
+                        if (possibleCallable(result)) hasCallback = true;
                         if (trees.getElement(getCurrentPath()) instanceof ExecutableElement method) {
                             List<TreePath> targets = dispatchTargets(method);
                             work.addAll(targets);
@@ -590,6 +595,7 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {
+                    hasCallback = true;
                     Element target = trees.getElement(getCurrentPath());
                     if (target instanceof ExecutableElement method) {
                         List<TreePath> targets = dispatchTargets(method);
@@ -604,8 +610,14 @@ final class TypedMigration {
                 }
 
                 @Override public Void visitNewClass(NewClassTree node, Void p) {
-                    TreePath body = implementation(getCurrentPath());
-                    if (body != null) work.add(body);
+                    // A plain wrapper can create a callback in a constructor or field initializer.
+                    TreePath owner = constructedClass(getCurrentPath());
+                    if (owner != null) work.add(owner);
+                    else if (node.getClassBody() != null) work.add(new TreePath(getCurrentPath(), node.getClassBody()));
+                    else if (trees.getTypeMirror(getCurrentPath()) instanceof DeclaredType type &&
+                            types.directSupertypes(type).stream().anyMatch(VerticalFlow.this::functional)) {
+                        hasCallback = true;
+                    }
                     scan(node.getEnclosingExpression(), p);
                     return scan(node.getArguments(), p);
                 }
