@@ -60,7 +60,7 @@ class PhysicalFileIdentityTest {
             val real = DefaultSystemProbe.readBasicAttributes(path)
             return if (hideFileKeyFor(path)) NullFileKeyAttributes(real) else real
         }
-        override fun unixLinkCount(path: Path): Long? = DefaultSystemProbe.unixLinkCount(path)
+        override fun unixLinkCount(path: Path): Long = 1L
         override fun probeWindowsHandle(path: Path, expectedDirectory: Boolean): WindowsHandleInfo =
             error("Windows handle probe must not be called for non-Windows filesystems")
     }
@@ -196,6 +196,75 @@ class PhysicalFileIdentityTest {
         assertFailsWith<PhysicalFileIdentityException> {
             PhysicalFileIdentity.inspectOrNull(realDir.resolve("../real/data.txt"))
         }
+    }
+
+    @Test
+    fun `journal transfer consumes exactly one private link and never overwrites another destination`() {
+        val root = canonicalTemp()
+        val staged = root.resolve("staged").apply { writeText("new") }
+        val target = root.resolve("target").apply { writeText("editor") }
+        val pinned = PhysicalFileIdentity.requireRegularFile(staged)
+        val identity = PhysicalFileIdentity.Default
+        assertFailsWith<java.nio.file.FileAlreadyExistsException> {
+            identity.installJournalFile(staged, target, pinned.key) { error("must not link") }
+        }
+        assertEquals("editor", target.readText())
+        Files.delete(target)
+        var recorded = false
+        identity.installJournalFile(staged, target, pinned.key) {
+            recorded = true
+            assertFailsWith<PhysicalFileIdentityException> { identity.requireRegularFile(target) }
+        }
+        assertTrue(recorded)
+        assertFalse(Files.exists(staged))
+        assertEquals(pinned, identity.requireRegularFile(target))
+    }
+
+    @Test
+    fun `Windows journal pairs need matching handle IDs even when both NIO keys are null`() {
+        val root = canonicalTemp()
+        for (sameId in listOf(true, false)) {
+            val source = root.resolve("staged-$sameId").apply { writeText("new") }
+            val target = root.resolve("target-$sameId")
+            val windows = PhysicalFileIdentity(SimulatedWindowsProbe { path, directory ->
+                val count = if (Files.exists(source) && Files.exists(target)) 2 else 1
+                WindowsHandleInfo(directory, false, count, 1L, if (path == target && !sameId) 3L else 2L, 0L)
+            })
+            val key = windows.requireRegularFile(source).key
+            if (sameId) {
+                windows.installJournalFile(source, target, key) {}
+                assertEquals(key, windows.requireRegularFile(target).key)
+            } else {
+                assertFailsWith<PhysicalFileIdentityException> { windows.installJournalFile(source, target, key) {} }
+                assertTrue(Files.exists(source))
+            }
+        }
+    }
+
+    @Test
+    fun `journal refuses preexisting aliases third links and unknown link counts`() {
+        val root = canonicalTemp()
+        val source = root.resolve("original").apply { writeText("original") }
+        val target = root.resolve("target")
+        val alias = root.resolve("external")
+        val key = PhysicalFileIdentity.requireRegularFile(source).key
+        Files.createLink(alias, source)
+        assertFailsWith<PhysicalFileIdentityException> {
+            PhysicalFileIdentity.Default.installJournalFile(source, target, key) { error("must not link") }
+        }
+        assertFalse(Files.exists(target))
+        Files.delete(alias)
+        assertFailsWith<PhysicalFileIdentityException> {
+            PhysicalFileIdentity.Default.installJournalFile(source, target, key) { Files.createLink(alias, source) }
+        }
+        assertEquals("original", alias.readText())
+        assertTrue(Files.exists(source))
+        val unknown = PhysicalFileIdentity(object : SystemProbe by DefaultSystemProbe {
+            override fun isWindowsFileSystem(path: Path) = false
+            override fun unixLinkCount(path: Path): Long? = null
+        })
+        assertEquals(PhysicalFileIdentity.ERR_UNVERIFIABLE_LINK_COUNT,
+            assertFailsWith<PhysicalFileIdentityException> { unknown.requireRegularFile(source) }.message)
     }
 
     @Test

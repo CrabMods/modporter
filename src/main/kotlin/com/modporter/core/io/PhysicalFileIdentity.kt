@@ -119,7 +119,9 @@ class PhysicalFileIdentity(
     fun inspectOrNull(
         path: Path,
         expectedKind: ExpectedKind = ExpectedKind.REGULAR_FILE_OR_DIRECTORY,
-    ): EntryIdentity? {
+    ): EntryIdentity? = inspect(path, expectedKind, 1)
+
+    private fun inspect(path: Path, expectedKind: ExpectedKind, requiredLinks: Int): EntryIdentity? {
         if (!path.isAbsolute || path != path.normalize()) {
             throw PhysicalFileIdentityException(ERR_NOT_CANONICAL)
         }
@@ -164,9 +166,9 @@ class PhysicalFileIdentity(
         }
 
         val key: FileKey = if (probe.isWindowsFileSystem(path)) {
-            resolveWindowsKey(path, attrs.isDirectory)
+            resolveWindowsKey(path, attrs.isDirectory, requiredLinks)
         } else {
-            resolveNonWindowsKey(path, attrs)
+            resolveNonWindowsKey(path, attrs, requiredLinks)
         }
 
         return EntryIdentity(
@@ -175,6 +177,31 @@ class PhysicalFileIdentity(
             size = attrs.size(),
             lastModifiedTime = attrs.lastModifiedTime(),
         )
+    }
+
+    /**
+     * Install a pinned, single-link journal file without replacing a raced-in destination.
+     * Only this operation may observe two links, and both names must be the exact entity
+     * checked before createLink. Register rollback immediately via [onLinked]. If proof
+     * fails, leave the names intact for the transaction's recovery checks.
+     */
+    fun installJournalFile(source: Path, target: Path, expected: FileKey, onLinked: () -> Unit) {
+        requireDirectory(target.parent ?: throw PhysicalFileIdentityException(ERR_NOT_CANONICAL))
+        if (target != target.normalize() || source == target) {
+            throw PhysicalFileIdentityException(ERR_NOT_CANONICAL)
+        }
+        val before = requireRegularFile(source)
+        if (before.key != expected) throw PhysicalFileIdentityException(ERR_CHANGED_DURING_VERIFY)
+        Files.createLink(target, source)
+        onLinked()
+        for (entry in listOf(target, source)) {
+            val linked = inspect(entry, ExpectedKind.REGULAR_FILE, 2)
+            if (linked == null || !linked.unchangedFrom(before)) {
+                throw PhysicalFileIdentityException(ERR_CHANGED_DURING_VERIFY)
+            }
+        }
+        Files.delete(source)
+        verifyUnchanged(target, before)
     }
 
     fun requireRegularFile(path: Path): EntryIdentity =
@@ -245,7 +272,7 @@ class PhysicalFileIdentity(
         return VerifiedBytes(verified, bytes)
     }
 
-    private fun resolveWindowsKey(path: Path, expectedDirectory: Boolean): FileKey.Windows {
+    private fun resolveWindowsKey(path: Path, expectedDirectory: Boolean, requiredLinks: Int): FileKey.Windows {
         val info = try {
             probe.probeWindowsHandle(path, expectedDirectory)
         } catch (failure: PhysicalFileIdentityException) {
@@ -263,7 +290,7 @@ class PhysicalFileIdentity(
         if (info.isDirectory != expectedDirectory) {
             throw PhysicalFileIdentityException(ERR_CHANGED_DURING_VERIFY)
         }
-        if (!info.isDirectory && info.linkCount != 1) {
+        if (!info.isDirectory && info.linkCount != requiredLinks) {
             throw PhysicalFileIdentityException(ERR_HARD_LINKED)
         }
         if (info.fileIdLow == 0L && info.fileIdHigh == 0L) {
@@ -272,7 +299,7 @@ class PhysicalFileIdentity(
         return FileKey.Windows(info.volumeSerial, info.fileIdLow, info.fileIdHigh)
     }
 
-    private fun resolveNonWindowsKey(path: Path, attrs: BasicFileAttributes): FileKey.Nio {
+    private fun resolveNonWindowsKey(path: Path, attrs: BasicFileAttributes, requiredLinks: Int): FileKey.Nio {
         if (!attrs.isDirectory) {
             val links = try {
                 probe.unixLinkCount(path)
@@ -283,7 +310,8 @@ class PhysicalFileIdentity(
             } catch (failure: RuntimeException) {
                 throw PhysicalFileIdentityException(ERR_UNVERIFIABLE_LINK_COUNT, failure)
             }
-            if (links != null && links != 1L) {
+            if (links == null) throw PhysicalFileIdentityException(ERR_UNVERIFIABLE_LINK_COUNT)
+            if (links != requiredLinks.toLong()) {
                 throw PhysicalFileIdentityException(ERR_HARD_LINKED)
             }
         }
@@ -432,7 +460,8 @@ private object WindowsKernel32Probe {
                 val isReparsePoint = (flags and REPARSE_POINT) != 0
                 val isDirectory = (flags and DIRECTORY) != 0
                 val linkCount = info.getInt(40L)
-                if (isReparsePoint || (!isDirectory && linkCount != 1)) {
+                // Link policy belongs to inspect. Journal pairs also need a real FILE_ID_INFO.
+                if (isReparsePoint) {
                     return PhysicalFileIdentity.WindowsHandleInfo(
                         isDirectory = isDirectory,
                         isReparsePoint = isReparsePoint,
