@@ -1,6 +1,7 @@
 package com.modporter.rules.fabric1182to1171
 
 import com.modporter.registry.SdkPair
+import com.modporter.registry.checkMinecraftOwners
 import java.nio.file.Path
 import java.util.jar.JarFile
 import kotlinx.serialization.json.Json
@@ -24,23 +25,9 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
             endpoint(pair.target, pair.targetClasspath, "1.17.1", "0.16.14")
         )
 
-        private val versionedEntry = Regex("""^META-INF/versions/[0-9]+/""")
-
-        private fun checkMinecraftOwners(jar: JarFile, game: Boolean) {
-            val seen = hashSetOf<String>()
-            for (entry in jar.entries().asSequence()) {
-                if (!entry.name.endsWith(".class")) continue
-                val owner = entry.name.replaceFirst(versionedEntry, "")
-                if (owner.startsWith("net/minecraft/")) {
-                    require(game && owner == entry.name && seen.add(owner)) { "Conflicting SDK owner $owner" }
-                }
-            }
-        }
-
         private fun endpoint(game: Path, libraries: List<Path>, version: String, expectedLoader: String): Endpoint {
             JarFile(game.toFile()).use { jar ->
-                require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) { "Unlocked SDK class path" }
-                checkMinecraftOwners(jar, game = true)
+                jar.checkMinecraftOwners(game = true)
                 val info = requireNotNull(jar.getJarEntry("version.json")) { "Missing SDK version.json" }
                 val json = jar.getInputStream(info).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
                 require(json["id"]?.jsonPrimitive?.content == version &&
@@ -53,6 +40,7 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
                 ?: error("Expected one locked yarn-$version+build.N-v2.jar")
             val yarn = yarnName.matchEntire(mappingsJar.fileName.toString())!!.groupValues[1]
             val mappings = JarFile(mappingsJar.toFile()).use { jar ->
+                jar.checkMinecraftOwners(game = false)
                 val entry = requireNotNull(jar.getJarEntry("mappings/mappings.tiny")) { "Missing Yarn v2 mapping" }
                 jar.getInputStream(entry).bufferedReader().use { YarnNames.parse(it.readLines()) }
             }
@@ -60,8 +48,7 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
             val classpath = listOf(game) + (libraries - listOf(mappingsJar))
             for (file in classpath.drop(1)) {
                 JarFile(file.toFile()).use { jar ->
-                    require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) { "Unlocked class path in $file" }
-                    checkMinecraftOwners(jar, game = false)
+                    jar.checkMinecraftOwners(game = false)
                     require(jar.getEntry("mappings/mappings.tiny") == null) { "Competing mappings in $file" }
                     val entry = jar.getEntry("fabric.mod.json") ?: return@use
                     val mod = jar.getInputStream(entry).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }

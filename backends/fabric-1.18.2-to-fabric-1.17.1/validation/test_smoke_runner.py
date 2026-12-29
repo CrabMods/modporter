@@ -1,9 +1,13 @@
 """Receipt controls only. No subprocess, SDK, or game is needed."""
+import io
 import json
 from pathlib import Path
 import tempfile
 import unittest
+import zipfile
+from unittest.mock import patch
 
+import smoke_runner as smoke
 from smoke_runner import API, BUILD, COMMIT, METADATA, PACK, PASS_PREFIX, ROUTE, receipt_path, validate_reports
 
 
@@ -33,7 +37,10 @@ def fixture():
 
 
 def tables(data):
-    summary, rules = [], []
+    summary = ["| Pass | Changes | High | Medium | Low | Skipped | Errors |",
+               "|------|---------|------|--------|-----|---------|--------|"]
+    rules = ["| Pass | Rule | Registered | Reported changes | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |",
+             "|------|------|------------|------------------|----------------------|------------------|-----------|------------|"]
     for row in data["passes"]:
         total = sum(item["changes"] for item in row["rules"])
         summary.append(f"| {row['pass']} | {total} | {total} | 0 | 0 | 0 | 0 |")
@@ -49,6 +56,46 @@ SUMMARY += tables(fixture())
 
 
 class ReceiptTest(unittest.TestCase):
+    def test_indented_totals_and_forged_table_lines(self):
+        for extra in ("  **Total errors**: 1", "\t**Total skipped**:1", " **Mode**: DRY RUN",
+                      "  - Route: `other`", "| Pass | forged |", "|---| forged |", "Pass | forged"):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                smoke.validate_reports(SUMMARY + extra, json.dumps(fixture()))
+        for line in ("| Pass | forged |", "|---| forged |", "| Pass | Changes | High | Medium | Low | Skipped | Errors |"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                smoke.validate_reports(SUMMARY.replace("## Observed", line + "\n## Observed"), json.dumps(fixture()))
+
+    def test_receipt_rejects_indirect_resolution(self):
+        # Check the policy without requiring symbolic-link privileges on Windows.
+        with tempfile.TemporaryDirectory() as folder:
+            work = Path(folder).resolve()
+            artifact = work / "real" / "mod.jar"
+            artifact.parent.mkdir()
+            artifact.write_bytes(b"fixture")
+            self.assertEqual(smoke.receipt_path(work, artifact), "real/mod.jar")
+            for alias in (work / "mod.jar", work / "alias" / "mod.jar"):
+                with self.subTest(alias=alias), patch.object(Path, "resolve", return_value=artifact) as resolve:
+                    with self.assertRaises(ValueError):
+                        smoke.receipt_path(work, alias)
+                    resolve.assert_called_once_with(strict=True)
+
+    def test_packaged_loader_must_preserve_the_fixture_minimum(self):
+        def check(raw):
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, "w") as jar:
+                jar.writestr("fabric.mod.json", raw)
+            with zipfile.ZipFile(data) as jar:
+                return smoke.packaged_dependencies(jar)
+
+        expected = ">=0.16.10"
+        self.assertEqual(check(json.dumps({"depends": {"fabricloader": expected}}))["fabricloader"], expected)
+        for deps in ({}, {"fabricloader": "*"}, {"fabricloader": "0.16.14"}, {"fabricloader": ">=0.16.13"},
+                     {"fabricloader": [expected]}):
+            with self.subTest(deps=deps), self.assertRaisesRegex(ValueError, "Fabric Loader"):
+                check(json.dumps({"depends": deps}))
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            check('{"depends":{"fabricloader":"*","fabricloader":"' + expected + '"}}')
+
     def test_public_report_is_safe_and_matches_every_rule_row(self):
         report = SUMMARY
         for text in (report + "$HOMEPATH/private", report + "token=CANARY", report + "$HOME/private",

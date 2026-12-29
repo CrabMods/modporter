@@ -26,18 +26,12 @@ PASS_PREFIX = "Fabric 1.18.2 to 1.17.1 / "
 def unique_fields(pairs):
     fields = dict(pairs)
     if len(fields) != len(pairs):
-        raise ValueError("Duplicate field in rule report")
+        raise ValueError("Duplicate JSON field")
     return fields
 
 
 def validate_reports(markdown, ledger):
     """Check the exact v1 ledger of the fixed fixture, including inactive counters."""
-    for prefix, value in (("**Mode**: ", "APPLIED"), ("- Route: ", f"`{ROUTE}`"),
-                          ("**Total errors**: ", "0"), ("**Total skipped**: ", "0"),
-                          ("**Total changes**: ", "7")):
-        if [line for line in markdown.splitlines() if line.startswith(prefix)] != [prefix + value]:
-            raise ValueError("Missing or inconsistent smoke report field " + prefix)
-
     data = json.loads(ledger, object_pairs_hook=unique_fields)
     if (not isinstance(data, dict) or set(data) != {"schemaVersion", "route", "dryRun", "requiredWorldGates", "passes"}
             or type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1
@@ -72,6 +66,17 @@ def validate_reports(markdown, ledger):
                 raise ValueError("Unexpected smoke rule activity for " + rule)
 
     validate_markdown(markdown, data)
+
+
+def packaged_dependencies(archive):
+    if archive.namelist().count("fabric.mod.json") != 1:
+        raise ValueError("Expected exactly one packaged Fabric descriptor")
+    descriptor = json.loads(archive.read("fabric.mod.json"), object_pairs_hook=unique_fields)
+    deps = descriptor.get("depends") if isinstance(descriptor, dict) else None
+    # The fixture declares a minimum, which must survive even when the build uses a newer Loader.
+    if not isinstance(deps, dict) or deps.get("fabricloader") != ">=0.16.10":
+        raise ValueError("Unexpected packaged Fabric Loader constraint")
+    return deps
 
 
 def receipt_path(work, path):
@@ -175,7 +180,7 @@ def main():
     built, = [p for p in (out / "build/libs").glob("*.jar") if not p.name.endswith(("-dev.jar", "-sources.jar"))]
     built_path = receipt_path(work, built)
     with zipfile.ZipFile(built) as archive:
-        deps = json.loads(archive.read("fabric.mod.json"))["depends"]
+        deps = packaged_dependencies(archive)
         metadata = json.loads(archive.read("pack.mcmeta"))["pack"]
         header = archive.read("example/RouteSmoke.class")[:8]
         if (deps["minecraft"] != "1.17.1" or deps["java"] != ">=16" or metadata["pack_format"] != 7

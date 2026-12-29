@@ -294,6 +294,80 @@ class Fabric1182MigrationTest {
         refused(METADATA)
     }
 
+    @Test fun rejectsCompilerAliasesInBothGamesMappingsAndLibraries() {
+        val clean = lockedPair()
+        YarnSdk.open(clean)
+        val lock = clean.source.resolveSibling("sdk.json")
+        val original = lock.readText()
+        val owner = "net/minecraft/item/Shadow.class"
+        fun digest(bytes: ByteArray) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+        for (path in listOf(clean.source, clean.target) + clean.sourceClasspath + clean.targetClasspath) {
+            val bytes = Files.readAllBytes(path)
+            val entries = JarFile(path.toFile()).use { jar ->
+                jar.entries().asSequence().associate { it.name to jar.getInputStream(it).use { input -> input.readBytes() } }
+            }
+            fun inject(extra: String, duplicate: Boolean = false): SdkPair {
+                val alias = "net/minecraft/item/Shadox.class"
+                JarOutputStream(Files.newOutputStream(path)).use { out ->
+                    for ((name, content) in entries + (extra to byteArrayOf(1))) {
+                        out.putNextEntry(JarEntry(name))
+                        out.write(content)
+                        out.closeEntry()
+                    }
+                    if (duplicate) {
+                        out.putNextEntry(JarEntry(alias))
+                        out.write(2)
+                        out.closeEntry()
+                    }
+                }
+                if (duplicate) {
+                    // Replace equal-length names in the local and central headers.
+                    val raw = Files.readAllBytes(path).toString(Charsets.ISO_8859_1)
+                    assertEquals(3, raw.split(alias).size)
+                    Files.write(path, raw.replace(alias, owner).toByteArray(Charsets.ISO_8859_1))
+                }
+                lock.writeText(original.replace(digest(bytes), digest(Files.readAllBytes(path))))
+                return requireNotNull(SdkPair.resolve(lock, context))
+            }
+            for (name in listOf("/$owner", "$owner/", "net//minecraft/item/Shadow.class", "net/./minecraft/item/Shadow.class",
+                "net/../$owner", "net\\minecraft\\item\\Shadow.class", "META-INF/versions/16//$owner")) {
+                val sdk = inject(name)
+                val error = assertFailsWith<IllegalArgumentException>("$path: $name") { YarnSdk.open(sdk) }
+                assertEquals("Noncanonical SDK class entry", error.message)
+            }
+            val versioned = inject("META-INF/versions/16/$owner")
+            val versionError = assertFailsWith<IllegalArgumentException> { YarnSdk.open(versioned) }
+            assertEquals("Conflicting SDK owner $owner", versionError.message)
+            val conflict = inject(owner, duplicate = path == clean.source || path == clean.target)
+            val error = assertFailsWith<IllegalArgumentException> { YarnSdk.open(conflict) }
+            assertEquals("Conflicting SDK owner $owner", error.message)
+            YarnSdk.open(inject("META-INF/versions/16/example/Shadow.class"))
+            Files.write(path, bytes)
+            lock.writeText(original)
+        }
+    }
+
+    @Test fun rejectsLinkedArtifactsEvenWithTheCorrectDigestAndAnInTreeTarget() {
+        val clean = lockedPair()
+        val lock = clean.source.resolveSibling("sdk.json")
+        val original = lock.readText()
+        for (artifact in listOf(clean.source, clean.targetClasspath.first())) {
+            val name = artifact.fileName.toString()
+            val directory = Files.createDirectory(lock.resolveSibling("real-$name"))
+            val copy = Files.copy(artifact, directory.resolve(name))
+            Files.createSymbolicLink(lock.resolveSibling("link-$name"), copy)
+            Files.createSymbolicLink(lock.resolveSibling("parent-$name"), directory)
+            for (alias in listOf("link-$name", "parent-$name/$name")) {
+                lock.writeText(original.replace("\"$name\"", "\"$alias\""))
+                val error = assertFailsWith<IllegalArgumentException> { SdkPair.resolve(lock, context) }
+                assertEquals("SDK artifact outside the lock directory", error.message)
+            }
+            lock.writeText(original.replace("\"$name\"", "\"real-$name/$name\""))
+            YarnSdk.open(requireNotNull(SdkPair.resolve(lock, context)))
+            lock.writeText(original)
+        }
+    }
+
     @Test fun rejectIndirectSdkLockBeforeReadingItsPayload() {
         val route = requireNotNull(MigrationRoutes.get("fabric-1.18.2-to-fabric-1.17.1"))
         val context = com.modporter.routes.MigrationContext(route,
@@ -314,7 +388,8 @@ class Fabric1182MigrationTest {
 
     @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
         val route = requireNotNull(MigrationRoutes.get("fabric-1.18.2-to-fabric-1.17.1"))
-        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val facts = listOf("/private/sdk-canary: loader=fabric", "src/../sdk-canary: minecraft=1.17.1",
+            "src/main/resources/fabric.mod.json: loader=fabric")
         val context = com.modporter.routes.MigrationContext(route,
             com.modporter.platforms.PlatformProfiles.get(route.source),
             com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
@@ -322,6 +397,7 @@ class Fabric1182MigrationTest {
         val markdown = temp.resolve("evidence.md")
         ReportGenerator().generate(result, markdown)
         assertTrue("sdk-canary" !in markdown.readText())
+        assertEquals(2, markdown.readText().lines().count { it == "- Source evidence: [redacted]" })
         assertTrue(facts.last() in markdown.readText())
         for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
             val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
