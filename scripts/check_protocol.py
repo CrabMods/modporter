@@ -25,7 +25,14 @@ PASS = re.compile(r'\boverride\s+fun\s+apply\s*\(\s*\w+\s*:\s*Path\b|\bPassResul
                   r'|(?:\:\s*|\bimplements\s+)(?:\w+\.)*(?:Pass|ProjectScopedPass|OutcomeGatePass|PlannedChangesAwarePass)\s*(?:[{,]|\bby\b)')
 REGISTRATION = re.compile(r'\boverride\s+(?:val|var)\s+registeredRuleIds\b|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{')
 PARSER = re.compile(r'\bGradleDslParser\s*\.\s*parse\s*\(')
-SCANNER = re.compile(r'\b(?:Regex|toRegex|Pattern\s*\.\s*compile)\s*\(|\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\(')
+SCANNER = re.compile(r'\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\('
+                     r'|\b(?:strip|remove|skip|mask|scan|parse|match|find|extract|split|read|matching)'
+                     r'\w*(?:Comments?|Braces?|Block(?:End|Range)?)\s*\('
+                     r'|\b(?:braceDepth|braceCount|blockDepth|inBlockComment|inLineComment)\b')
+REGEX_LITERAL = re.compile(r'\b(?:Regex|Pattern\s*\.\s*compile)\s*\(\s*(?P<arg>@)'
+                           r'|(?P<receiver>@)\s*\.\s*toRegex\s*\(')
+DSL_STRUCTURE = re.compile(r'(?<!:)//|/\\*\*|(?<!\$)\\+[{}]|\[[^\]]*[{}]|(?<!\\)\{(?!\d+(?:,\d*)?\})')
+DSL_WORD = re.compile(r'\b(?:dependencies|plugins|repositories|buildscript|pluginManagement|sourceSets)\b')
 SCRIPT_SCANNER = re.compile(r'\b(?:(?:tokenize|lex)(?:Script|Groovy|KotlinDsl)?|(?:scan|parse)(?:Script|Groovy|KotlinDsl))\s*\('
                             r'|\b(?:token|lexer|tokens)\s*\.\s*(?:matchAt|findAll|matcher)\s*\(')
 HOST = re.compile(
@@ -55,6 +62,28 @@ def mask(text):
         marker = " " if token.startswith("/") else "@"
         return marker + re.sub(r"[^\n]", " ", token[1:])
     return LEXEME.sub(blank, text)
+
+
+def bespoke_gradle(text, code, shared):
+    """Distinguish script structure from value regexes on parsed coordinates and versions."""
+    if SCRIPT_SCANNER.search(code):
+        return True
+    for scanner in SCANNER.finditer(code):
+        if scanner[0].startswith("parse") and re.match(
+                r'[^(){}]*\)\s*(?::\s*[\w.]+\s*)?(?:=|\{\s*return)\s*GradleDslParser\s*\.\s*parse\s*\(',
+                code[scanner.end():]):
+            continue
+        return True
+    for match in REGEX_LITERAL.finditer(code):
+        token = LEXEME.match(text, match.start(match.lastgroup))
+        if token and (DSL_STRUCTURE.search(token[0]) or (not shared and DSL_WORD.search(token[0]))):
+            return True
+    # A manual character walk can bypass the shared parser without using a Regex.
+    for match in re.finditer(r'(?:==|!=|\bcase\b|\b(?:indexOf|startsWith|substringBefore)\s*\()\s*(@)|(@)\s*->', code):
+        token = LEXEME.match(text, match.start(1 if match[1] else 2))
+        if token and token[0].strip("'\"") in {"{", "}", "//", "/*", "*/"}:
+            return True
+    return False
 
 
 def delimiters(code):
@@ -215,7 +244,7 @@ RESTORE = re.compile(r'Files\.move\(\s*\w+\(\s*(?P<key>\w+)\s*,\s*(?P<before>\w+
                      r'\s*\)\s*,\s*(?P<file>\w+)\s*,\s*' + ATOMIC_REPLACE)
 
 
-def recovery_checks(code, pairs, scope):
+def recovery_checks(code, pairs, scope, journaled):
     """Pair a journalled atomic replace with its own stale-input and restoration probes only."""
     for attempt in re.finditer(r'\btry\s*\{', code):
         end = pairs.get(attempt.end() - 1)
@@ -235,6 +264,7 @@ def recovery_checks(code, pairs, scope):
         readback = re.compile(rf'\s*(?P<check>check\(\s*Files\.readString\({file}\)\s*==\s*'
                               rf'{before}\.getValue\({key}\)\s*\))').match(code, restore.end(), reverse_end)
         if readback:
+            journaled.add(restore.start())
             yield restore.start(), readback.start("check")
         owner = scope(attempt.start())
         publish = REPLACE_AND_RETIRE.search(code, attempt.end(), end)
@@ -265,6 +295,7 @@ def recovery_checks(code, pairs, scope):
                  + rf'Files\.readString\({file}\)\s*==\s*{before}\.getValue\({key}\)\s*}}')
         if not re.search(probe, code[owner[0]:attempt.start()]):
             continue
+        journaled.update((publish.start(), restore.start()))
         yield publish.start(), publish.start("stale")
         probes = [catch.end() + rollback.start(name) for name in ("bytes", "same") if rollback[name]]
         if readback:
@@ -274,7 +305,151 @@ def recovery_checks(code, pairs, scope):
                 yield write, check
 
 
-def early_mutations(code, pairs):
+PUBLISH = re.compile(r'\bFiles\s*\.\s*(writeString|write|move)\s*\(')
+LOOP = re.compile(r'\b(?:for|while)\s*\(|\.\s*forEach(?:Indexed)?\s*(?:\{|\()')
+FAILURE = re.compile(r'\s*catch\s*\(\s*(?:(\w+)\s*:\s*(?:Throwable|Exception|IOException)'
+                     r'|(?:Throwable|Exception|IOException)\s+(\w+))\s*\)\s*\{')
+
+
+def loop_bodies(code, pairs):
+    for loop in LOOP.finditer(code):
+        start = loop.end() - 1
+        if start not in pairs:
+            continue
+        if code[start] == "{" or "." in loop[0]:
+            yield start + 1, pairs[start]
+            continue
+        body = re.compile(r'\s*(\{)?').match(code, pairs[start] + 1)
+        if body[1]:
+            yield body.end(), pairs.get(body.end() - 1, body.end())
+        else:
+            # Single-statement loops, including Java enhanced for and Kotlin destructuring.
+            end = re.compile(r'[;\n}]|\Z').search(code, body.end())
+            yield body.end(), end.start()
+
+
+def call_args(code, pairs, call):
+    """Split only top-level arguments, keeping nested path and staging calls intact."""
+    start = pos = call.end()
+    end = pairs[call.end() - 1]
+    while pos < end:
+        if code[pos] == ",":
+            yield code[start:pos].strip()
+            start = pos + 1
+        pos = pairs.get(pos, pos) + 1
+    yield code[start:end].strip()
+
+
+def journal_sites(code, pairs, loops):
+    """Recognize bounded preimage/restore pairs. Never exempt a whole method or catch."""
+    for attempt in re.finditer(r'\btry\s*\{', code):
+        end = pairs.get(attempt.end() - 1)
+        catch = FAILURE.match(code, end + 1) if end is not None else None
+        if not catch or catch.end() - 1 not in pairs:
+            continue
+        failure = catch[1] or catch[2]
+        handler = code[catch.end():pairs[catch.end() - 1]]
+        # A single replacement guarded by moving the old target aside and putting it back.
+        move = r'Files\s*\.\s*move\(\s*(\w+)\s*,\s*(\w+)\s*(?:,\s*[\w.,\s]+)?\)\s*;?\s*'
+        prior = re.search(move + r'\Z', code[:attempt.start()])
+        install = re.fullmatch(r'\s*' + move, code[attempt.end():end])
+        restore = re.fullmatch(r'\s*' + move + rf'throw\s+{failure}\s*;?\s*', handler)
+        if (prior and install and restore and not any(i <= prior.start() < j for i, j in loops)
+                and not re.search(r'\bif\s*\([^{};\n]*\)\s*$', code[:prior.start()])
+                and prior[1] == install[2] == restore[2]
+                and prior[2] == restore[1] and prior[2] not in install.groups()):
+            yield prior.start()
+            yield attempt.end() + install[0].index("Files")
+            yield catch.end() + restore[0].index("Files")
+
+        # Record the old bytes before a possibly partial write. Restore the same
+        # journal in reverse order on failure, then propagate the original error.
+        rollback = re.fullmatch(
+            r'\s*(?:for\s*\(\s*\((\w+),\s*(\w+)\)\s+in\s+(\w+)(?:\.entries\.toList\(\))?\.asReversed\(\)\s*\)\s*\{'
+            r'|(\w+)(?:\.entries\.toList\(\))?\.asReversed\(\)\.forEach\s*\{\s*\((\w+),\s*(\w+)\)\s*->)'
+            r'\s*(?P<restore>Files\.(?P<op>writeString|write|move)\(\s*(?P<a>\w+)\s*,\s*(?P<b>\w+)'
+            r'(?:\s*,\s*[\w.,\s]+)?\))'
+            rf'\s*;?\s*}}\s*;?\s*throw\s+{failure}\s*;?\s*', handler)
+        if not rollback:
+            continue
+        path, old, journal = rollback[1] or rollback[5], rollback[2] or rollback[6], rollback[3] or rollback[4]
+        moving = rollback["op"] == "move"
+        if (rollback["a"], rollback["b"]) != ((old, path) if moving else (path, old)):
+            continue
+        if re.search(rf'\b{journal}\s*\.\s*(?:clear|remove\w*)\s*\(', code[attempt.end():end]):
+            continue
+        if moving:
+            save = r'Files\.copy\(\s*(?P<target>\w+)\s*,\s*(?P<backup>\w+)(?:\s*,\s*[\w.,\s]+)?\)\s*;?\s*'
+            value = r'(?P=backup)'
+        else:
+            save = ""
+            read = "readString" if rollback["op"] == "writeString" else "readAllBytes"
+            value = rf'Files\.{read}\(\s*(?P=target)\s*\)'
+        key = r'(?P=target)' if moving else r'(?P<target>\w+)'
+        capture = re.compile(save + rf'\b{journal}(?:\s*\[\s*|\.add\(\s*|\s*\+=\s*){key}'
+                             rf'(?:\s*]\s*=|\s+to)\s*{value}\s*\)?\s*;?\s*'
+                             r'(?P<write>Files\.(?:writeString|write|move)\s*\()')
+        for record in capture.finditer(code, attempt.end(), end):
+            loop = next((i for i, j in reversed(loops) if attempt.end() <= i <= record.start() < j <= end), None)
+            if loop is None:
+                continue
+            prefix = code[loop:record.start()]
+            if re.search(r'\bif\s*\([^{};\n]*\)\s*$', prefix):
+                continue
+            if moving and (record["backup"] == record["target"] or not re.search(
+                    rf'\bval\s+{record["backup"]}\s*=\s*Files\.createTempFile\(', prefix)):
+                continue
+            write = PUBLISH.match(code, record.start("write"))
+            if not write or write.end() - 1 not in pairs:
+                continue
+            args = list(call_args(code, pairs, write))
+            if len(args) >= 2 and args[int(write[1] == "move")] == record["target"]:
+                yield write.start()
+                yield catch.end() + rollback.start("restore")
+
+
+def publication_risks(code, pairs, scope, journaled):
+    """Detect partial publication even after the last gate, or in a gate-free helper."""
+    calls = [m for m in PUBLISH.finditer(code) if m.end() - 1 in pairs]
+    if not calls:
+        return {}
+    loops = list(loop_bodies(code, pairs))
+    protected = journaled | set(journal_sites(code, pairs, loops))
+    tries = {m.end() - 1 for m in re.finditer(r'\btry\s*\{', code)}
+    risks, moves = {}, {}
+    for call in calls:
+        pos, close = call.start(), pairs[call.end() - 1]
+        args = list(call_args(code, pairs, call))
+        if len(args) < 2 or pos in protected:
+            continue
+        owner = scope(pos)
+        moving = call[1] == "move"
+        dest = args[int(moving)]
+        if moving:
+            # Compare sibling operations, never a try with its catch or opposite arms.
+            block = next((i for i, j in pairs.items() if code[i] == "{" and i < pos < j and i not in tries), None)
+            key = owner, block
+            replace = any(re.fullmatch(r'(?:\w+\.)*REPLACE_EXISTING', opt) for opt in args[2:])
+            if key in moves:
+                first, src, dst, replaced = moves[key]
+                if (replaced and replace) or ((replace or replaced) and (dst == args[0] or src == dest)):
+                    risks[first] = close + 1, "sequential_replace"
+            moves[key] = pos, args[0], dest, replace
+        loop = next((start for start, end in reversed(loops) if start <= pos < end and scope(start) == owner), None)
+        if loop is None:
+            continue
+        if not moving and (re.fullmatch(STAGING + r'\s*\.\s*resolve\(.*\)', dest)
+                           or re.fullmatch(r'(?:tmp|temp|temporary)(?:File|Path)?', dest)
+                           or (re.fullmatch(r'\w+', dest) and re.search(
+                               rf'\b(?:val|Path)\s+{dest}\s*=\s*(?:Files\.createTempFile|'
+                               r'(?:tmp|temp|stage|staged|staging|scratch)(?:Run|Root|Dir)\.resolve)\(',
+                               code[loop:pos]))):
+            continue
+        risks[pos] = close + 1, "unjournaled_loop"
+    return risks
+
+
+def early_mutations(code, pairs, reasons=None):
     """Compare writes and later gates within one method, including nested control blocks."""
     writes = list(WRITE.finditer(code))
     if not writes:
@@ -285,8 +460,6 @@ def early_mutations(code, pairs):
         close = pairs.get(guard.end() - 1)
         if close is not None and BLOCKING_EXIT.match(code, close + 1):
             gates.append(guard)
-    if not gates:
-        return
     methods = []
     for header in METHOD.finditer(code):
         close = pairs.get(header.end() - 1)
@@ -297,11 +470,13 @@ def early_mutations(code, pairs):
     def scope(pos):
         return next((span for span in reversed(methods) if span[0] <= pos < span[1]), None)
 
-    recovery = set(recovery_checks(code, pairs, scope)) if "asReversed" in code else set()
+    journaled = set()
+    recovery = set(recovery_checks(code, pairs, scope, journaled)) if "asReversed" in code else set()
     # A write in the success arm cannot reach a refusal confined to the opposite arm.
     opening = {end: start for start, end in pairs.items()}
     alternatives = [(opening[m.start()], m.start(), pairs[m.end() - 1])
                     for m in ELSE_BLOCK.finditer(code) if m.start() in opening and m.end() - 1 in pairs]
+    risks = publication_risks(code, pairs, scope, journaled)
     gates.sort(key=lambda match: match.start())
     for write in writes:
         # A staged write is private. Moving the temporary file onto an input is publication.
@@ -318,11 +493,16 @@ def early_mutations(code, pairs):
                 continue
             if (write.start(), gate.start()) in recovery:
                 continue
+            risks.pop(write.start(), None)
             yield write.start(), gate.end()
             break
+    for pos, (end, reason) in risks.items():
+        if reasons is not None:
+            reasons[pos] = reason
+        yield pos, end
 
 
-def source_findings(text, code):
+def source_findings(text, code, reasons=None):
     pairs = delimiters(code)
     for start, end in soft_handlers(code, pairs):
         yield "silent_fallback", start, end
@@ -331,12 +511,17 @@ def source_findings(text, code):
             yield "silent_fallback", match.start(), match.end()
     for start, end in target_literals(text, code, pairs):
         yield "hardcoded_target", start, end
-    for start, end in early_mutations(code, pairs):
+    for start, end in early_mutations(code, pairs, reasons):
         yield "early_mutation", start, end
 
 
-def finding_key(rel, kind, text, start, end):
+def finding_key(rel, kind, text, start, end, reason=None):
     """Bind one legacy observation to its source, including the preceding line and full statement lines."""
+    if reason:
+        # A journal or loop can change far from a write. Bind new publication
+        # observations to the complete file and distinguish identical statements.
+        signature = f"{reason}:{start}:{end}:{digest(text.encode('utf-8'))}"
+        return f"{kind}:{rel}#{digest(signature.encode('utf-8'))}"
     line = text.rfind("\n", 0, start)
     first = text.rfind("\n", 0, max(0, line)) + 1
     last = text.find("\n", end)
@@ -360,6 +545,28 @@ TYPE = re.compile(r'\b(?:class|object|interface)\s+(\w+)\s*(?:<[^{}()]*>\s*)?'
 TYPE_BODY = re.compile(r'\s*(?:(?::|implements\b|extends\b)[^{};]*)?\{')
 CHOICE = re.compile(r'if\s*\(\s*\w+\s*\)\s*(\w+)\s+else\s+(\w+)(?=[ \t\r]*(?:[;}\n]|$))')
 Expression = namedtuple("Expression", "text code pos package owners imports")
+
+
+def forwarded_ids(code, pairs):
+    """Recognize a typed pass/plan wrapper, not arbitrary unknown field references."""
+    if ".registeredRuleIds" not in code:
+        return
+    wrapper = re.compile(
+        r'\bclass\s+\w+\s*\(\s*(?:private\s+)?val\s+(?P<steps>\w+)\s*:\s*List\s*<\s*Pair\s*<\s*Pass\s*,'
+        r'\s*\([^()]*\)\s*->\s*\w+\s*>\s*>\s*\)\s*\{')
+    for match in wrapper.finditer(code):
+        body = pairs.get(match.end() - 1, match.end())
+        mapping = re.compile(
+            rf'=\s*{match["steps"]}\.mapIndexed\s*\{{\s*\w+\s*,\s*\((\w+)\s*,\s*_\)\s*->\s*'
+            r'object\s*:\s*(?:ProjectScoped)?Pass\s*\{')
+        for entry in mapping.finditer(code, match.end(), body):
+            end = pairs.get(entry.end() - 1, entry.end())
+            header = re.compile(
+                rf'\s*(?:override\s+val\s+(\w+)\s*=\s*{entry[1]}\.\1\s+)*'
+                rf'override\s+val\s+registeredRuleIds\s*=\s*(?P<ids>{entry[1]}\.registeredRuleIds)\s*(?=override|\Z)')
+            direct = header.match(code, entry.end(), end)
+            if direct:
+                yield direct.start("ids")
 
 
 def registration_index(sources):
@@ -403,9 +610,10 @@ def registration_index(sources):
                 end = code.find(";", decl.end())
                 for extra in re.finditer(r',\s*(\w+)\s*=\s*', code[decl.end():end]):
                     fields[prefix + extra[1]].append(context(decl.end() + extra.end()))
+        forwarded = set(forwarded_ids(code, pairs))
         for decl in IDS.finditer(code):
             # Dynamic builders and method calls still need runtime registration evidence.
-            if SET_CALL.match(code, decl.end()) or VALUE.match(code, decl.end()):
+            if decl.end() not in forwarded and (SET_CALL.match(code, decl.end()) or VALUE.match(code, decl.end())):
                 registrations.append(context(decl.end()))
     return fields, registrations
 
@@ -521,6 +729,11 @@ def delegated_wrappers(code):
 def unregistered_passes(code):
     """Check each top-level class separately, including multiple passes sharing one file."""
     code = delegated_wrappers(code)
+    # A function parameter such as run(pass: Pass, root: Path) is not a supertype.
+    if re.search(r':\s*(?:\w+\.)*(?:Pass|ProjectScopedPass|OutcomeGatePass|PlannedChangesAwarePass)\s*,', code):
+        params = [(i, j) for i, j in delimiters(code).items() if code[i] == "("]
+        code = PASS.sub(lambda m: " " * len(m[0]) if m[0].endswith(",") and any(
+            i < m.start() < j for i, j in params) else m[0], code)
     declarations = list(DECLARATION.finditer(code))
     boundaries = [d.start() for d in declarations] + [len(code)]
     for index, decl in enumerate(declarations):
@@ -596,15 +809,18 @@ def check_sources(main, sources, pins):
     reviewed, known, findings = set(pins), Counter(), []
     for path, (text, code) in sources.items():
         rel = path.relative_to(main).as_posix()
-        for kind, start, end in source_findings(text, code):
-            pin = finding_key(rel, kind, text, start, end)
+        reasons = {}
+        for kind, start, end in source_findings(text, code, reasons):
+            pin = finding_key(rel, kind, text, start, end, reasons.get(start))
             if pin in reviewed:
                 reviewed.remove(pin)
                 known[kind] += 1
                 continue
             line = text.count("\n", 0, start) + 1
             finding = dict(code=kind, file=rel, line=line, hint=HINTS[kind])
-            if kind == "early_mutation":
+            if start in reasons:
+                finding.update(reason=reasons[start], hint="Journal each destination before publication and restore on failure.")
+            elif kind == "early_mutation":
                 finding["gateLine"] = text.count("\n", 0, end) + 1
             findings.append(finding)
     return findings, dict(known)
@@ -632,14 +848,16 @@ def scan(root, main):
             else:
                 errors.append(f"unauthorized fallback in {rel} at line {text.count(chr(10), 0, match.start()) + 1}")
         missing.extend(f"{rel}#{name}" for name in unregistered_passes(code))
-        shared |= bool(PARSER.search(code))
+        parsed = bool(PARSER.search(code))
+        shared |= parsed
         gradle_source = (re.search(r'Gradle|Build(?:System)?Pass', path.stem, re.I)
                          or re.search(r'(?:build|settings)\.gradle|\b(?:scan|tokenize|parse)\w*Gradle', text))
         # A private Groovy lexer need not mention a file name (e.g. LegacyBuild.script).
         script_source = (gradle_source or re.search(r'\b\w*Gradle\w*\b', code)
                          or re.search(r'\bfun\s+(?:script|settings)\s*\(', code)
                          and re.search(r'Build(?:Script)?$', path.stem))
-        if gradle_source and SCANNER.search(code) or script_source and SCRIPT_SCANNER.search(code):
+        if ((gradle_source or parsed) and bespoke_gradle(text, code, parsed)
+                or script_source and SCRIPT_SCANNER.search(code)):
             scanners.append(rel)
     gradle = "BESPOKE" if scanners else "SHARED" if shared else "UNVERIFIED"
     return sources, sorted(missing), sorted(scanners), shared, gradle, fallbacks, errors, sorted(formats)

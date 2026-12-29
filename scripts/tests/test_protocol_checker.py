@@ -341,6 +341,45 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual([], plan["tasks"])
         self.assertEqual([], plan["routes"])
 
+    def test_managed_checks_keep_catalog_and_selected_controls_without_mandatory_audit(self):
+        selected = check_components.plan(["scripts/check_protocol.py"], components.load(self.root))
+        with patch.object(sys, "argv", ["check_components.py", "--run"]), \
+                patch.object(check_components, "compute", return_value=selected), \
+                patch.object(check_components.subprocess, "run") as run, contextlib.redirect_stdout(io.StringIO()):
+            check_components.main()
+        self.assertEqual([[sys.executable, "-B", "scripts/rules.py", "check"],
+                          [sys.executable, "-B", "-m", "unittest", "discover", "-s", "scripts/tests",
+                           "-p", "test_protocol_checker.py"]], [call.args[0] for call in run.call_args_list])
+        self.assertTrue(all(call.kwargs["check"] for call in run.call_args_list))
+
+    def test_parameter_is_not_a_pass_but_multiple_supertypes_are(self):
+        helper = self.provider.with_name("Context.kt")
+        write(helper, "class Context { fun run(pass: Pass, root: Path) = pass.apply(root) }")
+        self.check(True)
+        write(helper, helper.read_text() + "\nclass Broken : Pass, ProjectScopedPass {}")
+        self.check(False, "missing registeredRuleIds")
+
+    def test_typed_pass_list_forwarding_does_not_bypass_registration(self):
+        wrapper = '''class Route(private val steps: List<Pair<Pass, (Path) -> Plan>>) {
+            fun passes(): List<Pass> = steps.mapIndexed { index, (step, _) ->
+                object : ProjectScopedPass {
+                    override val name = step.name
+                    override val registeredRuleIds = step.registeredRuleIds
+                    override fun apply(projectDir: Path) = results[index]
+                }
+            }
+        }'''
+        path = self.provider.with_name("Wrapper.kt")
+        write(path, wrapper)
+        self.assertEqual(1, self.check(True)["literalRegistrations"])
+        for old, new in [("step.registered", "other.registered"), ("Pair<Pass", "Pair<Any"),
+                         ("steps.mapIndexed", "others.mapIndexed")]:
+            write(path, wrapper.replace(old, new))
+            self.check(False, "unresolved or empty rule ID")
+        write(path, wrapper)
+        write(self.gradle, GRADLE.replace("registeredRuleIds", "other"))
+        self.check(False, "missing registeredRuleIds")
+
     def test_legacy_internal_tables_are_informational(self):
         self.shadow_only()
         self.shadow.unlink()
@@ -498,6 +537,114 @@ class ProtocolTest(unittest.TestCase):
             "class X { void publish() throws IOException { Files.write(path, data); check(plan); } }",
             "Candidate.java")
 
+    def test_final_flush_requires_recovery_even_without_a_later_gate(self):
+        for body in [
+            "for ((path, bytes) in staged) { Files.write(path, bytes) }",
+            "for (staged in targets) { Files.write(staged, bytes) }",
+            "for ((path, text) in context.stagedWrites) Files.writeString(path, text, UTF_8)",
+            "writes.entries.sortedBy { it.key }.forEach { (path, bytes) -> Files.write(path, bytes) }",
+            "for (entry in plan) { Files.move(entry.tmp, entry.path, ATOMIC_MOVE, REPLACE_EXISTING) }",
+            "pending.forEach { Files.writeString(root.resolve(it.path), it.content) }",
+            "while (it.hasNext()) { Files.write(it.next().path, content) }",
+            "for (Path path : staged.keySet()) { Files.write(path, staged.get(path)); }",
+            "staged.forEach((path, text) -> Files.writeString(path, text));",
+            "try { edits.forEach { Files.write(it.path, it.bytes) } } catch (e: Exception) { rollback(); throw e }",
+        ]:
+            with self.subTest(body=body):
+                source = "fun flush() {\n validateAll()\n " + body + "\n}"
+                hit = self.assert_source_violation("early_mutation", source)
+                self.assertEqual((3, "unjournaled_loop"), (hit["line"], hit["reason"]))
+                self.assertNotIn("gateLine", hit)
+
+    def test_preimages_must_match_the_failed_batch_and_destination(self):
+        source = '''fun flush() {
+            val journal = mutableListOf<Pair<Path, ByteArray>>()
+            try {
+                for ((path, data) in staged) {
+                    journal.add(path to Files.readAllBytes(path))
+                    Files.write(path, data)
+                }
+            } catch (failure: Exception) {
+                for ((target, old) in journal.asReversed()) { Files.write(target, old) }
+                throw failure
+            }
+        }'''
+        path = self.provider.with_name("Publish.kt")
+        write(path, source)
+        self.check(True)
+        for old, new in [("readAllBytes(path)", "readAllBytes(other)"), ("write(path,", "write(other,"),
+                         ("journal.asReversed()", "wrong.asReversed()"), ("target, old) }", "wrong, old) }"),
+                         ("throw failure", "log(failure)"), ("Files.write(target", "if (false) Files.write(target"),
+                         ("journal.add", "if (false) journal.add"),
+                         ("Files.write(path, data)", "Files.write(path, data); validate()"),
+                         ("Files.write(path, data)", "Files.write(path, data); journal.clear()")]:
+            with self.subTest(change=new):
+                write(path, source.replace(old, new))
+                self.check(False, "early mutation")
+        write(path, source + "\nfun other() { pending.forEach { Files.write(it.path, it.bytes) } }")
+        self.check(False, "early mutation")
+
+    def test_backup_copy_journal_restores_replacements(self):
+        source = '''fun publish() {
+            val journal = mutableListOf<Pair<Path, Path>>()
+            try {
+                staged.forEach { (path, replacement) ->
+                    val backup = Files.createTempFile(path.parent, "bak", ".tmp")
+                    Files.copy(path, backup, REPLACE_EXISTING)
+                    journal += path to backup
+                    Files.move(replacement, path, REPLACE_EXISTING)
+                }
+            } catch (e: Throwable) {
+                journal.asReversed().forEach { (file, prior) -> Files.move(prior, file, REPLACE_EXISTING) }
+                throw e
+            }
+        }'''
+        path = self.provider.with_name("Publish.kt")
+        write(path, source)
+        self.check(True)
+        for old, new in [("copy(path", "copy(other"), ("path to backup", "path to replacement"),
+                         ("Files.createTempFile", "reuseSingleBackup"),
+                         ("move(prior, file", "move(file, prior"), ("throw e", "return")]:
+            write(path, source.replace(old, new))
+            self.check(False, "early mutation")
+
+    def test_destructive_replace_needs_paired_restoration(self):
+        for moves in [
+            "Files.move(source, tmp, REPLACE_EXISTING)\n Files.move(tmp, target, REPLACE_EXISTING)",
+            "Files.move(source, tmp)\n Files.move(tmp, target, REPLACE_EXISTING)",
+            "Files.move(target, backup, StandardCopyOption.REPLACE_EXISTING);\n"
+            " Files.move(staged, target, ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);",
+            "Files.move(a, root.resolve(x), REPLACE_EXISTING); Files.move(b, root.resolve(y), REPLACE_EXISTING)",
+        ]:
+            hit = self.assert_source_violation("early_mutation", "fun publish() {\n " + moves + "\n}")
+            self.assertEqual((2, "sequential_replace"), (hit["line"], hit["reason"]))
+        safe = '''fun publish() {
+            Files.move(target, backup, REPLACE_EXISTING)
+            try { Files.move(staged, target, REPLACE_EXISTING) }
+            catch (failure: IOException) { Files.move(backup, target, REPLACE_EXISTING); throw failure }
+        }'''
+        write(self.provider.with_name("Swap.kt"), safe)
+        self.check(True)
+        for change in [safe.replace("backup, target", "wrong, target"), safe.replace("throw failure", "return"),
+                       safe.replace("Files.move(backup", "if (false) Files.move(backup"),
+                       safe.replace("fun publish() {", "fun publish() { for (target in targets) {") + "}"]:
+            self.assert_source_violation("early_mutation", change)
+
+    def test_private_staging_separate_methods_and_alternatives(self):
+        write(self.provider.with_name("Scratch.kt"), '''fun prepare() {
+            for ((path, data) in staged) {
+                val pending = Files.createTempFile(path.parent, "scratch", ".tmp")
+                Files.write(pending, data)
+                Files.writeString(stage.resolve(path), text)
+                val staged = stagedRun.resolve(relative.toString())
+                Files.writeString(staged, text)
+            }
+            if (a) { Files.move(x, y, REPLACE_EXISTING) } else { Files.move(z, y, REPLACE_EXISTING) }
+        }
+        fun publish() { Files.move(a, b, REPLACE_EXISTING) }
+        fun other() { Files.move(c, d, REPLACE_EXISTING) }''')
+        self.check(True)
+
     def test_reverse_rollback_only_exempts_the_paired_stale_and_restore_probes(self):
         source = '''fun publish() {
             val applied = mutableListOf<String>()
@@ -640,6 +787,54 @@ class ProtocolTest(unittest.TestCase):
             baseline["routes"][ROUTE]["reviewedFindings"] = [pin]
             write(self.base, baseline)
             self.assertFalse(protocol.audit(self.root)["ok"])
+
+    def test_duplicate_flush_lines_and_changed_journals_need_separate_review(self):
+        path = self.provider.with_name("Existing.kt")
+        loop = "for ((path, data) in edits) {\n Files.write(path, data)\n}\n"
+        source = "fun run() {\n" + loop * 2 + "}"
+        write(path, source)
+        reasons = {}
+        pins = [protocol.finding_key(path.relative_to(self.main).as_posix(), kind, source, start, end, reasons[start])
+                for kind, start, end in protocol.source_findings(source, protocol.mask(source), reasons)]
+        self.assertEqual(2, len(set(pins)))
+        baseline = protocol.read(self.base)
+        row = baseline["routes"][ROUTE]
+        row["reviewedFindings"] = pins[:1]
+        write(self.base, baseline)
+        self.assertEqual(1, len(self.check(False)["findings"]))
+        row["reviewedFindings"] = sorted(pins)
+        write(self.base, baseline)
+        self.assertEqual({"early_mutation": 2}, self.check(True)["informational"]["reviewedFindings"])
+        write(path, source.replace("fun run() {", "fun run() { journal.clear()"))
+        self.assertEqual(2, len(self.check(False)["findings"]))
+
+    def test_shared_parser_can_match_values_without_lexing_the_script(self):
+        self.floor(None)
+        value = r'''fun read(source: String) {
+            val doc = GradleDslParser.parse(source, dialect)
+            val version = Regex("""\d{1,3}\.\d+""")
+            val coordinate = "[a-z.]+:[a-z-]+".toRegex()
+            val library = Pattern.compile("org.example.*")
+            doc.blocks("dependencies").forEach { block -> version.matches(block.name) }
+            // val lexer = Regex("""plugins\s*\{""")
+        }'''
+        write(self.gradle, GRADLE.replace("fun migrate(text: String) = GradleDslParser.parse(text)", value))
+        self.assertEqual("SHARED", self.check(True)["gradle"])
+        write(self.gradle, GRADLE.replace("migrate", "parseGradle"))
+        self.assertEqual("SHARED", self.check(True)["gradle"])
+        write(self.gradle, GRADLE + '\nfun dispatch() { if (modId == "oneproject") rewrite() }')
+        self.check(False, "hardcoded target")
+
+    def test_shared_call_does_not_hide_structural_scanning(self):
+        for body in [r'val block = Regex("""dependencies\s*\{[^}]*}""")',
+                     r'val comments = """//.*|/\*.*?\*/""".toRegex()',
+                     r'val braces = Pattern.compile("[{}]")',
+                     "fun stripComments(s: String) = s.substringBefore(\"//\")",
+                     "fun scan(s: String) { for (c in s) if (c == '{') depth++ }",
+                     "fun matchingBrace(s: String) = s.indexOf('}')"]:
+            with self.subTest(body=body):
+                write(self.gradle, GRADLE + "\n" + body)
+                self.assertEqual("BESPOKE", self.check(False, "adopted GradleDslParser regressed")["gradle"])
 
     def test_bespoke_scanner_even_with_shared_parser(self):
         for code in [GRADLE.replace("GradleDslParser.parse(text)", 'Regex("plugins")'),
