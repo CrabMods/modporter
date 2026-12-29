@@ -400,9 +400,8 @@ internal class Fabric262To2612GradleAndResourcePass(
                 )
             }
             val coordinates = declarations.coordinates
-            // Only Minecraft and SDK coordinates are rewritten below. Check third-party inputs
-            // against the effective properties before any edit changes their source offsets.
-            checkThirdParty262Dependencies(buildFile, updated, coordinates, effectiveProps, exec)
+            // Verify property-backed coordinates before any edit changes their source offsets.
+            checkDependencyVersions(buildFile, updated, buildDialect, declarations, effectiveProps, exec)
             val coordEdits = mutableListOf<GradleDslTextEdit>()
             val mcLitRx = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
             for (arg in coordinates) {
@@ -877,6 +876,7 @@ internal class Fabric262To2612GradleAndResourcePass(
     private data class DependencyDeclarations(
         val coordinates: List<GradleDslToken>,
         val unsupported: List<Int>,
+        val possibleOverrides: Set<String>,
     )
 
     private fun dependencyDeclarations(script: String, dialect: GradleDslDialect): DependencyDeclarations {
@@ -889,6 +889,32 @@ internal class Fabric262To2612GradleAndResourcePass(
         val coordinate = Regex("""[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[^\s:]+""")
         val result = mutableListOf<GradleDslToken>()
         val unsupported = mutableListOf<Int>()
+        val possibleOverrides = mutableSetOf<String>()
+        fun scanExpressions(tokens: List<GradleDslToken>, source: String, base: Int) {
+            val code = tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+            for ((i, token) in code.withIndex()) {
+                val previous = code.getOrNull(i - 1)?.text
+                val next = code.getOrNull(i + 1)
+                val name = if (previous in setOf(".", "?.")) {
+                    token.unquotedLiteralOrNull(dialect) ?: token.text.trim('`')
+                } else token.text.trim('`')
+                // A getter can leak the handler even if add() is in another statement.
+                if (name == "getDependencies" && next?.text == "(") {
+                    unsupported.add(base + token.startOffset)
+                }
+                if (next?.kind in setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN, GradleDslTokenKind.ARROW) ||
+                    previous in setOf("def", "val", "var") ||
+                    (previous == "[" && next?.text == "]" && code.getOrNull(i + 2)?.text == "=") ||
+                    (previous == "(" && code.getOrNull(i - 2)?.text in setOf("set", "setProperty", "put"))) {
+                    possibleOverrides.add(token.unquotedLiteralOrNull(dialect) ?: name)
+                }
+                for (span in token.interpolations) {
+                    val expression = span.slice(source).drop(1)
+                    scanExpressions(GradleDslParser.lex(expression, dialect).first, expression, base + span.startOffset + 1)
+                }
+            }
+        }
+        scanExpressions(doc.tokens, script, 0)
         for (statement in doc.allStatements) {
             val block = statement.trailingBlock
             if (statement.ownerChain.any { it.substringBefore('.') in setOf("tasks", "task", "buildscript") }) continue
@@ -949,13 +975,14 @@ internal class Fabric262To2612GradleAndResourcePass(
                 result.add(arg)
             }
         }
-        return DependencyDeclarations(result, unsupported)
+        return DependencyDeclarations(result, unsupported, possibleOverrides)
     }
 
-    private fun checkThirdParty262Dependencies(
+    private fun checkDependencyVersions(
         buildFile: Path,
         buildText: String,
-        arguments: List<GradleDslToken>,
+        dialect: GradleDslDialect,
+        declarations: DependencyDeclarations,
         effectiveProps: Map<String, String>,
         exec: RuleExecution,
     ) {
@@ -968,11 +995,39 @@ internal class Fabric262To2612GradleAndResourcePass(
             effectiveProps[key] ?: m.value
         }
 
+        // Only a single project property can prove the complete interpolated game version.
+        // Groovy also exposes project properties directly. A local binding can shadow them.
+        val groovyProperty = Regex("""(?:project\.)?([A-Za-z_][A-Za-z0-9_]*)""")
+        val propertyCall = Regex("""(?:project\.)?property\((['"])([A-Za-z0-9_.-]+)\1\)""")
+        fun verifiedMinecraftVersion(arg: GradleDslToken, version: String): Boolean {
+            val reference = arg.interpolations.singleOrNull()?.slice(buildText) ?: return false
+            if (reference != version) return false
+            val expression = reference.drop(1).removeSurrounding("{", "}")
+            val call = propertyCall.matchEntire(expression)
+            if (dialect == GradleDslDialect.KOTLIN && call?.groupValues?.get(1) == "'") return false
+            val key = when {
+                call != null -> call.groupValues[2]
+                dialect == GradleDslDialect.GROOVY -> groovyProperty.matchEntire(expression)?.groupValues?.get(1)
+                else -> null
+            } ?: return false
+            return effectiveProps[key] == TARGET_MC_VERSION && key !in declarations.possibleOverrides &&
+                expression.substringBefore('.').substringBefore('(') !in declarations.possibleOverrides
+        }
+
         val reported = mutableSetOf<String>()
-        for (arg in arguments) {
+        for (arg in declarations.coordinates) {
             val lineNo = lineNumberAt(buildText, arg.startOffset)
             val raw = arg.text.drop(1).dropLast(1)
-            if (knownSdkPrefixes.any { raw.startsWith(it) } || raw.startsWith("com.mojang:minecraft:")) continue
+            if (raw.startsWith("com.mojang:minecraft:")) {
+                val version = raw.substringAfter("com.mojang:minecraft:")
+                if ('$' in version && !verifiedMinecraftVersion(arg, version)) {
+                    exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                        "[AMBIGUOUS_OWNERSHIP] Cannot verify the interpolated Minecraft version as $TARGET_MC_VERSION."
+                    )
+                }
+                continue
+            }
+            if (knownSdkPrefixes.any { raw.startsWith(it) }) continue
             val m = coordRx.matchEntire(arg.text)
             if (m == null) {
                 exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(

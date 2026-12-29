@@ -180,6 +180,35 @@ class Fabric262To2612ManagedLoomTest {
     }
 
     @Test
+    fun `source set receivers cannot escape through aliases or closures`() {
+        val project = Files.createDirectory(root.resolve("source-alias"))
+        val build = project.resolve("build.gradle")
+        for (script in listOf(
+            "def j = sourceSets.main.java; j.source(sourceSets.test.java)",
+            "def j = sourceSets.main.java; j.source(other)",
+            "def sets = project.sourceSets; sets.main.resources.setFrom(other)",
+            "def read = { sourceSets.main.java }; read().source(other)",
+            "configure(sourceSets.main.resources) { from(other) }",
+            "sourceSets { main { def j = java; later { j.source(other) } } }",
+            "def j = project.getSourceSets().main.java",
+            "def j = project['sourceSets'].main.java",
+            "def j = project.property('sourceSets').main.java",
+            "def s = \"\${capture(sourceSets.main.java)}\"",
+            "sourceSets.main.java.srcDirs += 'extra'; capture(sourceSets.main.java)",
+        )) {
+            build.writeText(script)
+            val sdk = Fabric262To2612SdkContext()
+            val result = Fabric262To2612GradleAndResourcePass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric262To2612ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        kts.writeText("""val j = sourceSets["main"].java; afterEvaluate { j.source(other) }""")
+        assertFailsWith<Fabric262To2612ProjectLayout.UnsupportedRoots> { Fabric262To2612ProjectLayout.inspect(project) }
+    }
+
+    @Test
     fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
         val project = Files.createDirectory(root.resolve("project"))
         val resources = Files.createDirectories(project.resolve("src/main/resources"))
@@ -238,6 +267,68 @@ class Fabric262To2612ManagedLoomTest {
             assertEquals(script, build.readText())
             assertEquals(original, props.readText())
         }
+    }
+
+    @Test
+    fun `dependency getter calls cannot escape through chained calls or aliases`() {
+        val build = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val original = "minecraft_version=26.2\n"
+        props.writeText(original)
+        val bad = "'implementation', 'example:bad:1.0+26.2'"
+        for (declaration in listOf(
+            "project.getDependencies().add($bad)",
+            "def deps = getDependencies /* handler */ (); deps.add($bad)",
+            "afterEvaluate { project?.getDependencies()?.add($bad) }",
+            "def dep = project.'getDependencies'().add($bad)",
+            "def s = \"\${project.getDependencies().add($bad)}\"",
+        )) {
+            val script = "dependencies { minecraft 'com.mojang:minecraft:26.2' }\n$declaration"
+            build.writeText(script)
+            val result = pass.apply(root)
+            assertTrue(result.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY && it.line == 2
+            }, declaration)
+            assertEquals(script, build.readText())
+            assertEquals(original, props.readText())
+        }
+        build.writeText("// project.getDependencies().add($bad)\ndef label = 'getDependencies()'\n")
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals("minecraft_version=26.1.2\n", props.readText())
+    }
+
+    @Test
+    fun `interpolated Minecraft must prove the exact effective target before any writes`() {
+        val build = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val original = "minecraft_version=26.2\nstale=26.2\nshadow=26.1.2\n"
+        props.writeText(original)
+        for (version in listOf(
+            "\${project.missing}", "\$unknown", "\${project.stale}", "\${project.pickVersion()}",
+            "\${project.minecraft_version}-preview", "\${project.minecraft_version}\$suffix", "\$shadow",
+        )) {
+            val script = "def shadow = '26.2'\ndependencies { add('minecraft', \"com.mojang:minecraft:$version\") }"
+            build.writeText(script)
+            val result = pass.apply(root)
+            assertTrue(result.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY
+            }, version)
+            assertEquals(script, build.readText())
+            assertEquals(original, props.readText())
+        }
+        val script = "println project.minecraft_version\ndependencies { minecraft \"com.mojang:minecraft:\${project.minecraft_version}\" }"
+        build.writeText(script)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals(script, build.readText())
+        assertEquals(original.replace("minecraft_version=26.2", "minecraft_version=26.1.2"), props.readText())
+        val kts = Files.move(build, root.resolve("build.gradle.kts"))
+        val kotlin = """dependencies { minecraft("com.mojang:minecraft:${'$'}{project.property("minecraft_version")}") }"""
+        kts.writeText(kotlin)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        val unresolved = kotlin.replace("minecraft_version", "missing")
+        kts.writeText(unresolved)
+        assertTrue(pass.apply(root).refusals.any { "AMBIGUOUS_OWNERSHIP" in it.reason })
+        assertEquals(unresolved, kts.readText())
     }
 
     @Test
