@@ -132,4 +132,55 @@ class Forge1192SoundnessTest {
         assertEquals("uploadArchives { custom() }", build.rewriteBuildGradle("uploadArchives { custom() }"))
         assertFailsWith<ProjectRefusal> { build.rewriteBuildGradle("uploadArchives {") }
     }
+
+    @Test fun sharedGradleDslParserScopesSettingsSourcesAndCopyTasks(@org.junit.jupiter.api.io.TempDir temp: Path) {
+        val project = java.nio.file.Files.createDirectories(temp.resolve("proj"))
+        java.nio.file.Files.createDirectories(project.resolve("src/main/resources"))
+        java.nio.file.Files.createDirectories(project.resolve("src/generated/resources"))
+        java.nio.file.Files.writeString(
+            project.resolve("settings.gradle"),
+            """
+            // include ':commented'
+            def note = "include ':quoted'"
+            include ':common', ':forge'
+            """.trimIndent()
+        )
+        assertEquals(listOf(":common", ":forge"), Forge1192BackportJavaLayout.settingsSubprojects(project))
+
+        java.nio.file.Files.writeString(project.resolve("settings.gradle"), "pluginManagement {\n include ':broken'\n")
+        assertFailsWith<ProjectRefusal> { Forge1192BackportJavaLayout.settingsSubprojects(project) }
+        java.nio.file.Files.delete(project.resolve("settings.gradle"))
+
+        java.nio.file.Files.writeString(
+            project.resolve("build.gradle"),
+            """
+            // srcDir '../escape'
+            sourceSets {
+                main {
+                    resources {
+                        srcDir 'src/generated/resources'
+                    }
+                }
+            }
+            """.trimIndent()
+        )
+        assertEquals(
+            listOf("src/main/resources", "src/generated/resources"),
+            Forge1192BackportJavaLayout.sourceRoots(project, resources = true)
+        )
+
+        val copyBuild = """
+            task replaceResources {
+                // doLast is mentioned only in a comment
+                copy {
+                    from('extra')
+                    into processResources.destinationDir
+                }
+            }
+        """.trimIndent()
+        val rewritten = build.rewriteBuildGradle(copyBuild)
+        assertTrue("mustRunAfter processResources" in rewritten)
+        assertTrue("doLast {" in rewritten)
+        assertTrue("classes.dependsOn 'replaceResources'" in rewritten)
+    }
 }

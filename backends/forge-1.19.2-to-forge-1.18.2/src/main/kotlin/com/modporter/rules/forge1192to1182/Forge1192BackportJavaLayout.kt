@@ -1,6 +1,8 @@
 package com.modporter.rules.forge1192to1182
 
-import com.modporter.platforms.SourceMask
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.OwnedPaths
 import com.modporter.core.pipeline.ProjectRefusal
 import java.nio.ByteBuffer
@@ -13,10 +15,9 @@ import java.nio.file.Path
 
 /** Discovers Java source and resource roots across single-module and multi-module Forge 1.19.2 layouts. */
 internal object Forge1192BackportJavaLayout {
-    private val rootStatement = Regex(
-        """(?m)^[ \t]*((?:(?:sourceSets\.(?:main|test)\.)?(?:java|resources)\.)?srcDirs?|sourceSets\.(?:main|test)\.(?:java|resources)\.setSrcDirs|setSrcDirs)\b[ \t]*(.*)$"""
+    private val rootHeadRegex = Regex(
+        """^(?:(?:sourceSets\.(?:main|test)\.)?(?:java|resources)\.)?srcDirs?$|^sourceSets\.(?:main|test)\.(?:java|resources)\.setSrcDirs$|^setSrcDirs$"""
     )
-    private val closureLabel = Regex("""([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)[ \t]*$""")
     private val quoted = Regex("""(['"])([^"'\\]+)\1""")
     private val rootDirPrefix = Regex("""^\$(?:\{(?:rootDir|projectDir)\}|(?:rootDir|projectDir))/""")
 
@@ -33,16 +34,14 @@ internal object Forge1192BackportJavaLayout {
         val settingsFile = OwnedPaths.resolve(project, "settings.gradle")
         if (!Files.isRegularFile(settingsFile)) return emptyList()
         val raw = Files.readString(settingsFile)
-        val masked = SourceMask.mask(raw, literals = false)
-        val executable = SourceMask.mask(raw).lines()
+        val doc = GradleDslParser.parse(raw, GradleDslDialect.GROOVY)
+        if (!doc.isBalanced) throw ProjectRefusal("Cannot establish Groovy settings structure")
         val out = linkedSetOf<String>()
-        for ((index, line) in masked.lineSequence().withIndex()) {
-            if (!executable[index].trimStart().startsWith("include")) continue
-            val trimmed = line.trim()
-            if (!trimmed.startsWith("include ") && !trimmed.startsWith("include(")) continue
-            val rest = trimmed.removePrefix("include").trim().removeSurrounding("(", ")")
-            for (q in quoted.findAll(rest)) {
-                val colonPath = q.groupValues[2].trim().trimStart(':')
+        for (stmt in doc.calls(target = "include")) {
+            for (tok in stmt.tokens.drop(1)) {
+                if (tok.kind != GradleDslTokenKind.STRING) continue
+                val literal = tok.unquotedLiteralOrNull(GradleDslDialect.GROOVY) ?: continue
+                val colonPath = literal.trim().trimStart(':')
                 if (colonPath.isNotEmpty() && !colonPath.startsWith("$")) {
                     out += ":$colonPath"
                 }
@@ -123,32 +122,33 @@ internal object Forge1192BackportJavaLayout {
         val kind = if (resources) "resources" else "java"
         val test = linkedSetOf("src/test/$kind")
         var replacedMain = false
-        val code = SourceMask.mask(buildText)
-        val text = SourceMask.mask(buildText, literals = false)
-
-        for (statement in rootStatement.findAll(text)) {
-            val member = statement.groups[1] ?: continue
-            if (!code.startsWith(member.value, member.range.first)) continue
-            val scope = owners(code, member.range.first)
-            val method = member.value.substringAfterLast('.')
-            val isResourceStmt = ".resources." in member.value || "resources" in scope
-            if (isResourceStmt != resources) continue
-            val isTest = ".test." in member.value || scope.any { "test" in it.split('.') }
-            if (isTest && !includeTests) continue
-            val rawArgs = statement.groupValues[2].trim()
-                .replace(Regex("""\s+(?:\.?\s*(?:include|exclude)\b.*)$"""), "")
-                .trim()
-            val isPlusEq = rawArgs.startsWith("+=")
-            val replaced = method == "setSrcDirs" || (rawArgs.startsWith("=") && !isPlusEq)
-            val values = rawArgs.removePrefix("+=").removePrefix("=").trim().removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
-            val paths = sourceNames(values) ?: throw ProjectRefusal("Unproved source directory declaration")
-            paths.forEach { OwnedPaths.resolve(forgeRoot, it) }
-            val target = if (isTest) test else configured
-            if (replaced) {
-                target.clear()
-                if (!isTest) replacedMain = true
+        if (buildText.isNotEmpty()) {
+            val doc = GradleDslParser.parse(buildText, GradleDslDialect.GROOVY)
+            if (!doc.isBalanced) throw ProjectRefusal("Cannot establish Groovy build structure")
+            for (stmt in doc.allStatements) {
+                val memberName = stmt.headName ?: continue
+                if (!rootHeadRegex.matches(memberName)) continue
+                val scope = stmt.ownerChain
+                val method = memberName.substringAfterLast('.')
+                val isResourceStmt = ".resources." in memberName || "resources" in scope
+                if (isResourceStmt != resources) continue
+                val isTest = ".test." in memberName || scope.any { "test" in it.split('.') }
+                if (isTest && !includeTests) continue
+                val afterHead = stmt.rawText.removePrefix(memberName).trim()
+                    .replace(Regex("""\s+(?:\.?\s*(?:include|exclude)\b.*)$"""), "")
+                    .trim()
+                val isPlusEq = afterHead.startsWith("+=")
+                val replaced = method == "setSrcDirs" || (afterHead.startsWith("=") && !isPlusEq)
+                val values = afterHead.removePrefix("+=").removePrefix("=").trim().removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
+                val paths = sourceNames(values) ?: throw ProjectRefusal("Unproved source directory declaration")
+                paths.forEach { OwnedPaths.resolve(forgeRoot, it) }
+                val target = if (isTest) test else configured
+                if (replaced) {
+                    target.clear()
+                    if (!isTest) replacedMain = true
+                }
+                target.addAll(paths)
             }
-            target.addAll(paths)
         }
 
         if (!replacedMain) {
@@ -218,20 +218,6 @@ internal object Forge1192BackportJavaLayout {
             }
         }
         return files.sorted()
-    }
-
-    private fun owners(code: String, limit: Int): List<String> {
-        val stack = mutableListOf<String>()
-        for (i in 0 until limit) {
-            when (code[i]) {
-                '{' -> {
-                    val beginning = code.lastIndexOf('\n', i - 1) + 1
-                    stack += closureLabel.find(code.substring(beginning, i))?.groupValues?.get(1).orEmpty()
-                }
-                '}' -> if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex)
-            }
-        }
-        return stack
     }
 
     private fun sourceNames(arguments: String): List<String>? {

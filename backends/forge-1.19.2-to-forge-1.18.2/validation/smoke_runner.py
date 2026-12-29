@@ -224,25 +224,33 @@ def _verify_payload(archive: zipfile.ZipFile, identity: tuple[str, str, str, str
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
+    parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
     repo_root = Path(__file__).resolve().parents[3]
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import zip_consumer
+    import prepare_forge1182_backport_sdk as backport_sdk
+
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    producer_sha = _sha256(distribution)
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
 
-    cli_java = _resolve_java("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
+    _resolve_java("MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME", "MODPORTER_JAVA_17_HOME")
     if args.java_17 is not None:
         j17_cand = args.java_17.resolve(strict=True)
         jdk17_java = j17_cand if j17_cand.is_file() else (j17_cand / "bin" / ("java.exe" if os.name == "nt" else "java")).resolve(strict=True)
@@ -260,30 +268,8 @@ def main(argv: list[str] | None = None) -> int:
         effective_gradle_home = (work / "gradle-home").resolve()
         effective_gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FORGE1182_BACKPORT_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FORGE1182_BACKPORT_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is not None:
-        sdk_lock = sdk_lock_raw.resolve(strict=True)
-        sdk_mode = "explicit"
-    else:
-        prep_script = repo_root / "scripts" / "prepare_forge1182_backport_sdk.py"
-        if not prep_script.is_file():
-            raise FileNotFoundError(f"Missing SDK bootstrap script: {prep_script}")
-        sdk_bootstrap = work / "sdk-bootstrap"
-        sdk_lock = work / "sdk" / "sdk-lock.json"
-        subprocess.run([
-            sys.executable, "-B", str(prep_script),
-            "--work", str(sdk_bootstrap),
-            "--output", str(sdk_lock),
-            "--java-17", str(jdk17_home),
-            "--gradle-home", str(effective_gradle_home),
-            "--repo", str(repo_root),
-        ], check=True)
-        sdk_lock = sdk_lock.resolve(strict=True)
-        sdk_mode = "bootstrapped"
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
+    sdk_mode = "zip-first-use"
 
     input_dir = work / "input-smoke"
     ported_dir = work / "ported"
@@ -293,15 +279,15 @@ def main(argv: list[str] | None = None) -> int:
     identity = _fixture_identity(input_dir)
 
     subprocess.run([
-        cli_java, "-jar", str(jar_path), "port",
+        cli, "port",
         "--src", str(input_dir),
         "--out", str(ported_dir),
         "--from", "forge@1.19.2",
         "--to", "forge@1.18.2",
-        "--experimental", "--offline",
-        "--sdk-lock", str(sdk_lock),
+        "--experimental",
         "--report", str(report_path),
     ], check=True)
+    backport_sdk.verify_lock(sdk_lock)
     report_text = report_path.read_text(encoding="utf-8")
     if not all(f"**Total {metric}**: 0" in report_text for metric in ("errors", "skipped")):
         raise RuntimeError("Port report recorded errors or skipped shapes")
@@ -322,6 +308,9 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError("Expected exactly one production archive")
     with zipfile.ZipFile(built_jars[0]) as archive:
         _verify_payload(archive, identity)
+
+    if _sha256(distribution) != producer_sha:
+        raise RuntimeError("Distribution archive bytes changed during smoke run")
 
     result_payload = {
         "passed": True,

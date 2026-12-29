@@ -132,8 +132,8 @@ def sdk_files(catalog):
     paths = {"scripts/" + name for name in (
         "zip_sdk.py", "prepare_legacy_sdk.py", "legacy_forge_standalone.py", "legacy_forge_inputs.json",
         "forge1122_standalone.py", "standalone_release_inputs.py", "prepare_forge1165_sdk.py",
-        "prepare_forge1182_sdk.py", "prepare_forge1192_sdk.py", "prepare_forge1201_sdk.py",
-        "prepare_forge1192_backport_sdk.py")}
+        "prepare_forge1182_sdk.py", "prepare_forge1192_sdk.py", "prepare_forge1182_backport_sdk.py",
+        "prepare_forge1201_sdk.py", "prepare_forge1192_backport_sdk.py")}
     paths.add("gradle/wrapper/gradle-wrapper.jar")
     for route in sdk_routes:
         prefix = f"backends/{route}/"

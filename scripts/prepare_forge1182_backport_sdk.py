@@ -56,6 +56,22 @@ def verify_lock(lock_path: Path) -> dict:
     return body
 
 
+def bootstrap_sdks(
+    work: Path,
+    out_lock_path: Path,
+    repo_root: Path,
+    java17: Path,
+    gradle_home: Path,
+    emit_forward_lock: Path | None = None,
+) -> Path:
+    resolved_out = out_lock_path.resolve()
+    fwd_lock = emit_forward_lock.resolve() if emit_forward_lock else (resolved_out.parent / "sdk-lock-1182-to-1192.json").resolve()
+    fwd.bootstrap_sdks(work, fwd_lock, repo_root, java17, gradle_home)
+    write_reversed_lock(fwd_lock, resolved_out)
+    verify_lock(resolved_out)
+    return resolved_out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", type=Path, required=True)
@@ -84,10 +100,8 @@ def main(argv: list[str] | None = None) -> int:
         else (args.work / "gradle-home").resolve()
     )
     fwd_lock = args.emit_forward_lock.resolve() if args.emit_forward_lock else (args.output.parent / "sdk-lock-1182-to-1192.json").resolve()
-    fwd.bootstrap_sdks(args.work, fwd_lock, repo_root, java17, gradle_home)
-    write_reversed_lock(fwd_lock, args.output.resolve())
-    verify_lock(args.output)
-    print(json.dumps({"sdkLock": str(args.output.resolve()), "forwardSdkLock": str(fwd_lock)}, indent=2))
+    out_lock = bootstrap_sdks(args.work, args.output, repo_root, java17, gradle_home, emit_forward_lock=fwd_lock)
+    print(json.dumps({"sdkLock": str(out_lock), "forwardSdkLock": str(fwd_lock)}, indent=2))
     return 0
 
 

@@ -1,8 +1,10 @@
 package com.modporter.rules.forge1192to1182
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.OwnedPaths
 import com.modporter.core.pipeline.ProjectRefusal
-import com.modporter.platforms.SourceMask
 import org.codehaus.groovy.ast.ASTNode
 import org.codehaus.groovy.ast.CodeVisitorSupport
 import org.codehaus.groovy.ast.expr.BinaryExpression
@@ -12,13 +14,18 @@ import org.codehaus.groovy.ast.expr.Expression
 import org.codehaus.groovy.ast.expr.GStringExpression
 import org.codehaus.groovy.ast.expr.ListExpression
 import org.codehaus.groovy.ast.expr.MethodCallExpression
+import org.codehaus.groovy.ast.expr.PropertyExpression
 import org.codehaus.groovy.ast.expr.TupleExpression
+import org.codehaus.groovy.ast.expr.VariableExpression
 import org.codehaus.groovy.ast.stmt.ExpressionStatement
 import org.codehaus.groovy.control.SourceUnit
 import java.nio.file.Path
 
-/** Stop at Groovy's conversion phase. Never compile, evaluate, resolve imports or run AST transforms. */
+/** Stop at Groovy's conversion phase and shared GradleDslParser balance checks. Never compile, evaluate, resolve imports or run AST transforms. */
 internal class Forge1192BuildSyntax(private val text: String) {
+    private val dsl = GradleDslParser.parse(text, GradleDslDialect.GROOVY).also {
+        if (!it.isBalanced) throw ProjectRefusal("Cannot establish Groovy build structure")
+    }
     private val module = try {
         SourceUnit.create("build.gradle", text).run {
             parse()
@@ -84,7 +91,7 @@ internal class Forge1192BuildSyntax(private val text: String) {
                 super.visitMethodCallExpression(call)
             }
         })
-        for (match in Regex("""\baccessTransformer\b""").findAll(SourceMask.mask(text))) {
+        for (match in Regex("""\baccessTransformer\b""").findAll(GradleDslParser.maskCode(text, GradleDslDialect.GROOVY))) {
             if (match.range.first !in seen) throw ProjectRefusal("Unproved accessTransformer declaration")
         }
         return paths
@@ -133,6 +140,20 @@ internal class Forge1192BuildSyntax(private val text: String) {
             }
             blocks.add(range)
         }
+        // Also retire top-level tasks.<retired>.* statements (e.g. tasks.curseforge.dependsOn build)
+        // ONLY when the owning publishing plugin itself is retired.
+        for (stmt in module.statementBlock.statements) {
+            val expr = (stmt as? ExpressionStatement)?.expression ?: continue
+            var root: Expression = expr
+            while (root is MethodCallExpression && !root.isImplicitThis) {
+                root = root.objectExpression
+            }
+            val prop = root as? PropertyExpression ?: continue
+            val owner = prop.objectExpression as? VariableExpression ?: continue
+            if (owner.name == "tasks" && prop.propertyAsString in retired) {
+                blocks.add(span(stmt))
+            }
+        }
         fun protect(node: ASTNode) {
             val range = span(node)
             val token = marker + literals.size + "__"
@@ -157,12 +178,13 @@ internal class Forge1192BuildSyntax(private val text: String) {
         }
         module.statementBlock.visit(visitor)
         module.methods.forEach { it.code?.visit(visitor) }
-        val changes = (edits + blocks.map { it to "" }).sortedByDescending { it.first.first }
-        var end = text.length
-        val masked = changes.fold(text) { out, (range, replacement) ->
-            if (range.last >= end) throw ProjectRefusal("Ambiguous build edit spans")
-            end = range.first
-            out.replaceRange(range, replacement)
+        val changes = (edits + blocks.map { it to "" }).map { (range, replacement) ->
+            GradleDslTextEdit(range.first, range.last + 1, replacement)
+        }
+        val masked = try {
+            GradleDslParser.applyEdits(text, changes)
+        } catch (_: IllegalArgumentException) {
+            throw ProjectRefusal("Ambiguous build edit spans")
         }
         var result = rewriteCode(masked)
         for ((token, value) in literals) {

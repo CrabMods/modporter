@@ -2,6 +2,9 @@ package com.modporter.rules.forge1192to1182
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.TransactionalProjectPass
 import com.modporter.core.pipeline.ProjectRefusal
@@ -365,59 +368,27 @@ internal class Forge1192ToForge1182GradleBuildPass(
 
     private fun adaptConfigTimeResourceCopyTasks(source: String): String {
         val nl = if ("\r\n" in source) "\r\n" else "\n"
-        var text = source
-        val headerRegex = Regex("""(?m)^[ \t]*task\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{""")
+        val doc = GradleDslParser.parse(source, GradleDslDialect.GROOVY)
+        if (!doc.isBalanced) throw ProjectRefusal("Cannot establish Groovy build structure")
+        val headerRegex = Regex("""^task\s+([A-Za-z_][A-Za-z0-9_]*)$""")
+        val edits = mutableListOf<GradleDslTextEdit>()
         val adaptedTasks = mutableListOf<String>()
-        var searchFrom = 0
-        while (searchFrom < text.length) {
-            val m = headerRegex.find(text, searchFrom) ?: break
-            val startIdx = m.range.first
-            val openBrace = m.range.last
-            var depth = 0
-            var pos = openBrace
-            var inSingle = false
-            var inDouble = false
-            var inLineComment = false
-            var inBlockComment = false
-            while (pos < text.length) {
-                val c = text[pos]
-                val next = text.getOrNull(pos + 1)
-                when {
-                    inLineComment -> if (c == '\n') inLineComment = false
-                    inBlockComment -> if (c == '*' && next == '/') { inBlockComment = false; pos++ }
-                    inSingle -> if (c == '\\') pos++ else if (c == '\'') inSingle = false
-                    inDouble -> if (c == '\\') pos++ else if (c == '"') inDouble = false
-                    c == '/' && next == '/' -> { inLineComment = true; pos++ }
-                    c == '/' && next == '*' -> { inBlockComment = true; pos++ }
-                    c == '\'' -> inSingle = true
-                    c == '"' -> inDouble = true
-                    c == '{' -> depth++
-                    c == '}' -> {
-                        depth--
-                        if (depth == 0) {
-                            pos++
-                            break
-                        }
-                    }
-                }
-                pos++
-            }
-            if (depth != 0) break
-            val closeBrace = pos - 1
+        for (block in doc.allBlocks) {
+            if (block.depth != 1) continue
+            val m = headerRegex.matchEntire(block.qualifiedHeader) ?: continue
             val taskName = m.groupValues[1]
-            val body = text.substring(openBrace + 1, closeBrace)
-            val isConfigCopy = Regex("""\bcopy\s*\{""").containsMatchIn(body) &&
+            val body = block.bodyText
+            val maskedBody = GradleDslParser.maskCode(body, GradleDslDialect.GROOVY)
+            val isConfigCopy = block.childBlocks.any { it.name == "copy" } &&
                 "processResources.destinationDir" in body &&
-                !Regex("""\bdo(?:Last|First)\b""").containsMatchIn(body)
-            if (!isConfigCopy) {
-                searchFrom = closeBrace + 1
-                continue
-            }
+                !Regex("""\bdo(?:Last|First)\b""").containsMatchIn(maskedBody)
+            if (!isConfigCopy) continue
             val cleanedBody = body
                 .replace(Regex("""(?m)^[ \t]*outputs\.upToDateWhen\s*\{\s*false\s*\}[ \t]*\r?\n?"""), "")
                 .trim('\r', '\n')
-            val indent = text.substring(startIdx, openBrace).takeWhile { it == ' ' || it == '\t' }
-            val header = text.substring(startIdx, openBrace + 1)
+            val lineStart = source.lastIndexOf('\n', (block.startOffset - 1).coerceAtLeast(0)).let { if (it < 0) 0 else it + 1 }
+            val indent = source.substring(lineStart, block.startOffset).takeWhile { it == ' ' || it == '\t' }
+            val header = source.substring(block.startOffset, block.openBraceOffset + 1)
             val replacement = buildString {
                 append(header).append(nl)
                 append(indent).append("    outputs.upToDateWhen { false }").append(nl)
@@ -431,10 +402,10 @@ internal class Forge1192ToForge1182GradleBuildPass(
                 append(indent).append("    }").append(nl)
                 append(indent).append("}")
             }
-            text = text.substring(0, startIdx) + replacement + text.substring(closeBrace + 1)
+            edits += GradleDslTextEdit(block.startOffset, block.endOffset, replacement)
             adaptedTasks += taskName
-            searchFrom = startIdx + replacement.length
         }
+        var text = GradleDslParser.applyEdits(source, edits)
         for (tn in adaptedTasks.distinct()) {
             if (!Regex("""\b(?:classes|jar)\.dependsOn\s*[( ]?\s*['"]?${Regex.escape(tn)}['"]?""").containsMatchIn(text)) {
                 text += "${nl}classes.dependsOn '$tn'${nl}"

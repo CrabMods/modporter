@@ -714,8 +714,12 @@ class Forge1192ToForge1182RuleContractsTest {
         assertNull(ovBadOut.updatedSource)
 
         val gPass = Forge1192ToForge1182GradleBuildPass(Forge1192BackportSdkContext())
-        val curseTaskStripped = gPass.rewriteBuildGradle("curseforge { project { id = '1' } }\ntasks.curseforge.dependsOn build\n")
+        val curseTaskStripped = gPass.rewriteBuildGradle(
+            "plugins { id 'com.matthewprenger.cursegradle' version '1.4.0' }\ncurseforge { project { id = '1' } }\ntasks.curseforge.dependsOn build\n"
+        )
         assertFalse("curseforge" in curseTaskStripped, curseTaskStripped)
+        val unownedCurseTask = "curseforge { project { id = '1' } }\ntasks.curseforge.dependsOn build\n"
+        assertEquals(unownedCurseTask, gPass.rewriteBuildGradle(unownedCurseTask))
 
         // Positive: !event.getOverlay().id().equals(VanillaGuiOverlay.TITLE_TEXT.id()) -> event.getOverlay() != ForgeIngameGui.TITLE_TEXT_ELEMENT
         val ovIdSrc = """

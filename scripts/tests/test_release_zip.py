@@ -168,6 +168,7 @@ root = pathlib.Path('sdk').resolve()
 sys.path.insert(0, str(root/'scripts'))
 import zip_sdk, legacy_forge_standalone, forge1122_standalone
 import prepare_forge1165_sdk, prepare_forge1182_sdk, prepare_forge1192_sdk
+import prepare_forge1182_backport_sdk
 import prepare_forge1201_sdk, prepare_forge1192_backport_sdk
 for file in root.glob('backends/*/validation/*.py'):
     zip_sdk.module(file)
