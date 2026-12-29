@@ -99,20 +99,25 @@ def _find_189_sdk(source_sdk_dir: Path) -> tuple[Path, list[Path]]:
     return src_candidates[0], libs
 
 
-def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path, java8: Path, java17: Path, env: dict):
-    work = work.resolve()
-    check(not work.exists(), f"A clean 1.12.2 workspace is required: {work}")
-    work.mkdir(parents=True)
+def isolated_environment(work, env):
     clean_env = {k: v for k, v in env.items()
                  if k not in {"_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
                               "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE"}
                  and not k.startswith(("MODPORTER_", "SHOWCASE_"))}
     clean_env.update(HOME=str(work), USERPROFILE=str(work), TEMP=str(work), TMP=str(work), TMPDIR=str(work))
+    return clean_env
+
+
+def prepare_pair(work, source_sdk_dir, inputs_dir, java8, env):
+    work = work.resolve()
+    check(not work.exists(), f"A clean 1.12.2 workspace is required: {work}")
+    work.mkdir(parents=True)
+    clean_env = isolated_environment(work, env)
     check('JAVA_VERSION="1.8.' in (java8.parent.parent / "release").read_text(encoding="utf-8"),
           "Expected Java 8 for ForgeGradle 3")
 
     inputs_dir = inputs_dir.resolve()
-    for name in (GRADLE_49_ARCHIVE, BIGTREES_ARCHIVE):
+    for name in (GRADLE_49_ARCHIVE,):
         if not (inputs_dir / name).is_file():
             fetch_archive(inputs_dir, name)
         verify_archive(inputs_dir / name, name)
@@ -131,7 +136,19 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     sdk = sdk_dir / "sdk.json"
     pin_sdk(sdk, staged_source, staged_target, staged_libs, [], route="forge-1.8.9-to-forge-1.12.2")
 
+    return sdk
+
+
+def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path, java8: Path, java17: Path, env: dict):
+    sdk = prepare_pair(work, source_sdk_dir, inputs_dir, java8, env)
+    work = work.resolve()
+    inputs_dir = inputs_dir.resolve()
+    target_home = work / "gradle-1.12.2"
+    clean_env = isolated_environment(work, env)
     fixture_zip = inputs_dir / BIGTREES_ARCHIVE
+    if not fixture_zip.is_file():
+        fetch_archive(inputs_dir, BIGTREES_ARCHIVE)
+    verify_archive(fixture_zip, BIGTREES_ARCHIVE)
     _extract_zip(fixture_zip, work / "upstream")
     original, = (work / "upstream").iterdir()
     check((original / "build.gradle").is_file(), "Empty 1.8.9 source fixture")
@@ -139,11 +156,14 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
     candidate = work / "converted"
     report = work / "rules.json"
     digest = sha256(jar)
-    _invoke([java17, f"-Duser.home={work}", f"-Djava.io.tmpdir={work}", "-Dfile.encoding=UTF-8",
-             "-jar", jar, "port", "--offline", "--experimental", "--from", ROUTE[0], "--to", ROUTE[1],
-             "--sdk-lock", sdk, "--src", original, "--out", candidate, "--rule-report", report],
-            work, {**clean_env, "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
-
+    import zip_consumer
+    sdk = zip_consumer.prepared_lock(jar, "forge-1.8.9-to-forge-1.12.2")
+    _invoke([zip_consumer.launcher(jar.parent / "cli"), "port", "--experimental",
+             "--from", ROUTE[0], "--to", ROUTE[1], "--src", original, "--out", candidate,
+             "--rule-report", report], work, {**env, **clean_env,
+             "MODPORTER_JAVA_8_HOME": str(java8.parent.parent),
+             "JAVA_HOME": str(java17.parent.parent)}, work / "port.log")
+    prepared = json.loads(sdk.read_bytes())
     results = json.loads(report.read_bytes())
     check(results["route"] == "forge-1.8.9-to-forge-1.12.2" and not results["dryRun"] and results["passes"]
           and all(p["status"] == "ran" and not p["errors"] and not p["skipped"] and not p["refusals"]
@@ -162,8 +182,8 @@ def run_forge1122(work: Path, source_sdk_dir: Path, inputs_dir: Path, jar: Path,
         "to": ROUTE[1],
         "producer": digest,
         "sdkLock": sha256(sdk),
-        "sourceSDK": sha256(staged_source),
-        "targetSDK": sha256(staged_target),
+        "sourceSDK": prepared["source"]["sha256"],
+        "targetSDK": prepared["target"]["sha256"],
         "fixtureSha256": sha256(fixture_zip),
         "reportSha256": sha256(report),
         "built": [{"name": p.name, "sha256": sha256(p)} for p in products],

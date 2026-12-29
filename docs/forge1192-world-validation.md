@@ -2,7 +2,23 @@
 
 The experimental route migrates Java sources, Kotlin DSL (`build.gradle.kts`) and Groovy ForgeGradle projects, resources, Mixin configurations, AccessTransformers, and supported third-party mod integrations from Forge 1.18.2 to Forge 1.19.2. Work on a copy and keep the output outside the source tree. The generated project targets Forge `43.5.0`, Java `17`, Gradle `8.8`, official Mojang mappings, data pack format `10`, and resource pack format `9`.
 
-## Prepare the SDK lock
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+ and JDK 17.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.18.2 --to forge@1.19.2 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.18.2 --to forge@1.19.2` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Supply named development JARs for Forge `1.18.2-40.3.0` and Forge `1.19.2-43.5.0` (both with official Mojang mappings) together with their ordered classpaths inside the directory containing `sdk.json`. Keep SDK binaries, upstream archives, and local caches outside the repository.
 
@@ -49,38 +65,6 @@ To strictly verify an existing lock file (schema, route, path containment, SHA-2
 ~~~sh
 python -B scripts/prepare_forge1192_sdk.py --verify ./sdk/sdk.json
 ~~~
-
-### Migrate a project
-
-~~~sh
-./modporter port --experimental --offline \
-  --from forge@1.18.2 --to forge@1.19.2 --sdk-lock ./sdk/sdk.json \
-  --port-catalog ./catalog/port-catalog.json \
-  --src ./original --out ./converted --report ./report.md
-~~~
-
-Omit `--port-catalog` for standalone mods without third-party dependencies. For mods that depend on unmigrated 1.18.2 libraries, migrate and build each prerequisite first and register its verified 1.19.2 artifact in the catalog with its SHA-256 and receipt.
-
-## Component smoke check
-
-With `MODPORTER_FORGE1192_SDK_LOCK` unset, the smoke runner automatically prepares both pinned SDKs into the active isolated `GRADLE_USER_HOME` (or `<work>/gradle-home`), writes `<work>/sdk/sdk.json`, converts the `smoke1182` fixture, checks rule scope and Gradle wrapper checksum pinning, and runs the native ForgeGradle `build`:
-
-~~~sh
-python -B backends/forge-1.18.2-to-forge-1.19.2/validation/smoke_runner.py \
-  --route forge-1.18.2-to-forge-1.19.2 --jar "$MODPORTER_JAR" \
-  --work ./smoke --result ./smoke/result.json
-~~~
-
-When `--sdk-lock` or `MODPORTER_FORGE1192_SDK_LOCK` is supplied, the runner strictly verifies that exact lock file and fails immediately if it is missing, corrupt, or invalid without falling back to automatic preparation. Pair an explicit lock with `--gradle-home` (or `MODPORTER_FORGE1192_GRADLE_HOME`) to run the native ForgeGradle build offline:
-
-~~~sh
-python -B backends/forge-1.18.2-to-forge-1.19.2/validation/smoke_runner.py \
-  --route forge-1.18.2-to-forge-1.19.2 --jar "$MODPORTER_JAR" \
-  --sdk-lock ./sdk/sdk.json --java-17 "$JAVA_17_HOME" \
-  --gradle-home ./gradle-home-1192 --work ./smoke --result ./smoke/result.json
-~~~
-
-The pre-integration test package (`modporter-0.5.8-all.jar` SHA-256 `f7512207131dffbb73ea15f595ba06d149062ee52061bd029106076835dab714`, `modporter-0.5.8-components.zip` SHA-256 `e4f9ecb507ad1b55ee6f559605c12a290af093c0bd01447aeb77283bc56a8cb0`, commit `4dfeddf18ee184863a308690486eee8eb5ae4d09`) passes cold-start bootstrap with an empty isolated `GRADLE_USER_HOME` and unset `MODPORTER_FORGE1192_SDK_LOCK` (`passed: true`, `sdkMode: "bootstrapped"`, `0` skipped, `0` errors).
 
 ## Strict paired-world verification
 
@@ -138,7 +122,7 @@ Suite status is **`strict`** (`13/13` Strict pass, `0` blocked, `0` blocking dia
 - `parse_diagnostic_line` runs in two stages across all 6 core logs, GameTest logs, and control runs: Stage A accepts canonical Forge console (`[HH:MM:SS]`), Forge game (`[ddMMMYYYY HH:mm:ss.SSS]` and locale formats, supporting `/` in thread names and nested logger brackets), and Log4j2 StatusLogger console lines; Stage B captures any non-canonical line carrying `FATAL`/`ERROR`/`WARN`/`SEVERE` (missing thread/logger, ISO dates, `WARNING:`, non-standard prefixes) as `format="nonstandard"`, which can never qualify for any env notice or pre-existing provenance rule.
 - `allowedEnvironmentNotices` admits only exact, format-matched notices: vanilla server overload (`Server thread`, `WARN`, exact logger and sentence), offline-mode banner, Forge 1.19.2 language JARs missing `mods.toml`, ForgeGradle union assets URL notice, first-boot `ForgeConfigSpec` `null -> default` creation, and `log4j2-console:no-advanced-terminal` (console logs only, `main`, `WARN`, exact sentence).
 - All `7` preserved old-cache runs missing the 6 `*LogSha256` keys still fail closed (`exit=1`, missing `6/6` keys).
-- The package binding gate (`scripts/release_scope.py --verify-forge1192-suite docs/strict-forge1192.json --jar ... --components-zip ...`) verifies the `13+1` suite, `vanillaControl`, `noobutil` binding, 6 distinct log hashes per case, exact `verifiedPreExistingDiagnostics` counts and provenance dicts, and producer JAR/ZIP hashes.
+- The package binding gate (`scripts/release_scope.py --verify-forge1192-suite docs/strict-forge1192.json --components-zip ...`) verifies the `13+1` suite, `vanillaControl`, `noobutil` binding, 6 distinct log hashes per case, exact `verifiedPreExistingDiagnostics` counts and provenance dicts, and the original ZIP digest.
 
 Each paired run executed through [forge1192_case_stage.py](../scripts/forge1192_case_stage.py) and [run_forge1192_world.py](../scripts/run_forge1192_world.py) enforces:
 
@@ -153,7 +137,7 @@ Each paired run executed through [forge1192_case_stage.py](../scripts/forge1192_
 ~~~sh
 python -B scripts/verify_forge1192_rule_scope.py --repo . --jar "$MODPORTER_JAR"
 python -B scripts/verify_forge1192_world.py --run-dir ./run --repo . --diagnostic-evidence ./evidence.json
-python -B scripts/release_scope.py --verify-forge1192-suite docs/strict-forge1192.json --jar "$MODPORTER_JAR" --components-zip "$COMPONENTS_ZIP"
+python -B scripts/release_scope.py --verify-forge1192-suite docs/strict-forge1192.json --components-zip "$COMPONENTS_ZIP"
 ~~~
 
 Keep SDKs, upstream binaries, worlds, screenshots, and raw runtime logs private outside the repository.
