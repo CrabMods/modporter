@@ -107,8 +107,9 @@ def _canonical_manifest_bytes(raw: bytes) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
-def _directory_sizes(size: int, compressed: int, extra: bytes, name: str) -> tuple[int, int]:
-    """ZIP64 stores only sentinel fields, in uncompressed then compressed order."""
+def _directory_sizes(size: int, compressed: int, extra: bytes, name: str, *,
+                     is_central: bool = False, local_offset: int = 0, disk_start: int = 0) -> tuple[int, int]:
+    """ZIP64 stores sentinel values in size, compressed size, offset, disk order."""
     sentinel = 0xFFFFFFFF
     field = None
     pos = 0
@@ -122,21 +123,27 @@ def _directory_sizes(size: int, compressed: int, extra: bytes, name: str) -> tup
                 raise ValueError(f"Duplicate JAR directory ZIP64 field: {name}")
             field = extra[pos:pos + length]
         pos += length
-    if sentinel in (size, compressed):
-        required = 8 * ((size == sentinel) + (compressed == sentinel))
-        if field is None or len(field) < required:
-            raise ValueError(f"Missing JAR directory ZIP64 sizes: {name}")
-        if size == sentinel:
-            size, = struct.unpack_from("<Q", field)
-        if compressed == sentinel:
-            compressed, = struct.unpack_from("<Q", field, required - 8)
+    if pos != len(extra):
+        raise ValueError(f"Truncated JAR directory extra field: {name}")
+    size_bytes = 8 * (size == sentinel)
+    expected = size_bytes + 8 * (compressed == sentinel)
+    if is_central:
+        expected += 8 * (local_offset == sentinel) + 4 * (disk_start == 0xFFFF)
+    if expected and (field is None or len(field) < expected):
+        raise ValueError(f"Missing JAR directory ZIP64 sizes or location: {name}")
+    if field is not None and len(field) != expected:
+        raise ValueError(f"Invalid JAR directory ZIP64 field length: {name}")
+    if size == sentinel:
+        size, = struct.unpack_from("<Q", field)
+    if compressed == sentinel:
+        compressed, = struct.unpack_from("<Q", field, size_bytes)
     return size, compressed
 
 
 def _validate_central_sizes(archive: zipfile.ZipFile, label: str) -> None:
     # ZipInfo expands central ZIP64 sizes. Check the raw sentinel layout independently
-    # for directories with extra fields, including duplicate tags.
-    if not any(e.is_dir() and e.extra for e in archive.infolist()):
+    # even when a sentinel's required extra field is missing entirely.
+    if not any(e.is_dir() for e in archive.infolist()):
         return
     raw = archive.fp
     raw.seek(archive.start_dir)
@@ -146,7 +153,9 @@ def _validate_central_sizes(archive: zipfile.ZipFile, label: str) -> None:
             raise ValueError(f"Invalid JAR central directory: {label}")
         compressed, size, nlen, xlen, clen = struct.unpack_from("<IIHHH", header, 20)
         if entry.is_dir():
-            sizes = _directory_sizes(size, compressed, entry.extra, f"{entry.filename} in {label}")
+            disk_start, local_offset = struct.unpack_from("<H6xI", header, 34)
+            sizes = _directory_sizes(size, compressed, entry.extra, f"{entry.filename} in {label}",
+                                     is_central=True, local_offset=local_offset, disk_start=disk_start)
             if sizes != (entry.file_size, entry.compress_size):
                 raise ValueError(f"Inconsistent JAR central directory: {label}")
         raw.seek(nlen + xlen + clen, io.SEEK_CUR)

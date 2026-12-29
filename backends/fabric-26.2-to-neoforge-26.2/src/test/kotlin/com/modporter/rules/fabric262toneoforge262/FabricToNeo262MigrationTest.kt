@@ -2633,14 +2633,19 @@ class FabricToNeo262MigrationTest {
         return out.toByteArray()
     }
 
-    private fun assertRejectedDirectAndNested(data: ByteArray, reason: String) {
+    private fun assertRejectedDirectAndNested(data: ByteArray, reason: String, centralZip64Length: Boolean = false) {
         val direct = Files.write(tempDir.resolve("direct.jar"), data)
         val nested = Files.write(tempDir.resolve("umbrella.jar"), storedJar("META-INF/jars/lib.jar" to data))
         for (path in listOf(direct, nested)) {
-            val failure = kotlin.test.assertFailsWith<IllegalArgumentException> {
+            val failure = kotlin.test.assertFails {
                 FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("demo/Foo.class"))
             }
-            assertTrue(reason in failure.message.orEmpty(), "$path: $failure")
+            // JarFile can reject a malformed central ZIP64 length before DirectoryRecords runs.
+            if (centralZip64Length && failure is java.util.zip.ZipException) {
+                assertTrue("invalid zip64 extra data field size" in failure.message.orEmpty().lowercase(), "$path: $failure")
+            } else {
+                assertTrue(failure is IllegalArgumentException && reason in failure.message.orEmpty(), "$path: $failure")
+            }
         }
     }
 
@@ -2769,13 +2774,26 @@ class FabricToNeo262MigrationTest {
     }
 
     // As with force_zip64, the central header can still use ordinary 32-bit sizes.
-    private fun zip64Directory(method: Int, central64: Boolean): ByteArray {
+    private fun zip64Directory(
+        method: Int, central64: Boolean, offset64: Boolean = false, disk64: Boolean = false,
+        surplus: ByteArray = byteArrayOf(), trailing: ByteArray = byteArrayOf(),
+    ): ByteArray {
         val name = "demo/".toByteArray()
         val stream = if (method == ZipEntry.DEFLATED) byteArrayOf(3, 0) else byteArrayOf()
-        val extra = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
-            .putShort(1).putShort(16).putLong(0).putLong(stream.size.toLong()).array()
+        // The sole local record starts at offset zero on disk zero.
+        fun fields(central: Boolean): ByteArray {
+            val selected = central == central64
+            val offsetBytes = if (central && offset64) 8 else 0
+            val diskBytes = if (central && disk64) 4 else 0
+            val length = 16 + offsetBytes + diskBytes + (if (selected) surplus.size else 0)
+            val field = ByteBuffer.allocate(4 + length).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(1).putShort(length.toShort()).putLong(0).putLong(stream.size.toLong())
+                .put(ByteArray(offsetBytes + diskBytes))
+            return if (selected) field.put(surplus).array() + trailing else field.array()
+        }
+        val extra = fields(false)
         val central = 30 + name.size + extra.size + stream.size
-        val centralExtra = if (central64) extra else byteArrayOf()
+        val centralExtra = if (central64) fields(true) else byteArrayOf()
         val centralLength = 46 + name.size + centralExtra.size
         val bytes = ByteBuffer.allocate(central + centralLength + 22).order(ByteOrder.LITTLE_ENDIAN)
         bytes.putInt(0x04034b50).putShort(45).putShort(0).putShort(method.toShort())
@@ -2784,10 +2802,58 @@ class FabricToNeo262MigrationTest {
         bytes.putInt(0x02014b50).putShort(45).putShort(45).putShort(0).putShort(method.toShort())
             .putInt(0).putInt(0).putInt(if (central64) -1 else stream.size).putInt(if (central64) -1 else 0)
             .putShort(name.size.toShort()).putShort(centralExtra.size.toShort())
-            .putShort(0).putShort(0).putShort(0).putInt(0).putInt(0).put(name).put(centralExtra)
+            .putShort(0).putShort(if (disk64) (-1).toShort() else 0).putShort(0).putInt(0)
+            .putInt(if (offset64) -1 else 0).put(name).put(centralExtra)
         bytes.putInt(0x06054b50).putInt(0).putShort(1).putShort(1)
             .putInt(centralLength).putInt(central).putShort(0)
         return bytes.array()
+    }
+
+    private fun assertZip64DirectoryAccepted(data: ByteArray) {
+        val direct = Files.write(tempDir.resolve("zip64.jar"), data)
+        val nested = Files.write(tempDir.resolve("wrapper.jar"), storedJar("META-INF/jars/lib.jar" to data))
+        for (path in listOf(direct, nested)) {
+            kotlin.test.assertNull(FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("absent")))
+        }
+    }
+
+    @Test
+    fun sdkRejectsSurplusZip64BytesAndTruncatedExtraHeaders() {
+        for (method in listOf(ZipEntry.STORED, ZipEntry.DEFLATED)) {
+            for (central in listOf(false, true)) {
+                val surplus = zip64Directory(method, central, surplus = byteArrayOf(1))
+                assertRejectedDirectAndNested(surplus, "Invalid ZIP64 field length", centralZip64Length = central)
+                for (length in 1..3) {
+                    val tail = byteArrayOf(0xfe.toByte(), 0xca.toByte(), 0).copyOf(length)
+                    val truncated = zip64Directory(method, central, trailing = tail)
+                    assertRejectedDirectAndNested(truncated, "Truncated ZIP extra field")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun sdkRequiresExactZip64CentralOffsetAndDiskLengths() {
+        for (method in listOf(ZipEntry.STORED, ZipEntry.DEFLATED)) {
+            for (disk64 in listOf(false, true)) {
+                val valid = zip64Directory(method, central64 = true, offset64 = true, disk64 = disk64)
+                assertZip64DirectoryAccepted(valid)
+                val surplus = zip64Directory(method, central64 = true, offset64 = true, disk64 = disk64,
+                    surplus = byteArrayOf(1))
+                assertRejectedDirectAndNested(surplus, "Invalid ZIP64 field length", centralZip64Length = true)
+            }
+        }
+    }
+
+    @Test
+    fun sdkRejectsUnrequestedZip64SizesAndMissingDisk() {
+        val unrequested = zip64Directory(ZipEntry.STORED, false)
+        ByteBuffer.wrap(unrequested).order(ByteOrder.LITTLE_ENDIAN).putInt(18, 0).putInt(22, 0)
+        assertRejectedDirectAndNested(unrequested, "Invalid ZIP64 field length")
+        val missing = zip64Directory(ZipEntry.STORED, false)
+        val bytes = ByteBuffer.wrap(missing).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.putShort(bytes.getInt(missing.size - 6) + 34, (-1).toShort())
+        assertRejectedDirectAndNested(missing, "Missing ZIP64 disk number")
     }
 
     @Test
@@ -2795,11 +2861,7 @@ class FabricToNeo262MigrationTest {
         for (method in listOf(ZipEntry.STORED, ZipEntry.DEFLATED)) {
             for (central64 in listOf(false, true)) {
                 val data = zip64Directory(method, central64)
-                val direct = Files.write(tempDir.resolve("zip64.jar"), data)
-                val nested = Files.write(tempDir.resolve("wrapper.jar"), storedJar("META-INF/jars/lib.jar" to data))
-                for (path in listOf(direct, nested)) {
-                    kotlin.test.assertNull(FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("absent")))
-                }
+                assertZip64DirectoryAccepted(data)
                 val extra = 30 + "demo/".length
                 val missing = data.clone()
                 missing[extra] = 2

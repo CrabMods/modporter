@@ -160,7 +160,8 @@ class SdkClasspathTest(unittest.TestCase):
             with self.subTest(stream=invalid), self.assertRaisesRegex(ValueError, "Incomplete|Trailing"):
                 sdk._inspect_classpath([path])
 
-    def zip64_directory(self, method, *, central=False):
+    def zip64_directory(self, method, *, central=False, offset64=False, disk64=False,
+                        surplus=b"", trailing=b""):
         out = io.BytesIO()
         with zipfile.ZipFile(out, "w", method) as jar:
             with jar.open("demo/", "w", force_zip64=True):
@@ -169,13 +170,25 @@ class SdkClasspathTest(unittest.TestCase):
         self.assertEqual((0xFFFFFFFF, 0xFFFFFFFF), struct.unpack_from("<II", data, 18))
         extra = 30 + len("demo/")
         self.assertEqual((1, 16), struct.unpack_from("<HH", data, extra))
+        offset = struct.unpack_from("<I", data, len(data) - 6)[0]
+        # The sole local record starts at offset zero on disk zero. Keep the outer
+        # lengths correct even when the selected extra field is malformed.
+        body = data[extra + 4:extra + 20] + bytes(8 * offset64 + 4 * disk64) + surplus
+        fields = struct.pack("<HH", 1, len(body)) + body + trailing
         if central:
             # force_zip64 writes small sizes normally in the central directory.
-            offset = struct.unpack_from("<I", data, len(data) - 6)[0]
             struct.pack_into("<II", data, offset + 20, 0xFFFFFFFF, 0xFFFFFFFF)
-            struct.pack_into("<H", data, offset + 30, 20)
-            data[-22:-22] = data[extra:extra + 20]
-            struct.pack_into("<I", data, len(data) - 10, 46 + len("demo/") + 20)
+            struct.pack_into("<H", data, offset + 30, len(fields))
+            if offset64:
+                struct.pack_into("<I", data, offset + 42, 0xFFFFFFFF)
+            if disk64:
+                struct.pack_into("<H", data, offset + 34, 0xFFFF)
+            data[-22:-22] = fields
+            struct.pack_into("<I", data, len(data) - 10, 46 + len("demo/") + len(fields))
+        else:
+            struct.pack_into("<H", data, 28, len(fields))
+            data[extra:extra + 20] = fields
+            struct.pack_into("<I", data, len(data) - 6, offset + len(fields) - 20)
         return data
 
     def test_force_zip64_empty_directories(self):
@@ -188,6 +201,39 @@ class SdkClasspathTest(unittest.TestCase):
                     nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": data})
                     self.assertEqual(2, len(sdk._inspect_classpath([direct, nested])))
                     self.assertEqual(1, len(sdk._inspect_classpath([nested])))
+
+    def test_zip64_directory_rejects_surplus_and_truncated_extra_headers(self):
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for central in (False, True):
+                with self.subTest(method=method, central=central):
+                    data = self.zip64_directory(method, central=central, surplus=b"\x01")
+                    self.assert_rejected_direct_and_nested(data, "Invalid JAR directory ZIP64 field length")
+                    for length in (1, 2, 3):
+                        with self.subTest(length=length):
+                            data = self.zip64_directory(method, central=central, trailing=b"\xfe\xca\x00"[:length])
+                            self.assert_rejected_direct_and_nested(data, "Truncated JAR directory extra field")
+
+    def test_zip64_central_offset_and_disk_require_exact_lengths(self):
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for disk64 in (False, True):
+                with self.subTest(method=method, disk64=disk64):
+                    data = self.zip64_directory(method, central=True, offset64=True, disk64=disk64)
+                    direct = self.root / "direct.jar"
+                    direct.write_bytes(data)
+                    nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": data})
+                    for path in (direct, nested):
+                        self.assertEqual(1, len(sdk._inspect_classpath([path])))
+                    bad = self.zip64_directory(method, central=True, offset64=True, disk64=disk64, surplus=b"\x01")
+                    self.assert_rejected_direct_and_nested(bad, "Invalid JAR directory ZIP64 field length")
+
+    def test_zip64_directory_rejects_unrequested_sizes_and_missing_disk(self):
+        data = self.zip64_directory(zipfile.ZIP_STORED)
+        struct.pack_into("<II", data, 18, 0, 0)
+        self.assert_rejected_direct_and_nested(data, "Invalid JAR directory ZIP64 field length")
+        data = self.zip64_directory(zipfile.ZIP_STORED)
+        offset = struct.unpack_from("<I", data, len(data) - 6)[0]
+        struct.pack_into("<H", data, offset + 34, 0xFFFF)
+        self.assert_rejected_direct_and_nested(data, "Missing JAR directory ZIP64")
 
     def test_inconsistent_zip64_directory_sizes(self):
         for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):

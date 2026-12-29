@@ -314,9 +314,9 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
         private data class Fields(val size: Long, val compressed: Long, val offset: Long)
 
         // ZIP64 values occur only for sentinel fields and always in this order, even though
-        // the fixed headers put compressed size first. Local headers have no offset field.
+        // the fixed headers put compressed size first. Offset and disk are central-only.
         private fun resolve(
-            bytes: ByteBuffer, start: Int, length: Int, size: Long, compressed: Long, offset: Long = 0,
+            bytes: ByteBuffer, start: Int, length: Int, size: Long, compressed: Long, offset: Long = 0, disk: Int = 0,
         ): Fields {
             var pos = start
             val end = start + length
@@ -332,13 +332,21 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                 }
                 pos += len
             }
+            require(pos == end) { "Truncated ZIP extra field: $label" }
             fun expanded(value: Long): Long {
                 if (value != sentinel) return value
                 val data = field
                 require(data != null && data.remaining() >= 8) { "Missing ZIP64 value: $label" }
                 return data.getLong().also { require(it >= 0) { "Invalid ZIP64 value: $label" } }
             }
-            return Fields(expanded(size), expanded(compressed), expanded(offset))
+            val fields = Fields(expanded(size), expanded(compressed), expanded(offset))
+            if (disk == 0xffff) {
+                val data = field
+                require(data != null && data.remaining() >= 4) { "Missing ZIP64 disk number: $label" }
+                data.getInt() // Consume the unsigned disk number, which is not used for directory sizes.
+            }
+            if (field != null) require(!field.hasRemaining()) { "Invalid ZIP64 field length: $label" }
+            return fields
         }
 
         private data class Directory(val entry: ZipEntry, val offset: Long, val flags: Int)
@@ -359,7 +367,8 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                 require(length <= bytes.limit() - pos) { "Truncated ZIP central record: $label" }
                 val local = bytes.u32(pos + 42)
                 val fields = if (entry.isDirectory || local == sentinel) {
-                    resolve(bytes, pos + 46 + nameLength, extraLength, bytes.u32(pos + 24), bytes.u32(pos + 20), local)
+                    resolve(bytes, pos + 46 + nameLength, extraLength, bytes.u32(pos + 24), bytes.u32(pos + 20),
+                        local, bytes.u16(pos + 34))
                 } else null
                 val relative = fields?.offset ?: local
                 require(relative < central.start - central.base && offsets.add(central.base + relative)) {
