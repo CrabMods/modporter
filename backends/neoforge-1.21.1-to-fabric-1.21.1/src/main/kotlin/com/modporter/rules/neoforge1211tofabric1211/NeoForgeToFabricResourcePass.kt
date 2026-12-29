@@ -7,7 +7,7 @@ import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.ProjectScopedPass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
@@ -71,7 +71,10 @@ internal fun bindLoomWidener(source: String, name: String): String {
  */
 internal class NeoForgeToFabricResourcePass(
     private val sdk: NeoForgeToFabricSdkContext,
-) : Pass {
+) : ProjectScopedPass {
+    override val abortOnErrors = false
+    override fun finishProject(projectDir: Path) = sdk.clearStaged(projectDir)
+
     override val name = "NeoForge 1.21.1 -> Fabric 1.21.1 Resources & Validation"
     override val order = 40
 
@@ -108,7 +111,15 @@ internal class NeoForgeToFabricResourcePass(
 
     override fun apply(projectDir: Path): PassResult = execute(projectDir, write = true)
 
-    private fun execute(projectDir: Path, write: Boolean): PassResult {
+    // Direct pass invocations have the same lifecycle as Pipeline, including failures.
+    private fun execute(projectDir: Path, write: Boolean): PassResult = try {
+        migrate(projectDir, write)
+    } catch (failure: Throwable) {
+        finishProject(projectDir)
+        throw failure
+    }
+
+    private fun migrate(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val info = sdk.inspectSource(root)
         val changes = mutableListOf<Change>()

@@ -22,6 +22,8 @@ class PublicationTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify(dict(suite, **{field: value}), prod, suite["tag"])
         for section, field, value in (("refusals", "testedProducer", _hex(999)),
+                                      ("refusals", "portExit", True),
+                                      ("refusals", "portExit", 1.0),
                                       ("refusals", "id", suite["cases"][0]["id"]),
                                       ("cases", "clientStrictVerified", False),
                                       ("cases", "serverBoot2Passed", False)):

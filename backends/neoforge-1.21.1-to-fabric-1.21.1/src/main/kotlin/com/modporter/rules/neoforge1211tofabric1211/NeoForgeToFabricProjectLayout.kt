@@ -377,12 +377,26 @@ internal object NeoForgeToFabricProjectLayout {
     internal fun usesHostEnvironment(text: String): Boolean {
         val tokens = GradleDslParser.parse(text, GradleDslDialect.GROOVY).tokens.filterNot { it.isTrivia }
         return tokens.withIndex().any { (i, token) ->
-            (token.kind == GradleDslTokenKind.IDENTIFIER && environmentLookup.matches(token.text) &&
-                !(tokens.getOrNull(i - 1)?.text in setOf("def", "var", "final", "String") &&
-                    tokens.getOrNull(i + 1)?.text == "=")) ||
-                (tokens.getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT &&
-                    token.unquotedLiteralOrNull(GradleDslDialect.GROOVY)?.let(environmentLookup::matches) == true) ||
-                token.interpolations.any { environmentLookup.containsMatchIn(it.slice(text)) }
+            val previous = tokens.getOrNull(i - 1)
+            val next = tokens.getOrNull(i + 1)
+            val qualified = previous?.kind == GradleDslTokenKind.DOT ||
+                previous?.kind == GradleDslTokenKind.SAFE_DOT || previous?.text in setOf("&", "::") ||
+                (previous?.text == ":" && tokens.getOrNull(i - 2)?.text == ":")
+            val lookup = when (token.kind) {
+                GradleDslTokenKind.IDENTIFIER -> environmentLookup.matches(token.text)
+                GradleDslTokenKind.STRING -> qualified &&
+                    token.unquotedLiteralOrNull(GradleDslDialect.GROOVY)?.let(environmentLookup::matches) == true
+                else -> false
+            }
+            // Groovy permits both getenv("KEY") and getenv "KEY". A bare local
+            // value, including a GString shorthand, performs neither operation.
+            val command = next != null && (next.kind == GradleDslTokenKind.STRING ||
+                next.kind == GradleDslTokenKind.IDENTIFIER && next.text !in setOf("as", "in", "instanceof"))
+            (lookup && (qualified || next?.text == "(" || command)) ||
+                token.interpolations.any { span ->
+                    val expression = span.slice(text).drop(1).removeSurrounding("{", "}")
+                    usesHostEnvironment(expression)
+                }
         }
     }
 

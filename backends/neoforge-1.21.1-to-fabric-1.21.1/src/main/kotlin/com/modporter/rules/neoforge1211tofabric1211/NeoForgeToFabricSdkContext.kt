@@ -885,20 +885,39 @@ internal class NeoForgeToFabricSdkContext(
     fun markRefusal(project: Path) {
         val root = project.toAbsolutePath().normalize()
         refusedProjects.add(root)
-        clearStaged(root)
+        discardEdits(root)
     }
 
     fun hasPriorRefusal(project: Path): Boolean =
         project.toAbsolutePath().normalize() in refusedProjects
 
-    fun clearStaged(project: Path) {
-        val root = project.toAbsolutePath().normalize()
+    // A veto must survive subsequent passes, and intermediate publication must retain
+    // the source metadata and entrypoints needed by the resource pass.
+    private fun discardEdits(root: Path) {
         synchronized(stagedWrites) {
             stagedWrites.remove(root)
             stagedDeletes.remove(root)
             stagedChanges.remove(root)
             stagedNotes.remove(root)
             originals.remove(root)
+        }
+    }
+
+    fun clearStaged(project: Path) {
+        val root = project.toAbsolutePath().normalize()
+        synchronized(stagedWrites) {
+            discardEdits(root)
+            migratedProjects.remove(root)
+            refusedProjects.remove(root)
+            cachedSourceProperties.remove(root)
+            cachedSourceModsToml.remove(root)
+            cachedHadSourceModsToml.remove(root)
+            mainEntrypoints.remove(root)
+            clientEntrypoints.remove(root)
+            serverEntrypoints.remove(root)
+            gametestEntrypoints.remove(root)
+            accessWidenerFiles.remove(root)
+            autoAccessWidenerEntries.remove(root)
         }
     }
 
@@ -953,31 +972,34 @@ internal class NeoForgeToFabricSdkContext(
         accepted: List<String>,
         isFinalPass: Boolean,
     ): PassResult = synchronized(stagedWrites) {
-        val result = PassResult(pass.name, emptyList(), registeredRuleIds = pass.registeredRuleIds,
-            acceptedMatches = accepted, refusals = refusals.map {
-                it.copy(file = reportPath(root, it.file), reason = reportText(it.reason))
-            })
-        if (refusals.isNotEmpty() || hasPriorRefusal(root)) {
-            markRefusal(root)
-            return@synchronized result
-        }
-        val edits = changes.map {
-            it.copy(file = reportPath(root, it.file), description = reportText(it.description),
-                before = reportText(it.before), after = reportText(it.after))
-        }
-        val decisions = notes.map { it.copy(text = reportText(it.text)) }
-        if (!write) {
+        try {
+            val result = PassResult(pass.name, emptyList(), registeredRuleIds = pass.registeredRuleIds,
+                acceptedMatches = accepted, refusals = refusals.map {
+                    it.copy(file = reportPath(root, it.file), reason = reportText(it.reason))
+                })
+            if (refusals.isNotEmpty() || hasPriorRefusal(root)) {
+                markRefusal(root)
+                return@synchronized result
+            }
+            val edits = changes.map {
+                it.copy(file = reportPath(root, it.file), description = reportText(it.description),
+                    before = reportText(it.before), after = reportText(it.after))
+            }
+            val decisions = notes.map { it.copy(text = reportText(it.text)) }
+            if (!write) {
+                return@synchronized result.copy(changes = edits, notes = decisions)
+            }
+            val pending = stagedChanges.getOrPut(root) { mutableListOf() }
+            pending.addAll(edits)
+            val pendingNotes = stagedNotes.getOrPut(root) { mutableListOf() }
+            pendingNotes.addAll(decisions)
+            if (deferFlushToFinalPass && !isFinalPass) return@synchronized result
+            val warnings = flushStagedToDisk(root)
+            result.copy(changes = pending, notes = pendingNotes + warnings,
+                registeredRuleIds = pass.registeredRuleIds + pending.map { it.ruleId })
+        } finally {
             if (isFinalPass) clearStaged(root)
-            return@synchronized result.copy(changes = edits, notes = decisions)
         }
-        val pending = stagedChanges.getOrPut(root) { mutableListOf() }
-        pending.addAll(edits)
-        val pendingNotes = stagedNotes.getOrPut(root) { mutableListOf() }
-        pendingNotes.addAll(decisions)
-        if (deferFlushToFinalPass && !isFinalPass) return@synchronized result
-        val warnings = flushStagedToDisk(root)
-        result.copy(changes = pending, notes = pendingNotes + warnings,
-            registeredRuleIds = pass.registeredRuleIds + pending.map { it.ruleId })
     }
 
     private fun reportPath(root: Path, file: Path): Path {
@@ -998,7 +1020,7 @@ internal class NeoForgeToFabricSdkContext(
         return synchronized(stagedWrites) {
             val warnings = publishProject(root, originals[root].orEmpty(), stagedWrites[root].orEmpty(),
                 stagedDeletes[root].orEmpty(), beforePublish)
-            clearStaged(root)
+            discardEdits(root)
             warnings
         }
     }

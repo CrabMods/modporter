@@ -1124,6 +1124,54 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun finalAnalysisAndVetoClearOnlyTheCompletedProjectsDerivedState() {
+        val root = tempDir.resolve("reuse")
+        val other = tempDir.resolve("independent")
+        writeNeoForgeProject(root, emptyMap())
+        val sdk = testSdk(deferFlushToFinalPass = true)
+        val build = NeoForgeToFabricGradleBuildPass(sdk)
+        val resources = NeoForgeToFabricResourcePass(sdk)
+        sdk.addMainEntrypoint(other, "demo.Independent")
+        assertTrue(build.analyze(root).refusals.isEmpty())
+        assertNotNull(sdk.cachedModsToml(root))
+        sdk.addMainEntrypoint(root, "demo.Old")
+        sdk.addClientEntrypoint(root, "demo.Client")
+        sdk.addServerEntrypoint(root, "demo.Server")
+        sdk.addGameTestEntrypoint(root, "demo.Tests")
+        assertTrue(resources.analyze(root).refusals.isEmpty())
+        assertFalse(sdk.isMigratedProject(root))
+        assertNull(sdk.cachedProperties(root))
+        assertNull(sdk.cachedModsToml(root))
+        assertFalse(sdk.hadSourceModsTomlFile(root))
+        assertTrue(sdk.mainEntrypoints(root).isEmpty() && sdk.clientEntrypoints(root).isEmpty())
+        assertTrue(sdk.serverEntrypoints(root).isEmpty() && sdk.gameTestEntrypoints(root).isEmpty())
+        sdk.setAccessWidener(root, "old.accesswidener")
+        sdk.addAutoAccessWidenerEntry(root, "accessible\tclass\tdemo/Old")
+        sdk.markRefusal(root)
+        assertTrue(sdk.hasPriorRefusal(root))
+        resources.apply(root)
+        val output = root.resolve("src/main/resources/fabric.mod.json")
+        assertFalse(Files.exists(output))
+        assertFalse(sdk.hasPriorRefusal(root))
+        assertNull(sdk.accessWidener(root))
+        assertTrue(sdk.autoAccessWidenerEntries(root).isEmpty())
+        assertEquals(setOf("demo.Independent"), sdk.mainEntrypoints(other))
+
+        val props = root.resolve("gradle.properties")
+        props.writeText(props.readText().replace("1.2.3", "2.3.4"))
+        val toml = root.resolve("src/main/resources/META-INF/neoforge.mods.toml")
+        toml.writeText(toml.readText().replace("Demo Mod", "Updated Name"))
+        assertTrue(build.apply(root).refusals.isEmpty())
+        val result = resources.apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val metadata = Json.parseToJsonElement(output.readText()).jsonObject
+        assertEquals("Updated Name", metadata.getValue("name").jsonPrimitive.content)
+        assertEquals("2.3.4", metadata.getValue("version").jsonPrimitive.content)
+        assertFalse("entrypoints" in metadata || "accessWidener" in metadata)
+        assertNull(sdk.cachedProperties(root))
+    }
+
+    @Test
     fun loomBindingUsesOneTopLevelBlockAndRechecksTheAssignment() {
         val name = "demo.accesswidener"
         val decoy = "def text = 'loom { accessWidenerPath }'\r\n// loom {\r\n"
@@ -2150,6 +2198,81 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun projectOverrideBindsCallsAndReferencesAcrossFilesWithoutRenamingLocalOverloads() {
+        val owner = "net.minecraft.world.entity.monster.Slime"
+        val target = "net.minecraft.entity.mob.SlimeEntity"
+        val table = NeoForgeToFabricSdkContext.MappingTable(mapOf(owner to target), mapOf(target to owner),
+            mapOf((owner to "isDealsDamage") to listOf(
+                NeoForgeToFabricSdkContext.MappedMethod(owner, "isDealsDamage", "canAttack", "()Z", "()Z")
+            )), emptyMap())
+        val root = tempDir.resolve("project-override")
+        writeNeoForgeProject(root, mapOf(
+            "demo/Caller.java" to """
+                package demo;
+                class Caller {
+                    boolean check(Child other) {
+                        java.util.function.BooleanSupplier mapped = other::isDealsDamage;
+                        java.util.function.Predicate<Child> unbound = Child::isDealsDamage;
+                        java.util.function.IntPredicate local = other::isDealsDamage;
+                        return other.isDealsDamage() && other.isDealsDamage(1);
+                    }
+                }
+            """.trimIndent(),
+            "demo/Child.java" to """
+                package demo;
+                import $owner;
+                public class Child extends Slime {
+                    @Override public boolean isDealsDamage() { return true; }
+                    boolean isDealsDamage(int i) { return i > 0; }
+                    boolean check(Child other) { return other.isDealsDamage() && this.isDealsDamage(); }
+                }
+            """.trimIndent()
+        ))
+        val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val child = root.resolve("src/main/java/demo/Child.java").readText()
+        assertTrue("boolean canAttack()" in child && "boolean isDealsDamage(int i)" in child, child)
+        assertTrue("other.canAttack() && this.canAttack()" in child, child)
+        val caller = root.resolve("src/main/java/demo/Caller.java").readText()
+        assertTrue("unbound = Child::canAttack" in caller, caller)
+        assertTrue("mapped = other::canAttack" in caller && "local = other::isDealsDamage" in caller, caller)
+        assertTrue("other.canAttack() && other.isDealsDamage(1)" in caller, caller)
+    }
+
+    @Test
+    fun mixinShadowCallsRequireTheResolvedDescriptorAndDeclaringType() {
+        val owner = "net.minecraft.test.ProbeTarget"
+        val target = "net.minecraft.test.MappedTarget"
+        val table = NeoForgeToFabricSdkContext.MappingTable(mapOf(owner to target), mapOf(target to owner),
+            mapOf((owner to "probe") to listOf(
+                NeoForgeToFabricSdkContext.MappedMethod(owner, "probe", "mapped", "(I)V", "(I)V")
+            )), emptyMap())
+        val root = tempDir.resolve("shadow-overload")
+        writeNeoForgeProject(root, mapOf("demo/ProbeMixin.java" to """
+            package demo;
+            import $owner;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.Shadow;
+            @Mixin(ProbeTarget.class)
+            abstract class ProbeMixin {
+                @Shadow abstract void probe(int i);
+                void probe(String s) {}
+                void check() { probe(1); this.probe(2); probe("local"); this.probe("stillLocal"); }
+                class Nested {
+                    void probe(int i) {}
+                    void check() { this.probe(3); }
+                }
+            }
+        """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/ProbeMixin.java").readText()
+        assertTrue("void mapped(int i)" in text && "mapped(1);" in text && "this.mapped(2);" in text, text)
+        assertTrue("void probe(String s)" in text && "this.probe(3);" in text, text)
+        assertTrue("probe(\"local\");" in text && "this.probe(\"stillLocal\");" in text, text)
+    }
+
+    @Test
     fun methodSelectionRequiresOneDescriptorEvenWithIdenticalTargetNames() {
         val parent = "net.minecraft.test.Parent"
         val child = "net.minecraft.test.Child"
@@ -2980,6 +3103,19 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun localEnvironmentNamesAreValuesEvenInsideInterpolations() {
+        val dollar = '$'
+        for (name in listOf("environmentVariable", "environmentVariablesPrefixedBy", "getenv")) {
+            val local = "def $name = 'fixed'\nprintln $name\nprintln \"$dollar$name $dollar{$name}\""
+            assertFalse(NeoForgeToFabricProjectLayout.usesHostEnvironment(local), local)
+            for (read in listOf("$name('KEY')", "$name 'KEY'", "providers.$name('KEY')",
+                "providers?.$name('KEY')", "providers.'$name'('KEY')", "println \"$dollar{providers.$name('KEY')}\"")) {
+                assertTrue(NeoForgeToFabricProjectLayout.usesHostEnvironment("$local\n$read"), read)
+            }
+        }
+    }
+
+    @Test
     fun hostEnvironmentReadsVetoEvenWhenVersionPropertiesArePresent() {
         for ((index, expression) in listOf(
             "version = System.getenv('PATH')",
@@ -2987,6 +3123,8 @@ class NeoForgeToFabric1211Test {
             "version = providers.environmentVariable('PATH').get()",
             """version = "${'$'}{System.getenv('PATH')}"""",
             "def v = System /* gap */ . getenv('PATH')",
+            "def reader = System::getenv",
+            "def reader = System.&getenv",
         ).withIndex()) {
             val project = tempDir.resolve("host-$index")
             writeNeoForgeProject(project, emptyMap())

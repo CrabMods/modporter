@@ -136,12 +136,16 @@ internal class NeoForgeToFabricMappingsPass(
         val newName: String,
     )
 
+    private data class ProjectMethod(val owner: String, val name: String, val descriptor: String)
+
+    private fun projectMethod(declaration: ResolvedMethodDeclaration) = ProjectMethod(
+        declaration.declaringType().qualifiedName, declaration.name, declaration.toDescriptor()
+    )
+
     private data class PlannedShadowMethodRename(
-        val mixinType: TypeDeclaration<*>,
         val methodDecl: MethodDeclaration,
         val oldName: String,
         val newName: String,
-        val arity: Int,
     )
 
     private data class PlannedAnnotationPairRename(
@@ -291,6 +295,14 @@ internal class NeoForgeToFabricMappingsPass(
             }
         }
 
+        // JavaParser can return a different AST for a declaration in a sibling file.
+        // Join uses by resolved owner and JVM signature before any unit is mutated.
+        val projectOwners = parsedUnits.flatMap { (_, unit) ->
+            unit.findAll(TypeDeclaration::class.java).mapNotNull { it.fullyQualifiedName.orElse(null) }
+        }.toSet()
+        val mappedNames = table.methodsByOwnerAndName.keys.mapTo(hashSetOf()) { it.second }
+        val projectRenames = mutableMapOf<ProjectMethod, String>()
+        val applyUnits = mutableListOf<() -> Unit>()
         for ((javaFile, cu) in parsedUnits) {
             var fileChanged = false
 
@@ -539,6 +551,16 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
+            val projectUses = mutableListOf<Pair<Node, ProjectMethod>>()
+            fun registerRename(method: MethodDeclaration, newName: String) {
+                val key = runCatching { projectMethod(method.resolve()) }.getOrNull()
+                if (key == null || key.name != method.nameAsString || key.owner !in projectOwners) {
+                    ambiguous(method, "Cannot prove the project declaration for a mapped method.")
+                } else if (projectRenames.putIfAbsent(key, newName) != null) {
+                    ambiguous(method, "Multiple mappings claim the same project declaration.")
+                }
+            }
+
             fun bindDeclaration(node: Node, member: String, scope: Expression?,
                                 declaration: ResolvedMethodDeclaration?,
                                 arguments: Int?): NeoForgeToFabricSdkContext.MappedMethod? {
@@ -551,7 +573,17 @@ internal class NeoForgeToFabricMappingsPass(
                     if (relevant(member, scope)) ambiguous(node, "Missing declaring type for SDK member.")
                     return null
                 }
-                // A local overload or project implementation is not the inherited SDK declaration.
+                if (declaring in projectOwners) {
+                    if (member in mappedNames) {
+                        val key = runCatching { projectMethod(declaration) }.getOrNull()
+                        if (key == null || key.name != member) {
+                            ambiguous(node, "Cannot verify the project method descriptor.")
+                        } else {
+                            projectUses.add(node to key)
+                        }
+                    }
+                    return null
+                }
                 if (!isMojangNs(declaring)) return null
                 val owner = sdkOwner(declaring)
                 if (owner == null) {
@@ -841,13 +873,52 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
+            // A bound local can be parsed as TypeExpr. For an explicitly typed
+            // initializer, use its functional signature to distinguish overloads.
+            fun initializedReference(ref: MethodReferenceExpr, variable: VariableDeclarator): ResolvedMethodDeclaration {
+                val scope = ref.scope
+                val boundName = (scope is TypeExpr || scope is NameExpr) &&
+                    isShadowedByValue(scope.toString(), ref)
+                val unbound = scope is TypeExpr && !boundName
+                val receiverType = when {
+                    boundName -> com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+                        .getContext(ref, requireNotNull(solver)).solveSymbol(scope.toString())
+                        .correspondingDeclaration.type
+                    scope is TypeExpr -> scope.type.resolve()
+                    else -> scope.calculateResolvedType()
+                }
+                if (!receiverType.isReferenceType) return ref.resolve()
+                val receiver = receiverType.asReferenceType()
+                if (receiver.qualifiedName !in projectOwners) return ref.resolve()
+                val declared = receiver.typeDeclaration.orElseThrow().declaredMethods.filter { it.name == ref.identifier }
+                if (declared.isEmpty()) return ref.resolve()
+
+                val functional = variable.type.resolve().asReferenceType()
+                val sam = functional.typeDeclaration.orElseThrow().allMethods.map { it.declaration }
+                    .single { it.isAbstract && !it.isStatic }
+                val parameters = (0 until sam.numberOfParams).map {
+                    functional.useThisTypeParametersOnTheGivenType(sam.getParam(it).type).erasure().describe()
+                }
+                val result = functional.useThisTypeParametersOnTheGivenType(sam.returnType).erasure().describe()
+                return declared.single { method ->
+                    val inputs = buildList {
+                        if (unbound && !method.isStatic) add(receiver.qualifiedName)
+                        for (i in 0 until method.numberOfParams) add(method.getParam(i).type.erasure().describe())
+                    }
+                    (unbound || !method.isStatic) && !method.hasVariadicParameter() &&
+                        inputs == parameters && method.returnType.erasure().describe() == result
+                }
+            }
+
             val plannedMethodRefs = mutableListOf<PlannedMethodRefRename>()
             for (mref in cu.findAll(MethodReferenceExpr::class.java)) {
                 val oldName = mref.identifier
                 if (oldName == "new") continue
-                val parent = mref.parentNode.orElse(null) as? MethodCallExpr
+                val parent = mref.parentNode.orElse(null)
                 val declaration = runCatching {
-                    if (parent != null && parent.nameAsString == "filter" && parent.arguments.singleOrNull() === mref &&
+                    if (parent is VariableDeclarator && oldName in mappedNames && parent.initializer.orElse(null) === mref) {
+                        initializedReference(mref, parent)
+                    } else if (parent is MethodCallExpr && parent.nameAsString == "filter" && parent.arguments.singleOrNull() === mref &&
                         mref.scope is TypeExpr && isShadowedByValue(mref.scope.toString(), mref) &&
                         parent.scope.orElse(null)?.calculateResolvedType()?.asReferenceType()?.qualifiedName == "java.util.Optional"
                     ) optionalPredicate(mref, parent) else mref.resolve()
@@ -1011,6 +1082,13 @@ internal class NeoForgeToFabricMappingsPass(
                 refusals = refusals,
             )
 
+            for (plan in plannedOverrides) {
+                if (plan.node.parentNode.orElse(null) is TypeDeclaration<*>) {
+                    registerRename(plan.node, plan.newName)
+                }
+            }
+            for (plan in plannedShadowMethods) registerRename(plan.methodDecl, plan.newName)
+
             // Collect static nested FieldAccessExpr rewrites BEFORE mutating imports/names
             val plannedStaticNested = mutableListOf<Triple<FieldAccessExpr, String, String>>()
             val staticCandidates = cu.findAll(FieldAccessExpr::class.java)
@@ -1054,332 +1132,348 @@ internal class NeoForgeToFabricMappingsPass(
             // PHASE 2: APPLY COLLECTED MEMBER, OVERRIDE, ANNOTATION, MIXIN & PATCH RENAMES
             // =========================================================================
 
-            for (pm in plannedMethods) {
-                val line = pm.node.begin.map { it.line }.orElse(1)
-                pm.node.setName(pm.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mojang method to Yarn (${pm.owner})", pm.oldName, pm.newName, Confidence.HIGH, "neo2fabric.map.method"))
-                accepted.add("neo2fabric.map.method")
-            }
-            for (pf in plannedFields) {
-                val line = pf.node.begin.map { it.line }.orElse(1)
-                pf.node.setName(pf.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mojang field to Yarn (${pf.owner})", pf.oldName, pf.newName, Confidence.HIGH, "neo2fabric.map.field"))
-                accepted.add("neo2fabric.map.field")
-            }
-            for (pif in plannedInheritedFields) {
-                val line = pif.node.begin.map { it.line }.orElse(1)
-                pif.node.setName(pif.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map inherited Mojang field to Yarn (${pif.owner})", pif.oldName, pif.newName, Confidence.HIGH, "neo2fabric.map.field"))
-                accepted.add("neo2fabric.map.field")
-            }
-            for (pr in plannedMethodRefs) {
-                val line = pr.node.begin.map { it.line }.orElse(1)
-                pr.node.setIdentifier(pr.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mojang method ref to Yarn (${pr.owner})", pr.oldName, pr.newName, Confidence.HIGH, "neo2fabric.map.method"))
-                accepted.add("neo2fabric.map.method")
-            }
-            for (po in plannedOverrides) {
-                val line = po.node.begin.map { it.line }.orElse(1)
-                po.node.setName(po.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map @Override method to Yarn", po.oldName, po.newName, Confidence.HIGH, "neo2fabric.map.override"))
-                accepted.add("neo2fabric.map.override")
-            }
-            for (pa in plannedAnnPairs) {
-                val line = pa.pair.begin.map { it.line }.orElse(1)
-                pa.pair.setName(pa.newName)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mojang annotation parameter to Yarn (${pa.ownerAnn})", pa.oldName, pa.newName, Confidence.HIGH, "neo2fabric.map.method"))
-                accepted.add("neo2fabric.map.method")
-            }
-            for (pmx in plannedMixinStrings) {
-                val line = pmx.node.begin.map { it.line }.orElse(1)
-                pmx.node.setValue(pmx.newVal)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mixin ${pmx.label} target to Yarn", pmx.oldVal, pmx.newVal, Confidence.HIGH, "neo2fabric.map.mixin-target"))
-                accepted.add("neo2fabric.map.mixin-target")
-            }
-            for (pit in plannedImplicitMixinTargets) {
-                val line = pit.ann.begin.map { it.line }.orElse(1)
-                if (pit.ann.isNormalAnnotationExpr) {
-                    pit.ann.asNormalAnnotationExpr().addPair("value", StringLiteralExpr(pit.newVal))
-                } else {
-                    pit.ann.replace(
-                        com.github.javaparser.ast.expr.SingleMemberAnnotationExpr(
-                            pit.ann.name.clone(),
-                            StringLiteralExpr(pit.newVal),
-                        )
-                    )
-                }
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Add explicit Yarn target to bare Mixin ${pit.label}", pit.oldName, pit.newVal, Confidence.HIGH, "neo2fabric.map.mixin-target"))
-                accepted.add("neo2fabric.map.mixin-target")
-            }
-            for (sf in plannedShadowFields) {
-                val line = sf.varDecl.begin.map { it.line }.orElse(1)
-                sf.varDecl.setName(sf.newName)
-                for (ne in sf.mixinType.findAll(NameExpr::class.java)) {
-                    if (ne.nameAsString == sf.oldName) ne.setName(sf.newName)
-                }
-                for (fa in sf.mixinType.findAll(FieldAccessExpr::class.java)) {
-                    if (fa.scope is ThisExpr && fa.nameAsString == sf.oldName) fa.setName(sf.newName)
-                }
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mixin @Shadow field to Yarn", sf.oldName, sf.newName, Confidence.HIGH, "neo2fabric.map.mixin-target"))
-                accepted.add("neo2fabric.map.mixin-target")
-            }
-            for (sm in plannedShadowMethods) {
-                val line = sm.methodDecl.begin.map { it.line }.orElse(1)
-                sm.methodDecl.setName(sm.newName)
-                for (mc in sm.mixinType.findAll(MethodCallExpr::class.java)) {
-                    val sc = mc.scope.orElse(null)
-                    if (mc.nameAsString == sm.oldName && mc.arguments.size == sm.arity && (sc == null || sc is ThisExpr)) {
-                        mc.setName(sm.newName)
+            applyUnits.add {
+                for ((node, key) in projectUses) {
+                    val newName = projectRenames[key] ?: continue
+                    when (node) {
+                        is MethodCallExpr -> plannedMethods.add(PlannedMethodRename(node, key.owner, key.name, newName))
+                        is MethodReferenceExpr -> plannedMethodRefs.add(PlannedMethodRefRename(node, key.owner, key.name, newName))
                     }
                 }
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map Mixin @Shadow method to Yarn", sm.oldName, sm.newName, Confidence.HIGH, "neo2fabric.map.mixin-target"))
-                accepted.add("neo2fabric.map.mixin-target")
-            }
-
-            // Apply NeoForge vanilla-patch helpers AFTER inner arguments/scopes have been mapped to Yarn
-            for (vp in plannedVanillaPatches) {
-                val line = vp.call.begin.map { it.line }.orElse(1)
-                val before = vp.call.toString()
-                when (vp.kind) {
-                    "tag-create" -> {
-                        val arg = vp.call.arguments[0].toString()
-                        val repl = "TagKey.of(RegistryKeys.${vp.registryKeyName}, $arg)"
-                        vp.call.replace(Java21Parser.parseExpression(repl))
-                        extraImports.add("net.minecraft.registry.tag.TagKey")
-                        extraImports.add("net.minecraft.registry.RegistryKeys")
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace NeoForge *Tags.create with TagKey.of", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "is-flammable" -> {
-                        val stateCode = vp.call.scope.get().toString()
-                        val repl = "(net.fabricmc.fabric.api.registry.FlammableBlockRegistry.getDefaultInstance().get($stateCode.getBlock()).getBurnChance() > 0)"
-                        vp.call.replace(Java21Parser.parseExpression(repl))
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace NeoForge BlockState.isFlammable with Fabric FlammableBlockRegistry", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "block-sound-type" -> {
-                        val stateCode = vp.call.arguments[0].toString()
-                        val repl = "$stateCode.getSoundGroup()"
-                        vp.call.replace(Java21Parser.parseExpression(repl))
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace NeoForge 4-arg Block.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "blockstate-sound-type" -> {
-                        val stateCode = vp.call.scope.get().toString()
-                        val repl = "$stateCode.getSoundGroup()"
-                        vp.call.replace(Java21Parser.parseExpression(repl))
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace NeoForge 3-arg BlockState.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "creative-tab-builder" -> {
-                        val fabricGroup = "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup"
-                        if (vp.call.scope.isEmpty) {
-                            vp.call.setScope(Java21Parser.parseExpression(fabricGroup))
-                        } else {
-                            vp.call.setScope(NameExpr("FabricItemGroup"))
-                            extraImports.add(fabricGroup)
-                        }
-                        val repl = vp.call.toString()
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace NeoForge CreativeModeTab.builder() with FabricItemGroup.builder()", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "entity-builder-build" -> {
-                        vp.call.setArguments(com.github.javaparser.ast.NodeList())
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Replace EntityType.Builder.build(id) with 0-arg FabricEntityType.Builder.build()", before, vp.call.toString(), Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                    "connection-send-payload" -> {
-                        val sc = vp.call.scope.get().toString()
-                        val arg = vp.call.arguments[0].toString()
-                        val repl = "$sc.sendPacket(new CustomPayloadS2CPacket($arg))"
-                        vp.call.replace(Java21Parser.parseExpression(repl))
-                        extraImports.add("net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket")
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Wrap NeoForge ServerCommonPacketListenerImpl.send(CustomPacketPayload) with CustomPayloadS2CPacket", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                        accepted.add("neo2fabric.map.vanilla-patch-helper")
-                    }
-                }
-            }
-
-            // Replace NeoForge AT-widened `new SimpleParticleType(alwaysShow)` with Fabric API `FabricParticleTypes.simple(alwaysShow)`
-            for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
-                if (oce.anonymousClassBody.isPresent || oce.arguments.size != 1) continue
-                if (oce.type.nameAsString != "SimpleParticleType") continue
-                val resolvedFqn = resolveDeclaredTypeSimple(oce.type.nameAsString)
-                if (resolvedFqn != "net.minecraft.core.particles.SimpleParticleType") continue
-                val line = oce.begin.map { it.line }.orElse(1)
-                val before = oce.toString()
-                val repl = "FabricParticleTypes.simple(${oce.arguments[0]})"
-                oce.replace(Java21Parser.parseExpression(repl))
-                extraImports.add("net.fabricmc.fabric.api.particle.v1.FabricParticleTypes")
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Replace NeoForge public SimpleParticleType(boolean) with FabricParticleTypes.simple(boolean)", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
-                accepted.add("neo2fabric.map.vanilla-patch-helper")
-            }
-
-            // =========================================================================
-            // PHASE 3: REWRITE IMPORTS, TYPES, STATIC NESTED RECEIVERS, AND NAME EXPRS
-            // =========================================================================
-
-            val simpleRenames = linkedMapOf<String, String>()
-            val staticFieldRenames = linkedMapOf<String, String>()
-            val wildcardUsedMojangPkgs = mutableSetOf<String>()
-
-            // All unqualified uses were classified on the original tree. Any
-            // unresolved overload vetoes publication. Wildcards may supply other members.
-            if (refusals.isEmpty()) {
-                for (imp in singleTabImports) {
-                    val line = imp.begin.map { it.line }.orElse(1)
-                    imp.remove()
+                for (pm in plannedMethods) {
+                    val line = pm.node.begin.map { it.line }.orElse(1)
+                    pm.node.setName(pm.newName)
                     fileChanged = true
-                    changes.add(Change(javaFile, line, "Remove obsolete creative tab builder import", imp.nameAsString,
-                        "", Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                    changes.add(Change(javaFile, line, "Map Mojang method to Yarn (${pm.owner})", pm.oldName, pm.newName, Confidence.HIGH, "neo2fabric.map.method"))
+                    accepted.add("neo2fabric.map.method")
+                }
+                for (pf in plannedFields) {
+                    val line = pf.node.begin.map { it.line }.orElse(1)
+                    pf.node.setName(pf.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mojang field to Yarn (${pf.owner})", pf.oldName, pf.newName, Confidence.HIGH, "neo2fabric.map.field"))
+                    accepted.add("neo2fabric.map.field")
+                }
+                for (pif in plannedInheritedFields) {
+                    val line = pif.node.begin.map { it.line }.orElse(1)
+                    pif.node.setName(pif.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map inherited Mojang field to Yarn (${pif.owner})", pif.oldName, pif.newName, Confidence.HIGH, "neo2fabric.map.field"))
+                    accepted.add("neo2fabric.map.field")
+                }
+                for (pr in plannedMethodRefs) {
+                    val line = pr.node.begin.map { it.line }.orElse(1)
+                    pr.node.setIdentifier(pr.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mojang method ref to Yarn (${pr.owner})", pr.oldName, pr.newName, Confidence.HIGH, "neo2fabric.map.method"))
+                    accepted.add("neo2fabric.map.method")
+                }
+                for (po in plannedOverrides) {
+                    val line = po.node.begin.map { it.line }.orElse(1)
+                    po.node.setName(po.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map @Override method to Yarn", po.oldName, po.newName, Confidence.HIGH, "neo2fabric.map.override"))
+                    accepted.add("neo2fabric.map.override")
+                }
+                for (pa in plannedAnnPairs) {
+                    val line = pa.pair.begin.map { it.line }.orElse(1)
+                    pa.pair.setName(pa.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mojang annotation parameter to Yarn (${pa.ownerAnn})", pa.oldName, pa.newName, Confidence.HIGH, "neo2fabric.map.method"))
+                    accepted.add("neo2fabric.map.method")
+                }
+                for (pmx in plannedMixinStrings) {
+                    val line = pmx.node.begin.map { it.line }.orElse(1)
+                    pmx.node.setValue(pmx.newVal)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mixin ${pmx.label} target to Yarn", pmx.oldVal, pmx.newVal, Confidence.HIGH, "neo2fabric.map.mixin-target"))
+                    accepted.add("neo2fabric.map.mixin-target")
+                }
+                for (pit in plannedImplicitMixinTargets) {
+                    val line = pit.ann.begin.map { it.line }.orElse(1)
+                    if (pit.ann.isNormalAnnotationExpr) {
+                        pit.ann.asNormalAnnotationExpr().addPair("value", StringLiteralExpr(pit.newVal))
+                    } else {
+                        pit.ann.replace(
+                            com.github.javaparser.ast.expr.SingleMemberAnnotationExpr(
+                                pit.ann.name.clone(),
+                                StringLiteralExpr(pit.newVal),
+                            )
+                        )
+                    }
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Add explicit Yarn target to bare Mixin ${pit.label}", pit.oldName, pit.newVal, Confidence.HIGH, "neo2fabric.map.mixin-target"))
+                    accepted.add("neo2fabric.map.mixin-target")
+                }
+                for (sf in plannedShadowFields) {
+                    val line = sf.varDecl.begin.map { it.line }.orElse(1)
+                    sf.varDecl.setName(sf.newName)
+                    for (ne in sf.mixinType.findAll(NameExpr::class.java)) {
+                        if (ne.nameAsString == sf.oldName) ne.setName(sf.newName)
+                    }
+                    for (fa in sf.mixinType.findAll(FieldAccessExpr::class.java)) {
+                        if (fa.scope is ThisExpr && fa.nameAsString == sf.oldName) fa.setName(sf.newName)
+                    }
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mixin @Shadow field to Yarn", sf.oldName, sf.newName, Confidence.HIGH, "neo2fabric.map.mixin-target"))
+                    accepted.add("neo2fabric.map.mixin-target")
+                }
+                for (sm in plannedShadowMethods) {
+                    val line = sm.methodDecl.begin.map { it.line }.orElse(1)
+                    sm.methodDecl.setName(sm.newName)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map Mixin @Shadow method to Yarn", sm.oldName, sm.newName, Confidence.HIGH, "neo2fabric.map.mixin-target"))
+                    accepted.add("neo2fabric.map.mixin-target")
+                }
+
+                // Apply NeoForge vanilla-patch helpers AFTER inner arguments/scopes have been mapped to Yarn
+                for (vp in plannedVanillaPatches) {
+                    val line = vp.call.begin.map { it.line }.orElse(1)
+                    val before = vp.call.toString()
+                    when (vp.kind) {
+                        "tag-create" -> {
+                            val arg = vp.call.arguments[0].toString()
+                            val repl = "TagKey.of(RegistryKeys.${vp.registryKeyName}, $arg)"
+                            vp.call.replace(Java21Parser.parseExpression(repl))
+                            extraImports.add("net.minecraft.registry.tag.TagKey")
+                            extraImports.add("net.minecraft.registry.RegistryKeys")
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace NeoForge *Tags.create with TagKey.of", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "is-flammable" -> {
+                            val stateCode = vp.call.scope.get().toString()
+                            val repl = "(net.fabricmc.fabric.api.registry.FlammableBlockRegistry.getDefaultInstance().get($stateCode.getBlock()).getBurnChance() > 0)"
+                            vp.call.replace(Java21Parser.parseExpression(repl))
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace NeoForge BlockState.isFlammable with Fabric FlammableBlockRegistry", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "block-sound-type" -> {
+                            val stateCode = vp.call.arguments[0].toString()
+                            val repl = "$stateCode.getSoundGroup()"
+                            vp.call.replace(Java21Parser.parseExpression(repl))
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace NeoForge 4-arg Block.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "blockstate-sound-type" -> {
+                            val stateCode = vp.call.scope.get().toString()
+                            val repl = "$stateCode.getSoundGroup()"
+                            vp.call.replace(Java21Parser.parseExpression(repl))
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace NeoForge 3-arg BlockState.getSoundType with BlockState.getSoundGroup", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "creative-tab-builder" -> {
+                            val fabricGroup = "net.fabricmc.fabric.api.itemgroup.v1.FabricItemGroup"
+                            if (vp.call.scope.isEmpty) {
+                                vp.call.setScope(Java21Parser.parseExpression(fabricGroup))
+                            } else {
+                                vp.call.setScope(NameExpr("FabricItemGroup"))
+                                extraImports.add(fabricGroup)
+                            }
+                            val repl = vp.call.toString()
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace NeoForge CreativeModeTab.builder() with FabricItemGroup.builder()", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "entity-builder-build" -> {
+                            vp.call.setArguments(com.github.javaparser.ast.NodeList())
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Replace EntityType.Builder.build(id) with 0-arg FabricEntityType.Builder.build()", before, vp.call.toString(), Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                        "connection-send-payload" -> {
+                            val sc = vp.call.scope.get().toString()
+                            val arg = vp.call.arguments[0].toString()
+                            val repl = "$sc.sendPacket(new CustomPayloadS2CPacket($arg))"
+                            vp.call.replace(Java21Parser.parseExpression(repl))
+                            extraImports.add("net.minecraft.network.packet.s2c.common.CustomPayloadS2CPacket")
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Wrap NeoForge ServerCommonPacketListenerImpl.send(CustomPacketPayload) with CustomPayloadS2CPacket", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                            accepted.add("neo2fabric.map.vanilla-patch-helper")
+                        }
+                    }
+                }
+
+                // Replace NeoForge AT-widened `new SimpleParticleType(alwaysShow)` with Fabric API `FabricParticleTypes.simple(alwaysShow)`
+                for (oce in cu.findAll(ObjectCreationExpr::class.java).toList()) {
+                    if (oce.anonymousClassBody.isPresent || oce.arguments.size != 1) continue
+                    if (oce.type.nameAsString != "SimpleParticleType") continue
+                    val resolvedFqn = resolveDeclaredTypeSimple(oce.type.nameAsString)
+                    if (resolvedFqn != "net.minecraft.core.particles.SimpleParticleType") continue
+                    val line = oce.begin.map { it.line }.orElse(1)
+                    val before = oce.toString()
+                    val repl = "FabricParticleTypes.simple(${oce.arguments[0]})"
+                    oce.replace(Java21Parser.parseExpression(repl))
+                    extraImports.add("net.fabricmc.fabric.api.particle.v1.FabricParticleTypes")
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Replace NeoForge public SimpleParticleType(boolean) with FabricParticleTypes.simple(boolean)", before, repl, Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
                     accepted.add("neo2fabric.map.vanilla-patch-helper")
                 }
-            }
-            for (imp in cu.imports) {
-                val fqn = imp.nameAsString
-                when {
-                    !imp.isStatic && !imp.isAsterisk -> {
-                        if (!isMojangNs(fqn)) continue
-                        val yarnFqn = table.mapClass(fqn) ?: continue
-                        if (yarnFqn != fqn) {
-                            val oldSimple = fqn.substringAfterLast('.')
-                            val newSimple = yarnFqn.substringAfterLast('.')
-                            if (oldSimple != newSimple) simpleRenames[oldSimple] = newSimple
-                            val line = imp.begin.map { it.line }.orElse(1)
-                            imp.setName(yarnFqn)
-                            fileChanged = true
-                            changes.add(Change(javaFile, line, "Map Mojang import to Yarn", fqn, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
-                            accepted.add("neo2fabric.map.class")
-                        }
-                    }
-                    imp.isStatic && imp.isAsterisk -> {
-                        if (!isMojangNs(fqn)) continue
-                        val yarnFqn = table.mapClass(fqn) ?: continue
-                        if (yarnFqn != fqn) {
-                            val line = imp.begin.map { it.line }.orElse(1)
-                            imp.setName(yarnFqn)
-                            fileChanged = true
-                            changes.add(Change(javaFile, line, "Map Mojang static wildcard import to Yarn", "$fqn.*", "$yarnFqn.*", Confidence.HIGH, "neo2fabric.map.class"))
-                            accepted.add("neo2fabric.map.class")
-                        }
-                    }
-                    imp.isStatic && !imp.isAsterisk -> {
-                        val ownerFqn = fqn.substringBeforeLast('.')
-                        val member = fqn.substringAfterLast('.')
-                        if (!isMojangNs(ownerFqn)) continue
-                        val yarnOwner = table.mapClass(ownerFqn) ?: continue
-                        val mappedField = table.resolveUniqueField(ownerFqn, member, supertypes(ownerFqn))?.yarnName
-                        val mappedMethod = table.resolveUniqueMethod(ownerFqn, member, null, supertypes(ownerFqn))?.yarnName
-                        val yarnMember = listOfNotNull(mappedField, mappedMethod).singleOrNull()
-                        if (yarnMember == null) {
-                            ambiguous(imp, "No unique SDK binding for static import.")
-                            continue
-                        }
-                        if (mappedField != null && mappedField != member) {
-                            staticFieldRenames[member] = mappedField
-                        }
-                        val newFqn = "$yarnOwner.$yarnMember"
-                        if (newFqn != fqn) {
-                            val line = imp.begin.map { it.line }.orElse(1)
-                            imp.setName(newFqn)
-                            fileChanged = true
-                            changes.add(Change(javaFile, line, "Map Mojang static import to Yarn", fqn, newFqn, Confidence.HIGH, "neo2fabric.map.class"))
-                            accepted.add("neo2fabric.map.class")
-                        }
-                    }
-                }
-            }
 
-            // Apply static nested FieldAccessExpr rewrites (e.g. BlockBehaviour.Properties -> AbstractBlock.Settings)
-            for ((fa, fullMoj, targetCode) in plannedStaticNested) {
-                val line = fa.begin.map { it.line }.orElse(1)
-                fa.replace(Java21Parser.parseExpression(targetCode))
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map nested Mojang static class reference to Yarn", fullMoj, targetCode, Confidence.HIGH, "neo2fabric.map.class"))
-                accepted.add("neo2fabric.map.class")
-            }
+                // =========================================================================
+                // PHASE 3: REWRITE IMPORTS, TYPES, STATIC NESTED RECEIVERS, AND NAME EXPRS
+                // =========================================================================
 
-            // Apply inherited nested Mojang type renames (e.g. Properties -> Item.Settings in Item/ProjectileItem subclass)
-            val rewrittenTypeNodes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
-            for (pit in plannedInheritedTypes) {
-                val line = pit.node.begin.map { it.line }.orElse(1)
-                if (pit.yarnOuterFqn != null) {
-                    val outerSimple = pit.yarnOuterFqn.substringAfterLast('.')
-                    pit.node.setScope(ClassOrInterfaceType(null, outerSimple))
-                    extraImports.add(pit.yarnOuterFqn)
-                }
-                pit.node.setName(pit.newSimple)
-                rewrittenTypeNodes.add(pit.node)
-                fileChanged = true
-                changes.add(Change(javaFile, line, "Map inherited nested Mojang type to Yarn", pit.fullMoj, pit.newSimple, Confidence.HIGH, "neo2fabric.map.class"))
-                accepted.add("neo2fabric.map.class")
-            }
+                val simpleRenames = linkedMapOf<String, String>()
+                val staticFieldRenames = linkedMapOf<String, String>()
+                val wildcardUsedMojangPkgs = mutableSetOf<String>()
 
-            // Rewrite type usages referencing renamed imports, wildcard imports, nested Mojang types, or qualified net.minecraft.* names
-            val typeNodes = cu.findAll(ClassOrInterfaceType::class.java)
-                .sortedByDescending { it.nameWithScope.length }
-            for (t in typeNodes) {
-                if (t in rewrittenTypeNodes) continue
-                val full = t.nameWithScope
-                if (full.contains('.') && isMojangNs(full)) {
-                    val yarnFqn = table.mapClass(full) ?: continue
-                    if (yarnFqn != full) {
-                        val line = t.begin.map { it.line }.orElse(1)
-                        val parsed = Java21Parser.parseClassOrInterfaceType(yarnFqn)
-                        var child: ClassOrInterfaceType? = t
-                        while (child != null) {
-                            rewrittenTypeNodes.add(child)
-                            child = child.scope.orElse(null)
-                        }
-                        t.setScope(parsed.scope.orElse(null))
-                        t.setName(parsed.nameAsString)
+                // All unqualified uses were classified on the original tree. Any
+                // unresolved overload vetoes publication. Wildcards may supply other members.
+                if (refusals.isEmpty()) {
+                    for (imp in singleTabImports) {
+                        val line = imp.begin.map { it.line }.orElse(1)
+                        imp.remove()
                         fileChanged = true
-                        changes.add(Change(javaFile, line, "Map qualified Mojang type to Yarn", full, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
-                        accepted.add("neo2fabric.map.class")
+                        changes.add(Change(javaFile, line, "Remove obsolete creative tab builder import", imp.nameAsString,
+                            "", Confidence.HIGH, "neo2fabric.map.vanilla-patch-helper"))
+                        accepted.add("neo2fabric.map.vanilla-patch-helper")
                     }
-                } else if (full.contains('.')) {
-                    val outerSimple = full.substringBefore('.')
-                    if (outerSimple in localTopLevelNames) continue
-                    val outerMoj = resolveDeclaredTypeSimple(outerSimple) ?: continue
-                    if (!isMojangNs(outerMoj)) continue
-                    val nestedRest = full.substringAfter('.')
-                    val fullMoj = if (table.mapClass("$outerMoj.$nestedRest") != null) {
-                        "$outerMoj.$nestedRest"
-                    } else {
-                        supertypes(outerMoj).map { "$it.$nestedRest" }
-                            .filter { table.mapClass(it) != null }.distinct().singleOrNull() ?: continue
+                }
+                for (imp in cu.imports) {
+                    val fqn = imp.nameAsString
+                    when {
+                        !imp.isStatic && !imp.isAsterisk -> {
+                            if (!isMojangNs(fqn)) continue
+                            val yarnFqn = table.mapClass(fqn) ?: continue
+                            if (yarnFqn != fqn) {
+                                val oldSimple = fqn.substringAfterLast('.')
+                                val newSimple = yarnFqn.substringAfterLast('.')
+                                if (oldSimple != newSimple) simpleRenames[oldSimple] = newSimple
+                                val line = imp.begin.map { it.line }.orElse(1)
+                                imp.setName(yarnFqn)
+                                fileChanged = true
+                                changes.add(Change(javaFile, line, "Map Mojang import to Yarn", fqn, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
+                                accepted.add("neo2fabric.map.class")
+                            }
+                        }
+                        imp.isStatic && imp.isAsterisk -> {
+                            if (!isMojangNs(fqn)) continue
+                            val yarnFqn = table.mapClass(fqn) ?: continue
+                            if (yarnFqn != fqn) {
+                                val line = imp.begin.map { it.line }.orElse(1)
+                                imp.setName(yarnFqn)
+                                fileChanged = true
+                                changes.add(Change(javaFile, line, "Map Mojang static wildcard import to Yarn", "$fqn.*", "$yarnFqn.*", Confidence.HIGH, "neo2fabric.map.class"))
+                                accepted.add("neo2fabric.map.class")
+                            }
+                        }
+                        imp.isStatic && !imp.isAsterisk -> {
+                            val ownerFqn = fqn.substringBeforeLast('.')
+                            val member = fqn.substringAfterLast('.')
+                            if (!isMojangNs(ownerFqn)) continue
+                            val yarnOwner = table.mapClass(ownerFqn) ?: continue
+                            val mappedField = table.resolveUniqueField(ownerFqn, member, supertypes(ownerFqn))?.yarnName
+                            val mappedMethod = table.resolveUniqueMethod(ownerFqn, member, null, supertypes(ownerFqn))?.yarnName
+                            val yarnMember = listOfNotNull(mappedField, mappedMethod).singleOrNull()
+                            if (yarnMember == null) {
+                                ambiguous(imp, "No unique SDK binding for static import.")
+                                continue
+                            }
+                            if (mappedField != null && mappedField != member) {
+                                staticFieldRenames[member] = mappedField
+                            }
+                            val newFqn = "$yarnOwner.$yarnMember"
+                            if (newFqn != fqn) {
+                                val line = imp.begin.map { it.line }.orElse(1)
+                                imp.setName(newFqn)
+                                fileChanged = true
+                                changes.add(Change(javaFile, line, "Map Mojang static import to Yarn", fqn, newFqn, Confidence.HIGH, "neo2fabric.map.class"))
+                                accepted.add("neo2fabric.map.class")
+                            }
+                        }
                     }
-                    val yarnFqn = table.mapClass(fullMoj) ?: continue
-                    val outerYarn = table.mapClass(outerMoj) ?: outerMoj
-                    if (outerSimple !in explicitImports) {
-                        extraImports.add(outerYarn)
-                        wildcardUsedMojangPkgs.add(outerMoj.substringBeforeLast('.'))
+                }
+
+                // Apply static nested FieldAccessExpr rewrites (e.g. BlockBehaviour.Properties -> AbstractBlock.Settings)
+                for ((fa, fullMoj, targetCode) in plannedStaticNested) {
+                    val line = fa.begin.map { it.line }.orElse(1)
+                    fa.replace(Java21Parser.parseExpression(targetCode))
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map nested Mojang static class reference to Yarn", fullMoj, targetCode, Confidence.HIGH, "neo2fabric.map.class"))
+                    accepted.add("neo2fabric.map.class")
+                }
+
+                // Apply inherited nested Mojang type renames (e.g. Properties -> Item.Settings in Item/ProjectileItem subclass)
+                val rewrittenTypeNodes = Collections.newSetFromMap(IdentityHashMap<ClassOrInterfaceType, Boolean>())
+                for (pit in plannedInheritedTypes) {
+                    val line = pit.node.begin.map { it.line }.orElse(1)
+                    if (pit.yarnOuterFqn != null) {
+                        val outerSimple = pit.yarnOuterFqn.substringAfterLast('.')
+                        pit.node.setScope(ClassOrInterfaceType(null, outerSimple))
+                        extraImports.add(pit.yarnOuterFqn)
                     }
-                    if (yarnFqn.startsWith("$outerYarn.")) {
-                        val newRel = yarnFqn.removePrefix("$outerYarn.")
-                        val outerYarnSimple = outerYarn.substringAfterLast('.')
-                        val newShort = "$outerYarnSimple.$newRel"
-                        if (newShort != full) {
+                    pit.node.setName(pit.newSimple)
+                    rewrittenTypeNodes.add(pit.node)
+                    fileChanged = true
+                    changes.add(Change(javaFile, line, "Map inherited nested Mojang type to Yarn", pit.fullMoj, pit.newSimple, Confidence.HIGH, "neo2fabric.map.class"))
+                    accepted.add("neo2fabric.map.class")
+                }
+
+                // Rewrite type usages referencing renamed imports, wildcard imports, nested Mojang types, or qualified net.minecraft.* names
+                val typeNodes = cu.findAll(ClassOrInterfaceType::class.java)
+                    .sortedByDescending { it.nameWithScope.length }
+                for (t in typeNodes) {
+                    if (t in rewrittenTypeNodes) continue
+                    val full = t.nameWithScope
+                    if (full.contains('.') && isMojangNs(full)) {
+                        val yarnFqn = table.mapClass(full) ?: continue
+                        if (yarnFqn != full) {
                             val line = t.begin.map { it.line }.orElse(1)
-                            val parsed = Java21Parser.parseClassOrInterfaceType(newShort)
+                            val parsed = Java21Parser.parseClassOrInterfaceType(yarnFqn)
+                            var child: ClassOrInterfaceType? = t
+                            while (child != null) {
+                                rewrittenTypeNodes.add(child)
+                                child = child.scope.orElse(null)
+                            }
+                            t.setScope(parsed.scope.orElse(null))
+                            t.setName(parsed.nameAsString)
+                            fileChanged = true
+                            changes.add(Change(javaFile, line, "Map qualified Mojang type to Yarn", full, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
+                            accepted.add("neo2fabric.map.class")
+                        }
+                    } else if (full.contains('.')) {
+                        val outerSimple = full.substringBefore('.')
+                        if (outerSimple in localTopLevelNames) continue
+                        val outerMoj = resolveDeclaredTypeSimple(outerSimple) ?: continue
+                        if (!isMojangNs(outerMoj)) continue
+                        val nestedRest = full.substringAfter('.')
+                        val fullMoj = if (table.mapClass("$outerMoj.$nestedRest") != null) {
+                            "$outerMoj.$nestedRest"
+                        } else {
+                            supertypes(outerMoj).map { "$it.$nestedRest" }
+                                .filter { table.mapClass(it) != null }.distinct().singleOrNull() ?: continue
+                        }
+                        val yarnFqn = table.mapClass(fullMoj) ?: continue
+                        val outerYarn = table.mapClass(outerMoj) ?: outerMoj
+                        if (outerSimple !in explicitImports) {
+                            extraImports.add(outerYarn)
+                            wildcardUsedMojangPkgs.add(outerMoj.substringBeforeLast('.'))
+                        }
+                        if (yarnFqn.startsWith("$outerYarn.")) {
+                            val newRel = yarnFqn.removePrefix("$outerYarn.")
+                            val outerYarnSimple = outerYarn.substringAfterLast('.')
+                            val newShort = "$outerYarnSimple.$newRel"
+                            if (newShort != full) {
+                                val line = t.begin.map { it.line }.orElse(1)
+                                val parsed = Java21Parser.parseClassOrInterfaceType(newShort)
+                                var child: ClassOrInterfaceType? = t
+                                while (child != null) {
+                                    rewrittenTypeNodes.add(child)
+                                    child = child.scope.orElse(null)
+                                }
+                                t.setScope(parsed.scope.orElse(null))
+                                t.setName(parsed.nameAsString)
+                                fileChanged = true
+                                changes.add(Change(javaFile, line, "Map nested Mojang type to Yarn", fullMoj, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
+                                accepted.add("neo2fabric.map.class")
+                            }
+                        } else if (yarnFqn != fullMoj) {
+                            val line = t.begin.map { it.line }.orElse(1)
+                            val parsed = Java21Parser.parseClassOrInterfaceType(yarnFqn)
                             var child: ClassOrInterfaceType? = t
                             while (child != null) {
                                 rewrittenTypeNodes.add(child)
@@ -1391,106 +1485,94 @@ internal class NeoForgeToFabricMappingsPass(
                             changes.add(Change(javaFile, line, "Map nested Mojang type to Yarn", fullMoj, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
                             accepted.add("neo2fabric.map.class")
                         }
-                    } else if (yarnFqn != fullMoj) {
-                        val line = t.begin.map { it.line }.orElse(1)
-                        val parsed = Java21Parser.parseClassOrInterfaceType(yarnFqn)
-                        var child: ClassOrInterfaceType? = t
-                        while (child != null) {
-                            rewrittenTypeNodes.add(child)
-                            child = child.scope.orElse(null)
-                        }
-                        t.setScope(parsed.scope.orElse(null))
-                        t.setName(parsed.nameAsString)
-                        fileChanged = true
-                        changes.add(Change(javaFile, line, "Map nested Mojang type to Yarn", fullMoj, yarnFqn, Confidence.HIGH, "neo2fabric.map.class"))
-                        accepted.add("neo2fabric.map.class")
-                    }
-                } else if (t.scope.isEmpty) {
-                    if (t.nameAsString in localTopLevelNames) continue
-                    val renamed = simpleRenames[t.nameAsString]
-                    if (renamed != null) {
-                        t.setName(renamed)
-                        fileChanged = true
-                    } else if (t.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
-                        val mojFqn = resolveDeclaredTypeSimple(t.nameAsString)
-                        if (mojFqn != null && isMojangNs(mojFqn)) {
-                            val yarnFqn = table.mapClass(mojFqn)
-                            if (yarnFqn != null) {
-                                extraImports.add(yarnFqn)
-                                wildcardUsedMojangPkgs.add(mojFqn.substringBeforeLast('.'))
-                                val newSimple = yarnFqn.substringAfterLast('.')
-                                if (newSimple != t.nameAsString) {
-                                    t.setName(newSimple)
+                    } else if (t.scope.isEmpty) {
+                        if (t.nameAsString in localTopLevelNames) continue
+                        val renamed = simpleRenames[t.nameAsString]
+                        if (renamed != null) {
+                            t.setName(renamed)
+                            fileChanged = true
+                        } else if (t.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
+                            val mojFqn = resolveDeclaredTypeSimple(t.nameAsString)
+                            if (mojFqn != null && isMojangNs(mojFqn)) {
+                                val yarnFqn = table.mapClass(mojFqn)
+                                if (yarnFqn != null) {
+                                    extraImports.add(yarnFqn)
+                                    wildcardUsedMojangPkgs.add(mojFqn.substringBeforeLast('.'))
+                                    val newSimple = yarnFqn.substringAfterLast('.')
+                                    if (newSimple != t.nameAsString) {
+                                        t.setName(newSimple)
+                                    }
+                                    fileChanged = true
                                 }
-                                fileChanged = true
                             }
                         }
                     }
                 }
-            }
 
-            // Rewrite NameExpr static receivers matching renamed Mojang imports or wildcard imports or static-imported fields
-            for (ne in cu.findAll(NameExpr::class.java)) {
-                if (ne in claimedStatic) continue
-                if (ne.nameAsString in localTopLevelNames) continue
-                if (isShadowedByValue(ne.nameAsString, ne)) continue
-                val parent = ne.parentNode.orElse(null)
-                val isStaticScope =
-                    (parent is MethodCallExpr && parent.scope.orElse(null) === ne) ||
-                        (parent is FieldAccessExpr && parent.scope === ne) ||
-                        (parent is MethodReferenceExpr && parent.scope === ne) ||
-                        (parent is ClassExpr)
-                if (isStaticScope) {
-                    val newSimple = simpleRenames[ne.nameAsString]
-                    if (newSimple != null) {
-                        ne.setName(newSimple)
-                        fileChanged = true
-                    } else if (ne.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
-                        val mojFqn = resolveDeclaredTypeSimple(ne.nameAsString)
-                        if (mojFqn != null && isMojangNs(mojFqn)) {
-                            val yarnFqn = table.mapClass(mojFqn)
-                            if (yarnFqn != null) {
-                                extraImports.add(yarnFqn)
-                                wildcardUsedMojangPkgs.add(mojFqn.substringBeforeLast('.'))
-                                val mappedSimple = yarnFqn.substringAfterLast('.')
-                                if (mappedSimple != ne.nameAsString) ne.setName(mappedSimple)
-                                fileChanged = true
+                // Rewrite NameExpr static receivers matching renamed Mojang imports or wildcard imports or static-imported fields
+                for (ne in cu.findAll(NameExpr::class.java)) {
+                    if (ne in claimedStatic) continue
+                    if (ne.nameAsString in localTopLevelNames) continue
+                    if (isShadowedByValue(ne.nameAsString, ne)) continue
+                    val parent = ne.parentNode.orElse(null)
+                    val isStaticScope =
+                        (parent is MethodCallExpr && parent.scope.orElse(null) === ne) ||
+                            (parent is FieldAccessExpr && parent.scope === ne) ||
+                            (parent is MethodReferenceExpr && parent.scope === ne) ||
+                            (parent is ClassExpr)
+                    if (isStaticScope) {
+                        val newSimple = simpleRenames[ne.nameAsString]
+                        if (newSimple != null) {
+                            ne.setName(newSimple)
+                            fileChanged = true
+                        } else if (ne.nameAsString !in explicitImports && wildcardMojangPackages.isNotEmpty()) {
+                            val mojFqn = resolveDeclaredTypeSimple(ne.nameAsString)
+                            if (mojFqn != null && isMojangNs(mojFqn)) {
+                                val yarnFqn = table.mapClass(mojFqn)
+                                if (yarnFqn != null) {
+                                    extraImports.add(yarnFqn)
+                                    wildcardUsedMojangPkgs.add(mojFqn.substringBeforeLast('.'))
+                                    val mappedSimple = yarnFqn.substringAfterLast('.')
+                                    if (mappedSimple != ne.nameAsString) ne.setName(mappedSimple)
+                                    fileChanged = true
+                                }
                             }
                         }
+                    } else {
+                        val renamedField = staticFieldRenames[ne.nameAsString]
+                        if (renamedField != null) {
+                            ne.setName(renamedField)
+                            fileChanged = true
+                        }
                     }
-                } else {
-                    val renamedField = staticFieldRenames[ne.nameAsString]
-                    if (renamedField != null) {
-                        ne.setName(renamedField)
+                }
+
+                for (ce in cu.findAll(ClassExpr::class.java)) {
+                    val ct = ce.type as? ClassOrInterfaceType ?: continue
+                    val newSimple = simpleRenames[ct.nameAsString] ?: continue
+                    if (ct.scope.isEmpty && ct.nameAsString !in localTopLevelNames) {
+                        ct.setName(newSimple)
                         fileChanged = true
                     }
                 }
-            }
 
-            for (ce in cu.findAll(ClassExpr::class.java)) {
-                val ct = ce.type as? ClassOrInterfaceType ?: continue
-                val newSimple = simpleRenames[ct.nameAsString] ?: continue
-                if (ct.scope.isEmpty && ct.nameAsString !in localTopLevelNames) {
-                    ct.setName(newSimple)
-                    fileChanged = true
+                if (wildcardUsedMojangPkgs.isNotEmpty()) {
+                    cu.imports.removeIf { imp -> !imp.isStatic && imp.isAsterisk && imp.nameAsString in wildcardUsedMojangPkgs }
                 }
-            }
-
-            if (wildcardUsedMojangPkgs.isNotEmpty()) {
-                cu.imports.removeIf { imp -> !imp.isStatic && imp.isAsterisk && imp.nameAsString in wildcardUsedMojangPkgs }
-            }
-            for (imp in extraImports) {
-                if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == imp }) {
-                    cu.addImport(imp)
-                    fileChanged = true
+                for (imp in extraImports) {
+                    if (cu.imports.none { !it.isStatic && !it.isAsterisk && it.nameAsString == imp }) {
+                        cu.addImport(imp)
+                        fileChanged = true
+                    }
                 }
-            }
 
-            if (fileChanged) {
-                sdk.stageWrite(root, javaFile, cu.toString())
+                if (fileChanged) {
+                    sdk.stageWrite(root, javaFile, cu.toString())
+                }
             }
         }
 
+        for (applyUnit in applyUnits) applyUnit()
         return sdk.finishPass(root, write, this, changes, notes, refusals, accepted, isFinalPass = false)
     }
 
@@ -1613,13 +1695,17 @@ internal class NeoForgeToFabricMappingsPass(
             for (method in td.methods) {
                 if (method.annotations.any { it.nameAsString == "Shadow" || it.nameAsString == "Overwrite" }) {
                     val oldName = method.nameAsString
-                    val paramTypeFqns = method.parameters.mapNotNull { p ->
-                        val t = p.type
-                        if (t.isClassOrInterfaceType) resolveTypeFqn(t.asClassOrInterfaceType()) else t.asString()
-                    }.takeIf { it.size == method.parameters.size }
-                    val mapped = table.resolveUniqueMethod(target, oldName, method.parameters.size, targetPool.drop(1), paramTypeFqns)
-                    if (mapped != null && mapped.yarnName != oldName) {
-                        outShadowMethods.add(PlannedShadowMethodRename(td, method, oldName, mapped.yarnName, method.parameters.size))
+                    if (targetPool.any { (it to oldName) in table.methodsByOwnerAndName }) {
+                        val descriptor = runCatching { method.resolve().toDescriptor() }.getOrNull()
+                        val mapped = descriptor?.let {
+                            table.resolveUniqueMethod(target, oldName, method.parameters.size, targetPool.drop(1), descriptor = it)
+                        }
+                        if (mapped == null) {
+                            refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile, method.begin.map { it.line }.orElse(1),
+                                "Cannot verify the Mixin method descriptor against the target SDK."))
+                        } else if (mapped.yarnName != oldName) {
+                            outShadowMethods.add(PlannedShadowMethodRename(method, oldName, mapped.yarnName))
+                        }
                     }
                 }
 

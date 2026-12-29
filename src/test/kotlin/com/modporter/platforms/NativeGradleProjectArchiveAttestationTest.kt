@@ -121,18 +121,21 @@ class NativeGradleProjectArchiveAttestationTest {
             override fun toRealPath(path: Path): Path = DefaultSystemProbe.toRealPath(path)
             override fun readBasicAttributes(path: Path): BasicFileAttributes {
                 val real = DefaultSystemProbe.readBasicAttributes(path)
-                return if (real.isRegularFile) object : BasicFileAttributes by real {
-                    override fun fileKey(): Any? = null
-                } else real
+                return object : BasicFileAttributes by real {
+                    override fun fileKey(): Any? = if (real.isDirectory) path else null
+                }
             }
-            override fun unixLinkCount(path: Path): Long? = DefaultSystemProbe.unixLinkCount(path)
+            override fun unixLinkCount(path: Path): Long = 1L
             override fun probeWindowsHandle(path: Path, expectedDirectory: Boolean): WindowsHandleInfo =
                 error("unexpected Windows probe")
         }
         val session = f.start(PhysicalFileIdentity(nullArchiveProbe))
         f.beginProducer(session)
         Files.copy(f.seed, f.output)
-        reject { session.produced(f.producer(session), edge, f.output) }
+        val failure = org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            session.produced(f.producer(session), edge, f.output)
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(PhysicalFileIdentity.ERR_MISSING_IDENTITY, failure.message)
     }
 
     @Test fun `simulated Windows NTFS null fileKey succeeds for ordinary archive and rejects same-bytes identity swap`() {
