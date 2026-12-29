@@ -2012,6 +2012,51 @@ class Fabric1171MigrationTest {
         checkVerticalFlows(nested, mixed)
     }
 
+    private fun sinkArrayWrite(interfaces: String, destination: String, call: String) = """
+        $interfaces
+        class Relay {
+            static Sink make(World world) {
+                return dest -> $destination = world.floorOld();
+            }
+            static void start(World world) {
+                int[] box = {7};
+                $call
+                long n = 32L;
+                n += box[0];
+            }
+        }
+        Relay.start(world);
+        return true;
+    """
+
+    private fun inheritedSinkWrite(call: String, redeclaration: String = "") = sinkArrayWrite("""
+        interface Base { void send(int[] dest); void reset(); }
+        interface Sink extends Base { default void reset() {} $redeclaration }
+    """, "dest[0]", "Sink s = make(world); $call")
+
+    @Test fun inheritedSamWritesThroughDirectAndReferencedReceivers() {
+        checkVerticalFlows(
+            inheritedSinkWrite("s.send(box);"),
+            inheritedSinkWrite("java.util.function.Consumer<int[]> send = s::send; send.accept(box);"),
+            inheritedSinkWrite("""
+                java.util.List.of((java.util.function.BiConsumer<Sink, int[]>) Sink::send).get(0).accept(s, box);
+            """)
+        )
+    }
+
+    @Test fun nonFunctionalBaseReachesInheritedAndRedeclaredSamLambdas() {
+        val call = "Base b = s; b.send(box);"
+        checkVerticalFlows(inheritedSinkWrite(call), inheritedSinkWrite(call, "@Override void send(int[] dest);"))
+    }
+
+    @Test fun expandedVarargsBindTheSecondArrayToDirectAndOpaqueSamLambdas() {
+        val sink = "interface Sink { void send(int[]... dest); }"
+        checkVerticalFlows(
+            sinkArrayWrite(sink, "dest[1][0]", "Sink s = make(world); s.send(new int[1], box);"),
+            sinkArrayWrite(sink, "dest[1][0]", "java.util.List.of(make(world)).get(0).send(new int[1], box);")
+        )
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {

@@ -521,8 +521,10 @@ final class TypedMigration {
                         if (!(types.asElement(parents.removeFirst()) instanceof TypeElement base) || !seen.add(base)) continue;
                         parents.addAll(base.getInterfaces());
                         for (var inherited : ElementFilter.methodsIn(base.getEnclosedElements())) {
-                            if (abstractSam(inherited) && methods.stream().anyMatch(method ->
-                                    elements.overrides(method, inherited, owner))) contracts.add(inherited);
+                            if (inherited.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(inherited) &&
+                                    methods.stream().anyMatch(method -> elements.overrides(method, inherited, owner))) {
+                                contracts.add(inherited);
+                            }
                         }
                     }
                 }
@@ -797,7 +799,8 @@ final class TypedMigration {
                     if (target instanceof ExecutableElement method) {
                         boolean exact = isSuperDispatch(node);
                         TreePath qualifier = new TreePath(getCurrentPath(), node.getQualifierExpression());
-                        if (!exact && abstractSam(method) && !(trees.getElement(qualifier) instanceof TypeElement)) {
+                        if (!exact && abstractSam(trees.getTypeMirror(qualifier), method) &&
+                                !(trees.getElement(qualifier) instanceof TypeElement)) {
                             receivers.add(qualifier);
                             return scan(node.getQualifierExpression(), p);
                         }
@@ -1383,9 +1386,9 @@ final class TypedMigration {
                     elements.isFunctionalInterface(owner);
             }
 
-            private boolean abstractSam(ExecutableElement method) {
-                return method.getModifiers().contains(Modifier.ABSTRACT) &&
-                    functional(method.getEnclosingElement().asType()) && !objectMethod(method);
+            private boolean abstractSam(TypeMirror receiverType, ExecutableElement method) {
+                return method.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(method) &&
+                    (functional(method.getEnclosingElement().asType()) || functional(receiverType));
             }
 
             private boolean possibleCallable(TypeMirror result) {
@@ -1433,7 +1436,7 @@ final class TypedMigration {
                 // A SAM invocation reaches the callback bound to its receiver through
                 // propagateCall. Dispatching its arguments globally would taint unrelated
                 // implementations, even when the receiver is an exact super reference.
-                boolean receiverSam = receiver != null && !exact && abstractSam(method);
+                boolean receiverSam = receiver != null && !exact && abstractSam(trees.getTypeMirror(receiver), method);
                 if (receiverSam) samReceivers.put(getCurrentPath().getLeaf(), receiver);
                 // Primitive-only SAMs have no callback origins to index. Their
                 // vertical inputs are already handled by the receiver in propagateCall.
@@ -1481,12 +1484,12 @@ final class TypedMigration {
                 if (index >= 0 && !params.isEmpty()) formals.add(params.get(Math.min(index, params.size() - 1)));
             }
 
-            private void addLambdaFormal(Set<VariableElement> formals, TreePath path, int index) {
-                var lambda = (LambdaExpressionTree) path.getLeaf();
-                if (index < lambda.getParameters().size()) {
-                    TreePath param = new TreePath(path, lambda.getParameters().get(index));
-                    if (trees.getElement(param) instanceof VariableElement variable) formals.add(variable);
-                }
+            private void addLambdaFormal(Set<VariableElement> formals, TreePath path, int index, boolean varArgs) {
+                var params = ((LambdaExpressionTree) path.getLeaf()).getParameters();
+                if (index < 0 || params.isEmpty() || (!varArgs && index >= params.size())) return;
+                int target = varArgs ? Math.min(index, params.size() - 1) : index;
+                TreePath param = new TreePath(path, params.get(target));
+                if (trees.getElement(param) instanceof VariableElement variable) formals.add(variable);
             }
 
             private List<TreePath> returnedValues(TreePath body) {
@@ -1511,6 +1514,10 @@ final class TypedMigration {
                 TreePath receiver = samReceivers.get(arg.site());
                 if (receiver == null) {
                     for (TreePath body : dispatchTargets(arg.method(), arg.exact())) addFormal(result, body, arg.index());
+                    // A non-functional base can declare the method implemented by a subtype's lambda.
+                    for (TreePath lambda : samLambdas.getOrDefault(arg.method(), List.of())) {
+                        addLambdaFormal(result, lambda, arg.index(), arg.method().isVarArgs());
+                    }
                     return result;
                 }
                 // Each unbound reference consumes a receiver from the original call.
@@ -1556,8 +1563,8 @@ final class TypedMigration {
                             if (values.isEmpty()) markOpaque.run();
                             values.forEach(follow);
                         }
-                    } else if (node instanceof LambdaExpressionTree lambda && step.index() < lambda.getParameters().size()) {
-                        addLambdaFormal(result, path, step.index());
+                    } else if (node instanceof LambdaExpressionTree) {
+                        addLambdaFormal(result, path, step.index(), step.method().isVarArgs());
                     } else if (node instanceof MemberReferenceTree ref &&
                             trees.getElement(path) instanceof ExecutableElement method) {
                         TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
@@ -1565,7 +1572,7 @@ final class TypedMigration {
                         boolean typeQualifier = trees.getElement(qualifier) instanceof TypeElement;
                         boolean unbound = method.getKind() == ElementKind.METHOD &&
                             !method.getModifiers().contains(Modifier.STATIC) && typeQualifier;
-                        if (!exact && abstractSam(method)) {
+                        if (!exact && abstractSam(trees.getTypeMirror(qualifier), method)) {
                             if (!typeQualifier) {
                                 work.add(new SamStep(qualifier, method, step.firstArg(), step.index()));
                                 continue;
@@ -1636,16 +1643,17 @@ final class TypedMigration {
                         if (!seen.add(target)) continue;
                         for (TreePath body : dispatchTargets(target.method(), false)) addFormal(possible, body, target.index());
                         for (TreePath lambda : samLambdas.getOrDefault(target.method(), List.of())) {
-                            addLambdaFormal(possible, lambda, target.index());
+                            addLambdaFormal(possible, lambda, target.index(), target.method().isVarArgs());
                         }
                         for (TreePath path : samReferences.getOrDefault(target.method(), List.of())) {
                             if (!(trees.getElement(path) instanceof ExecutableElement method)) continue;
                             var ref = (MemberReferenceTree) path.getLeaf();
                             boolean exact = isSuperDispatch(ref);
+                            TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
                             boolean unbound = method.getKind() == ElementKind.METHOD &&
                                 !method.getModifiers().contains(Modifier.STATIC) &&
-                                trees.getElement(new TreePath(path, ref.getQualifierExpression())) instanceof TypeElement;
-                            if (!exact && abstractSam(method)) {
+                                trees.getElement(qualifier) instanceof TypeElement;
+                            if (!exact && abstractSam(trees.getTypeMirror(qualifier), method)) {
                                 if (!unbound) work.add(new OpaqueSam(method, target.index()));
                                 else if (target.index() > 0) work.add(new OpaqueSam(method, target.index() - 1));
                             } else {
