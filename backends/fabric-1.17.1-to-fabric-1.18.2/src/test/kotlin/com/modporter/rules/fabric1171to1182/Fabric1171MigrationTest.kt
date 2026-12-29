@@ -632,6 +632,108 @@ class Fabric1171MigrationTest {
         }
     }
 
+    @Test fun verticalReadsSurviveWrappersAtThePointOfConsumption() {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        val boxed = "Object y = world == null ? Integer.valueOf(3) : (Object) Integer.valueOf(world.floorOld());"
+        for ((definition, operand) in listOf(
+            boxed to "((Integer) java.util.Objects.requireNonNull(y)).intValue()",
+            boxed to "((Number) (Object) (java.util.Objects.requireNonNull((Object) (y)))).longValue()",
+            boxed to "((Integer) (world == null ? (Object) 3 : java.util.Objects.requireNonNull(y)))",
+            "Integer y = world.floorOld();" to "java.util.Objects.requireNonNull(y).intValue()",
+            "Integer y = world.floorOld();" to "java.util.Objects.requireNonNull(java.util.Objects.requireNonNull(y))",
+            "class Box { int pass(int n) { return n; } }" to "new Box().pass(world.floorOld())"
+        )) {
+            val code = "boolean height(World world) { $definition long h = 32L; h += $operand; return h > 31L; }"
+            javaFile.writeText(original.replace(signature, code))
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
+            assertEquals(0, run(preview = true).totalErrors, code)
+        }
+    }
+
+    @Test fun wrappedComparisonsRequireProofEvenWithoutACompoundUpdate() {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        for (term in listOf(
+            "java.util.Objects.requireNonNull(y).intValue()",
+            "((Integer) java.util.Objects.requireNonNull((Object) y)).longValue()",
+            "new Box().pass(y)"
+        )) {
+            val code = """
+                boolean height(World world) {
+                    class Box { int pass(Integer n) { return n; } }
+                    Integer y = world.floorOld();
+                    return $term + 32L > 31L;
+                }
+            """.trimIndent()
+            javaFile.writeText(original.replace(signature, code))
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
+            assertEquals(0, run(preview = true).totalErrors, term)
+        }
+    }
+
+    @Test fun loopCarriedVerticalDefinitionsReachEarlierReadsBeforePublication() {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        for (body in listOf(
+            """
+                Object y = Integer.valueOf(0);
+                long h = 32L;
+                for (int i = 0; i < 2; i++) {
+                    h += ((Integer) y).intValue();
+                    y = Integer.valueOf(world.floorOld());
+                }
+                return h > 31L;
+            """,
+            """
+                Object a = 1, b = 2, c = 3;
+                long h = 32L;
+                for (int i = 0; i < 4; i++) {
+                    for (int j = 0; j < 2; j++) {
+                        Object y = java.util.Objects.requireNonNull(a);
+                        h += ((Number) y).longValue();
+                        a = b;
+                        b = (Object) c;
+                        c = j == 0 ? a : (Object) Integer.valueOf(world.floorOld());
+                    }
+                }
+                return h > 31L;
+            """,
+            """
+                Integer y = 3;
+                long h = 32L;
+                int i = 0;
+                do {
+                    h += java.util.Objects.requireNonNull(y);
+                    y = world.floorOld();
+                } while (++i < 2);
+                return h > 31L;
+            """
+        )) {
+            val code = "boolean height(World world) { $body }"
+            javaFile.writeText(original.replace(signature, code))
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
+            assertEquals(0, run(preview = true).totalErrors, body)
+        }
+    }
+
+    @Test fun unrelatedLocalsWithTheSameSpellingStayIndependent() {
+        val original = javaFile.readText()
+        javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world) {
+                long h = 32L;
+                { Object y = 3; h += ((Integer) java.util.Objects.requireNonNull(y)).intValue(); }
+                { Object y = 3; y = Integer.valueOf(world.floorOld()); }
+                return h > 31L;
+            }
+        """.trimIndent()))
+        assertEquals(0, run().totalErrors)
+        assertTrue("Integer.valueOf(world.floorNew())" in javaFile.readText())
+    }
+
     @Test fun referenceCastsPreserveProvedVerticalComparisonWidths() {
         val original = javaFile.readText()
         fun body(op: String) = javaFile.writeText(original.replace(
