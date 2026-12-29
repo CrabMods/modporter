@@ -390,6 +390,42 @@ class ProtocolTest(unittest.TestCase):
             write(child, source + " { " + getter + 'setOf("step") }\n}')
             self.assertEqual(3, self.check(True)["literalRegistrations"])
 
+    def test_grouped_constructor_annotations_preserve_inheritance(self):
+        child = self.provider.with_name("Step.kt")
+        write(self.provider.with_name("Base.kt"), "abstract class Base<T> : Pass")
+        for annotations in ['@[Suppress("unused") JvmOverloads]',
+                            '@OptIn(A::class)\n @[example.Mark(f(")"))\n JvmOverloads] internal']:
+            with self.subTest(annotations=annotations):
+                header = ("class Step<T> " + annotations + " constructor(val n: Int = f(g()))\n"
+                          "    : Base<Map<String,\n List<out T>>>()")
+                write(child, header)
+                self.assertEqual(["kotlin/example/Step.kt#Step"],
+                                 self.check(False, "missing registeredRuleIds")["missingRegistrations"])
+                write(child, header + ' { override val registeredRuleIds = setOf("step") }')
+                self.assertEqual(2, self.check(True)["literalRegistrations"])
+
+    def test_projected_getter_type_and_annotations(self):
+        child = self.provider.with_name("Step.kt")
+        for result in ["Set<\n out String>", "kotlin.collections.Set<\n out kotlin.String\n>",
+                       '@TypeTag(f(")")) Set<out String>\n @get:[Suppress("unused") Mark]']:
+            with self.subTest(result=result):
+                prefix = "class Step : Pass { override val registeredRuleIds: " + result + "\n get() = "
+                write(child, prefix + "emptySet() }")
+                self.assertEqual(["kotlin/example/Step.kt#Step"],
+                                 self.check(False, "missing registeredRuleIds")["missingRegistrations"])
+                write(child, prefix + 'setOf("step") }')
+                self.assertEqual(2, self.check(True)["literalRegistrations"])
+
+    def test_class_boundaries_survive_nested_template_strings_and_raw_quotes(self):
+        child = self.provider.with_name("Step.kt")
+        for literal in ['"prefix ${if (flag) "[4,)" else "[1,)"}"', '""""key": "value""""']:
+            with self.subTest(literal=literal):
+                header = "class Step : Pass { val label = " + literal + "\n"
+                write(child, header + "override val registeredRuleIds = emptySet() }")
+                self.check(False, "missing registeredRuleIds")
+                write(child, header + 'override val registeredRuleIds = setOf("step") }')
+                self.assertEqual(2, self.check(True)["literalRegistrations"])
+
     def test_getter_with_split_return_type(self):
         child = self.provider.with_name("Step.kt")
         for result in ["\n    Set<String>", " kotlin.collections.Set<\n    String\n>"]:
@@ -706,6 +742,30 @@ class ProtocolTest(unittest.TestCase):
         }""")
         self.check(True)
 
+    def test_grouped_stream_receivers(self):
+        for receiver in ["(sink)", "((sink))", "(\n ( /* outer /* ) */ still */ sink )\n )"]:
+            with self.subTest(receiver=receiver):
+                body = ".use { sink -> chunks.forEach { " + receiver + ".append(it) } } }"
+                hit = self.assert_source_violation("early_mutation", "fun flush() { Files.newBufferedWriter(file)" + body)
+                self.assertEqual("unjournaled_loop", hit["reason"])
+                write(self.provider.with_name("Memory.kt"), "fun flush() { StringWriter()" + body)
+                write(self.provider.with_name("Buffer.kt"), "fun flush() { Files.newBufferedWriter(file)"
+                      + body.replace(receiver + ".append", "buffer(" + receiver + ").append"))
+                self.check(True)
+
+    def test_lambda_parameter_names_skip_balanced_types(self):
+        for params in ["(items: List<*>, tmp: Path)",
+                       "(items: Map<\n String, List<out Pair<*, Path?>>>, tmp: Path)",
+                       "items: Map<*, List<Path>>, tmp: Path",
+                       "(f: (List<*>, String) -> Path, tmp: Path): Pair<Fn, Path>"]:
+            with self.subTest(params=params):
+                source = ('fun flush() { val tmp = Files.createTempFile("a", "b"); pairs.forEach { '
+                          + params + ' -> tmp.writeText(data) } }')
+                hit = self.assert_source_violation("early_mutation", source)
+                self.assertEqual("unjournaled_loop", hit["reason"])
+                write(self.provider.with_name("Temp.kt"), source.replace("tmp: Path", "other: Path"))
+                self.check(True)
+
     def test_typed_destructuring_shadows_temporary_only_inside_lambda(self):
         prefix = 'fun save() { val tmp = Files.createTempFile("a", "b"); '
         for params in ["(text: String, tmp: Path)", "(text: kotlin.String, tmp: java.nio.file.Path)"]:
@@ -832,6 +892,37 @@ class ProtocolTest(unittest.TestCase):
                      batch("for (p in listOf(live, staged, live).distinct()) {")]:
             write(self.provider.with_name("Undo.kt"), case)
             self.check(True)
+
+    def test_delayed_path_and_multiline_journal_aliases(self):
+        source = """fun flush() {
+            val alias = linkedMapOf<Path, String>()
+            PREFIX
+            try {
+                for (p in listOf(live, again)) {
+                    journal[p] = Files.readString(p)
+                    Files.writeString(p, data)
+                    AFTER
+                }
+            } catch (e: IOException) {
+                for ((p, old) in journal.entries.toList().asReversed()) { Files.writeString(p, old) }
+                throw e
+            }
+        }"""
+        for decl in ["val journal: MutableMap<\n Path, String> = alias",
+                     "val via: MutableMap<Path,\n String>; val journal = ((alias)); via = (journal)",
+                     "val via = ((alias)); val journal: MutableMap<\n Path, String>\n journal = ((via))"]:
+            with self.subTest(decl=decl):
+                case = source.replace("PREFIX", decl + "\n val again: Path; again = (live)")
+                distinct = case.replace("(live)", "(other)")
+                for bad in [case.replace("AFTER", ""), distinct.replace("AFTER", "alias.clear()"),
+                            distinct.replace("AFTER", "journal.clear()")]:
+                    with self.subTest(bad=bad):
+                        hit = self.assert_source_violation("early_mutation", bad)
+                        self.assertEqual("unjournaled_loop", hit["reason"])
+                        self.assertEqual(bad[:bad.index("Files.writeString(p, data)")].count("\n") + 1, hit["line"])
+                safe = distinct.replace("AFTER", "separate.clear()")
+                write(self.provider.with_name("Undo.kt"), safe)
+                self.check(True)
 
     def test_reverse_journal_requires_overwriting_restore_options(self):
         source = """fun flush() {
@@ -997,6 +1088,22 @@ class ProtocolTest(unittest.TestCase):
                 if boundary:
                     choice = choice.replace("REPLACE_EXISTING)\n            }", "REPLACE_EXISTING)")
                 write(self.provider.with_name("Choice.kt"), choice)
+                self.check(True)
+
+    def test_annotated_catch_exits_still_run_finally(self):
+        for parameter in ['@Suppress("UNUSED_PARAMETER") e: IOException',
+                          '@[Suppress(")") Mark(nested(1))]\n e: IOException',
+                          '@a.Mark("""} )""") @B(f(g())) e: IOException']:
+            with self.subTest(parameter=parameter):
+                source = """fun publish() {
+                    try { work() } catch (PARAM) {
+                        if (flag) { Files.move(live, backup, REPLACE_EXISTING); throw e }
+                    } catch (other: Exception) { throw other }
+                    finally { Files.move(staged, live, REPLACE_EXISTING) }
+                }""".replace("PARAM", parameter)
+                hit = self.assert_source_violation("early_mutation", source)
+                self.assertEqual("sequential_replace", hit["reason"])
+                write(self.provider.with_name("Choice.kt"), source.replace("finally {", "finally { close() }; run {"))
                 self.check(True)
 
     def test_mutually_exclusive_moves_are_not_sequential(self):
@@ -1280,6 +1387,28 @@ class ProtocolTest(unittest.TestCase):
             with self.subTest(expr=expr):
                 write(self.gradle, GRADLE + "\nfun probe() { " + expr + " }")
                 self.assertEqual("SHARED", self.check(True)["gradle"])
+
+    def test_delayed_regex_joins_all_branches(self):
+        for branches in ['if (ok) { sig = "x" } else { sig = "//" }',
+                         'if (ok) sig = "//" else sig = "x"',
+                         'when (x) { 0 -> sig = "x"; 1 -> sig = "//"; else -> sig = "y" }',
+                         'try { sig = "x" } catch (@Mark(f()) e: Exception) { sig = "//" }',
+                         'if (ok) { sig = "x" } else { val alias = "//"; sig = ((alias)) }']:
+            for operand in ['Regex(sig)', 'val copy = sig; Regex("^$copy")', '("a" + sig).toRegex()']:
+                with self.subTest(branches=branches, operand=operand):
+                    source = GRADLE + '\nfun probe() { val sig: String; ' + branches + '; ' + operand + ' }'
+                    write(self.gradle, source)
+                    self.assertEqual("BESPOKE", self.check(False, "adopted GradleDslParser regressed")["gradle"])
+                    write(self.gradle, source.replace('"//"', '"v"'))
+                    self.assertEqual("SHARED", self.check(True)["gradle"])
+
+    def test_nested_comments_and_strings_are_opaque(self):
+        prefix = r'fun flush() { /* outer /* nested */ paths.map { Files.write(it, b) } */' + "\n"
+        body = r'val raw = """ /* ( } """; val escaped = " \" // } "; // }' + "\n"
+        write(self.provider.with_name("Opaque.kt"), prefix + body + " }")
+        self.check(True)
+        hit = self.assert_source_violation("early_mutation", prefix + body + "paths.map { Files.write(it, b) } }")
+        self.assertEqual(3, hit["line"])
 
     def test_unicode_values_and_indirect_gradle_structure(self):
         for expr in [r'Regex("""\p{L}+""")', r'Regex("""\d{1,3}""")',
