@@ -29,6 +29,7 @@ JDKS = {
     "fabric-1.20.1-to-fabric-1.21.1": (17, 25),
     "fabric-1.21.1-to-fabric-26.1.2": (25,),
     "fabric-1.21.1-to-neoforge-1.21.1": (21,),
+    "neoforge-26.1.2-to-fabric-26.1.2": (25,),
 }
 
 
@@ -86,7 +87,7 @@ def prepare(route, work):
         "org.gradle.java.installations.paths=" + ",".join(p.as_posix() for p in homes.values()) +
         "\norg.gradle.daemon=false\n", encoding="utf8")
     os.environ["GRADLE_USER_HOME"] = str(gradle)
-    if route.startswith("fabric-"):
+    if route.startswith("fabric-") or route == "neoforge-26.1.2-to-fabric-26.1.2":
         recipe = module(backend / "prepare_sdk.py")
         kwargs = {f"jdk{v}_home": p for v, p in homes.items()}
         if 21 in homes:

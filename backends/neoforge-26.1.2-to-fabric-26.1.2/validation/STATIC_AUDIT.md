@@ -2,11 +2,10 @@
 
 ## Gradle parser status (P1.01)
 
-A literal search for `GradleDslParser` under `src/main` returned no matches
-at either `e98de8eb9` or the inspected route revision `a68ccb666`.
-The route uses local Gradle block and declaration scanners. The shared
-parser gate remains open. The optional JEI edit covers only literal
-declarations in a dependency block.
+Migrated to the shared `com.modporter.core.pipeline.GradleDslParser` (Groovy and
+Kotlin DSL lexing, comment/string masking, block/statement AST parsing, and
+span-safe edits). The optional JEI edit covers only literal declarations in a
+`dependencies` block parsed by `GradleDslParser`.
 
 ## JVM verification
 

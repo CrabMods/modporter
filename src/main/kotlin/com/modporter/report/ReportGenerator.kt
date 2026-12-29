@@ -17,9 +17,10 @@ object ReportPaths {
     fun text(value: String): String = absolute.replace(value) { "[local path]" }
 
     fun file(path: Path): String {
-        val value = path.toString().replace('\\', '/')
+        val raw = path.toString()
+        val value = raw.replace('\\', '/')
         if (!path.isAbsolute && !value.startsWith('/') && !Regex("^[A-Za-z]:").containsMatchIn(value)) {
-            return value.ifBlank { "." }
+            return raw.ifBlank { "." }
         }
         val source = value.lastIndexOf("/src/")
         return if (source >= 0) value.substring(source + 1) else "[local path]"

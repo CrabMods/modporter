@@ -1,5 +1,7 @@
 package com.modporter.rules.neoforge2612tofabric2612
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -148,13 +150,15 @@ internal object NeoToFabric2612ProjectLayout {
             if (local(name).isDirectory()) resRels.add(name)
         }
         val appliedGradleFiles = mutableListOf<Path>()
-        if (buildText != null) {
-            for (m in APPLY_FROM_RX.findAll(buildText)) {
+        val buildDialect = if (isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY
+        val uncommentedBuildText = buildText?.let { GradleDslParser.maskCode(it, buildDialect, maskStrings = false) }
+        if (uncommentedBuildText != null) {
+            for (m in APPLY_FROM_RX.findAll(uncommentedBuildText)) {
                 val rel = m.groupValues[1].trim()
                 val f = project.checkFile(local(rel))
                 if (f.isRegularFile()) appliedGradleFiles.add(f)
             }
-            for (m in SRC_DIR_RX.findAll(buildText)) {
+            for (m in SRC_DIR_RX.findAll(uncommentedBuildText)) {
                 val target = if (m.groupValues[1] == "java") javaRels else resRels
                 for (literal in SOURCE_LITERAL.findAll(m.groupValues[2])) target.add(literal.groupValues[1])
             }
@@ -195,8 +199,8 @@ internal object NeoToFabric2612ProjectLayout {
         for (rel in metadata?.accessTransformers.orEmpty()) {
             atFiles.add(requiredResource(rel, "access transformer"))
         }
-        if (buildText != null) {
-            for (m in AT_FILE_RX.findAll(buildText)) {
+        if (uncommentedBuildText != null) {
+            for (m in AT_FILE_RX.findAll(uncommentedBuildText)) {
                 val cand = project.checkFile(local(m.groupValues[1]))
                 if (!cand.isRegularFile()) throw LayoutError("Missing Gradle access transformer")
                 atFiles.add(cand)
