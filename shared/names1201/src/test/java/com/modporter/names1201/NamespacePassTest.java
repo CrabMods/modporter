@@ -183,6 +183,29 @@ class NamespacePassTest {
         }
     }
 
+    @Test void unchangedProjectCallsResistIncomingOverloadsInBothDirections() throws Exception {
+        checkIncomingOverload("return this.%s(1);", "return this.%s(1L);");
+    }
+
+    @Test void unchangedProjectReferencesResistIncomingOverloadsInBothDirections() throws Exception {
+        checkIncomingOverload("java.util.function.IntUnaryOperator f = this::%s; return f.applyAsInt(1);",
+                "java.util.function.LongToIntFunction f = this::%s; return f.applyAsInt(1L);");
+    }
+
+    private void checkIncomingOverload(String captured, String safe) throws Exception {
+        for (boolean forward : List.of(true, false)) {
+            String base = forward ? "net.minecraft.test.Base" : "net.minecraft.other.Parent";
+            String name = forward ? "count" : "read";
+            String code = "package demo; class Child extends " + base + " { int " + name +
+                    "(long value) { return 99; } int result() { %s } }";
+            var error = assertThrows(NamespacePass.Problem.class, () ->
+                    convert(code.formatted(captured.formatted(name)), forward));
+            assertEquals(PATH, error.path);
+            assertTrue(error.getMessage().contains("binding"));
+            assertTrue(convert(code.formatted(safe.formatted(name)), forward).contains(safe.formatted(name)));
+        }
+    }
+
     @Test void renamedOverrideCannotAcquireAnUnrelatedProjectInterface() {
         String code = "package demo; interface Other { default int count(int x) { return 2; } } " +
                 "class Child extends net.minecraft.test.Base implements Other { " +

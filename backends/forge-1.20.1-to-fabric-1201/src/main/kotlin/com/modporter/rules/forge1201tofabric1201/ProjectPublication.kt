@@ -9,7 +9,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
 import java.security.MessageDigest
@@ -121,7 +120,7 @@ internal data class ProjectInventory(val inputs: Map<String, String>, val entrie
     }
 }
 
-/** Claim originals by rename, then publish complete staged files by non-replacing hard link. */
+/** Claim exclusive recovery links, then publish complete staged files by non-replacing hard link. */
 internal class ProjectPublication(
     private val root: Path,
     private val before: ProjectInventory,
@@ -142,13 +141,34 @@ internal class ProjectPublication(
         return path
     }
 
+    // Reserve the recovery name exclusively. Detach to a fresh sibling without
+    // replacement so an editor save racing the claim is inspected before removal.
+    private fun claimEntry(path: Path, entry: Path, expected: Stamp, verifyParent: () -> Unit) {
+        verifyParent()
+        check(stamp(path) == expected) { "File changed before claim" }
+        Files.createLink(entry, path)
+        verifyParent()
+        check(stamp(entry) == expected && Files.isSameFile(entry, path)) { "File changed during claim" }
+        val detached = entry.resolveSibling("detach-${java.util.UUID.randomUUID()}")
+        Files.move(path, detached)
+        verifyParent()
+        val actual = stamp(detached)
+        if (actual != expected || stamp(entry) != expected || !Files.isSameFile(detached, entry)) {
+            // Preserve both names if another save has already taken the destination.
+            Files.createLink(path, detached)
+            verifyParent()
+            check(stamp(path) == actual && stamp(detached) == actual && Files.isSameFile(path, detached))
+            Files.delete(detached)
+            error("File changed while detaching")
+        }
+        Files.delete(detached)
+    }
+
     private fun claim(key: String, path: Path) {
-        val expected = before.entries.getValue(key)
-        check(stamp(path) == expected) { "Original changed before publication" }
         val backup = journal.resolve("original-${backups.size}")
-        Files.move(path, backup, ATOMIC_MOVE)
+        claimEntry(path, backup, before.entries.getValue(key)) { checkedPath(key) }
         backups[key] = backup
-        check(stamp(backup) == expected) { "Original changed during publication" }
+        verifyOriginal(key, backup)
     }
 
     private fun checkJournal() {
@@ -224,18 +244,9 @@ internal class ProjectPublication(
         val owned = installed[key]
         if (owned != null && Files.isRegularFile(path, NOFOLLOW_LINKS) && stamp(path) == owned) {
             val withdrawn = journal.resolve("withdrawn-${installed.keys.indexOf(key)}")
+            claimEntry(path, withdrawn, owned) { checkedPath(key) }
             checkJournal()
-            check(Files.notExists(withdrawn, NOFOLLOW_LINKS))
-            Files.move(path, withdrawn, ATOMIC_MOVE)
-            val displaced = stamp(withdrawn)
-            if (displaced != owned) {
-                checkedPath(key)
-                check(stamp(withdrawn) == displaced)
-                Files.createLink(path, withdrawn)
-                check(stamp(path) == displaced)
-            }
-            checkJournal()
-            check(stamp(withdrawn) == displaced)
+            check(stamp(withdrawn) == owned)
             Files.delete(withdrawn)
         }
         if (original == null) return

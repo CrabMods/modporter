@@ -359,11 +359,16 @@ public final class NamespacePass {
 
         private String track(Tree node, Element e) {
             String name = renamed(e);
-            if (name != null) {
+            // A renamed inherited member can capture an unchanged project use.
+            // Keep its original spelling but verify its owner and mapped descriptor.
+            boolean projectUse = e != null && (e.getKind().isField() || e.getKind() == ElementKind.METHOD) &&
+                    names.canCapture(e.getSimpleName().toString(), e.getKind() == ElementKind.METHOD) &&
+                    e.getEnclosingElement() instanceof TypeElement owner && trees.getPath(owner) != null;
+            if (name != null || projectUse) {
                 var sourceBinding = binding(source, e);
                 var key = sourceBinding.key;
                 var mapped = key.owner().startsWith(MC) ? names.member(key) :
-                        new Key(key.owner(), name, names.descriptor(key.descriptor()));
+                        projectKey(e, key);
                 var value = new Binding(mapped, sourceBinding.kind, sourceBinding.isStatic);
                 var previous = expected.put(end(node), value);
                 require(previous == null || previous.equals(value), "Ambiguous reference span");

@@ -834,6 +834,34 @@ class ForgeToFabric1201Test {
         files.toList().single { it.fileName.toString().startsWith(".modporter-") }
     }
 
+    @Test fun occupiedBackupLeavesBothFilesUntouched(@TempDir root: Path) {
+        val path = project(root)
+        val before = ProjectInventory.inspect(path)
+        val publication = ProjectPublication(path, before) { key ->
+            if (key == hooks) Files.writeString(journal(path).resolve("original-0"), "foreign backup")
+        }
+        val failure = assertFailsWith<IOException> { publication.publish(mapOf(hooks to "new")) {} }
+        assertTrue(failure.suppressed.isNotEmpty())
+        assertEquals("foreign backup", Files.readString(journal(path).resolve("original-0")))
+        assertEquals(before, ProjectInventory.inspect(path, journal(path)))
+    }
+
+    @Test fun occupiedWithdrawalPreservesOutputAndBackup(@TempDir root: Path) {
+        val path = project(root)
+        val before = ProjectInventory.inspect(path)
+        val publication = ProjectPublication(path, before) { key ->
+            if (key == TOML) {
+                Files.writeString(journal(path).resolve("withdrawn-0"), "foreign quarantine")
+                throw IOException("abort")
+            }
+        }
+        val failure = assertFailsWith<IOException> { publication.publish(mapOf(hooks to "new")) {} }
+        assertTrue(failure.suppressed.isNotEmpty())
+        assertEquals("foreign quarantine", Files.readString(journal(path).resolve("withdrawn-0")))
+        assertEquals(before.inputs.getValue(hooks), Files.readString(journal(path).resolve("original-0")))
+        assertEquals("new", Files.readString(path.resolve(hooks)))
+    }
+
     @Test fun rollbackRejectsModifiedAndSameByteReplacedBackups(@TempDir root: Path) {
         for (swap in listOf(false, true)) {
             val path = project(root)
