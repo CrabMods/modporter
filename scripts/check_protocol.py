@@ -2,6 +2,7 @@
 import argparse
 from bisect import bisect_left
 from collections import Counter, defaultdict, namedtuple
+from itertools import chain
 import json
 from pathlib import Path
 import re
@@ -348,35 +349,25 @@ class Kotlin:
 
 def regex_literals(text, code):
     """Fold sums and templates over every visible branch value at each use."""
+    if not REGEX_OPERAND.search(code):
+        return
     tokens = Kotlin(code)
-    bindings, assignments, values = defaultdict(list), defaultdict(list), {}
-    active = set()
-    for start, name, end, rhs, path in tokens.bindings():
-        if path:
-            continue  # A tuple initializer is not a scalar string expression.
-        if not bindings[name] or bindings[name][-1][0] != start:
-            bindings[name].append((start, end))
-        if rhs is not None:
-            assignments[start].append(rhs)
+    assignments, resolve = binding_arms(tokens)
+    values, active = {}, set()
 
     def lookup(name, i):
-        for start, end in reversed(bindings[name]):
-            if start < i < end:
-                result = set()
-                for rhs in assignments[start]:
-                    if rhs >= i or rhs in active:
-                        continue
-                    if rhs not in values:
-                        active.add(rhs)
-                        values[rhs] = expression(rhs)
-                        active.remove(rhs)
-                    result.update(values[rhs])
-                if result:
-                    return result
-                # A shadow's initializer may read the enclosing binding.
-                if not any(rhs in active for rhs in assignments[start]):
-                    return {""}
-        return {""}
+        start = resolve(name, i)
+        result = set()
+        for rhs, arms in assignments.get(start, {}).items():
+            key = start, rhs  # Destructured names share an initializer, not its value.
+            if rhs >= i or key in active:
+                continue
+            if key not in values:
+                active.add(key)
+                values[key] = {value for first, end in arms for value in sum_values(first, end)}
+                active.remove(key)
+            result.update(values[key])
+        return result or {""}
 
     def join(left, right):
         return {a + b for a in left for b in right}
@@ -681,7 +672,6 @@ PUBLISH = re.compile(
     r'FileOutputStream|FileWriter)\s*\(')
 STREAM_NAME = re.compile(r'out|output|stream|writer|os|fos|\w*(?:OutputStream|Writer)')
 LAMBDA_BRACE = r'(?:\(\s*\)\s*)?(?:(?:[^\W\d]\w*|`[^`\n]+`)\s*@\s*)?\{'
-USE_LAMBDA = re.compile(r'\.\s*use\b\s*(?:\(\s*)?' + LAMBDA_BRACE)
 LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEachOrdered|(?:forEach|onEach|flatMap|map)'
                   r'(?:Indexed)?(?:NotNull)?)\b\s*(?:' + LAMBDA_BRACE + r'|\()')
 FAILURE = re.compile(r'\s*catch\s*\(\s*(?:(\w+)\s*:\s*(?:Throwable|Exception|IOException)'
@@ -789,7 +779,16 @@ def tuple_components(tokens, first, end):
                 i = max(tokens.generics(i), tokens.close.get(i, i) + 1)
             if start < end - 1:
                 parts.append((start, end - 1))
-            return parts
+            slots = {"first": 0, "second": 1, "third": 2}
+            ordered = [None] * (2 if tokens.word(head) == "Pair" else 3)
+            for slot, (start, stop) in enumerate(parts):
+                if tokens.word(start) in slots and tokens.word(start + 1) == "=":
+                    slot = slots[tokens.word(start)]
+                    start += 2
+                if slot >= len(ordered) or ordered[slot] is not None or start >= stop:
+                    return []
+                ordered[slot] = (start, stop)
+            return ordered if all(ordered) else []
     i, split = first, None
     while i < end:
         if first < i < end - 1 and tokens.word(i) == "to" and tokens.word(i - 1) != ".":
@@ -798,16 +797,22 @@ def tuple_components(tokens, first, end):
     return [(first, split), (split + 1, end)] if split is not None else []
 
 
-def component_arms(tokens, arms, path):
+def component_arms(tokens, arms, path, expand=None, seen=frozenset()):
     """Resolve each selected component before any name in the pattern becomes visible."""
     if not path:
         yield from arms
         return
     for first, end in arms:
+        if expand and first + 1 == end and tokens.word(first).isidentifier():
+            start, sources = expand(tokens.word(first), first)
+            if sources:
+                if start not in seen:
+                    yield from component_arms(tokens, sources, path, expand, seen | {start})
+                continue
         parts = tuple_components(tokens, first, end)
         if path[0] < len(parts):
             choices, _ = tokens.value_arms(*parts[path[0]])
-            yield from component_arms(tokens, choices, path[1:])
+            yield from component_arms(tokens, choices, path[1:], expand, seen)
         else:
             # Unknown componentN implementation: any input binding could escape.
             for i in range(first, end):
@@ -815,28 +820,44 @@ def component_arms(tokens, arms, path):
                     yield i, i + 1
 
 
+def binding_arms(tokens, limit=None):
+    """Index branch values by declaration and assignment, projecting only selected tuple slots."""
+    if limit is None:
+        limit = len(tokens.words)
+    declarations = defaultdict(list)
+    raw_arms = {}
+
+    def resolve(name, at):
+        return next((start for start, visible, stop in reversed(declarations.get(name, ()))
+                     if visible <= at < stop), name)
+
+    def expand(name, at):
+        start = resolve(name, at)
+        return start, [arm for rhs, arms in raw_arms.get(start, {}).items() if rhs < at for arm in arms]
+
+    for start, name, stop, rhs, path in tokens.bindings(limit):
+        # A local shadows its enclosing binding only after its initializer.
+        # Later assignments to the same declaration do not move that boundary.
+        if rhs is None or rhs >= limit:
+            arms, visible = [], start + 1
+        else:
+            arms, visible = tokens.value_arms(rhs, min(stop, limit))
+        if start not in raw_arms:
+            declarations[name].append((start, visible, stop))
+            raw_arms[start] = {}
+        if arms:
+            raw_arms[start][rhs] = list(component_arms(tokens, arms, path, expand)) if path else arms
+    return raw_arms, resolve
+
+
 def journal_bindings(tokens, pos, journal):
     """Unify all possible assignments by declaration, including escaped local aliases."""
     limit = tokens.at(pos)
     links, views, initial = defaultdict(set), defaultdict(set), defaultdict(set)
-    declarations = defaultdict(list)
-    assignments = defaultdict(list)
-    for start, name, stop, rhs, path in tokens.bindings(limit):
-        # A local shadows its enclosing binding only after its initializer.
-        # Later assignments to the same declaration do not move that boundary.
-        arms, visible = [], start + 1
-        if rhs is not None and rhs < limit:
-            arms, visible = tokens.value_arms(rhs, min(stop, limit))
-        if start not in assignments:
-            declarations[name].append((start, visible, stop))
-        assignments[start].extend(component_arms(tokens, arms, path))
-
-    def resolve(name, at):
-        return next((start for start, visible, stop in reversed(declarations[name]) if visible <= at < stop), name)
-
-    names = set(declarations) | {journal}
-    for target, arms in assignments.items():
-        for first, end in arms:
+    assignments, resolve = binding_arms(tokens, limit)
+    names = {tokens.word(start) for start in assignments} | {journal}
+    for target, sources in assignments.items():
+        for first, end in chain.from_iterable(sources.values()):
             root = first
             while tokens.word(root) == "(":
                 root += 1
@@ -1078,10 +1099,33 @@ def writer_shadow(tokens, body, use, name):
             arms, visible = tokens.value_arms(rhs, stop)
             if use < visible:
                 continue  # The initializer still sees the enclosing writer.
-            if not path and any(end == first + 1 and tokens.word(first) == name for first, end in arms):
+            if any(name in tokens.words[first:end] for first, end in component_arms(tokens, arms, path)):
                 continue  # A local alias of the same writer still publishes.
         binding = start
     return binding if binding != body else None
+
+
+def use_lambda(tokens, i):
+    """Locate the lambda passed to .use, including a grouped or named block argument."""
+    if tokens.words[i:i + 2] != [".", "use"]:
+        return None
+    i += 2
+    end = None
+    if tokens.words[i:i + 2] == ["(", ")"]:
+        i += 2  # Empty argument list before a trailing lambda.
+    elif tokens.word(i) == "(" and i in tokens.close:
+        end = tokens.close[i]
+        i += 1
+        if tokens.word(end - 1) == ",":
+            end -= 1
+        if tokens.words[i:i + 2] == ["block", "="]:
+            i += 2
+        i, end = tokens.unwrap(i, end)
+    if tokens.word(i + 1) == "@" and (tokens.word(i).isidentifier() or tokens.word(i).startswith("`")):
+        i += 2
+    if tokens.word(i) == "{" and i in tokens.close and (end is None or tokens.close[i] == end - 1):
+        return i
+    return None
 
 
 def stream_write(code, pairs, tokens, pos, owner, name):
@@ -1102,10 +1146,10 @@ def stream_write(code, pairs, tokens, pos, owner, name):
             i += 1
         elif tokens.words[i:i + 2] == ["!", "!"]:
             i += 2
-        if use := USE_LAMBDA.match(code, tokens.starts[i], pos):
-            body = tokens.at(use.end() - 1)
+        body = use_lambda(tokens, i)
+        if body is not None and tokens.starts[body] < pos < tokens.starts[tokens.close[body]]:
             params = tokens.parameters(body + 1) or {"it"}
-            if name in params and body in tokens.close and pos < tokens.starts[tokens.close[body]]:
+            if name in params:
                 writer = body
     if writer is not None:
         shadow = writer_shadow(tokens, writer, tokens.at(pos), name)

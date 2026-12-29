@@ -1401,6 +1401,25 @@ class ProtocolTest(unittest.TestCase):
             self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
                              "unjournaled_loop")
 
+    def test_fabric_grouped_and_named_use_blocks(self):
+        for call in ["use((publish@ BODY))", "use(block = publish@ BODY)",
+                     "use(block = ((((publish@ BODY)))),)", "use(((BODY)))",
+                     "use() `publish chunks`@ BODY"]:
+            body = "{ sink -> chunks.forEach { ((sink))?.append(it) } }"
+            source = "fun flush() { Files.newBufferedWriter(file)." + call.replace("BODY", body) + " }"
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+
+    def test_fabric_writer_alias_initializers(self):
+        for alias, buffer in [
+            ("(sink, _) = Pair(sink, 0)", "(sink, _) = Pair(StringBuilder(), sink)"),
+            ("sink = sink.also { it.flush() }", "sink = StringBuilder()"),
+            ("(_, sink) = Pair(second = sink, first = 0)", "(_, sink) = Pair(second = StringBuilder(), first = sink)"),
+        ]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val LOCAL; sink.append(it) } } }")
+            self.fabric_pair(source.replace("LOCAL", alias), source.replace("LOCAL", buffer), "unjournaled_loop")
+
     def test_fabric_writer_shadowing(self):
         for body in ["val LOCAL = StringBuilder(); sink.append(it)",
                      "var LOCAL = StringBuilder(); sink.append(it)",
@@ -1462,6 +1481,21 @@ class ProtocolTest(unittest.TestCase):
                 self.fabric_pair(self.fabric_journal(prefix + bad + suffix),
                                  self.fabric_journal(prefix + good + suffix), "unjournaled_loop")
 
+    def test_fabric_aliased_and_named_tuple_destinations(self):
+        for local in [
+            "val both = Pair(A, B); val (a, _) = both",
+            "val (a, _) = Pair(first = A, second = B)",
+            "val (_, a) = Pair(second = A, first = B)",
+            "val both = Pair(A, B); val copy = both; val (a, _) = copy",
+            "var both = Pair(A, B); both = both; val (a, _) = both",
+            "val both = Triple(third = A, first = B, second = spare); val (_, _, a) = both",
+            "val both = Pair(A, B); val outer = Pair(both, spare); val ((a, _), _) = outer",
+        ]:
+            prefix = "val journal = alias; val again: Path; " + local + "; again = a"
+            self.fabric_pair(self.fabric_journal(prefix.replace("A", "live").replace("B", "staged")),
+                             self.fabric_journal(prefix.replace("A", "staged").replace("B", "live")),
+                             "unjournaled_loop")
+
     def test_fabric_branch_local_aliases_and_conditional_journals(self):
         local = "{ val branchAlias = live; again = branchAlias }"
         for branch in ["if (c) ARM else { again = other }", "if (c) again = other else ARM",
@@ -1515,6 +1549,18 @@ class ProtocolTest(unittest.TestCase):
             self.fabric_pair(source, source.replace('"/', '"v'), "adopted GradleDslParser regressed")
         source = 'fun probe() { val sig = if (flag("//")) "v" else "x"; Regex(sig) }'
         self.fabric_pair(source.replace('else "x"', 'else "//"'), source, "adopted GradleDslParser regressed")
+
+    def test_fabric_destructured_regex_values(self):
+        for local in [
+            'val (sig, _) = Pair(if (ok) "x" else BAD, 0)',
+            'val (sig, other) = Pair(second = "v", first = if (ok) "x" else BAD); Regex(other)',
+            'val both = Pair("//", BAD); val copy = both; val (_, sig) = copy',
+            'val via = BAD; val both = Pair(via, "//"); val (sig, _) = both',
+            'val both = Triple(second = BAD, third = "//", first = "x"); val (_, sig, _) = both',
+        ]:
+            source = 'fun probe() { ' + local + '; Regex("^$sig") }'
+            self.fabric_pair(source.replace("BAD", '"//"'), source.replace("BAD", '"v"'),
+                             "adopted GradleDslParser regressed")
 
     def test_fabric_delegated_parent_and_getter_bodies(self):
         for delegate in ["makeRunnable()", "makeRunnable(a, nested(b, c))",
