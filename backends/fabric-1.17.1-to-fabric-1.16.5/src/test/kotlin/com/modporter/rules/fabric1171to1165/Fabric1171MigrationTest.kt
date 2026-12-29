@@ -165,6 +165,17 @@ class Fabric1171MigrationTest {
         for (name in listOf("../outside", "src/../build.gradle", outside.toString())) {
             assertFailsWith<IllegalArgumentException> { plan.at("layout", name) }
         }
+        val linkedRoot = project("linked-parent")
+        val external = Files.createDirectories(tmp.resolve("external"))
+        val regular = external.resolve("Regular.java")
+        regular.writeText("class Regular {}")
+        Files.createSymbolicLink(linkedRoot.resolve("src/main/java/alias"), external)
+        val indirect = DeferredPlan(linkedRoot)
+        indirect.at("layout", "src/main/java/alias/Regular.java")
+        assertFailsWith<IllegalArgumentException> { indirect.exists() }
+        refuses(linkedRoot, "layout")
+        assertEquals("class Regular {}", regular.readText())
+
         Files.createSymbolicLink(root.resolve("src/main/java/Alias.java"), outside)
         refuses(root, "layout")
         assertEquals("sentinel", outside.readText())
@@ -620,11 +631,28 @@ class Fabric1171MigrationTest {
         assertEquals(exercise("one"), exercise("two"))
     }
 
-    private fun sdk(mismatched: Boolean = false, withApi: Boolean = false): SdkPair {
+    @Test fun lockedGameMappingsAndLibrariesCannotExtendTheCompilerClasspath() {
+        val root = project()
+        assertEquals("0.16.14", YarnBindings.read(pair).target.loader)
+        for (name in listOf("source.jar", "target.jar", "loader-source.jar", "loader-target.jar",
+            "yarn-1.17.1+build.65-v2.jar", "yarn-1.16.5+build.1-v2.jar")) {
+            val locked = sdk(manifestIn = name)
+            val error = assertFailsWith<IllegalArgumentException>(name) { YarnBindings.read(locked) }
+            assertEquals("Unlocked SDK manifest class path", error.message, name)
+            refuses(root, "sdk", provider(locked))
+        }
+    }
+
+    private fun sdk(mismatched: Boolean = false, withApi: Boolean = false, manifestIn: String? = null): SdkPair {
         val dir = Files.createDirectories(tmp.resolve("sdk-$mismatched-$withApi"))
         fun archive(name: String, entries: Map<String, ByteArray>): Map<String, String> {
             val jar = dir.resolve(name)
             JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                if (name == manifestIn) {
+                    out.putNextEntry(JarEntry("META-INF/MANIFEST.MF"))
+                    out.write("Manifest-Version: 1.0\r\nClass-Path: unlisted.jar\r\n\r\n".toByteArray())
+                    out.closeEntry()
+                }
                 for ((path, bytes) in entries) {
                     out.putNextEntry(JarEntry(path))
                     out.write(bytes)
@@ -634,6 +662,7 @@ class Fabric1171MigrationTest {
             val sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar)))
             return mapOf("path" to name, "sha256" to sha)
         }
+        if (manifestIn != null) archive("unlisted.jar", mapOf("external/Extra.class" to byteArrayOf(1)))
         val lock = mutableMapOf<String, Any>("schema" to "modporter.sdk-pair.v1", "route" to route.id)
         for (src in listOf(true, false)) {
             val side = if (src) "source" else "target"
