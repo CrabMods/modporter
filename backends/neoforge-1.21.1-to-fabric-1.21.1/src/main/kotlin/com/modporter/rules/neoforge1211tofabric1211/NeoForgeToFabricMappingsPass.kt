@@ -952,30 +952,30 @@ internal class NeoForgeToFabricMappingsPass(
 
             // Resolve each edge in its declaring unit. The leaf's imports cannot
             // establish ownership for a parent declared in another source file.
-            fun overrideRoots(td: TypeDeclaration<*>): Set<String> {
+            fun overrideRoots(site: Node, parents: List<ClassOrInterfaceType>): Set<String> {
                 val roots = linkedSetOf<String>()
                 val visiting = hashSetOf<String>()
                 val complete = hashSetOf<String>()
-                fun visit(type: TypeDeclaration<*>) {
-                    for (parent in parentTypes(type)) {
+                fun visit(edges: List<ClassOrInterfaceType>, direct: Boolean) {
+                    for (parent in edges) {
                         val projectCandidate = parent.nameAsString in projectSimpleNames
                         if (projectCandidate && !parent.scope.isPresent) {
                             val imports = parent.findCompilationUnit().orElseThrow().imports
                                 .filter { !it.isAsterisk && it.name.identifier == parent.nameAsString }
                                 .map { it.nameAsString }.distinct()
                             if (imports.size > 1) {
-                                ambiguous(td, "Multiple explicit imports claim a project override ancestor.")
+                                ambiguous(site, "Multiple explicit imports claim a project override ancestor.")
                                 continue
                             }
                         }
-                        val owner = if (type === td && !projectCandidate) {
+                        val owner = if (direct && !projectCandidate) {
                             resolveTypeFqn(parent)
                         } else {
                             runCatching { parent.resolve().asReferenceType().qualifiedName }.getOrNull()
                         }
                         if (owner == null) {
-                            if (projectCandidate || type !== td) {
-                                ambiguous(td, "Cannot resolve a project override ancestor.")
+                            if (projectCandidate || !direct) {
+                                ambiguous(site, "Cannot resolve a project override ancestor.")
                             }
                             continue
                         }
@@ -987,27 +987,27 @@ internal class NeoForgeToFabricMappingsPass(
                         if (owner in complete) continue
                         val declaration = declarations.singleOrNull()
                         if (declaration == null || !visiting.add(owner)) {
-                            ambiguous(td, "Ambiguous or cyclic project override ancestry.")
+                            ambiguous(site, "Ambiguous or cyclic project override ancestry.")
                             continue
                         }
-                        visit(declaration)
+                        visit(parentTypes(declaration), direct = false)
                         visiting.remove(owner)
                         complete.add(owner)
                     }
                 }
-                visit(td)
+                visit(parents, direct = true)
                 return roots
             }
 
             val plannedOverrides = mutableListOf<PlannedOverrideRename>()
-            for (td in cu.findAll(TypeDeclaration::class.java)) {
-                if (td.methods.none { !it.isPrivate && !it.isStatic &&
-                    (it.nameAsString in mappedNames || it.nameAsString == "onDestroyedByPlayer") }) continue
-                val parentFqns = overrideRoots(td)
-                if (parentFqns.isEmpty()) continue
-                val allSupers = parentFqns.flatMap { listOf(it) + supertypes(it) }.distinct()
-                for (method in td.methods) {
-                    if (method.isPrivate || method.isStatic) continue
+            fun planOverrides(
+                site: Node, parents: List<ClassOrInterfaceType>, methods: List<MethodDeclaration>, ownerLabel: String
+            ) {
+                val overrides = methods.filter { !it.isPrivate && !it.isStatic &&
+                    (it.nameAsString in mappedNames || it.nameAsString == "onDestroyedByPlayer") }
+                if (overrides.isEmpty()) return
+                val allSupers = overrideRoots(site, parents).flatMap { listOf(it) + supertypes(it) }.distinct()
+                for (method in overrides) {
                     val oldName = method.nameAsString
                     if (oldName == "onDestroyedByPlayer" && method.parameters.size == 6 &&
                         ("net.minecraft.world.level.block.Block" in allSupers || "net.minecraft.world.level.block.state.BlockBehaviour" in allSupers)
@@ -1018,7 +1018,7 @@ internal class NeoForgeToFabricMappingsPass(
                                 "neo2fabric.map.refuse-neoforge-extension",
                                 javaFile,
                                 line,
-                                "[UNSUPPORTED_LOADER_API] NeoForge IBlockExtension.onDestroyedByPlayer override in '${td.nameAsString}' has no lossless equivalent on Fabric Block."
+                                "[UNSUPPORTED_LOADER_API] NeoForge IBlockExtension.onDestroyedByPlayer override in $ownerLabel has no lossless equivalent on Fabric Block."
                             )
                         )
                         continue
@@ -1052,47 +1052,13 @@ internal class NeoForgeToFabricMappingsPass(
                     }
                 }
             }
+            for (td in cu.findAll(TypeDeclaration::class.java)) {
+                planOverrides(td, parentTypes(td), td.methods, "'${td.nameAsString}'")
+            }
             for (oce in cu.findAll(ObjectCreationExpr::class.java)) {
                 val anonBody = oce.anonymousClassBody.orElse(null) ?: continue
-                val baseMoj = resolveTypeFqn(oce.type)?.takeIf(::isMojangNs) ?: continue
-                val allSupers = (listOf(baseMoj) + supertypes(baseMoj)).distinct()
-                for (member in anonBody) {
-                    val method = member as? MethodDeclaration ?: continue
-                    val hasOverrideAnn = method.annotations.any { it.nameAsString == "Override" }
-                    if (!hasOverrideAnn && (method.isPrivate || method.isStatic)) continue
-                    val oldName = method.nameAsString
-                    if (oldName == "onDestroyedByPlayer" && method.parameters.size == 6 &&
-                        ("net.minecraft.world.level.block.Block" in allSupers || "net.minecraft.world.level.block.state.BlockBehaviour" in allSupers)
-                    ) {
-                        val line = method.begin.map { it.line }.orElse(1)
-                        refusals.add(
-                            RuleRefusal(
-                                "neo2fabric.map.refuse-neoforge-extension",
-                                javaFile,
-                                line,
-                                "[UNSUPPORTED_LOADER_API] NeoForge IBlockExtension.onDestroyedByPlayer override in anonymous '${oce.type.nameAsString}' has no lossless equivalent on Fabric Block."
-                            )
-                        )
-                        continue
-                    }
-                    val paramTypeFqns = method.parameters.mapNotNull { p ->
-                        val t = p.type
-                        if (t.isClassOrInterfaceType) resolveTypeFqn(t.asClassOrInterfaceType())
-                        else t.asString()
-                    }.takeIf { it.size == method.parameters.size }
-                    val mapped = uniqueBinding(method, allSupers.mapNotNull { sup ->
-                        if (sdkOwner(sup) == null) return@mapNotNull null
-                        val cand = table.resolveUniqueMethod(sup, oldName, method.parameters.size, emptyList(), paramTypeFqns)
-                        if (cand != null && !hasOverrideAnn) {
-                            if (paramTypeFqns == null) null
-                            else if (NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(cand.mojangDesc) == paramTypeFqns) cand
-                            else null
-                        } else cand
-                    }) ?: continue
-                    if (mapped.yarnName != oldName) {
-                        plannedOverrides.add(PlannedOverrideRename(method, oldName, mapped.yarnName))
-                    }
-                }
+                planOverrides(oce, listOf(oce.type), anonBody.filterIsInstance<MethodDeclaration>(),
+                    "anonymous '${oce.type.nameAsString}'")
             }
 
             // Annotation parameter renaming for net.minecraft.* annotations (e.g. @GameTest(template = ...) -> templateName)

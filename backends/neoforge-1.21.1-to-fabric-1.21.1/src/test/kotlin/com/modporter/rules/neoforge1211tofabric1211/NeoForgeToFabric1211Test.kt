@@ -130,6 +130,13 @@ class NeoForgeToFabric1211Test {
             }
             declare(fqn, declaration)
         }
+        if (("net.minecraft.world.item.Item" to "appendHoverText") in table.methodsByOwnerAndName) {
+            declare("net.minecraft.world.item.Item", """class Item {
+                public Item(Object properties) {}
+                public static class TooltipContext {}
+                public void appendHoverText(ItemStack stack, TooltipContext ctx, java.util.List<Object> lines, TooltipFlag flag) {}
+            }""")
+        }
         if ("net.minecraft.world.entity.EntityType.Builder" in classes) {
             declare("net.minecraft.world.entity.EntityType", """class EntityType {
                 public static class Builder<T> {
@@ -2267,6 +2274,16 @@ class NeoForgeToFabric1211Test {
                         }
                     }
                 """.trimIndent(),
+                "app/Holder.java" to """
+                    package app;
+                    import base.Child;
+                    class Holder {
+                        Child child = new Child() {
+                            ${annotation}public boolean isDealsDamage() { return false; }
+                            boolean isDealsDamage(int i) { return i > 0; }
+                        };
+                    }
+                """.trimIndent(),
                 "app/Leaf.java" to """
                     package app;
                     class Middle extends Grandchild {}
@@ -2278,13 +2295,46 @@ class NeoForgeToFabric1211Test {
             val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
             assertTrue(result.refusals.isEmpty(), result.refusals.toString())
             val java = root.resolve("src/main/java")
-            for (path in listOf("base/Child.java", "app/Grandchild.java", "app/Leaf.java")) {
+            for (path in listOf("base/Child.java", "app/Grandchild.java", "app/Leaf.java", "app/Holder.java")) {
                 val text = java.resolve(path).readText()
                 assertTrue("boolean canAttack()" in text && "boolean isDealsDamage()" !in text, text)
             }
+            val holder = java.resolve("app/Holder.java").readText()
+            assertTrue("boolean isDealsDamage(int i)" in holder, holder)
             val leaf = java.resolve("app/Grandchild.java").readText()
             assertTrue("bound = other::canAttack" in leaf, leaf)
             assertTrue("boolean isDealsDamage(int i)" in leaf && "other.canAttack() && other.isDealsDamage(1)" in leaf, leaf)
+        }
+    }
+
+    private fun conflictingProbeMappings(left: String, right: String): NeoForgeToFabricSdkContext.MappingTable {
+        val classes = mapOf(left to "net.minecraft.target.A", right to "net.minecraft.target.B")
+        return NeoForgeToFabricSdkContext.MappingTable(classes, classes.entries.associate { it.value to it.key },
+            classes.keys.associate { owner ->
+                (owner to "probe") to listOf(NeoForgeToFabricSdkContext.MappedMethod(
+                    owner, "probe", if (owner == left) "alpha" else "beta", "(I)V", "(I)V"))
+            }, emptyMap())
+    }
+
+    @Test
+    fun anonymousProjectOverridesRefuseConflictingOwnersAndWrongReturnDescriptors() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        val table = conflictingProbeMappings(left, right)
+        for ((parents, method, reason) in listOf(
+            Triple("$left, $right", "public void probe(int i) {}", "Multiple SDK declarations"),
+            Triple(left, "public int probe(int i) { return i; }", "Override return descriptor differs")
+        )) {
+            val root = tempDir.resolve("anonymous-${reason.substringBefore(' ')}")
+            writeNeoForgeProject(root, mapOf(
+                "demo/Child.java" to "package demo; interface Child extends $parents {}",
+                "demo/Holder.java" to "package demo; class Holder { Child child = new Child() { $method }; }"
+            ))
+            val before = snapshotProjectTree(root)
+            val result = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+            assertTrue(result.refusals.any { reason in it.reason }, result.refusals.toString())
+            assertTrue(result.changes.isEmpty())
+            assertEquals(before, snapshotProjectTree(root))
         }
     }
 
@@ -2292,12 +2342,7 @@ class NeoForgeToFabric1211Test {
     fun conflictingTransitiveOverrideOwnersRefuseBeforePublication() {
         val left = "net.minecraft.test.Left"
         val right = "net.minecraft.test.Right"
-        val classes = mapOf(left to "net.minecraft.target.A", right to "net.minecraft.target.B")
-        val table = NeoForgeToFabricSdkContext.MappingTable(classes, classes.entries.associate { it.value to it.key },
-            classes.keys.associate { owner ->
-                (owner to "probe") to listOf(NeoForgeToFabricSdkContext.MappedMethod(
-                    owner, "probe", if (owner == left) "alpha" else "beta", "(I)V", "(I)V"))
-            }, emptyMap())
+        val table = conflictingProbeMappings(left, right)
         val root = tempDir.resolve("ambiguous-ancestors")
         writeNeoForgeProject(root, mapOf("demo/Leaf.java" to """
             package demo;
