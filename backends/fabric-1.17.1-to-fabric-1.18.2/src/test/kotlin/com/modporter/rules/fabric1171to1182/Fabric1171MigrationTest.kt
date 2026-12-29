@@ -1748,6 +1748,105 @@ class Fabric1171MigrationTest {
             body.replace("new Outer(), 7", "new Outer(), world.floorOld()"))
     }
 
+    @Test fun staticAndInstanceFieldsCarryHeightBetweenCallbackInvocations() {
+        val shared = samOverride("""
+            class Both {
+                static int saved;
+                static void call(java.util.function.IntConsumer f, int x) {
+                    f.accept(saved);
+                    saved = x;
+                }
+            }
+            Both.call(super::accept, world.floorOld());
+            Both.call(new Outer(), 7);
+        """, "")
+        val instance = samOverride("""
+            class Both {
+                int saved;
+                void call(java.util.function.IntConsumer f, int x) {
+                    f.accept(saved);
+                    saved = x;
+                }
+            }
+            Both both = new Both();
+            both.call(super::accept, world.floorOld());
+            both.call(new Outer(), 7);
+        """, "")
+        checkAcceptedFlows(shared.replace("saved = x", "saved = 7"), instance.replace("saved = x", "saved = 7"))
+        checkVerticalFlows(shared, instance)
+    }
+
+    @Test fun sharedContainerParametersCarryHeightBetweenCallbackInvocations() {
+        // Put the first height read inside a helper so the caller's shared
+        // container cannot reach both callbacks through call-site aliases alone.
+        val array = samOverride("""
+            class Both {
+                void first(java.util.function.IntConsumer f, int[] box) {
+                    call(f, world.floorOld(), box);
+                }
+                static void call(java.util.function.IntConsumer f, int x, int[] box) {
+                    f.accept(box[0]);
+                    box[0] = x;
+                }
+            }
+            int[] box = {7};
+            new Both().first(super::accept, box);
+            Both.call(new Outer(), 7, box);
+        """, "")
+        val list = """
+            class Both extends java.util.ArrayList<Integer> {
+                void run() {
+                    add(7);
+                    call(v -> {}, world.floorOld(), this);
+                    call(v -> { long n = 32L; n += v; }, 7, this);
+                }
+                static void call(java.util.function.IntConsumer f, int x, java.util.List<Integer> list) {
+                    int saved = list.get(0);
+                    f.accept(saved);
+                    list.add(0, x);
+                }
+            }
+            new Both().run();
+            return true;
+        """
+        checkAcceptedFlows(array.replace("box[0] = x", "box[0] = 7"), list.replace("add(0, x)", "add(0, 7)"))
+        checkVerticalFlows(array, list)
+    }
+
+    @Test fun boundSamReferenceAdaptsTheFactoryResultToConsumer() {
+        val action = "java.util.function.IntConsumer"
+        checkVerticalFlows("""
+            interface Sink { void send($action action); }
+            class Relay {
+                static Sink make(World world) {
+                    return action -> action.accept(world.floorOld());
+                }
+                static void start(java.util.function.Consumer<$action> r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(Relay.make(world)::send);
+            return true;
+        """)
+    }
+
+    @Test fun unboundSamReferenceUsesTheFirstBiConsumerArgumentAsReceiver() {
+        val action = "java.util.function.IntConsumer"
+        checkVerticalFlows("""
+            interface Sink { void send($action action); }
+            class Relay {
+                static Sink make(World world) {
+                    return action -> action.accept(world.floorOld());
+                }
+                static void start(java.util.function.BiConsumer<Sink, $action> r, World world) {
+                    r.accept(make(world), v -> { long n = 32L; n += v; });
+                }
+            }
+            Relay.start(Sink::send, world);
+            return true;
+        """)
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
