@@ -115,8 +115,9 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         updated = readme_for_release(LEGACY_README, "v0.5.10")
         active, historical = updated.split("## Historical results")
         self.assertNotIn("0.5.4", active)
-        self.assertIn("/download/v0.5.10/SHA256SUMS", active)
-        self.assertIn("java -jar modporter-0.5.10-all.jar", active)
+        self.assertIn("/download/v0.5.10/modporter-0.5.10-components.zip.sha256", active)
+        self.assertIn("./modporter-cli/modporter inspect", active)
+        self.assertNotIn("java -jar", active)
         self.assertIn("the v0.5.4 benchmark and modporter-0.5.4-all.jar", historical)
 
     def test_tag_only_update_replaces_component_links_without_rewriting_evidence(self):
@@ -185,7 +186,8 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = _copy_fixture_repo(Path(tmp))
 
-            # Advance release tag to v0.6.0 and verify all three files update.
+            # Normalize generated blocks before testing changes attributable to a tag alone.
+            sync_repository_docs(root, None)
             changed = sync_repository_docs(root, "v0.6.0")
             self.assertEqual(
                 {p.relative_to(root).as_posix() for p in changed},
@@ -304,7 +306,7 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertIn("[Download v0.6.0]", synced_readme)
             self.assertIn(f"[Tested Mods ({expected_count})](docs/tested-mods.json)", synced_readme)
             self.assertIn("| **Forge `1.18.2` -> Forge `1.19.2`** | Experimental |", synced_readme)
-            self.assertIn("--from forge@1.18.2 --to forge@1.19.2 --experimental --offline --sdk-lock ./sdk.json", synced_readme)
+            self.assertIn("--from forge@1.18.2 --to forge@1.19.2 --experimental", synced_readme)
             self.assertIn("1 upstream, 2 two-hop, 9 prepared", synced_readme)
             self.assertIn(f"View all {expected_count} projects in alphabetical order", synced_readme)
             listing = synced_readme.split("| Original project | Routes tested |", 1)[1].split("</details>", 1)[0]
@@ -324,10 +326,11 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertIn("| StarMeowCraft | `git` |", synced_bench)
             self.assertIn("| Create | `snapshot` |", synced_bench)
             self.assertIn("| WorldEdit | `prepared-worldedit` |", synced_bench)
-            # SDK-locked route appears in SKILL.md and in example workflow comment (not zero-install options).
+            # The exact source and target are selectable, including routes using the SDK helper.
             self.assertIn("`forge@1.18.2` | `forge@1.19.2`", synced_skill)
             self.assertIn("forge@1.18.2 -> forge@1.19.2", synced_workflow)
-            self.assertNotIn("- forge@1.19.2", synced_workflow)
+            self.assertIn("- 'forge@1.18.2 -> forge@1.19.2'", synced_workflow)
+            self.assertNotIn("--sdk-lock", synced_workflow)
 
     def test_rendered_live_docs_cover_all_routes_and_respect_doc_wording_policy(self):
         ctx = load_context(REPO_ROOT, "v0.5.8")
@@ -351,7 +354,11 @@ class UpdateReleaseReadmeTests(unittest.TestCase):
             self.assertEqual(starts, [r["from"].split("@")[1] for r in rows])
         self.assertIn("Forge `1.7.10` -> Forge `1.8.9`", rendered_readme)
         self.assertIn("Forge `1.8.9` -> Forge `1.12.2`", rendered_readme)
-        self.assertIn("--sdk-lock ./sdk.json", rendered_readme)
+        self.assertIn("automatic SDK setup", rendered_readme)
+        self.assertIn("Python 3.11+", rendered_readme)
+        for page in (rendered_readme, rendered_skill, rendered_workflow):
+            self.assertNotIn("--sdk-lock ./", page)
+            self.assertNotIn("--experimental --offline", page)
         self.assertIn("MODPORTER_JAVA_25_HOME", rendered_readme)
         self.assertIn("docs/strict-0.5.5.json", rendered_readme)
         self.assertIn("docs/strict-0.5.8.json", rendered_readme)
