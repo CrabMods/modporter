@@ -22,6 +22,9 @@ import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.FileAlreadyExistsException
+import java.util.jar.JarFile
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -730,7 +733,6 @@ class ForgeToFabric1192Test {
                 else Files.writeString(recipe, conditional, StandardOpenOption.CREATE_NEW)
                 editorIdentity = Files.readAttributes(recipe, BasicFileAttributes::class.java).fileKey()
             }
-            Files.delete(file)
         }
         assertPublicationVeto(worker.apply(path), key)
         assertEquals(requireNotNull(editorIdentity), Files.readAttributes(recipe, BasicFileAttributes::class.java).fileKey())
@@ -765,7 +767,6 @@ class ForgeToFabric1192Test {
                 if (live == file) swap()
             }) { privateFile ->
                 if (key == asset && privateFile.fileName.toString() == "mods.toml") swap()
-                Files.delete(privateFile)
             }
             assertPublicationVeto(worker.apply(path), key)
             assertEquals(editor.fileKey(), Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
@@ -780,7 +781,6 @@ class ForgeToFabric1192Test {
         val original = snapshot(path).getValue(Path.of(TOML))
         val worker = ForgeToFabricPass(context, sdk) { file ->
             if (file.fileName.toString() == "mods.toml") Files.writeString(file, "editor save")
-            Files.delete(file)
         }
         assertPublicationVeto(worker.apply(path), TOML)
         assertEquals("editor save", Files.readString(path.resolve(TOML)))
@@ -808,7 +808,6 @@ class ForgeToFabric1192Test {
             if (file == target) save()
         }) { file ->
             if (name == TOML && file.fileName.toString() == "mods.toml") save()
-            Files.delete(file)
         }
         val error = assertFailsWith<IOException> { worker.apply(path) }
         if (name == TOML) assertTrue(error.cause is PublicationConflict)
@@ -836,7 +835,6 @@ class ForgeToFabric1192Test {
             if (file == target) Files.move(editor, file, ATOMIC_MOVE, REPLACE_EXISTING)
         }) { file ->
             if (file.fileName.toString() == "mods.toml") throw IOException("retirement failed")
-            Files.delete(file)
         }
         val error = assertFailsWith<IOException> { worker.apply(path) }
         assertEquals("retirement failed", error.cause?.message)
@@ -861,8 +859,7 @@ class ForgeToFabric1192Test {
         val expected = pass().apply(control)
         lateinit var leftover: Path
         val worker = ForgeToFabricPass(context, sdk) { file ->
-            if (!file.fileName.toString().endsWith(".json")) Files.delete(file)
-            else {
+            if (file.fileName.toString().endsWith(".json")) {
                 leftover = file
                 throw IOException("locked staging link $file")
             }
@@ -890,7 +887,7 @@ class ForgeToFabric1192Test {
             when {
                 file.fileName.toString() == "mods.toml" -> throw IOException("retirement failed")
                 file.fileName.toString().endsWith(".json") -> throw IOException("cleanup failed")
-                else -> Files.delete(file)
+                else -> Unit
             }
         }
         val failure = assertFailsWith<IOException> { worker.apply(path) }
@@ -997,9 +994,11 @@ class ForgeToFabric1192Test {
     @Test fun withdrawAllOutputsIfUnattributedJavaAppears(@TempDir sandbox: Path) {
         val path = project(sandbox)
         val late = path.resolve(java + "Late.java")
-        fun contents() = Files.walk(path).use { stream ->
-            stream.filter { Files.isRegularFile(it) && it != late }.toList().associateWith { Files.readString(it) }
-        }
+        val asset = path.resolve("src/main/resources/assets/probe/opaque.png")
+        Files.createDirectories(asset.parent)
+        Files.write(asset, byteArrayOf(-1, 0, 1))
+        fun contents() = snapshot(path).filterKeys { it != path.relativize(late) }
+            .mapValues { it.value.first to it.value.third }
         val before = contents()
         val worker = ForgeToFabricPass(context, sdk, beforeLink = { file ->
             if (file == path.resolve(JSON)) Files.writeString(late, "package org.example; class Late {}")
@@ -1011,11 +1010,115 @@ class ForgeToFabric1192Test {
     }
 
     @Test fun presenceOnBothClasspathsDoesNotProveMappingOrDependency(@TempDir sandbox: Path) {
-        for (owner in listOf("net.minecraft.unreviewed.SharedName", "unbound.external.Transitive")) {
+        for (owner in listOf("net.minecraft.unreviewed.SharedName", "unbound.external.Transitive", "javax.unbound.Transitive")) {
             val root = project(sandbox)
             Files.writeString(root.resolve(java + "Extra.java"),
                 "package org.example; public class Extra { $owner unproven; }")
             refused(root, JavaMigration.SCOPE)
+        }
+    }
+
+    @Test fun linkedRootAndIntermediateDirectoryAreRejected(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        val alias = Files.createSymbolicLink(sandbox.resolve("root-link"), root)
+        for (result in listOf(pass().analyze(alias), pass().apply(alias))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        val original = root.resolve("src/main/java")
+        val moved = Files.move(original, sandbox.resolve("moved-java"))
+        Files.createSymbolicLink(original, moved)
+        for (result in listOf(pass().analyze(root), pass().apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        assertTrue(Files.isSymbolicLink(original))
+    }
+
+    @Test fun replacementOfJournalOrParentStopsRecovery(@TempDir sandbox: Path) {
+        for (relative in listOf(".modporter-forge1192-fabric1192", "src/main/java")) {
+            val root = project(sandbox)
+            val victim = root.resolve(relative)
+            val evidence = sandbox.resolve(victim.fileName)
+            val worker = ForgeToFabricPass(context, sdk, beforeMove = {
+                if (Files.notExists(evidence)) {
+                    Files.move(victim, evidence)
+                    Files.createDirectory(victim)
+                    Files.writeString(victim.resolve("0.tmp"), "foreign")
+                }
+            })
+            assertFailsWith<IOException> { worker.apply(root) }
+            assertEquals("foreign", Files.readString(victim.resolve("0.tmp")))
+            assertTrue(Files.list(evidence).use { it.findAny().isPresent })
+        }
+    }
+
+    @Test fun journalRejectsOccupiedBackupAndReplacedStagingFile(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val live = Files.writeString(root.resolve("live"), "original")
+        val dir = root.resolve("private")
+        val guard = Journal(dir, listOf(live))
+        val slot = Files.writeString(dir.resolve("backup"), "foreign")
+        assertFailsWith<IOException> { guard.claim(live, slot) {} }
+        assertEquals("foreign", Files.readString(slot))
+        assertEquals("original", Files.readString(live))
+        val staged = dir.resolve("staged")
+        guard.stage(staged, "same")
+        val other = Files.writeString(root.resolve("other"), "same")
+        val identity = Files.readAttributes(other, BasicFileAttributes::class.java).fileKey()
+        Files.move(other, staged, REPLACE_EXISTING)
+        assertFailsWith<IllegalStateException> { guard.remove(staged) }
+        assertEquals(identity, Files.readAttributes(staged, BasicFileAttributes::class.java).fileKey())
+    }
+
+    @Test fun validJarReplacementsRefuseBeforePublication(@TempDir sandbox: Path) {
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context)
+        val root = project(sandbox)
+        val worker = pass(pair)
+        val copy = Files.copy(pair.source, sandbox.resolve("copy.jar"))
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        for (result in listOf(worker.analyze(root), worker.apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        // Keep every class valid. Only a digest check can detect the extra entry
+        // when the pass first sees the already substituted artifact.
+        JarFile(pair.source.toFile()).use { archive ->
+            JarOutputStream(Files.newOutputStream(copy)).use { output ->
+                for (entry in archive.entries().asSequence()) {
+                    output.putNextEntry(JarEntry(entry.name))
+                    archive.getInputStream(entry).use { it.copyTo(output) }
+                    output.closeEntry()
+                }
+                output.putNextEntry(JarEntry("extra"))
+                output.closeEntry()
+            }
+        }
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        JarFile(pair.source.toFile()).use { assertTrue(it.getEntry("extra") != null) }
+        for (result in listOf(pass(pair).analyze(root), pass(pair).apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+    }
+
+    @Test fun rejectUnreviewedMemberEvenWhenBothMappedOwnersExposeIt(@TempDir sandbox: Path) {
+        val root = project(sandbox)
+        Files.writeString(root.resolve(java + "Extra.java"),
+            "package org.example; class Extra { int x = net.minecraft.world.item.Item.unreviewed(); }")
+        refused(root, JavaMigration.SCOPE)
+    }
+
+    @Test fun competingBuildInputsVetoCommit(@TempDir sandbox: Path) {
+        for (key in listOf("settings.gradle.kts", "build-logic")) {
+            val root = project(sandbox)
+            val late = root.resolve(key)
+            val original = FileImage.read(root.resolve(TOML))
+            val worker = ForgeToFabricPass(context, sdk, beforeMove = {
+                if (Files.notExists(late)) {
+                    if (key == "build-logic") Files.createDirectory(late) else Files.writeString(late, "foreign")
+                }
+            })
+            assertFailsWith<IOException> { worker.apply(root) }
+            assertTrue(Files.exists(late))
+            assertEquals(original, FileImage.read(root.resolve(TOML)))
+            assertTrue(Files.notExists(root.resolve(JSON)))
         }
     }
 }

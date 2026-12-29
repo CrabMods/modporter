@@ -6,7 +6,6 @@ import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.attribute.BasicFileAttributes
 
 private const val RESOURCES = "src/main/resources"
@@ -35,16 +34,17 @@ internal data class FileImage private constructor(val identity: Any, private val
 internal class PublicationConflict(val key: String) : IOException("Project changed during publication")
 
 /**
- * Only move into unused slots in a private, same-filesystem journal. ATOMIC_MOVE may replace its
- * destination, so every operation that installs a public name (including recovery) uses createLink.
+ * The journal verifies each private slot. Public installs and recovery never replace existing names.
  */
 internal class ProjectPublication(
     private val root: Path,
     private val reviewed: Map<String, FileImage>,
     private val beforeMove: (Path) -> Unit,
     private val beforeLink: (Path) -> Unit,
-    private val unlink: (Path) -> Unit
+    private val unlink: (Path) -> Unit,
+    private val verifyLayout: (Path) -> Unit
 ) {
+    private lateinit var guard: Journal
     private val journal = root.resolve(".modporter-forge1192-fabric1192")
     private val retirement = journal.resolve("mods.toml")
     private val originals = linkedMapOf<String, Path>()
@@ -55,20 +55,20 @@ internal class ProjectPublication(
         for (key in reviewed.keys + writes.keys) projectPath(root, key)
         require(TOML in reviewed && TOML !in writes && JSON !in reviewed && JSON in writes &&
             writes.keys.all { it == JSON || it in reviewed }) { "Unreviewed publication" }
-        Files.createDirectory(journal)
+        guard = Journal(journal, (reviewed.keys + writes.keys).map { root.resolve(it) })
         var failure: IOException? = null
         try {
             val staged = writes.mapValues { (key, text) ->
-                val temp = Files.createTempFile(journal, "new-", if (key == JSON) ".json" else ".tmp")
+                val temp = journal.resolve("new-${disposable.size}" + if (key == JSON) ".json" else ".tmp")
                 disposable.add(temp)
-                Files.writeString(temp, text)
+                guard.stage(temp, text)
                 val image = FileImage.read(temp)
                 check(image.text() == text) { "Staged output changed" }
                 temp to image
             }
-            val probe = Files.createLink(journal.resolve("link-probe"), staged.getValue(JSON).first)
+            val probe = guard.link(journal.resolve("link-probe"), staged.getValue(JSON).first)
             disposable.add(probe)
-            Files.delete(probe)
+            guard.remove(probe)
             disposable.remove(probe)
             claim(TOML)
             for ((key, output) in staged) {
@@ -77,16 +77,19 @@ internal class ProjectPublication(
                 val file = root.resolve(key)
                 beforeLink(file)
                 checkProjectPath(root, file)
-                Files.createLink(file, temp)
+                guard.link(file, temp)
                 installed[key] = image
             }
 
             // Keep the actual reviewed inode recoverable even across a successful retirement unlink.
-            originals[TOML] = Files.createLink(journal.resolve("original-toml"), retirement)
+            originals[TOML] = guard.link(journal.resolve("original-toml"), retirement)
             disposable.add(retirement)
-            unlink(retirement)
+            guard.remove(retirement, unlink)
             disposable.remove(retirement)
+            guard.verifyAll()
             verifyCommit()
+            verifyLayout(journal)
+            guard.verifyAll()
             disposable.addAll(originals.values)
         } catch (cause: Exception) {
             val error = IOException("Could not publish Forge to Fabric plan", cause)
@@ -108,7 +111,7 @@ internal class ProjectPublication(
         beforeMove(file)
         checkProjectPath(root, file)
         if (FileImage.read(file) != reviewed.getValue(key)) throw PublicationConflict(key)
-        Files.move(file, saved, ATOMIC_MOVE)
+        guard.claim(file, saved) { if (FileImage.read(file) != reviewed.getValue(key)) throw PublicationConflict(key) }
         originals[key] = saved
         if (FileImage.read(saved) != reviewed.getValue(key)) throw PublicationConflict(key)
     }
@@ -159,20 +162,15 @@ internal class ProjectPublication(
                 val file = root.resolve(key)
                 beforeMove(file)
                 checkProjectPath(root, file)
-                Files.move(file, slot, ATOMIC_MOVE)
-                // Inspect what we actually withdrew. Put an editor's save back, even on a read error.
-                var owned = false
-                try {
-                    owned = FileImage.read(slot) == image
-                } finally {
-                    if (!owned) Files.createLink(file, slot)
-                    disposable.add(slot)
-                }
+                guard.verify()
+                if (FileImage.read(file) != image) return@recover
+                guard.claim(file, slot) { check(FileImage.read(file) == image) }
+                disposable.add(slot)
             }
         }
         for ((key, saved) in originals.entries.toList().asReversed()) {
             recover(key, saved) {
-                Files.createLink(projectPath(root, key), saved)
+                guard.link(projectPath(root, key), saved)
                 disposable.add(saved)
             }
         }
@@ -191,12 +189,12 @@ internal class ProjectPublication(
         }
         for (path in disposable) {
             remove(path) {
-                if (path == retirement) Files.deleteIfExists(path)
-                else unlink(path)
+                if (path == retirement) guard.remove(path)
+                else guard.remove(path, unlink)
             }
         }
         if (notes.isEmpty() && (failure == null || failure.suppressed.isEmpty())) {
-            remove(journal) { Files.delete(journal) }
+            remove(journal) { guard.removeDirectory() }
         }
         return notes
     }

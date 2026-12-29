@@ -46,6 +46,7 @@ final class JavaMigration {
     record Result(Map<String, String> sources, List<String> main, List<String> client,
                   List<String> matches, List<SourceEdit> edits) {}
 
+    private final Map<String, Map<String, Integer>> reviewedMembers = new HashMap<>();
     private final String id;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
     final List<String> matches = new ArrayList<>();
@@ -60,14 +61,20 @@ final class JavaMigration {
         this.id = id;
     }
 
-    static Result migrate(Map<String, String> sources, String id, List<Path> forge, List<Path> fabric)
+    static Result migrate(Map<String, String> sources, String id, LockedSdk sdk)
             throws IOException {
         var migration = new JavaMigration(id);
-        var output = migration.attribute(sources, forge, false);
+        var output = migration.attribute(sources, sdk, false);
         if (migration.entry == null) throw new Refusal(API, "src/main/java", 1, "Missing @Mod entrypoint");
         migration.main.add(0, migration.entry);
-        migration.attribute(output, fabric, true);
+        migration.attribute(output, sdk, true);
         return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
+    }
+
+    private void compareMembers(Unit unit, boolean target) {
+        if (!target) reviewedMembers.put(unit.path, Map.copyOf(unit.memberUses));
+        else if (!unit.memberUses.equals(reviewedMembers.get(unit.path)))
+            throw new Refusal(SCOPE, unit.path, 1, "Mapped member signature or use count changed");
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -83,13 +90,15 @@ final class JavaMigration {
         }
     }
 
-    private Map<String, String> attribute(Map<String, String> sources, List<Path> jars, boolean target)
+    private Map<String, String> attribute(Map<String, String> sources, LockedSdk sdk, boolean target)
             throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new Refusal(SCOPE, "src/main/java", 1, "A full JDK is required");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
         var output = new LinkedHashMap<String, String>();
-        try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+        try (var snapshot = sdk.new Snapshot(!target);
+             var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+            var jars = snapshot.classpath(target);
             // javac can follow manifest Class-Path entries outside the verified lock.
             for (Path jar : jars) {
                 if (!Files.isRegularFile(jar) || !jar.toRealPath().equals(jar)) {
@@ -127,7 +136,8 @@ final class JavaMigration {
             for (var tree : units) {
                 String path = tree.getSourceFile().toUri().getPath().substring(1);
                 var unit = new Unit(tree, Trees.instance(task), path, sources.get(path));
-                unit.checkOwners(target, client);
+                unit.checkOwners(task, target, client);
+                compareMembers(unit, target);
                 if (!target) {
                     convert(unit);
                     originals.add(unit);
@@ -233,6 +243,7 @@ final class JavaMigration {
     );
 
     static final class Unit {
+        final Map<String, Integer> memberUses = new HashMap<>();
         final CompilationUnitTree tree;
         final Trees trees;
         final String path, text;
@@ -360,7 +371,54 @@ final class JavaMigration {
             });
         }
 
-        void checkOwners(boolean target, List<String> clientEntries) {
+        private boolean jdk(Element symbol, JavacTask task) {
+            if (!(symbol instanceof TypeElement type)) return false;
+            var module = task.getElements().getModuleOf(type);
+            return module != null && module.getQualifiedName().toString().startsWith("java.");
+        }
+
+        // Check the executable selected by javac on each side, including overloads,
+        // constructor references and fields reached through an expression.
+        private void mappedMember(Tree node, Element member, boolean target, JavacTask task) {
+            if (!(member instanceof ExecutableElement || member instanceof VariableElement) ||
+                    !(member.getEnclosingElement() instanceof TypeElement declaring)) return;
+            String owner = declaring.getQualifiedName().toString();
+            if (target) {
+                if (!TYPES.containsValue(owner)) return;
+            } else if (!TYPES.containsKey(owner)) return;
+            java.util.function.Function<String, String> canonical = type -> target ? type : switch (type) {
+                case "net.minecraft.client.renderer.entity.EntityRendererProvider.Context" ->
+                        "net.minecraft.client.render.entity.EntityRendererFactory.Context";
+                case "net.minecraft.network.chat.MutableComponent" -> "net.minecraft.text.MutableText";
+                default -> TYPES.getOrDefault(type, type);
+            };
+            String key = canonical.apply(owner) + "#" + member.getSimpleName();
+            if (member instanceof ExecutableElement method) {
+                var args = method.getParameters().stream()
+                        .map(v -> canonical.apply(task.getTypes().erasure(v.asType()).toString())).toList();
+                key += "(" + String.join(",", args) + ")";
+            }
+            boolean constructor = member.getKind() == ElementKind.CONSTRUCTOR;
+            require(constructor != member.getModifiers().contains(Modifier.STATIC) && switch (key) {
+                case "net.minecraft.item.Item#<init>(net.minecraft.item.Item.Settings)",
+                     "net.minecraft.item.Item.Settings#<init>()",
+                     "net.minecraft.block.Block#<init>(net.minecraft.block.AbstractBlock.Settings)",
+                     "net.minecraft.block.AbstractBlock.Settings#of(net.minecraft.block.Material)",
+                     "net.minecraft.block.Material#STONE",
+                     "net.minecraft.block.Material#WOOD", "net.minecraft.block.Material#GLASS",
+                     "net.minecraft.block.Material#METAL", "net.minecraft.text.Text#literal(java.lang.String)",
+                     "net.minecraft.client.option.KeyBinding#<init>(java.lang.String,int,java.lang.String)",
+                     "net.minecraft.server.command.CommandManager#literal(java.lang.String)",
+                     "net.minecraft.entity.EntityType#SNOWBALL",
+                     "net.minecraft.client.render.entity.FlyingItemEntityRenderer#<init>(net.minecraft.client.render.entity.EntityRendererFactory.Context)" -> true;
+                default -> false;
+            }, SCOPE, node, "No reviewed member mapping for " + key);
+            var value = member instanceof ExecutableElement method ? method.getReturnType() : member.asType();
+            String valueType = canonical.apply(task.getTypes().erasure(value).toString());
+            memberUses.merge(key + ":" + valueType, 1, Integer::sum);
+        }
+
+        void checkOwners(JavacTask task, boolean target, List<String> clientEntries) {
             boolean common = target && !clientEntries.contains(typeName(type));
             for (var imp : tree.getImports()) {
                 String name = imp.getQualifiedIdentifier().toString();
@@ -368,7 +426,7 @@ final class JavaMigration {
                 require(!(target && name.startsWith("net.minecraftforge.")) && !name.startsWith("org.spongepowered.") && !name.startsWith("com.llamalad7.mixinextras.") && !name.startsWith("net.neoforged.") &&
                         !name.startsWith("cpw.mods.") && (target || !name.startsWith("net.fabricmc.")),
                         SCOPE, imp, "Unexpected loader import " + name);
-                require(name.startsWith("java.") || name.startsWith("javax.") || name.startsWith("net.minecraft.") ||
+                require(jdk(symbol(imp.getQualifiedIdentifier()), task) || name.startsWith("net.minecraft.") ||
                         name.startsWith("net.minecraftforge.") || TYPES.containsKey(name) ||
                         (target && name.startsWith("net.fabricmc.")) ||
                         (symbol(imp.getQualifiedIdentifier()) instanceof TypeElement imported && trees.getPath(imported) != null),
@@ -412,8 +470,17 @@ final class JavaMigration {
                     if (check(node)) return null;
                     return super.visitMemberSelect(node, p);
                 }
+                @Override public Void visitMemberReference(MemberReferenceTree node, Void p) {
+                    mappedMember(node, trees.getElement(getCurrentPath()), target, task);
+                    return super.visitMemberReference(node, p);
+                }
+                @Override public Void visitNewClass(NewClassTree node, Void p) {
+                    mappedMember(node, trees.getElement(getCurrentPath()), target, task);
+                    return super.visitNewClass(node, p);
+                }
                 private boolean check(Tree node) {
                     Element element = trees.getElement(getCurrentPath());
+                    mappedMember(node, element, target, task);
                     if (!(element instanceof TypeElement t)) return false;
                     String owner = t.getQualifiedName().toString();
                     require(!common || (!owner.startsWith("net.minecraft.client.") &&
@@ -424,7 +491,7 @@ final class JavaMigration {
                             !owner.startsWith("cpw.mods.") && (target || !owner.startsWith("net.fabricmc.")) &&
                             (!owner.startsWith("net.minecraftforge.") || (!target && allowedForge(owner))),
                             SCOPE, node, "Unsupported loader symbol " + owner);
-                    require(owner.startsWith("java.") || owner.startsWith("javax.") || owner.startsWith("net.minecraft.") ||
+                    require(jdk(t, task) || owner.startsWith("net.minecraft.") ||
                             owner.startsWith("net.minecraftforge.") || TYPES.containsKey(owner) ||
                             (target && owner.startsWith("net.fabricmc.")) || trees.getPath(t) != null,
                             SCOPE, node, "Unbound external type " + owner);

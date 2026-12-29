@@ -41,8 +41,12 @@ internal class ForgeToFabricPass(
     private val sdk: SdkPair?,
     private val beforeMove: (Path) -> Unit = {},
     private val beforeLink: (Path) -> Unit = {},
-    private val unlink: (Path) -> Unit = { Files.delete(it) }
+    private val unlink: (Path) -> Unit = {}
 ) : Pass {
+    // Capture physical identities as soon as the resolved pair reaches this route.
+    private val binding = sdk?.let {
+        try { LockedSdk(it, context.route.id) } catch (_: Exception) { null }
+    }
     override val name = "Forge 1.19.2 to Fabric 1.19.2 (PROTOCOL_V1)"
     override val order = 10
     override val migratesBuildRoot = true
@@ -81,12 +85,11 @@ internal class ForgeToFabricPass(
             val metadata = ForgeMetadataPass.parse(before.getValue(TOML), build)
             rule = SDK
             file = "."
-            val pair = requireNotNull(sdk) { "Missing locked Forge and Yarn Fabric SDK pair" }
+            requireNotNull(sdk) { "Missing locked Forge and Yarn Fabric SDK pair" }
             file = "src/main/java"
             rule = JavaMigration.SCOPE
             val sources = before.filterKeys { it.endsWith(".java") }
-            val result = JavaMigration.migrate(sources, build.id,
-                listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
+            val result = JavaMigration.migrate(sources, build.id, requireNotNull(binding) { "Cannot bind SDK lock" })
             matches = listOf(GRADLE) + result.matches() + METADATA
             result.sources().forEach { (path, text) ->
                 if (text != before[path]) writes[path] = text
@@ -120,7 +123,9 @@ internal class ForgeToFabricPass(
         }
         // Only a fully recovered conflict can be reported as a zero-change refusal.
         val notes = try {
-            if (write) ProjectPublication(root, reviewed.images, beforeMove, beforeLink, unlink).publish(writes)
+            if (write) ProjectPublication(root, reviewed.images, beforeMove, beforeLink, unlink, { journal ->
+                inspect(root, journal) { file = it }
+            }).publish(writes)
             else emptyList()
         } catch (conflict: PublicationConflict) {
             file = conflict.key
@@ -142,11 +147,11 @@ internal class ForgeToFabricPass(
 
     private data class ProjectInputs(val text: Map<String, String>, val images: Map<String, FileImage>)
 
-    private fun inspect(root: Path, checking: (String) -> Unit): ProjectInputs {
+    private fun inspect(root: Path, journal: Path? = null, checking: (String) -> Unit): ProjectInputs {
         require(root.toRealPath() == root && Files.isDirectory(root, NOFOLLOW_LINKS)) { "Indirect project root" }
         val read = mutableMapOf<String, String>()
         val images = mutableMapOf<String, FileImage>()
-        val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
+        val required = setOf("settings.gradle", "build.gradle", "gradle.properties", if (journal == null) TOML else JSON, WRAPPER)
         val sourcePath = Regex("""src/main/java/(?:[A-Za-z_$][A-Za-z0-9_$]*/)+[A-Za-z_$][A-Za-z0-9_$]*\.java""")
         val seen = mutableSetOf<String>()
         Files.walk(root).use { stream ->
@@ -155,6 +160,8 @@ internal class ForgeToFabricPass(
                 require(key.none { it == '\\' || it == ':' || it.isISOControl() } && seen.add(key.lowercase())) {
                     "Non-portable path or case alias"
                 }
+                if (journal != null && path.startsWith(journal)) return@forEach
+                require(key.lowercase() !in setOf("buildsrc", "build-logic")) { "Competing build logic" }
                 if (path.parent == root) require(!Files.isSymbolicLink(path)) { "Indirect root entry" }
                 if (key.substringBefore('/') in setOf(".git", ".gradle", "build", "out", "run")) return@forEach
                 checking(key.ifEmpty { "." })
@@ -203,7 +210,7 @@ internal class ForgeToFabricPass(
             }
         }
         require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
-        require(Files.notExists(root.resolve(JSON), NOFOLLOW_LINKS)) { "Fabric descriptor already exists" }
+        require(Files.notExists(root.resolve(if (journal == null) JSON else TOML), NOFOLLOW_LINKS)) { "Conflicting descriptor" }
         return ProjectInputs(read, images)
     }
 }
