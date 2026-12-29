@@ -2022,6 +2022,65 @@ class Fabric1201To1192MigrationTest {
     }
 
     @Test
+    fun `source container lookups require a proven unrelated key even through aliases`() {
+        val project = Files.createDirectory(tempDir.resolve("source-lookups"))
+        val build = project.resolve("build.gradle")
+        val lookups = listOf("findByName", "getByName", "getAt", "property", "getProperty", "findProperty")
+        val scripts = lookups.flatMap { method ->
+            listOf(
+                "def sets = project.extensions.$method('sourceSets')",
+                "def e = project.convention; def sets = e?.'$method'(/sourceSets/)",
+                "def sets = container.$method(key)",
+                "def sets = extensions.$method('source' + suffix)",
+            )
+        } + listOf(
+            "def sets = project.extensions.findByName('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
+            "def sets = extensions.findByName 'sourceSets'",
+            "def sets = project.getExtensions()['sourceSets']",
+            "def sets = project.'extensions'[key]",
+            "def sets = extensions.getByName('\\163ourceSets')",
+            "def label = /\$sourceSets/",
+            "def sets = project.convention[/sourceSets/]",
+            "def e = extensions; def sets = e[key]",
+            "def sets = extensions[\"\$prefix\$suffix\"]",
+            "def sets = extensions.\"\$key\"",
+            "def sets = project.extensions.findByType(org.gradle.api.tasks.SourceSetContainer.class)",
+            "def sets = convention.getByType(SourceSetContainer)",
+            "def sets = extensions.findByType(typeKey)",
+            "def sets = container.getByType('org.gradle.api.tasks.SourceSetContainer')",
+            "def sets = extensions.invokeMethod('getByName', ['sourceSets'])",
+            "def sets = project.invokeMethod('getSourceSets', null)",
+            "def sets = project.invokeMethod(method, args)",
+            "def sets = project.'sourceSets'",
+            "def sets = project./sourceSets/",
+            "def sets = project.extensions.getByName($/sourceSets/$)",
+            "def sets = \"\${project.extensions.findByName('sourceSets')}\"",
+        )
+        for (script in scripts) {
+            build.writeText(script)
+            val sdk = Fabric1201To1192SdkContext()
+            val result = Fabric1201To1192GradleBuildPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric1201To1192ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        build.writeText("""
+            // extensions.findByName('sourceSets')
+            def label = 'sourceSets'
+            def other = extensions.findByName('other')
+            def version = project.property('minecraft_version')
+            def value = container['other']
+            def first = values[0]
+        """.trimIndent())
+        Fabric1201To1192ProjectLayout.inspect(project)
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        for (expr in listOf("extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")")) {
+            kts.writeText("val sets = $expr")
+            assertFailsWith<Fabric1201To1192ProjectLayout.UnsupportedRoots>(expr) { Fabric1201To1192ProjectLayout.inspect(project) }
+        }
+    }
+
+    @Test
     fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
         val project = Files.createDirectory(tempDir.resolve("project"))
         val resources = Files.createDirectories(project.resolve("src/main/resources"))

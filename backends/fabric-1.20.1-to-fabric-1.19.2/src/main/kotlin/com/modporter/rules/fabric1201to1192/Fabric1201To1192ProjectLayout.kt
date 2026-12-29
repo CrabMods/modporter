@@ -113,33 +113,103 @@ internal object Fabric1201To1192ProjectLayout {
                 }
             }
         }
-        val sourceReceivers = setOf("sourceSets", "getSourceSets")
+        val sourceReceivers = setOf("sourceSets", "getSourceSets", "SourceSetContainer")
         val directoryMethods = setOf("srcDir", "srcDirs", "setSrcDirs", "setSrcDir")
-        val code = doc.tokens.filterNot { it.isTrivia || it.text.isBlank() }
-        for ((i, token) in code.withIndex()) {
-            if (token.startOffset in approved) continue
-            val name = token.text.trim('`')
-            val previous = code.getOrNull(i - 1)?.text
-            val member = if (previous in setOf(".", "?.")) {
-                token.unquotedLiteralOrNull(dialect) ?: name
-            } else name
-            // Once a receiver escapes into a variable, argument or closure we cannot
-            // prove what will mutate it. Account for the reference at its origin.
-            val lookup = (previous == "[" && code.getOrNull(i - 2)?.text == "project") ||
-                (previous == "(" && code.getOrNull(i - 2)?.text in setOf("property", "findProperty", "getByName"))
-            require(member !in sourceReceivers && !(lookup && token.unquotedLiteralOrNull(dialect) == "sourceSets")) {
-                "Unproven Gradle source set reference"
+        fun inspectReferences(tokens: List<GradleDslToken>, source: String, base: Int) {
+            val code = tokens.filterNot { it.isTrivia || it.text.isBlank() }
+            for ((i, token) in code.withIndex()) {
+                if (base + token.startOffset in approved) continue
+                require(!referencesGradleObject(code, i, dialect, sourceReceivers)) {
+                    "Unproven Gradle source set reference"
+                }
+                for (span in token.interpolations) {
+                    val expression = span.slice(source).drop(1)
+                    inspectReferences(GradleDslParser.lex(expression, dialect).first, expression, base + span.startOffset + 1)
+                }
+                val previous = code.getOrNull(i - 1)?.text
+                val member = if (previous in setOf(".", "?.")) {
+                    token.unquotedLiteralOrNull(dialect) ?: token.text
+                } else token.text.trim('`')
+                if (member !in directoryMethods) continue
+                // A local binding and a read of the existing directories do not add roots.
+                val next = code.getOrNull(i + 1)?.text
+                if (previous in setOf("def", "val", "var") && next == "=") continue
+                if (next in setOf(null, ")", ",", ";", "}") && (member == "srcDirs" || previous != ".")) continue
+                throw IllegalArgumentException("Unsupported Gradle source directory declaration")
             }
-            for (span in token.interpolations) {
-                val expression = GradleDslParser.lex(span.slice(script).drop(1), dialect).first
-                require(expression.none { it.text.trim('`') in sourceReceivers }) { "Source set in interpolation" }
+        }
+        inspectReferences(doc.tokens, script, 0)
+    }
+
+    private val lookupMethods = setOf(
+        "findByName", "getByName", "getAt", "findByType", "getByType",
+        "property", "findProperty", "getProperty", "invokeMethod",
+    )
+
+    // Check the origin of a receiver before it can escape into another statement. The
+    // container may itself be aliased. Only a complete, unrelated constant key is safe.
+    private fun referencesGradleObject(
+        code: List<GradleDslToken>, i: Int, dialect: GradleDslDialect, names: Set<String>,
+    ): Boolean {
+        fun text(at: Int) = code.getOrNull(at)?.text
+        fun sensitive(value: String) = value.removeSuffix(".class").substringAfterLast('.') in names
+        val token = code[i]
+        val member = text(i - 1) in setOf(".", "?.", "::") ||
+            (text(i - 1) in setOf("&", "@") && text(i - 2) == ".")
+        val name = when {
+            token.kind == GradleDslTokenKind.IDENTIFIER -> token.text.trim('`')
+            token.kind == GradleDslTokenKind.STRING && (member ||
+                dialect == GradleDslDialect.GROOVY && text(i + 1) == "(") -> {
+                if ('\\' in token.text) return true
+                token.unquotedLiteralOrNull(dialect) ?: return true
             }
-            if (member !in directoryMethods) continue
-            // A local binding and a read of the existing directories do not add roots.
-            val next = code.getOrNull(i + 1)?.text
-            if (previous in setOf("def", "val", "var") && next == "=") continue
-            if (next in setOf(null, ")", ",", ";", "}") && (member == "srcDirs" || previous != ".")) continue
-            throw IllegalArgumentException("Unsupported Gradle source directory declaration")
+            else -> token.text
+        }
+        if (sensitive(name) || (token.kind == GradleDslTokenKind.IDENTIFIER &&
+                dialect == GradleDslDialect.GROOVY && name.substringAfterLast('$') in names)) return true
+        // Slashy strings are operator/identifier sequences in the shared lexer.
+        if (member && name == "/") return text(i + 2) != "/" || text(i + 1) in names ||
+            text(i + 1)?.contains('$') == true
+        if (member && name == "$" && text(i + 1) == "/") return true
+        val previous = code.getOrNull(i - 1)
+        val subscript = name == "[" && previous?.text !in setOf("return", "in") &&
+            (previous?.kind in setOf(GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING) ||
+                previous?.text in setOf(")", "]", "?", "}", "/"))
+        if (!subscript && name !in lookupMethods) return false
+        if (!member && !subscript && (previous?.text in setOf("def", "val", "var") ||
+                text(i + 1) in setOf(",", "->", "=", ":"))) return false
+        val parenthesized = text(i + 1) == "("
+        val keyIndex = if (parenthesized && !subscript) i + 2 else i + 1
+        val key = code.getOrNull(keyIndex) ?: return true
+        if (subscript && key.kind == GradleDslTokenKind.NUMBER && text(keyIndex + 1) == "]") return false
+        if ('\\' in key.text) return true
+        if (name in setOf("findByType", "getByType")) {
+            // A class literal or a reified argument is scanned by identifier below.
+            if (key.text == "<" || (key.kind == GradleDslTokenKind.IDENTIFIER &&
+                    text(keyIndex + 1) in setOf(".", "::") && text(keyIndex + 2) == "class" &&
+                    text(keyIndex + 3) == ")")) return false
+        }
+        val slashy = dialect == GradleDslDialect.GROOVY && key.text == "/" && text(keyIndex + 2) == "/"
+        val literal = if (slashy) {
+            text(keyIndex + 1)?.takeUnless { '$' in it } ?: return true
+        } else key.unquotedLiteralOrNull(dialect) ?: return true
+        if (sensitive(literal)) return true
+        val end = keyIndex + if (slashy) 3 else 1
+        if (name == "invokeMethod" && literal in lookupMethods) {
+            // Reflective dispatch passes a second key, often wrapped in an argument array.
+            val arg = end + if (text(end + 1) == "[") 2 else 1
+            val nestedKey = code.getOrNull(arg) ?: return true
+            if ('\\' in nestedKey.text) return true
+            val nested = nestedKey.unquotedLiteralOrNull(dialect) ?: return true
+            return sensitive(nested) || nested in lookupMethods || text(arg + 1) !in setOf("]", ")")
+        }
+        return when {
+            subscript -> text(end) != "]"
+            parenthesized -> text(end) !in setOf(")", ",")
+            else -> code.getOrNull(end)?.kind in setOf(
+                GradleDslTokenKind.OPERATOR, GradleDslTokenKind.DOT, GradleDslTokenKind.SAFE_DOT,
+                GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LPAREN,
+            )
         }
     }
 
