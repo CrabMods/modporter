@@ -108,7 +108,28 @@ class Fabric1211PublicationTest {
                 else -> Files.createDirectories(root.resolve("src/client/resources"))
                     .resolve(if (kind == "duplicate") mixin else "fabric.mod.json").writeText(config)
             }
-            refused(root)
+            if (kind == "parent" || kind == "linkRoot") {
+                val before = tree(root)
+                val error = assertFailsWith<IllegalArgumentException> { apply(root) }
+                assertTrue(error.message.orEmpty().contains("Expected an unlinked project directory"), error.message)
+                assertEquals(before, tree(root))
+                // Also exercise the backend's own staged publication defense directly.
+                val sdk = FabricToNeoForge1211SdkContext(stagedPipeline = true)
+                val directResults = try {
+                    listOf(
+                        FabricToNeoForge1211MappingPass(sdk).apply(root),
+                        FabricToNeoForge1211ApiPass(sdk).apply(root),
+                        FabricToNeoForge1211GradlePass(sdk).apply(root)
+                    )
+                } finally {
+                    sdk.discard()
+                }
+                assertTrue(directResults.any { it.refusals.isNotEmpty() }, directResults.toString())
+                assertEquals(0, directResults.sumOf { it.changeCount })
+                assertEquals(before, tree(root))
+            } else {
+                refused(root)
+            }
         }
         assertEquals(config, external.readText())
         assertEquals(1L, Files.list(outside).use { it.count() })
