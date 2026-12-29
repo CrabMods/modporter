@@ -110,6 +110,7 @@ internal class ForgeToFabricPass(
             val sources = before.inputs.filterKeys { it.endsWith(".java") }
             result = JavaMigration.migrate(sources, build.id,
                 listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
+            require(result.mixins() == before.mixinSources) { "Unregistered or missing Mixin source" }
             result.sources().forEach { (path, text) ->
                 if (text != sources[path]) writes[path] = text
             }
@@ -119,7 +120,7 @@ internal class ForgeToFabricPass(
             }
             rule = METADATA
             file = JSON
-            plan(JSON, ForgeMetadataPass.render(metadata, result.main(), result.client()), METADATA)
+            plan(JSON, ForgeMetadataPass.render(metadata, result.main(), result.client(), build.mixin), METADATA)
             plan(TOML, null, METADATA)
             rule = LAYOUT
             file = "."

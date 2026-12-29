@@ -23,6 +23,7 @@ JDKS = {
     "forge-1.12.2-to-forge-1.16.5": (8, 17),
     "forge-1.16.5-to-forge-1.18.2": (8, 17),
     "forge-1.18.2-to-forge-1.19.2": (17,),
+    "forge-1.20.1-to-fabric-1.20.1": (17,),
     "forge-1.19.2-to-forge-1.20.1": (17,),
     "forge-1.20.1-to-forge-1.19.2": (17,),
     "fabric-1.19.2-to-fabric-1.20.1": (17,),
@@ -86,6 +87,8 @@ def prepare(route, work):
         "org.gradle.java.installations.paths=" + ",".join(p.as_posix() for p in homes.values()) +
         "\norg.gradle.daemon=false\n", encoding="utf8")
     os.environ["GRADLE_USER_HOME"] = str(gradle)
+    if route in {"fabric-1.20.1-to-forge-1.20.1", "forge-1.20.1-to-fabric-1.20.1"}:
+        return module(ROOT / "scripts/prepare_crossloader1201.py").prepare(route, work, ROOT, java[17])
     if route.startswith("fabric-"):
         recipe = module(backend / "prepare_sdk.py")
         kwargs = {f"jdk{v}_home": p for v, p in homes.items()}

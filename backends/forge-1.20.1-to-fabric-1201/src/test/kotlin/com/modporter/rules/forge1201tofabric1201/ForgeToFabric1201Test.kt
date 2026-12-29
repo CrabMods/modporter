@@ -850,4 +850,32 @@ class ForgeToFabric1201Test {
         refused(bad, JavaMigration.API, reuse)
         assertEquals(0, reuse.apply(path).errorCount)
     }
+    @Test fun missingAndAmbiguousNamesNeverPublish(@TempDir root: Path) {
+        val path = project(root)
+        for ((index, edit) in listOf<(String) -> String>(
+            { it.replace("literal\tliteral", "other\tother") },
+            { it + "\nc\tnet/minecraft/item/Item\tnet/minecraft/world/item/Item" },
+            { it.replace("yarn\tmojang", "mojang\tyarn") }
+        ).withIndex()) {
+            val altered = FixtureSdks.create(root.resolve("bad-$index"), context, mappingEdit = edit)
+            refused(path, SDK, pass(altered))
+        }
+    }
+
+    @Test fun indirectInputsAndUnownedClosuresVetoPublication(@TempDir root: Path) {
+        val path = project(root)
+        Files.createLink(path.resolve("alias.txt"), path.resolve(lamp))
+        refused(path, LAYOUT)
+        val other = project(root)
+        other.edit("build.gradle", "dependencies {", "dependencies { ignored ->")
+        refused(other, GRADLE)
+    }
+
+    @Test fun rollbackAfterLastJavaWriteRestoresAllBytes(@TempDir root: Path) {
+        val path = project(root)
+        val before = snapshot(path)
+        val migration = ForgeToFabricPass(context, sdk) { if (it == JSON) throw IOException("injected") }
+        assertFailsWith<IOException> { migration.apply(path) }
+        assertEquals(before, snapshot(path))
+    }
 }

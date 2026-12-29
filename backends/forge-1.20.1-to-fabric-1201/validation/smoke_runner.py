@@ -102,7 +102,7 @@ def verify_refusal(command, src, work, env):
     # Valid on the Forge classpath, intentionally unmapped on the Yarn classpath.
     probe = project / "src/main/java/org/example/Unmapped.java"
     with probe.open("x", encoding="utf-8") as stream:
-        stream.write("package org.example; class Unmapped { net.minecraft.world.item.ItemStack stack; }\n")
+        stream.write("package org.example; class Unmapped { net.minecraftforge.event.server.ServerStartedEvent event; }\n")
     before = snapshot(project)
     for mode in ("preview", "apply"):
         report = work / f"refusal-{mode}.json"

@@ -53,7 +53,7 @@ internal object ForgeMetadataPass {
         return mod + ("license" to header.getValue("license"))
     }
 
-    fun render(mod: Map<String, String>, main: List<String>, client: List<String>): String {
+    fun render(mod: Map<String, String>, main: List<String>, client: List<String>, mixin: String? = null): String {
         require(main.isNotEmpty())
         fun strings(values: List<String>) = buildJsonArray { values.forEach { add(JsonPrimitive(it)) } }
         return buildJsonObject {
@@ -65,6 +65,7 @@ internal object ForgeMetadataPass {
             mod["logoFile"]?.let { put("icon", it) }
             mod["description"]?.let { put("description", it) }
             mod["authors"]?.let { put("authors", strings(listOf(it))) }
+            if (mixin != null) put("mixins", strings(listOf(mixin)))
             putJsonObject("entrypoints") {
                 put("main", strings(main))
                 if (client.isNotEmpty()) put("client", strings(client))

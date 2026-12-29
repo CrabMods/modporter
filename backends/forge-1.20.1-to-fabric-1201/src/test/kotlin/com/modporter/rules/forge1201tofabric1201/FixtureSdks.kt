@@ -167,7 +167,7 @@ internal object FixtureSdks {
         "net.minecraft.text.Text" to "public class Text { public static Text literal(String text) { return null; } }"
     )
 
-    fun create(root: Path, context: MigrationContext, omit: String? = null): SdkPair {
+    fun create(root: Path, context: MigrationContext, omit: String? = null, mappingEdit: (String) -> String = { it }): SdkPair {
         fun jar(name: String, entries: Map<String, String>): String {
             val classes = Files.createDirectories(root.resolve("$name-classes"))
             val sources = entries.map { (fqcn, text) ->
@@ -193,10 +193,42 @@ internal object FixtureSdks {
             val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
             return """{"path":"$name.jar","sha256":"$hash"}"""
         }
+        val source = jar("forge", forge)
+        val target = jar("fabric", fabric.filterKeys { it != omit })
+        val table = root.resolve("names.jar")
+        val tiny = """
+            tiny 2 0 yarn mojang
+            c net/minecraft/item/Item net/minecraft/world/item/Item
+            c net/minecraft/item/Item${'$'}Settings net/minecraft/world/item/Item${'$'}Properties
+            c net/minecraft/block/Block net/minecraft/world/level/block/Block
+            c net/minecraft/block/AbstractBlock net/minecraft/world/level/block/state/BlockBehaviour
+            c net/minecraft/block/AbstractBlock${'$'}Settings net/minecraft/world/level/block/state/BlockBehaviour${'$'}Properties
+             m ()Lnet/minecraft/block/AbstractBlock${'$'}Settings; create of
+            c net/minecraft/text/Text net/minecraft/network/chat/Component
+             m (Ljava/lang/String;)Lnet/minecraft/text/Text; literal literal
+            c net/minecraft/server/command/CommandManager net/minecraft/commands/Commands
+             m (Ljava/lang/String;)Lnet/minecraft/server/command/CommandManager; literal literal
+             m (Ljava/util/function/ToIntFunction;)Lnet/minecraft/server/command/CommandManager; executes executes
+            c net/minecraft/client/option/KeyBinding net/minecraft/client/KeyMapping
+            c net/minecraft/entity/EntityType net/minecraft/world/entity/EntityType
+             f Ljava/lang/Object; SNOWBALL SNOWBALL
+            c net/minecraft/client/render/entity/FlyingItemEntityRenderer net/minecraft/client/renderer/entity/ThrownItemRenderer
+        """.trimIndent().replace(' ', '\t')
+        fun sha(path: Path) = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
+        JarOutputStream(Files.newOutputStream(table)).use { out ->
+            fun entry(name: String, data: String) {
+                out.putNextEntry(JarEntry("META-INF/modporter/1.20.1/$name"))
+                out.write(data.toByteArray())
+                out.closeEntry()
+            }
+            entry("names.tiny", mappingEdit(tiny))
+            entry("pair", "1.20.1+build.10\n${sha(root.resolve("fabric.jar"))}\n${sha(root.resolve("forge.jar"))}\n")
+        }
+        val mapping = """{"path":"names.jar","sha256":"${sha(table)}"}"""
         val lock = Files.writeString(root.resolve("sdk.json"), """
             {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
-             "source":${jar("forge", forge)},"target":${jar("fabric", fabric.filterKeys { it != omit })},
-             "sourceClasspath":[],"targetClasspath":[]}
+             "source":$source,"target":$target,
+             "sourceClasspath":[$mapping],"targetClasspath":[$mapping]}
         """.trimIndent())
         return requireNotNull(SdkPair.resolve(lock, context))
     }

@@ -9,6 +9,43 @@ that manifest. The backend convention generates
 map. The [pipeline](../pipelines/forge-1.20.1-to-fabric-1.20.1.json) records
 direction-specific decisions. This transformation has no table inverse.
 
+## Paired Java namespaces
+
+The ZIP recipe in `scripts/prepare_crossloader1201.py` exports isolated named
+compile classpaths from Loom and ForgeGradle. It joins the Mojang client
+ProGuard names to pinned Intermediary and Yarn v2 records by declaring class,
+member kind, name and JVM descriptor. Only the explicit intersection is
+eligible. An input referencing a missing row blocks the entire plan.
+
+A manual `modporter.sdk-pair.v1` lock must list the same SHA-256 checked
+`names.jar` on both classpaths. Its only entries under
+`META-INF/modporter/1.20.1/` are `pair` (Yarn build, Yarn SDK SHA-256, Mojang
+SDK SHA-256, one LF-terminated line each) and `names.tiny` (Tiny 2.0 with
+`yarn` and `mojang` columns, class and member rows, descriptors in Yarn).
+A reversed pair, duplicate source or destination, missing owner or mismatched
+member descriptor is a refusal. The engine verifies the route and JAR hashes.
+
+`shared/names1201` uses the Java 17 compiler tree API with annotation processing
+disabled. Class imports, types, fields, calls, method references and overrides
+are resolved before edits. The target source graph must also attribute. Explicit
+static member imports need a single directly declared owner. Wildcards and
+overloaded static imports are refused. An explicit Loom
+official-mappings build needs no namespace change.
+
+One root `<name>.mixins.json` may declare a required common JAVA_17 configuration
+with a package and explicit classes. Its source set must exactly match the
+attributed Mixin owners. Registration is carried between the Fabric descriptor
+and a final Groovy `jar { manifest { attributes('MixinConfigs': 'demo.mixins.json') } }`
+declaration. The shared pass supports one class literal or binary target,
+descriptor-qualified Inject and Redirect methods, HEAD, RETURN, TAIL and
+owner-qualified INVOKE or FIELD injection points. Bare selectors, plugins,
+existing refmaps, explicit remap policies and unreviewed annotations block
+conversion. Production refmap generation, reobfuscation and injection behavior
+require independent Linux verification.
+
+Run `:shared-names1201:test` and the backend tests on Linux before accepting
+a candidate. The Java fixtures use synthetic SDKs and establish no game behavior.
+
 ## Admission and output
 
 Use a single Java 17 module with Mojang-mapped Forge 47.4.0, an explicit
@@ -27,7 +64,7 @@ general Forge MDKs, arbitrary Groovy and complete mapping translation.
 | Surface | Required evidence | Refusal examples |
 | --- | --- | --- |
 | Build | Shared GradleDslParser checks Groovy scopes, complete statements and token values on input and rendered output. ForgeGradle 6, official mappings, matching dependency, group, version, properties and 8.8 wrapper | Kotlin DSL, extra task, plugin or dependency, duplicate keys, includes, access transformers, MixinGradle |
-| Metadata | One literal javafml 47 descriptor, matching ID and version, license and only supported loader or Minecraft constraints | Template values, unknown fields, integrations, ordering, side restrictions, mixin configs, coremods, extra loader descriptors |
+| Metadata | One literal javafml 47 descriptor, matching ID and version, license and only supported loader or Minecraft constraints | Template values, unknown fields, integrations, ordering, side restrictions, unregistered mixin configs, coremods, extra loader descriptors |
 | Entrypoints | One public concrete `@Mod` and explicitly bound top-level subscriber classes. The mod initializes before common subscribers. Only `Dist.CLIENT` subscribers become client initializers. | Conflicting IDs, methods with priority or cancellation options, ambiguous buses, client types in common code |
 | Registry | One owned vanilla item or block register, literal unique paths, direct vanilla factories and one matching mod-bus binding | Wrong owner, conditional or repeated binding, computed key, custom factory or registry. Lazy reads retain `.get()` through a supplier backed by the registered value. |
 | Common events | Server started, stopping or stopped, phase-guarded server ticks, observational right-click item or block handlers and command registration | Phase ambiguity, event escape, event mutation, early interaction return, repeated handlers for one callback |

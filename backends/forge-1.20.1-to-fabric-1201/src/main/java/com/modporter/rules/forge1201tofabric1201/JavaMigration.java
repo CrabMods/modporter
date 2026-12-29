@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1201tofabric1201;
 
+import com.modporter.names1201.NamespacePass;
 import com.sun.source.tree.*;
 import com.sun.source.util.JavacTask;
 import com.sun.source.util.TreePath;
@@ -41,7 +42,7 @@ final class JavaMigration {
 
     record SourceEdit(String path, int line, int start, int end, String before, String after, String rule) {}
     record Result(Map<String, String> sources, List<String> main, List<String> client,
-                  List<String> matches, List<SourceEdit> edits) {}
+                  List<String> matches, List<SourceEdit> edits, Set<String> mixins) {}
     record Initializer(String rule, String code) {}
 
     private final String id;
@@ -50,6 +51,7 @@ final class JavaMigration {
     private final List<SourceEdit> edits = new ArrayList<>();
     final Set<String> events = new HashSet<>();
     private String entry;
+    private final Set<String> mixins = new HashSet<>();
 
     private JavaMigration(String id) {
         this.id = id;
@@ -58,11 +60,11 @@ final class JavaMigration {
     static Result migrate(Map<String, String> sources, String id, List<Path> forge, List<Path> fabric)
             throws IOException {
         var migration = new JavaMigration(id);
-        var output = migration.attribute(sources, forge, false);
+        var output = migration.attribute(sources, forge, fabric, false);
         if (migration.entry == null) throw new Refusal(API, "src/main/java", 1, "Missing @Mod entrypoint");
         migration.main.add(0, migration.entry);
-        migration.attribute(output, fabric, true);
-        return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
+        migration.attribute(output, fabric, forge, true);
+        return new Result(output, migration.main, migration.client, migration.matches, migration.edits, migration.mixins);
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -78,7 +80,7 @@ final class JavaMigration {
         }
     }
 
-    private Map<String, String> attribute(Map<String, String> sources, List<Path> jars, boolean target)
+    private Map<String, String> attribute(Map<String, String> sources, List<Path> jars, List<Path> other, boolean target)
             throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new Refusal(SCOPE, "src/main/java", 1, "A full JDK is required");
@@ -105,7 +107,13 @@ final class JavaMigration {
                 attributed.add(new Unit(tree, Trees.instance(task), path, sources.get(path)));
             }
             if (!target) checkBindings(task, attributed);
+            var mapped = target ? Map.<String, NamespacePass.Unit>of() : NamespacePass.plan(sources, jars, other, false);
             for (var unit : attributed) {
+                if (!target) {
+                    var plan = mapped.get(unit.path);
+                    if (plan.mixin()) mixins.add(unit.path);
+                    for (var edit : plan.edits()) unit.edit(edit.start(), edit.end(), edit.text(), SCOPE);
+                }
                 unit.checkOwners(target, client);
                 if (!target) {
                     convert(unit);
@@ -214,22 +222,6 @@ final class JavaMigration {
         unit.edit(close, close, "    }\n", API);
     }
 
-    /** Names are rewritten only for symbols resolved to these exact SDK types. */
-    private static final Map<String, String> TYPES = Map.ofEntries(
-            Map.entry("net.minecraft.world.item.Item", "net.minecraft.item.Item"),
-            Map.entry("net.minecraft.world.item.Item.Properties", "net.minecraft.item.Item.Settings"),
-            Map.entry("net.minecraft.world.level.block.Block", "net.minecraft.block.Block"),
-            Map.entry("net.minecraft.world.level.block.state.BlockBehaviour", "net.minecraft.block.AbstractBlock"),
-            Map.entry("net.minecraft.world.level.block.state.BlockBehaviour.Properties", "net.minecraft.block.AbstractBlock.Settings"),
-            Map.entry("net.minecraft.network.chat.Component", "net.minecraft.text.Text"),
-            Map.entry("net.minecraft.commands.Commands", "net.minecraft.server.command.CommandManager"),
-            Map.entry("net.minecraft.client.KeyMapping", "net.minecraft.client.option.KeyBinding"),
-            Map.entry("net.minecraft.client.gui.GuiGraphics", "net.minecraft.client.gui.DrawContext"),
-            Map.entry("net.minecraft.world.entity.EntityType", "net.minecraft.entity.EntityType"),
-            Map.entry("net.minecraft.client.renderer.entity.ThrownItemRenderer",
-                    "net.minecraft.client.render.entity.FlyingItemEntityRenderer")
-    );
-
     static final class Unit {
         final CompilationUnitTree tree;
         final Trees trees;
@@ -335,12 +327,14 @@ final class JavaMigration {
             boolean common = target && !clientEntries.contains(typeName(type));
             for (var imp : tree.getImports()) {
                 String name = imp.getQualifiedIdentifier().toString();
-                require(!imp.isStatic() && !name.endsWith(".*"), SCOPE, imp, "Wildcard or static import: " + name);
-                require(!name.startsWith("org.spongepowered.asm.") && !name.startsWith("net.neoforged.") &&
+                require((!imp.isStatic() || name.startsWith("net.minecraft.")) && !name.endsWith(".*"),
+                        SCOPE, imp, "Unsupported import: " + name);
+                require(!name.startsWith("org.spongepowered.asm.") || name.startsWith("org.spongepowered.asm.mixin."), SCOPE, imp, "Unowned ASM import");
+                require(!name.startsWith("net.neoforged.") &&
                         !name.startsWith("cpw.mods.") && (target || !name.startsWith("net.fabricmc.")),
                         SCOPE, imp, "Unexpected loader import " + name);
-                if (!target && (name.startsWith("net.minecraftforge.") || TYPES.containsKey(name))) {
-                    require(TYPES.containsKey(name) || allowedForge(name), SCOPE, imp, "Unsupported Forge owner " + name);
+                if (!target && name.startsWith("net.minecraftforge.")) {
+                    require(allowedForge(name), SCOPE, imp, "Unsupported Forge owner " + name);
                     replace(imp, "", SCOPE);
                 }
             }
@@ -371,14 +365,11 @@ final class JavaMigration {
                     require(!common || (!owner.startsWith("net.minecraft.client.") &&
                             !owner.startsWith("net.fabricmc.fabric.api.client.") && !clientEntries.contains(owner)),
                             SCOPE, node, "Client dependency in common code: " + owner);
-                    require(!owner.startsWith("org.spongepowered.asm.") && !owner.startsWith("net.neoforged.") &&
+                    require(!owner.startsWith("org.spongepowered.asm.") || owner.startsWith("org.spongepowered.asm.mixin."), SCOPE, node, "Unowned ASM type");
+                    require(!owner.startsWith("net.neoforged.") &&
                             !owner.startsWith("cpw.mods.") && (target || !owner.startsWith("net.fabricmc.")) &&
                             (!owner.startsWith("net.minecraftforge.") || (!target && allowedForge(owner))),
                             SCOPE, node, "Unsupported loader symbol " + owner);
-                    if (!target && TYPES.containsKey(owner)) {
-                        replace(node, TYPES.get(owner), SCOPE);
-                        return true;
-                    }
                     return false;
                 }
             }.scan(tree, null);

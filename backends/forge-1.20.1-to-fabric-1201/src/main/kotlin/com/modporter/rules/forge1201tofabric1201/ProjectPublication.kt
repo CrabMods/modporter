@@ -26,7 +26,7 @@ private fun stamp(path: Path, consume: (ByteArray) -> Unit = {}): Stamp {
     val key = requireNotNull(attrs.fileKey()) { "Cannot establish file identity" }
     if (attrs.isDirectory) return Stamp(key, attrs.creationTime(), null)
     require(attrs.isRegularFile) { "Unexpected project file type" }
-    val bytes = Files.readAllBytes(path)
+    val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
     require(attributes(path).fileKey() == key) { "File changed during inspection" }
     consume(bytes)
     return Stamp(key, attrs.creationTime(), HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)))
@@ -35,24 +35,33 @@ private fun stamp(path: Path, consume: (ByteArray) -> Unit = {}): Stamp {
 private val required = setOf("settings.gradle", "build.gradle", "gradle.properties", TOML, WRAPPER)
 private val ignored = setOf(".git", ".gradle", "build", "out", "run")
 
-internal data class ProjectInventory(val inputs: Map<String, String>, val entries: Map<String, Stamp>, val logo: String?) {
+internal data class ProjectInventory(val inputs: Map<String, String>, val entries: Map<String, Stamp>, val logo: String?,
+                                     val mixinSources: Set<String>) {
     companion object {
-        fun inspect(root: Path, journal: Path? = null): ProjectInventory {
+        fun inspect(root: Path, journal: Path? = null, retired: Boolean = false): ProjectInventory {
             require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Indirect project root" }
             val read = linkedMapOf<String, String>()
             val entries = linkedMapOf<String, Stamp>()
             var logo: String? = null
+            var mixinSources = emptySet<String>()
+            val aliases = mutableSetOf<String>()
             Files.walk(root).use { stream ->
                 stream.sorted().forEach { path ->
                     val key = root.relativize(path).joinToString("/")
                     if (key.substringBefore('/') in ignored || journal != null && path.startsWith(journal)) return@forEach
-                    require('\\' !in key) { "Ambiguous project path" }
+                    require(key.none { it == '\\' || it == ':' || it.isISOControl() } && aliases.add(key.lowercase())) { "Ambiguous project path" }
                     entries[key] = stamp(path) { bytes ->
                         val lower = key.lowercase()
                         when {
                             key in required || key.startsWith("src/main/java/") && key.endsWith(".java") ->
                                 read[key] = bytes.decodeToString(throwOnInvalidSequence = true)
                             key == "gradle/wrapper/gradle-wrapper.jar" || key == JSON && journal != null -> Unit
+                            key.matches(Regex("""src/main/resources/[a-z0-9_-]+\.mixins\.json""")) -> {
+                                require(mixinSources.isEmpty()) { "Multiple Mixin configs" }
+                                val text = bytes.decodeToString(throwOnInvalidSequence = true)
+                                mixinSources = com.modporter.names1201.MixinConfig.sources(text)
+                                read[key] = text
+                            }
                             lower.contains("mixin") || lower.contains("accesstransformer") ||
                                 lower.contains("coremod") || lower.endsWith(".accesswidener") ||
                                 lower.endsWith("mods.toml") || lower.endsWith("fabric.mod.json") ||
@@ -79,10 +88,11 @@ internal data class ProjectInventory(val inputs: Map<String, String>, val entrie
                     }
                 }
             }
-            require(read.keys.containsAll(required)) { "Missing ${required - read.keys}" }
+            require(entries.values.map { it.identity }.distinct().size == entries.size) { "Aliased inputs" }
+            require(read.keys.containsAll(if (retired) required - TOML else required)) { "Missing ${required - read.keys}" }
             require(read.keys.any { it.endsWith(".java") }) { "No Java sources" }
             require(journal != null || JSON !in entries) { "Fabric descriptor already exists" }
-            return ProjectInventory(read, entries, logo)
+            return ProjectInventory(read, entries, logo, mixinSources)
         }
 
         // Count raw keys too: a duplicate ancestor must not hide a conditional subtree in the decoded map.
@@ -123,6 +133,8 @@ internal class ProjectPublication(
 
     private fun checkedPath(key: String): Path {
         check(stamp(journal) == journalStamp) { "Publication journal changed" }
+        require(key.split('/').none { it.isBlank() || it == "." || it == ".." } &&
+            '\\' !in key && ':' !in key && !Path.of(key).isAbsolute)
         val path = root.resolve(key)
         val parent = root.relativize(path.parent).joinToString("/")
         check(stamp(path.parent) == before.entries.getValue(parent)) { "Publication parent changed" }
@@ -140,6 +152,7 @@ internal class ProjectPublication(
 
     fun publish(writes: Map<String, String>) {
         try {
+            check(ProjectInventory.inspect(root, journal) == before) { "Inventory changed before staging" }
             for ((key, text) in writes) {
                 beforePublish(key)
                 val path = checkedPath(key)
@@ -158,6 +171,8 @@ internal class ProjectPublication(
             val current = ProjectInventory.inspect(root, journal)
             check(current.entries == before.entries + installed) { "Project changed before metadata retirement" }
             claim(TOML, checkedPath(TOML))
+            check(ProjectInventory.inspect(root, journal, retired = true).entries == before.entries + installed - TOML &&
+                backups.all { (key, path) -> stamp(path) == before.entries[key] }) { "Project changed at retirement" }
         } catch (failure: Exception) {
             val error = IOException("Could not publish Forge to Fabric plan", failure)
             for (key in (backups.keys + installed.keys).reversed()) {

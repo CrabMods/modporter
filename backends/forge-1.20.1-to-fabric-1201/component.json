@@ -1,6 +1,7 @@
 {
   "module": "backend-forge-to-fabric-1201",
   "api": 1,
+  "shared": ["names1201"],
   "version": "1.0.0",
   "order": 19,
   "routes": [
@@ -13,7 +14,7 @@
       ],
       "validationProfile": "fabric-1.20.1",
       "status": "EXPERIMENTAL",
-      "note": "PROTOCOL_V1. Requires --experimental, a full JDK and --sdk-lock for Mojang Forge and Yarn Fabric 1.20.1. Only the documented single-module ForgeGradle subset is supported."
+      "note": "Use --experimental and a full JDK with the paired 1.20.1 SDKs. The component ZIP prepares the SDKs automatically. A custom --sdk-lock is optional. Native verification pending."
     }
   ],
   "packs": [

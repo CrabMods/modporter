@@ -6,7 +6,7 @@ import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.routes.MigrationContext
 
-internal data class BuildPlan(val id: String, val version: String, val files: Map<String, String>)
+internal data class BuildPlan(val id: String, val version: String, val files: Map<String, String>, val mixin: String? = null)
 
 /** Deliberately small, whole-file Groovy grammar. Never discard the tail of an unknown block. */
 internal object ForgeGradlePass {
@@ -45,7 +45,8 @@ internal object ForgeGradlePass {
                 "Malformed Gradle DSL syntax (${diag.kind.name.lowercase().replace('_', ' ')})")
         }
         doc.tokens.firstOrNull {
-            it.isTrivia || it.kind in setOf(
+            it.isTrivia || it.text.any { ch -> ch == '\u0000' || ch == '\u2028' || ch == '\u2029' } ||
+                it.kind in setOf(
                 GradleDslTokenKind.SEMICOLON,
                 GradleDslTokenKind.ARROW,
                 GradleDslTokenKind.UNKNOWN
@@ -176,8 +177,15 @@ internal object ForgeGradlePass {
         return assignment.last().drop(1).dropLast(1)
     }
 
-    private fun build(text: String, fabric: Boolean): Boolean {
-        val top = script(BUILD, text)
+    private fun build(text: String, fabric: Boolean, mixin: String? = null): Boolean {
+        val statements = script(BUILD, text)
+        val top = if (mixin == null) statements else {
+            val jar = statements.last().block(BUILD, text, "jar")
+            val manifest = jar.single().block(BUILD, text, "manifest")
+            if (manifest.single().words(BUILD, text) != listOf("attributes", "(", "'MixinConfigs'", ":", "'$mixin'", ")"))
+                fail(BUILD, 1, "Unproven Mixin manifest")
+            statements.dropLast(1)
+        }
         if (top.size != 6) {
             when {
                 top.isEmpty() -> fail(BUILD, 1, "Expected 6 top-level statements in build.gradle, found 0")
@@ -319,7 +327,8 @@ internal object ForgeGradlePass {
         val wrapperSource = input[WRAPPER] ?: fail(WRAPPER, 1, "Missing gradle-wrapper.properties")
 
         val project = settings(settingsSource, false)
-        val library = build(buildSource, false)
+        val mixin = input.keys.singleOrNull { it.endsWith(".mixins.json") }?.substringAfterLast('/')
+        val library = build(buildSource, false, mixin)
         val (props, propLines) = properties(PROPERTIES, propsSource)
         val id = props["mod_id"] ?: fail(PROPERTIES, 1, "Missing required property mod_id")
         val version = props["mod_version"] ?: fail(PROPERTIES, 1, "Missing required property mod_version")
@@ -423,7 +432,7 @@ internal object ForgeGradlePass {
                 SETTINGS to "$settingsText\n",
                 PROPERTIES to lines(props),
                 WRAPPER to lines(wrapper)
-            )
+            ), mixin
         )
     }
 }
