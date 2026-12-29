@@ -7,11 +7,17 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 spec = importlib.util.spec_from_file_location("forge1201_smoke", Path(__file__).with_name("smoke_runner.py"))
 runner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runner)
+
+spec = importlib.util.spec_from_file_location(
+    "prepare_crossloader1201", Path(__file__).resolve().parents[3] / "scripts/prepare_crossloader1201.py")
+prep = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(prep)
 
 
 class RuleReportTest(unittest.TestCase):
@@ -100,7 +106,6 @@ class DistributionContractTest(unittest.TestCase):
         import sys
         import zipfile
         from contextlib import ExitStack
-        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             root = Path(tmp).resolve()
@@ -180,37 +185,112 @@ class DistributionContractTest(unittest.TestCase):
 
 
 class ProjectionContractTest(unittest.TestCase):
+    ALIAS = "net/minecraft/unused/packageinfo/PackageInfo"
+    ITEM_TABLE = ("tiny\t2\t0\tyarn\tmojang\n"
+                  "c\tnet/minecraft/item/Item\tnet/minecraft/world/item/Item\n"
+                  "\tm\t()V\tuse\tactivate\n")
+
+    @staticmethod
+    def archive(namespaces, rows):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, "w") as jar:
+            jar.writestr("mappings/mappings.tiny", "\n".join(["tiny\t2\t0\t" + namespaces, *rows]))
+        return data.getvalue()
+
+    def project(self, official, intermediary, yarn):
+        # Keep a real method after the containers to check owner reset and nonempty output.
+        inter = self.archive("official\tintermediary", [
+            *intermediary, "c\ta\tnet/minecraft/class_1", "\tm\t()V\tm1\tmethod_1"])
+        named = self.archive("intermediary\tnamed", [
+            *yarn, "c\tnet/minecraft/class_1\tnet/minecraft/item/Item", "\tm\t()V\tmethod_1\tuse"])
+        rows = [*official, "net.minecraft.world.item.Item -> a:", "    1:1:void activate() -> m1"]
+        with patch.object(prep, "download", side_effect=[inter, named]), \
+                patch.object(prep, "official", return_value=rows):
+            return prep.projection()
+
     def test_projection_excludes_synthetic_package_and_module_info_classes(self):
-        import sys
-        from unittest.mock import patch
+        table = self.project(
+            ["net.minecraft.first.package-info -> b:", "# comment", "",
+             "net.minecraft.second.package-info -> c:", "net.minecraft.module-info -> d:",
+             "net.minecraft.third.package-info -> e:"],
+            ["c\tb\tnet/minecraft/class_2", "c\tc\tnet/minecraft/class_3",
+             "c\td\tnet/minecraft/class_4", "c\te\tnet/minecraft/class_5"],
+            [f"c\tnet/minecraft/class_2\t{self.ALIAS}2", f"c\tnet/minecraft/class_3\t{self.ALIAS}3",
+             "c\tnet/minecraft/class_4\tnet/minecraft/module-info",
+             "c\tnet/minecraft/class_5\tnet/minecraft/third/package-info"])
+        self.assertEqual(self.ITEM_TABLE, table)
 
-        scripts_dir = str(Path(__file__).resolve().parents[3] / "scripts")
-        if scripts_dir not in sys.path:
-            sys.path.insert(0, scripts_dir)
-        import prepare_crossloader1201 as prep
+    def test_package_alias_requires_matching_intermediary_id(self):
+        with self.assertRaisesRegex(ValueError, "Mismatched Yarn package-info ID"):
+            self.project(["net.minecraft.first.package-info -> b:"], ["c\tb\tnet/minecraft/class_2"],
+                         [f"c\tnet/minecraft/class_2\t{self.ALIAS}1"])
 
-        inter_cls = {"a": "net/minecraft/class_1", "b": "net/minecraft/class_2", "c": "net/minecraft/class_3"}
-        inter_mem = {("a", "m", "m1", "()V"): "method_1"}
-        yarn_cls = {
-            "net/minecraft/class_1": "net/minecraft/item/Item",
-            "net/minecraft/class_2": "net/minecraft/unused/packageinfo/PackageInfo1",
-            "net/minecraft/class_3": "net/minecraft/unused/module-info",
-        }
-        yarn_mem = {("net/minecraft/class_1", "m", "method_1", "()V"): "use"}
-        official_rows = [
-            "net.minecraft.world.item.Item -> a:",
-            "    1:1:void use() -> m1",
-            "net.minecraft.advancements.package-info -> b:",
-            "net.minecraft.module-info -> c:",
-        ]
-        with patch.object(prep, "tiny", side_effect=[(inter_cls, inter_mem), (yarn_cls, yarn_mem)]), \
-                patch.object(prep, "official", return_value=official_rows):
-            table = prep.projection()
-        self.assertIn("c\tnet/minecraft/item/Item\tnet/minecraft/world/item/Item", table)
-        self.assertIn("\tm\t()V\tuse\tuse", table)
-        self.assertNotIn("package-info", table)
-        self.assertNotIn("PackageInfo1", table)
-        self.assertNotIn("module-info", table)
+    def test_alias_normalization_is_limited_to_the_pinned_yarn_build(self):
+        owner, target = "net/minecraft/class_2", self.ALIAS + "2"
+        namespaces = "intermediary\tnamed"
+        jar = self.archive(namespaces, [f"c\t{owner}\t{target}"])
+        version, pin = "1.20.1+build.10", "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea"
+        for artifact, build, digest, expected in (
+                ("yarn", version, pin, target + "/package-info"),
+                ("intermediary", version, pin, target),
+                ("yarn", "1.20.1+build.11", pin, target),
+                ("yarn", version, "0" * 64, target)):
+            with self.subTest(artifact=artifact, build=build, digest=digest), \
+                    patch.object(prep, "download", return_value=jar):
+                self.assertEqual(({owner: expected}, {}), prep.tiny(artifact, build, digest, namespaces))
+
+    def test_package_alias_lookalikes_remain_ordinary_classes(self):
+        for target in (self.ALIAS + "2Extra", self.ALIAS + "2$Inner", "net/minecraft/item/PackageInfo2"):
+            with self.subTest(target=target):
+                table = self.project(["net.minecraft.Real -> b:"], ["c\tb\tnet/minecraft/class_2"],
+                                     [f"c\tnet/minecraft/class_2\t{target}"])
+                self.assertIn(f"c\t{target}\tnet/minecraft/Real", table.splitlines())
+
+    def test_missing_container_mapping_at_either_hop_is_rejected(self):
+        for inter in ([], ["c\tb\tnet/minecraft/class_2"]):
+            with self.subTest(inter=inter), self.assertRaisesRegex(ValueError, "Missing container mapping"):
+                self.project(["net.minecraft.first.package-info -> b:"], inter, [])
+
+    def test_container_kind_and_both_sides_must_agree(self):
+        for real, target in (("package-info", "net/minecraft/Real"), ("Real", "net/minecraft/package-info"),
+                             ("Real", self.ALIAS + "2"), ("package-info", "net/minecraft/module-info"),
+                             ("module-info", "net/minecraft/package-info")):
+            with self.subTest(real=real, target=target), \
+                    self.assertRaisesRegex(ValueError, "Mismatched container mapping"):
+                self.project([f"net.minecraft.{real} -> b:"], ["c\tb\tnet/minecraft/class_2"],
+                             [f"c\tnet/minecraft/class_2\t{target}"])
+
+    def test_duplicate_yarn_container_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate Yarn container"):
+            self.project(["net.minecraft.first.package-info -> b:", "net.minecraft.second.package-info -> c:"],
+                         ["c\tb\tnet/minecraft/class_2", "c\tc\tnet/minecraft/class_3"],
+                         ["c\tnet/minecraft/class_2\tnet/minecraft/package-info",
+                          "c\tnet/minecraft/class_3\tnet/minecraft/package-info"])
+
+    def test_duplicate_mojang_container_is_rejected(self):
+        for duplicate in ("net.minecraft.first.package-info -> c:", "net.minecraft.second.package-info -> b:"):
+            with self.subTest(duplicate=duplicate), self.assertRaisesRegex(ValueError, "Ambiguous Mojang class"):
+                self.project(["net.minecraft.first.package-info -> b:", duplicate],
+                             ["c\tb\tnet/minecraft/class_2"], [f"c\tnet/minecraft/class_2\t{self.ALIAS}2"])
+
+    def test_two_containers_cannot_share_an_intermediary_id(self):
+        with self.assertRaisesRegex(ValueError, "Duplicate Yarn container"):
+            self.project(["net.minecraft.first.package-info -> b:", "net.minecraft.second.package-info -> c:"],
+                         ["c\tb\tnet/minecraft/class_2", "c\tc\tnet/minecraft/class_2"],
+                         [f"c\tnet/minecraft/class_2\t{self.ALIAS}2"])
+
+    def test_malformed_member_under_package_alias_is_rejected_before_parsing(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected member under excluded container"):
+            self.project(["net.minecraft.first.package-info -> b:", "    malformed member"],
+                         ["c\tb\tnet/minecraft/class_2"], [f"c\tnet/minecraft/class_2\t{self.ALIAS}2"])
+
+    def test_excluded_containers_cannot_hide_members(self):
+        for kind in ("package-info", "module-info"):
+            for member in ("    int field -> f", "\t1:1:void run() -> m"):
+                with self.subTest(kind=kind, member=member), \
+                        self.assertRaisesRegex(ValueError, "Unexpected member under excluded container"):
+                    self.project([f"net.minecraft.{kind} -> b:", "", "# comment", member],
+                                 ["c\tb\tnet/minecraft/class_2"], [f"c\tnet/minecraft/class_2\tnet/minecraft/{kind}"])
 
 
 if __name__ == "__main__":

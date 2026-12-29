@@ -13,6 +13,7 @@ import zipfile
 FABRIC = "fabric-1.20.1-to-forge-1.20.1"
 FORGE = "forge-1.20.1-to-fabric-1.20.1"
 YARN = "1.20.1+build.10"
+YARN_SHA256 = "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea"
 
 
 def require(ok, message):
@@ -41,6 +42,13 @@ def tiny(artifact, version, pin, namespaces):
         if parts[0] == "c":
             _, owner, target = parts
             require(owner not in classes and target, "Duplicate or blank class row")
+            # This pinned Yarn build encodes package-info as PackageInfo<intermediary ID>.
+            # Keep each container distinct and reject aliases belonging to a different ID.
+            if artifact == "yarn" and version == YARN and pin == YARN_SHA256:
+                alias = re.fullmatch(r"net/minecraft/unused/packageinfo/PackageInfo([0-9]+)", target)
+                if alias:
+                    require(owner == "net/minecraft/class_" + alias[1], "Mismatched Yarn package-info ID")
+                    target += "/package-info"
             classes[owner] = target
         elif parts[:2] in (["", "m"], ["", "f"]):
             _, kind, desc, name, target = parts
@@ -62,12 +70,11 @@ def official():
 def projection():
     intermediary, inter_members = tiny("intermediary", "1.20.1",
         "26b60a7dac40e19609cdf095f7124a79ea426d8a84344bc8883c7210f0294799", "official\tintermediary")
-    yarn, named_members = tiny("yarn", YARN,
-        "5444b470f35b892862908bb27314c0b5b325369fd60896d8d809e635d5371bea", "intermediary\tnamed")
+    yarn, named_members = tiny("yarn", YARN, YARN_SHA256, "intermediary\tnamed")
     rows = official()
     classes, owners = {}, {}
     for line in rows:
-        if line.startswith((" ", "#")) or not line:
+        if not line or line.startswith("#") or line[0].isspace():
             continue
         real, obf = line.removesuffix(":").split(" -> ")
         require(real not in classes and obf not in owners, "Ambiguous Mojang class")
@@ -93,26 +100,36 @@ def projection():
             value = name.replace(".", "/")
         return "L" + value + ";"
 
-    bound = {}
+    bound, containers = {}, set()
     for real, obf in classes.items():
         inter = intermediary.get(obf)
-        if (real.startswith("net.minecraft.") and not real.endswith((".package-info", ".module-info"))
-                and inter in yarn and yarn[inter].startswith("net/minecraft/")
-                and not yarn[inter].endswith(("/package-info", "/module-info"))):
-            require(yarn[inter] not in bound, "Ambiguous Yarn class")
-            bound[yarn[inter]] = real.replace(".", "/")
+        target = yarn.get(inter) if inter else None
+        mojang_container = real.endswith((".package-info", ".module-info"))
+        yarn_container = target and target.endswith(("/package-info", "/module-info"))
+        if mojang_container or yarn_container:
+            require(inter and target, f"Missing container mapping for {real}")
+            require(mojang_container and yarn_container and real.rsplit(".", 1)[1] == target.rsplit("/", 1)[1],
+                    f"Mismatched container mapping: {real} -> {target}")
+            require(target not in containers, f"Duplicate Yarn container: {target}")
+            containers.add(target)
+        elif real.startswith("net.minecraft.") and target and target.startswith("net/minecraft/"):
+            require(target not in bound, "Ambiguous Yarn class")
+            bound[target] = real.replace(".", "/")
     out = ["tiny\t2\t0\tyarn\tmojang"]
     owner = None
+    excluded_container = False
     for line in rows:
         if not line or line.startswith("#"):
             continue
-        if not line.startswith(" "):
+        if not line[0].isspace():
             real, obf = line.removesuffix(":").split(" -> ")
             inter = intermediary.get(obf)
-            owner = yarn.get(inter)
+            owner = yarn.get(inter) if inter else None
+            excluded_container = owner in containers
             if owner in bound:
                 out.append(f"c\t{owner}\t{bound[owner]}")
             continue
+        require(not excluded_container, f"Unexpected member under excluded container {owner}")
         if owner not in bound:
             continue
         sig, raw = line.strip().split(" -> ")

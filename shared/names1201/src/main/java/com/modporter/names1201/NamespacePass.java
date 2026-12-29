@@ -204,6 +204,12 @@ public final class NamespacePass {
 
     public static Map<String, Unit> plan(Map<String, String> text, List<Path> sourceJars,
                                           List<Path> targetJars, boolean fromYarn) throws IOException {
+        return plan(text, sourceJars, targetJars, fromYarn, Trees::getSourcePositions);
+    }
+
+    static Map<String, Unit> plan(Map<String, String> text, List<Path> sourceJars, List<Path> targetJars,
+                                  boolean fromYarn, java.util.function.Function<Trees, SourcePositions> positions)
+            throws IOException {
         var pair = new PairedNames(sourceJars, targetJars, fromYarn);
         var compiler = ToolProvider.getSystemJavaCompiler();
         require(compiler != null, "A full JDK is required");
@@ -220,7 +226,7 @@ public final class NamespacePass {
             var result = new LinkedHashMap<String, Unit>();
             for (var unit : units) {
                 String path = unit.getSourceFile().toUri().getPath().substring(1);
-                var scanner = pass.new Scanner(unit, text.get(path));
+                var scanner = pass.new Scanner(unit, text.get(path), positions.apply(pass.trees));
                 try {
                     result.put(path, scanner.run());
                 } catch (IllegalArgumentException problem) {
@@ -473,6 +479,7 @@ public final class NamespacePass {
     private final class Scanner extends TreePathScanner<Void, Void> {
         private final CompilationUnitTree unit;
         private final String text;
+        private final SourcePositions positions;
         private final List<Edit> edits = new ArrayList<>();
         private String mixin, mixinClass;
         private long line = 1;
@@ -501,7 +508,11 @@ public final class NamespacePass {
             }
             return name;
         }
-        Scanner(CompilationUnitTree unit, String text) { this.unit = unit; this.text = text; }
+        Scanner(CompilationUnitTree unit, String text, SourcePositions positions) {
+            this.unit = unit;
+            this.text = text;
+            this.positions = positions;
+        }
 
         Unit run() {
             String pkg = String.valueOf(unit.getPackageName());
@@ -528,8 +539,8 @@ public final class NamespacePass {
             return new Unit(out.append(text, cursor, text.length()).toString(), sorted, mixinClass, uses, edges, List.of());
         }
 
-        private int start(Tree n) { return Math.toIntExact(trees.getSourcePositions().getStartPosition(unit, n)); }
-        private int end(Tree n) { return Math.toIntExact(trees.getSourcePositions().getEndPosition(unit, n)); }
+        private int start(Tree n) { return Math.toIntExact(positions.getStartPosition(unit, n)); }
+        private int end(Tree n) { return Math.toIntExact(positions.getEndPosition(unit, n)); }
         private Element symbol(Tree n) { return trees.getElement(TreePath.getPath(unit, n)); }
         private void edit(int a, int b, String value) {
             require(a >= 0 && b > a && b <= text.length(), "Missing AST span");
@@ -613,11 +624,11 @@ public final class NamespacePass {
             return null;
         }
         @Override public Void visitMemberSelect(MemberSelectTree n, Void p) {
-            if (start(n) < 0 || end(n) < 0) return null;
+            if (start(n) < 0 || end(n) < 0) return super.visitMemberSelect(n, p);
             return reference(n, n.getIdentifier().toString()) ? null : super.visitMemberSelect(n, p);
         }
         @Override public Void visitMemberReference(MemberReferenceTree n, Void p) {
-            if (start(n) < 0 || end(n) < 0) return null;
+            if (start(n) < 0 || end(n) < 0) return super.visitMemberReference(n, p);
             suffix(n, n.getName().toString(), track(n, trees.getElement(getCurrentPath())));
             return super.visitMemberReference(n, p);
         }

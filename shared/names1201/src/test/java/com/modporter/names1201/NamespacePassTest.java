@@ -1,5 +1,7 @@
 package com.modporter.names1201;
 
+import com.sun.source.tree.*;
+import com.sun.source.util.SourcePositions;
 import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -387,6 +389,33 @@ class NamespacePassTest {
         assertEquals(Set.of(PATH), MixinConfig.sources(config));
         for (var key : List.of("plugin", "package", "refmap", "client"))
             assertThrows(IllegalArgumentException.class, () -> MixinConfig.sources("{\"" + key + "\":\"x\"," + config.substring(1)));
+    }
+
+    @Test void missingParentSpanPreservesSelectorAndStillMapsItsQualifier() throws Exception {
+        String code = """
+                package demo;
+                class Child {
+                    int value = net.minecraft.test.Base.FLAG;
+                    java.util.function.ToIntBiFunction<net.minecraft.test.Base, String> fn =
+                            net.minecraft.test.Base::read;
+                }
+                """;
+        for (boolean missingStart : List.of(true, false)) {
+            var plan = NamespacePass.plan(Map.of(PATH, code), List.of(yarn, table), List.of(mojang, table),
+                    true, trees -> new SourcePositions() {
+                        private boolean parent(Tree node) {
+                            return node instanceof MemberSelectTree s && s.getIdentifier().contentEquals("FLAG")
+                                    || node instanceof MemberReferenceTree;
+                        }
+                        @Override public long getStartPosition(CompilationUnitTree unit, Tree node) {
+                            return missingStart && parent(node) ? -1 : trees.getSourcePositions().getStartPosition(unit, node);
+                        }
+                        @Override public long getEndPosition(CompilationUnitTree unit, Tree node) {
+                            return !missingStart && parent(node) ? -1 : trees.getSourcePositions().getEndPosition(unit, node);
+                        }
+                    });
+            assertEquals(code.replace("net.minecraft.test.Base", "net.minecraft.other.Parent"), plan.get(PATH).text());
+        }
     }
 
     @Test void inferredLambdaParameterizedMinecraftTypeDoesNotCrash() throws Exception {
