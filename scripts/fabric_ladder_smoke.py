@@ -1,4 +1,5 @@
 """Public component ZIP and report checks for the Fabric 1.17.1 routes."""
+from html import unescape
 import os
 import re
 import subprocess
@@ -34,6 +35,29 @@ def candidate(archive, work, result, route):
     return cli, lock, producer
 
 
+def _known_key(text):
+    # A linked label can end the key before any punctuation in its destination.
+    key = re.split(r"[:=：]|\]\s*[\[(]", text, maxsplit=1)[0]
+    compact = re.sub(r"[\W_]+", "", key).lstrip("0123456789").casefold()
+    return compact in {"mode", "route", "totalchanges", "totalskipped", "totalerrors"}
+
+
+def _summary_field(line):
+    # Detect visible keys only. Never accept a normalized spelling as canonical.
+    text = unescape(line)
+    if _known_key(text):
+        return True
+    text = re.sub(r"""<!--.*?-->|</?[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""", "", text)
+    text = re.sub(r"\](?:\[[^]]*\]|\((?:[^()]|\([^()]*\))*\))", "", text)
+    if _known_key(text):
+        return True
+    # Also catch fields embedded in prose and malformed leading field declarations.
+    words = re.sub(r"[^\w:=：]+", " ", re.sub(r"[*_`]", "", text))
+    plain = re.sub(r"[*_`]", "", line)
+    return bool(re.search(r"^\s*(?:(?:[-+]|\d+[.)])\s*)*(?:Mode|Route|Total)\b", plain, re.I)
+                or re.search(r"\b(?:Mode|Route|Total ?(?:changes|skipped|errors)) *[:=：]", words, re.I))
+
+
 def validate_markdown(markdown, ledger):
     if re.search(r"(?i)[a-z]:[/\\]|\\|(?<![\w.-])/(?![\s|])|(?:^|[\s\x60/(])\.\.(?:/|$)|"
                  r"~[\w.-]*/|\bfile:|(?:\$[{]?|\$env:|%)(?:home|userprofile|homepath|appdata|localappdata)\b|"
@@ -45,15 +69,7 @@ def validate_markdown(markdown, ledger):
                     "## Changes Requiring Automated Validation"]:
         raise ValueError("Missing, repeated or contradictory migration section")
     total = sum(rule["changes"] for row in ledger["passes"] for rule in row["rules"])
-    # Normalize only for detection. Compare the original lines with the ledger below.
-    wrappers = str.maketrans("", "", "*_`")  # Also removes '*' list markers.
-    markers = re.compile(r"^(?:(?:[-+]|\d+[.)]) *)+")
-    field = re.compile(r"^(?:Mode|Route|Total)\b|\b(?:Mode|Route|Total ?(?:changes|skipped|errors)) *[:=]", re.I)
-    fields = []
-    for line in lines:
-        candidate = " ".join(line.translate(wrappers).split())
-        if field.search(markers.sub("", candidate)):
-            fields.append(line)
+    fields = [line for line in markdown.splitlines() if _summary_field(line)]
     expected = ["**Mode**: APPLIED", f"**Total changes**: {total}", "**Total skipped**: 0",
                 "**Total errors**: 0", f"- Route: `{ledger['route']}`"]
     if sorted(fields) != sorted(expected):
