@@ -12,6 +12,11 @@ The generated docs/{migrations,profiles,packs}.json files supply the public webs
 
 from __future__ import annotations
 
+try:
+    from . import release_coverage
+except ImportError:
+    import release_coverage
+
 import argparse
 import hashlib
 import zipfile
@@ -64,6 +69,8 @@ class SyncContext:
     route_directories: dict[str, str] | None = None
 
     published_routes: frozenset[str] | None = None
+    coverage: dict | None = None
+    public_reports: dict[tuple[str, str], tuple[str, str, int]] | None = None
     world_observations: dict[tuple[str, str], tuple[int, int]] | None = None
 
     @property
@@ -185,8 +192,6 @@ def cli_flags_for_route(route: dict, packs: dict[str, dict] | None = None) -> li
     flags: list[str] = []
     if str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE":
         flags.append("--experimental")
-    if route_requires_sdk_lock(route, packs):
-        flags.extend(["--offline", "--sdk-lock ./sdk.json"])
     return flags
 
 
@@ -373,6 +378,19 @@ def load_context(root: Path, tag: str) -> SyncContext:
     packs = {entry["id"]: entry for entry in packs_list}
     catalog = json.loads((root / "docs/tested-mods.json").read_text(encoding="utf-8-sig"))
     strict_by_route = load_strict_receipts(root / "docs")
+    reports = {}
+    for path in (root / "docs").glob("verification-*.json"):
+        audit = json.loads(path.read_bytes())
+        version = audit.get("tag", "")
+        cases = audit.get("cases") or []
+        if (not re.fullmatch(r"v\d+\.\d+\.\d+", version)
+                or not path.name.startswith("verification-" + version[1:] + "-")
+                or parse_semver(version) > parse_semver(tag)
+                or not cases or not all(c.get("passed") is True for c in cases)):
+            continue
+        pair = audit.get("from"), audit.get("to")
+        if all(pair) and (pair not in reports or parse_semver(version) > parse_semver(reports[pair][0])):
+            reports[pair] = (version, path.name, len(cases))
     observations = {}
     for path in sorted((root / "docs").glob("verification-*-forge1201.json")):
         audit = json.loads(path.read_bytes())
@@ -398,6 +416,7 @@ def load_context(root: Path, tag: str) -> SyncContext:
         catalog=catalog,
         strict_by_route=strict_by_route,
         world_observations=observations,
+        public_reports=reports,
         backend_modules=modules,
         route_directories=owners,
         benchmark_targets=load_benchmark_targets(root),
@@ -495,6 +514,11 @@ def format_breakdown(stats: dict[str, int]) -> str:
 
 def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: str = "") -> str:
     key = (route["from"], route["to"])
+    if ctx.coverage is not None:
+        row = ctx.coverage["routes"].get(route["id"])
+        if not row:
+            return "Outside this release"
+        return release_coverage.summarize_route(row, "" if link_prefix else "docs/")
     stats = route_catalog_stats(route, ctx.catalog, ctx.profiles)
     strict = ctx.strict_by_route.get(key)
     total = stats["total"]
@@ -516,8 +540,12 @@ def format_route_coverage_cell(route: dict, ctx: SyncContext, *, link_prefix: st
                 count = f"{checks[0]} upstream" + (f" + {checks[1]} prepared" if checks[1] else "")
                 return f"[World checks · {count}]({guide}#verification-scope)"
             return f"Pending · [Runtime observations and limitations]({guide}#verification-scope)"
+        if key in (ctx.public_reports or {}):
+            tag, filename, count = ctx.public_reports[key]
+            path = filename if link_prefix else "docs/" + filename
+            return f"[{count} project checks · {tag}]({path})"
         if total == 0:
-            return "Pending strict suite"
+            return "No published project checks"
         breakdown = format_breakdown(stats)
         return f"{count_label} ({breakdown})" if breakdown else count_label
 
@@ -612,6 +640,15 @@ def format_mod_coverage(mod: dict) -> str:
     return " · ".join(badges) if badges else "—"
 
 
+def sdk_jdks(route):
+    try:
+        from .zip_sdk import JDKS
+    except ImportError:
+        from zip_sdk import JDKS
+    key = (route["from"] + "-to-" + route["to"]).replace("@", "-")
+    return JDKS.get(key, (21,))
+
+
 def route_jdk_exports(route: dict, ctx: SyncContext) -> list[int]:
     """Return JDK major versions that must be exported as MODPORTER_JAVA_<N>_HOME for this route."""
     if route_requires_sdk_lock(route, ctx.packs):
@@ -641,12 +678,13 @@ def _chained_mods_summary(ctx: SyncContext) -> tuple[list[str], list[str] | None
 
 
 def render_header_links(ctx: SyncContext) -> str:
-    total_mods = len(ctx.catalog.get("mods") or [])
+    total_mods = ctx.coverage["projectCount"] if ctx.coverage is not None else len(ctx.catalog.get("mods") or [])
     return "\n".join([
         f"**[Component ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive})** ·",
         f"**[Download {ctx.tag}]({DEFAULT_REPO_URL}/releases/tag/{ctx.tag})** ·",
         f"**[Interactive Showcase]({DEFAULT_SHOWCASE_URL})** ·",
-        f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·",
+        ("**[Tested mods](#tested-mods)** ·" if ctx.coverage is not None else
+         f"**[Tested Mods ({total_mods})](docs/tested-mods.json)** ·"),
         "**[Architecture](docs/ARCHITECTURE.md)** ·",
         f"**[Report Issue]({DEFAULT_REPO_URL}/issues)**",
     ])
@@ -666,8 +704,9 @@ def bundled_routes(ctx: SyncContext) -> list[dict]:
 
 
 def render_routes_section(ctx: SyncContext) -> str:
-    lines = [
-        "| Route | Status | Target Stack | CLI Flags | Strict Result |",
+    lines = [release_coverage.release_summary(ctx.coverage), ""] if ctx.coverage is not None else []
+    lines += [
+        "| Route | Status | Target Stack | CLI Flags | Test reports |",
         "| --- | --- | --- | --- | --- |",
     ]
     for route in display_routes(ctx):
@@ -711,7 +750,8 @@ SDK_GUIDES = {
 def sdk_reference(route: dict) -> str:
     if (route["from"], route["to"]) == ("forge@1.20.1", "forge@1.19.2"):
         return f"[{route['from']} -> {route['to']}](docs/forge1192-backport-world-validation.md)"
-    guide = SDK_GUIDES.get(route["to"])
+    guide = ("docs/fabric-world-validation.md" if route["from"].startswith("fabric@") and route["to"].startswith("fabric@")
+             else SDK_GUIDES.get(route["to"]))
     label = f"{route['from']} -> {route['to']}"
     return f"[{label}]({guide})" if guide else f"`{label}`"
 
@@ -732,7 +772,6 @@ def render_quickstart_section(ctx: SyncContext) -> str:
         "# 3. Run ONE of the following pipelines.",
     ]
 
-    sdk_routes: list[str] = []
     extra_java_homes: list[int] = []
     for idx, route in enumerate(routes):
         letter = chr(ord("a") + idx)
@@ -753,19 +792,17 @@ def render_quickstart_section(ctx: SyncContext) -> str:
 
         cmd_lines.append("")
         if needs_sdk:
-            sdk_routes.append(sdk_reference(route))
-            sdk = f"./sdk-{src_ver.replace('.', '')}/sdk-lock.json" if src_loader == "Fabric" else "./sdk.json"
-            qual = f"Experimental; Java {dst_java or 8} target; requires {Path(sdk).name}"
-            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({qual})")
+            homes = sdk_jdks(route)
+            prep = ", ".join("JDK " + str(n) for n in homes)
+            cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} (automatic SDK setup with {prep})")
             cmd_lines.append(f"{LAUNCHER} port --src ./my-mod --out {out_dir} \\")
-            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental --offline --sdk-lock {sdk}")
+            cmd_lines.append(f"  --from {route['from']} --to {route['to']} --experimental")
         elif exports:
             gradle_note = f" / Gradle {gradle_ver}" if gradle_ver else ""
             qual_parts = ["Experimental"] if is_exp else []
             qual_parts.append(f"JDK {src_java} source -> Java {dst_java}{gradle_note}")
             cmd_lines.append(f"# 3{letter}. {src_loader} {src_ver} -> {dst_loader} {dst_ver} ({'; '.join(qual_parts)})")
-            for j in exports:
-                cmd_lines.append(f"export MODPORTER_JAVA_{j}_HOME=/path/to/jdk-{j}")
+
             extra = " --experimental" if is_exp else ""
             cmd_lines.append(f"{LAUNCHER} port --src ./my-mod --out {out_dir} \\")
             cmd_lines.append(f"  --from {route['from']} --to {route['to']}{extra}")
@@ -783,20 +820,34 @@ def render_quickstart_section(ctx: SyncContext) -> str:
     env_names = ["`MODPORTER_JAVA_21_HOME`"] + [
         f"`MODPORTER_JAVA_{j}_HOME`" for j in extra_java_homes if j != 21
     ]
-    sdk_note = f" Prepare `sdk.json` for {', '.join(sdk_routes)}." if sdk_routes else ""
     notes = [
         f"- Set {' / '.join(env_names)} when those JDKs are not your active `JAVA_HOME`. "
-        f"Keep `--out` outside `--src`.{sdk_note}",
+        f"Keep `--out` outside `--src`.",
+        "- For mapping details and project-specific dependencies, see " +
+        ", ".join(sdk_reference(r) for r in routes if route_requires_sdk_lock(r, ctx.packs)) + ".",
         "- Install the agent skill (`npx skills add CrabMods/modporter`, [SKILL.md](skills/modporter/SKILL.md)) "
         "or copy [modporter-port.yml](examples/github-workflows/modporter-port.yml) into `.github/workflows/`.",
     ]
 
     return "\n".join([
         f"Download one [component ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive}) "
-        f"for all **{len(routes)}** bundled migration pipelines. Requires **Java 17+**.",
-        "Keep `core/`, `lib/`, `components/` and `components.lock.json` together. "
+        f"for all **{len(routes)}** bundled migration pipelines. Install **Java 21** and **Python 3.11+**, then choose one route below.",
+        "Keep `core/`, `lib/`, `components/`, `sdk/` and `components.lock.json` together. "
         "The launcher loads the pipeline selected by `--from` and `--to`.",
         "Extract each release into a new directory to avoid mixing component versions.",
+        "",
+        "### First run",
+        "",
+        "Use the launcher from the extracted ZIP. Give it a source project and an empty output directory outside that project. "
+        "The first online run prepares the required SDKs and verifies the downloaded inputs. There is no separate lock file to download.",
+        "",
+        "Install the JDKs listed for your route. Set `MODPORTER_JAVA_8_HOME`, `MODPORTER_JAVA_17_HOME`, "
+        "`MODPORTER_JAVA_21_HOME` or `MODPORTER_JAVA_25_HOME` to the corresponding JDK directories when needed. "
+        "The two oldest Forge routes also need `curl`. Project-specific libraries may still be required.",
+        "",
+        "To prepare for offline use, run `./modporter-cli/modporter sdk --from forge@1.16.5 --to forge@1.18.2` "
+        "while connected, substituting your own endpoints. Use `--offline` for later conversions using that cache. "
+        "An explicit `--sdk-lock` is optional for projects with a custom classpath.",
         "",
         *windows_install(ctx),
         "",
@@ -813,6 +864,8 @@ def render_quickstart_section(ctx: SyncContext) -> str:
 
 
 def render_benchmarks_section(ctx: SyncContext) -> str:
+    if ctx.coverage is not None:
+        return release_coverage.project_table(ctx.coverage, bundled_routes(ctx), ctx.catalog)
     mods = ordered_mods(ctx.catalog)
     lines = [
         "Thank you to the authors and contributors of the projects listed below.",
@@ -847,7 +900,7 @@ def render_arch_layout(ctx: SyncContext) -> str:
         rel = (ctx.route_directories or {}).get(route["id"], f"backends/{route['id']}")
         module = ctx.backend_modules.get(rel)
         assembly = f"Gradle subproject {module}" if module else "root Gradle source set"
-        extra = ", requires --sdk-lock" if route_requires_sdk_lock(route, ctx.packs) else ""
+        extra = ", automatic SDK setup" if route_requires_sdk_lock(route, ctx.packs) else ""
         desc = f"{route['from']} -> {route['to']} ({route.get('status', 'AVAILABLE')}; {assembly}{extra})"
         entries.append((f"  {rel.removeprefix('backends/')}/", desc))
 
@@ -904,6 +957,12 @@ def render_arch_routes(ctx: SyncContext) -> str:
 
 
 def render_arch_validation(ctx: SyncContext) -> str:
+    if ctx.coverage is not None:
+        lines = [release_coverage.release_summary(ctx.coverage), ""]
+        for route in bundled_routes(ctx):
+            checks = format_route_coverage_cell(route, ctx, link_prefix="../")
+            lines.append(f"- {route['from']} → {route['to']} · {checks}")
+        return "\n".join(lines)
     total_mods = len(ctx.catalog.get("mods") or [])
     milestone = ctx.catalog.get("milestone") or ctx.version
     lines = [
@@ -998,6 +1057,8 @@ def render_skill_routes(ctx: SyncContext) -> str:
             "For `forge@1.20.1` -> `neoforge@26.1.2`, run the two single-edge hops sequentially "
             "and inspect/build the `1.21.1` intermediate output before hopping to `26.1.2`.",
         ])
+    if ctx.coverage is not None:
+        lines[:0] = [release_coverage.release_summary(ctx.coverage, compact=True), ""]
     return "\n".join(lines)
 
 
@@ -1011,10 +1072,10 @@ def render_skill_workflow(ctx: SyncContext) -> str:
         gradle_ver = dst_profile.get("gradleVersion")
         exports = route_jdk_exports(route, ctx)
         if route_requires_sdk_lock(route, ctx.packs):
-            guide = SDK_GUIDES.get(route["to"], "README.md#quick-start")
+            homes = " and ".join(f"JDK {n}" for n in sdk_jdks(route))
             toolchain_lines.append(
-                f"- **`{route['from']}` -> `{route['to']}`**: Java {dst_java or 8} to compile/test the generated legacy Gradle project; "
-                f"prepare verified source and target Forge development SDKs in `sdk.json` ([SDK guide]({DEFAULT_REPO_URL}/blob/main/{guide}))."
+                f"- **`{route['from']}` -> `{route['to']}`** uses {homes} for automatic SDK preparation. "
+                f"Build the converted project with JDK {dst_java or 8}."
             )
         elif exports:
             env_list = " and ".join(f"`MODPORTER_JAVA_{j}_HOME`" for j in exports)
@@ -1046,8 +1107,6 @@ def render_skill_workflow(ctx: SyncContext) -> str:
                 f"  --from {route['from']} \\",
                 f"  --to {route['to']} \\",
                 "  --experimental \\",
-                "  --offline \\",
-                "  --sdk-lock ./sdk.json \\",
                 "  --rule-report ./rules.json",
             ]))
         else:
@@ -1066,7 +1125,7 @@ def render_skill_workflow(ctx: SyncContext) -> str:
     return "\n".join([
         "## 1. Verify and extract the component ZIP",
         "",
-        f"Use the [published ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive}) with Java 17+. "
+        f"Use the [published ZIP]({DEFAULT_REPO_URL}/releases/download/{ctx.tag}/{ctx.archive}) with Java 21 and Python 3.11+. The launcher prepares missing SDKs on first use. "
         "Verify its companion `.zip.sha256`. Stop on failure. Use a fresh extraction directory for each version.",
         "",
         "```sh",
@@ -1130,61 +1189,18 @@ def render_skill(skill: str, ctx: SyncContext) -> str:
 
 
 def render_example_workflow(ctx: SyncContext) -> str:
-    auto_routes = [route for route in bundled_routes(ctx) if not route_requires_sdk_lock(route, ctx.packs)]
-    sdk_routes = [route for route in bundled_routes(ctx) if route_requires_sdk_lock(route, ctx.packs)]
-    if not auto_routes:
-        raise ValueError("Expected at least one zero-install route for the example workflow")
-
-    target_options = [route["to"] for route in auto_routes]
-    default_target = next((r["to"] for r in auto_routes if r.get("status", "AVAILABLE") == "AVAILABLE"), target_options[0])
-    experimental_targets = [
-        route["to"]
-        for route in auto_routes
-        if str(route.get("status", "AVAILABLE")).upper() != "AVAILABLE"
-    ]
-    java25_targets = [
-        route["to"]
-        for route in auto_routes
-        if (ctx.profiles.get(route["to"]) or {}).get("javaRelease") == 25
-    ]
-
-    header_lines = [
-        f"# Synced by scripts/update_release_readme.py for ModPorter {ctx.tag}.",
-        "# Zero-install cloud routes: " + ", ".join(f"{r['from']} -> {r['to']}" for r in auto_routes) + ".",
-    ]
-    if sdk_routes:
-        sdk_list = ", ".join(f"{r['from']} -> {r['to']}" for r in sdk_routes)
-        header_lines.append(
-            f"# SDK-locked experimental routes ({sdk_list}) require prepared Forge development SDKs; "
-            "see the SDK guides in README.md."
-        )
-
-    option_lines = [f"          - {opt}" for opt in target_options]
-    java25_block: list[str] = []
-    if java25_targets:
-        cond = " || ".join(f"inputs.target_route == '{t}'" for t in java25_targets)
-        java25_block = [
-            "",
-            "      - name: Set up Java 25 (unobfuscated target build)",
-            f"        if: {cond}",
-            "        uses: actions/setup-java@v4",
-            "        with:",
-            "          distribution: temurin",
-            '          java-version: "25"',
-            "",
-            "      - name: Record Java 25 home",
-            f"        if: {cond}",
-            '        run: echo "MODPORTER_JAVA_25_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"',
-        ]
-
-    exp_check_lines: list[str] = []
-    if experimental_targets:
-        case_pattern = "|".join(experimental_targets)
-        exp_check_lines = [
-            '          case "$TARGET_ROUTE" in',
-            f'            {case_pattern}) EXTRA_ARGS="--experimental" ;;',
-            "          esac",
-        ]
+    routes = bundled_routes(ctx)
+    if not routes:
+        raise ValueError("No published routes")
+    labels = [(r, f"{r['from']} -> {r['to']}") for r in routes]
+    default_target = next((label for r, label in labels if r.get("status") == "AVAILABLE"), labels[0][1])
+    option_lines = [f"          - '{label}'" for _, label in labels]
+    header_lines = [f"# Synced by scripts/update_release_readme.py for ModPorter {ctx.tag}."]
+    exp_check_lines = ['          case "$TARGET_ROUTE" in']
+    for r, label in labels:
+        extra = " --experimental" if r.get("status") != "AVAILABLE" else ""
+        exp_check_lines.append(f"""            '{label}') EXTRA_ARGS="--from {r['from']} --to {r['to']}{extra}" ;;""")
+    exp_check_lines += ['            *) echo "Unknown pipeline" >&2; exit 1 ;;', '          esac']
 
     lines = [
         *header_lines,
@@ -1194,10 +1210,10 @@ def render_example_workflow(ctx: SyncContext) -> str:
         "  workflow_dispatch:",
         "    inputs:",
         "      target_route:",
-        "        description: Target pipeline without an SDK lock",
+        "        description: Source and target loader versions",
         "        required: true",
         "        type: choice",
-        f"        default: {default_target}",
+        f"        default: '{default_target}'",
         "        options:",
         *option_lines,
         "      source_subdir:",
@@ -1212,20 +1228,25 @@ def render_example_workflow(ctx: SyncContext) -> str:
         "jobs:",
         "  port:",
         "    runs-on: ubuntu-latest",
-        "    timeout-minutes: 30",
+        "    timeout-minutes: 75",
         "    steps:",
         "      - name: Check out mod repository",
         "        uses: actions/checkout@v4",
         "",
-        "      - name: Set up Java 21 (CLI & 1.21.1 classpath resolution)",
-        "        uses: actions/setup-java@v4",
+        "      - uses: actions/setup-python@v7",
+        "        with:",
+        '          python-version: "3.12"',
+        "      - uses: actions/setup-java@v6",
         "        with:",
         "          distribution: temurin",
-        '          java-version: "21"',
-        "",
-        "      - name: Record Java 21 home",
-        '        run: echo "MODPORTER_JAVA_21_HOME=${JAVA_HOME}" >> "$GITHUB_ENV"',
-        *java25_block,
+        "          java-version: |",
+        "            8",
+        "            17",
+        "            25",
+        "            21",
+        "      - name: Make toolchains available to the launcher",
+        "        run: |",
+        *[f'          echo "MODPORTER_JAVA_{n}_HOME=$JAVA_HOME_{n}_X64" >> "$GITHUB_ENV"' for n in (8, 17, 21, 25)],
         "",
         f"      - name: Download and verify ModPorter {ctx.tag}",
         "        run: |",
@@ -1243,15 +1264,13 @@ def render_example_workflow(ctx: SyncContext) -> str:
         '          "$RUNNER_TEMP/modporter-cli/modporter" port \\',
         '            --src "$SOURCE_DIR" \\',
         '            --out "$RUNNER_TEMP/ported-output" \\',
-        "            --from auto \\",
-        '            --to "$TARGET_ROUTE" \\',
         '            --report "$RUNNER_TEMP/ported-output-report.md" \\',
         "            $EXTRA_ARGS",
         "",
         "      - name: Upload migrated project and report",
         "        uses: actions/upload-artifact@v4",
         "        with:",
-        "          name: modporter-${{ inputs.target_route }}-candidate",
+        "          name: modporter-candidate",
         "          path: |",
         "            ${{ runner.temp }}/ported-output",
         "            ${{ runner.temp }}/ported-output-report.md",
@@ -1298,15 +1317,14 @@ def readme_for_release(readme: str, tag: str | None, root: Path | None = None) -
     end = readme.index("\n## ", quick_start + len("## Quick Start"))
     header = readme[:quick_start]
     examples = readme[quick_start:end]
-    old_jar = f"modporter-{current_tag[1:]}-all.jar"
-    new_jar = f"modporter-{effective_tag[1:]}-all.jar"
-    heading = f"### 1. Download & Verify `{current_tag}`"
-    release_path = f"/releases/download/{current_tag}/"
-    if DOWNLOAD_RE.search(header) is None or heading not in examples or old_jar not in examples or release_path not in examples:
+    if DOWNLOAD_RE.search(header) is None or f"/releases/download/{current_tag}/" not in examples:
         raise ValueError("Current README download and examples disagree")
     header = DOWNLOAD_RE.sub(lambda match: match[0].replace(current_tag, effective_tag), header, count=1)
-    examples = examples.replace(heading, f"### 1. Download & Verify `{effective_tag}`")
-    examples = examples.replace(release_path, f"/releases/download/{effective_tag}/").replace(old_jar, new_jar)
+    archive = f"modporter-{effective_tag[1:]}-components.zip"
+    url = f"{DEFAULT_REPO_URL}/releases/download/{effective_tag}/{archive}"
+    examples = (f"## Quick Start\n\n~~~sh\ncurl -fsSLO {url} &&\ncurl -fsSLO {url}.sha256 &&\n"
+                f"sha256sum -c {archive}.sha256 &&\nunzip {archive} -d modporter-cli &&\n"
+                "./modporter-cli/modporter inspect --src ./my-mod\n~~~\n")
     return header + examples + readme[end:]
 
 
@@ -1358,8 +1376,9 @@ def sync_repository_docs(
     if record:
         if record["tag"] != effective_tag or record["archive"] != ctx.archive:
             raise ValueError(f"Supply --published-zip for {effective_tag} to advance the published pipelines")
-        ctx = replace(ctx, published_routes=frozenset(record["pipelines"]))
-        if published_zip and _write_if_changed(record_path, json.dumps(record, indent=2) + "\n", "\n", check):
+        record["coverage"] = release_coverage.build(root / "docs", record, ctx.routes, ctx.catalog)
+        ctx = replace(ctx, published_routes=frozenset(record["pipelines"]), coverage=record["coverage"])
+        if _write_if_changed(record_path, json.dumps(record, indent=2) + "\n", "\n", check):
             changed.append(record_path)
 
     # Publish the component registry and the README in the same docs update.
