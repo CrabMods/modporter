@@ -19,19 +19,21 @@ SOURCE = {".kt", ".ktfrag", ".java"}
 # Keep offsets so that resource and registration literals can be checked in the original.
 LEXEME = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 FALLBACK = re.compile(r'\b(?:acceptFallback|RuleFallback)\s*(?:\(|\{)|::\s*(?:acceptFallback|RuleFallback)\b')
-DECLARATION = re.compile(r'^(?:(?:internal|abstract|private|public|open|final|data|sealed)\s+)*'
-                         r'(?:class|object)\s+(\w+)', re.M)
-PASS = re.compile(r'\boverride\s+fun\s+apply\s*\(\s*\w+\s*:\s*Path\b|\bPassResult\s+apply\s*\('
-                  r'|(?:\:\s*|\bimplements\s+)(?:\w+\.)*(?:Pass|ProjectScopedPass|StagedProjectPass|OutcomeGatePass|PlannedChangesAwarePass)\s*(?:[{,]|\bby\b)')
+DECLARATION = re.compile(r'(?<![:\w])(?P<mods>(?:(?:internal|abstract|private|public|protected|open|final|'
+                         r'data|sealed|inner|static)\s+)*)(?:(?P<kind>class|object|interface)\s+(?P<name>\w+)'
+                         r'|object(?=\s*:))')
+PASS = re.compile(r'\boverride\s+fun\s+apply\s*\(\s*\w+\s*:\s*Path\b|\bPassResult\s+apply\s*\(')
 REGISTRATION = re.compile(r'\boverride\s+(?:val|var)\s+registeredRuleIds\b|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{')
 PARSER = re.compile(r'\bGradleDslParser\s*\.\s*parse\s*\(')
 SCANNER = re.compile(r'\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\('
                      r'|\b(?:strip|remove|skip|mask|scan|parse|match|find|extract|split|read|matching)'
                      r'\w*(?:Comments?|Braces?|Block(?:End|Range)?)\s*\('
                      r'|\b(?:braceDepth|braceCount|blockDepth|inBlockComment|inLineComment)\b')
-REGEX_OPERAND = re.compile(r'\b(?:Regex|Pattern\s*\.\s*compile)\s*\(\s*(?P<arg>@|\w+)'
-                           r'|(?P<receiver>@|\b\w+)\s*\.\s*toRegex\s*\(')
-STRING_CONSTANT = re.compile(r'\b(?:val\s+(\w+)\s*(?::\s*String\s*)?|(?:final\s+)?String\s+(\w+)\s*)=\s*(@)')
+REGEX_OPERAND = re.compile(r'\b(?:Regex|Pattern\s*\.\s*compile)\s*\(\s*(?:pattern\s*=\s*)?'
+                           r'|(?P<receiver>@|\b\w+|\))\s*\.\s*toRegex\s*\(')
+STRING_CONSTANT = re.compile(r'\b(?:val\s+(\w+)\s*(?::\s*String\s*)?|(?:final\s+)?String\s+(\w+)\s*)=\s*')
+STRING_TERM = re.compile(r'@|\w+|\(')
+PLUS = re.compile(r'\s*\+\s*')
 UNICODE_PROPERTY = re.compile(r'\\+[pP]\{[\w =.-]+\}')
 DSL_STRUCTURE = re.compile(r'(?<!:)//|/\\*\*|(?<!\$)\\+[{}]|\[[^\]]*[{}]|(?<!\\)\{(?!\d+(?:,\d*)?\})')
 DSL_WORD = re.compile(r'\b(?:dependencies|plugins|repositories|buildscript|pluginManagement|sourceSets)\b')
@@ -68,22 +70,42 @@ def mask(text):
 
 
 def regex_literals(text, code):
-    """Read direct operands and visible immutable strings without scanning unused literals."""
+    """Fold literal sums and aliases at their declaration site, respecting lexical scope."""
+    pairs = delimiters(code)
+    opening = {j: i for i, j in pairs.items()}
+    blocks = [(i, j) for i, j in pairs.items() if code[i] == "{"]
     constants = defaultdict(list)
-    blocks = [(i, j) for i, j in delimiters(code).items() if code[i] == "{"]
+
+    def expression(pos):
+        parts = []
+        while term := STRING_TERM.match(code, pos):
+            end = term.end()
+            if term[0] == "(" and pos in pairs:
+                parts.append(expression(re.compile(r'\s*').match(code, end).end()))
+                end = pairs[pos] + 1
+            elif term[0] == "@":
+                token = LEXEME.match(text, pos)
+                if not token:
+                    break
+                literal = token[0]
+                parts.append(literal[3:-3] if literal.startswith('"""') else literal[1:-1])
+            else:
+                parts.append(next((value for start, stop, value in reversed(constants[term[0]])
+                                   if start < pos < stop), ""))
+            plus = PLUS.match(code, end)
+            if not plus:
+                break
+            pos = plus.end()
+        return "".join(parts)
+
     for decl in STRING_CONSTANT.finditer(code):
         end = next((j for i, j in blocks if i < decl.start() < j), len(code))
-        constants[decl[1] or decl[2]].append((decl.start(3), end))
+        constants[decl[1] or decl[2]].append((decl.start(), end, expression(decl.end())))
     for match in REGEX_OPERAND.finditer(code):
-        pos = match.start(match.lastgroup)
-        operand = match[match.lastgroup]
-        if operand != "@":
-            pos = next((start for start, end in reversed(constants[operand]) if start < pos < end), None)
-            if pos is None:
-                continue
-        token = LEXEME.match(text, pos)
-        if token:
-            yield UNICODE_PROPERTY.sub("X", token[0])
+        pos = match.start() if match["receiver"] else match.end()
+        if match["receiver"] == ")":
+            pos = opening.get(pos, pos)
+        yield UNICODE_PROPERTY.sub("X", expression(pos))
 
 
 def bespoke_gradle(text, code, shared):
@@ -248,9 +270,9 @@ BLOCKING_EXIT = re.compile(r'\s*\{?\s*(?:throw\b|return\s+(?:false|REJECT|REFUSE
 METHOD = re.compile(r'\b(?:fun\s+(?:<[^{}()]+>\s*)?[\w.]+|'
                     r'[\w.<>?\[\]]+\s+(?!(?:if|for|while|when|switch|catch)\b)\w+)\s*\(')
 BODY = re.compile(r'\s*(?::\s*[\w.<>?, \t]+|throws\s+[\w., \t]+)?\s*\{')
-STAGING = r'\b(?:tmp|temp|temporary|stage|staged|staging|scratch)(?:File|Path|Dir|Root)?\b'
-STAGE_ARGUMENT = re.compile(r'\s*' + STAGING)
-STAGE_RECEIVER = re.compile(STAGING + r'(?:\s*\.\s*resolve\([^()]*\))?\s*\.\s*$')
+PATH_EXPR = re.compile(r'(?<![\w.])(\w+)(?:\s*\.\s*resolve\s*\(\s*(@|\w+\.fileName)\s*\))?')
+PATH_RECEIVER = re.compile(PATH_EXPR.pattern + r'\s*\.\s*$')
+TEMP_CREATE = re.compile(r'(?:java\.nio\.file\.)?Files\s*\.\s*createTemp(File|Directory)\s*\(')
 ELSE_BLOCK = re.compile(r'\}\s*else\s*\{')
 ATOMIC_REPLACE = r'(?:\w+\.)*ATOMIC_MOVE\s*,\s*(?:\w+\.)*REPLACE_EXISTING\s*\)'
 REPLACE_AND_RETIRE = re.compile(
@@ -332,8 +354,8 @@ PUBLISH = re.compile(
     r'FileOutputStream|FileWriter)\s*\('
     r'|\b(?P<stream>\w+)\s*\.\s*write\s*\(')
 STREAM_NAME = re.compile(r'out|output|stream|writer|os|fos|\w*(?:OutputStream|Writer)')
-RECEIVER = re.compile(r'(\w+)\s*\.\s*$')
-LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEach|onEach|map)(?:Indexed)?\s*(?:\{|\()')
+LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEachOrdered|(?:forEach|onEach|flatMap|map)'
+                  r'(?:Indexed)?(?:NotNull)?)\s*(?:\{|\()')
 FAILURE = re.compile(r'\s*catch\s*\(\s*(?:(\w+)\s*:\s*(?:Throwable|Exception|IOException)'
                      r'|(?:Throwable|Exception|IOException)\s+(\w+))\s*\)\s*\{')
 
@@ -439,7 +461,10 @@ def journal_sites(code, pairs, loops):
         moving = rollback["op"] == "move"
         if (rollback["a"], rollback["b"]) != ((old, path) if moving else (path, old)):
             continue
-        if re.search(rf'\b{journal}\s*\.\s*(?:clear|remove\w*)\s*\(', code[attempt.end():end]):
+        # Only the recognized capture may reference this journal in the try.
+        # A second reference could shadow it, leak a mutable view or destroy an entry.
+        uses = list(re.compile(rf'\b{journal}\b').finditer(code, attempt.end(), end))
+        if len(uses) != 1 or failure == journal:
             continue
         if moving:
             save = (r'Files\.copy\(\s*(?P<target>\w+)\s*,\s*(?P<backup>\w+)\s*,\s*'
@@ -457,11 +482,18 @@ def journal_sites(code, pairs, loops):
             loop = next((i for i, j in reversed(loops) if attempt.end() <= i <= record.start() < j <= end), None)
             if loop is None:
                 continue
-            prefix = code[loop:record.start()]
-            if re.search(r'\bif\s*\([^{};\n]*\)\s*$', prefix):
-                continue
-            if moving and (record["backup"] == record["target"] or not re.search(
-                    rf'\bval\s+{record["backup"]}\s*=\s*Files\.createTempFile\(', prefix)):
+            # Require the capture at loop entry. An unbraced multiline condition
+            # can otherwise guard just the read, leaving the write unconditional.
+            entry = r'\s*(?:\{\s*)?(?:(?:\w+|\([\w,\s]+\))\s*->\s*)?'
+            if moving:
+                entry += rf'val\s+{record["backup"]}\s*=\s*Files\.createTempFile\('
+                create = re.compile(entry).match(code, loop, record.start())
+                if not create or record["backup"] == record["target"]:
+                    continue
+                close = pairs.get(create.end() - 1)
+                if close is None or not re.fullmatch(r'\s*;?\s*', code[close + 1:record.start()]):
+                    continue
+            elif not re.fullmatch(entry, code[loop:record.start()]):
                 continue
             write = PUBLISH.match(code, record.start("write"))
             if not write or write.end() - 1 not in pairs:
@@ -489,19 +521,35 @@ def exclusive_arms(code, pairs, scope):
             owner = scope(start)
             if owner:
                 yield start, end, end, owner[1]
-    # A retry in a handler is not the next successful move in the try body.
+    # A lone direct move can only enter catch on failure. Any subsequent
+    # operation (including an enclosing call) could throw after a successful move.
     for attempt in re.finditer(r'\btry\s*\{', code):
         close = pairs.get(attempt.end() - 1)
         if close is None:
+            continue
+        only = re.compile(r'\s*Files\s*\.\s*move\s*\(').match(code, attempt.end())
+        if (not only or only.end() - 1 not in pairs
+                or code[pairs[only.end() - 1] + 1:close].strip(" \t\r\n;")):
             continue
         handler = re.compile(r'\s*catch\s*\([^()]*\)\s*\{').match(code, close + 1)
         if handler and handler.end() - 1 in pairs:
             yield attempt.end(), close, handler.end(), pairs[handler.end() - 1]
 
 
-def stream_write(code, pos, owner, name):
+STREAM_USE = re.compile(r'\s*(?:\.\s*buffered\s*\(\s*\)\s*)?\.\s*use\s*\{\s*(?:(\w+)\s*(?::[^{}]+)?->)?')
+
+
+def stream_write(code, pairs, pos, owner, name):
     """Distinguish output handles from in-memory buffers and unrelated write methods."""
     prefix = code[owner[0] if owner else 0:pos]
+    for opener in PUBLISH.finditer(code, owner[0] if owner else 0, pos):
+        if (opener["file"] not in {"newOutputStream", "newBufferedWriter"}
+                and opener["extension"] not in {"outputStream", "bufferedWriter", "FileOutputStream", "FileWriter"}):
+            continue
+        close = pairs.get(opener.end() - 1)
+        use = STREAM_USE.match(code, close + 1, pos) if close is not None else None
+        if use and (use[1] or "it") == name and pos < pairs.get(code.index("{", close, use.end()), 0):
+            return True
     if re.search(rf'\bval\s+{name}\s*=\s*(?:java\.io\.)?(?:ByteArrayOutputStream|StringWriter)\s*\(', prefix):
         return False
     return STREAM_NAME.fullmatch(name) or re.search(
@@ -509,7 +557,54 @@ def stream_write(code, pos, owner, name):
         rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix)
 
 
-def publication_risks(code, pairs, scope, journaled):
+def private_destination(text, code, pairs, owner, pos, argument=None):
+    """Prove local creation of a temporary file or a child of a fresh directory."""
+    if not owner or "createTemp" not in code[owner[0]:pos]:
+        return False
+    if argument is None:
+        dest = PATH_RECEIVER.search(code, max(owner[0], pos - 256), pos)
+    else:
+        dest = PATH_EXPR.match(code, argument)
+        if dest and not re.compile(r'\s*[,)]').match(code, dest.end()):
+            return False
+    return private_path(text, code, pairs, owner, pos, dest)
+
+
+def private_path(text, code, pairs, owner, pos, dest):
+    if not dest:
+        return False
+    name, child = dest.groups()
+    if child == "@":
+        # An absolute path or parent traversal can escape a temporary directory.
+        literal = LEXEME.match(text, dest.start(2))
+        if not literal or not re.fullmatch(r'"(?!\.{1,2}")[\w.-]+"', literal[0]):
+            return False
+    declaration = re.compile(rf'\b(?:val\s+{name}\s*(?::\s*Path)?|(?:final\s+)?Path\s+{name})\s*=\s*')
+    for decl in reversed(list(declaration.finditer(code, owner[0], pos))):
+        if any(code[i] == "{" and i < decl.start() < j < pos for i, j in pairs.items()):
+            continue
+        create = TEMP_CREATE.match(code, decl.end())
+        if create:
+            end = pairs.get(create.end() - 1)
+            if end is None or (child and create[1] != "Directory"):
+                return False
+        else:
+            resolved = PATH_EXPR.match(code, decl.end())
+            if not resolved or not resolved[2] or child:
+                return False
+            end = resolved.end() - 1
+            if not private_path(text, code, pairs, owner, decl.start(), resolved):
+                return False
+        if not re.compile(r'[ \t\r]*(?:;|\n(?!\s*\.)|})').match(code, end + 1):
+            return False
+        shadow = (rf'\b{name}\s*=(?!=)|\b(?:val|var|Path)\s+{name}\b|'
+                  rf'\bfor\s*\([^{{}};]*\b{name}\b[^{{}};]*\bin\b|'
+                  rf'\{{\s*[\w,()\s]*\b{name}\b[\w,():.<>?\s]*->')
+        return not re.search(shadow, code[end + 1:pos])
+    return False
+
+
+def publication_risks(text, code, pairs, scope, journaled):
     """Detect partial publication even after the last gate, or in a gate-free helper."""
     calls = [m for m in PUBLISH.finditer(code) if m.end() - 1 in pairs]
     if not calls:
@@ -532,16 +627,8 @@ def publication_risks(code, pairs, scope, journaled):
             if len(args) < 2:
                 continue
             dest = args[1]
-        elif call["file"] or call["extension"] in {"copyTo", "FileOutputStream", "FileWriter"}:
-            dest = args[0]
         elif call["stream"]:
-            if not stream_write(code, pos, owner, call["stream"]):
-                continue
-            dest = call["stream"]
-        else:
-            receiver = RECEIVER.search(code, max(0, pos - 128), pos)
-            dest = receiver[1] if receiver else ""
-            if not receiver and STAGE_RECEIVER.search(code, max(0, pos - 128), pos):
+            if not stream_write(code, pairs, pos, owner, call["stream"]):
                 continue
         if moving:
             replace = any(re.fullmatch(r'(?:\w+\.)*REPLACE_EXISTING', opt) for opt in args[2:])
@@ -554,18 +641,20 @@ def publication_risks(code, pairs, scope, journaled):
             moves[owner].append((pos, args[0], dest, replace))
         if loop is None:
             continue
-        if not moving and (re.fullmatch(STAGING + r'\s*\.\s*resolve\(.*\)', dest)
-                           or re.fullmatch(r'(?:tmp|temp|temporary)(?:File|Path)?', dest)
-                           or (re.fullmatch(r'\w+', dest) and re.search(
-                               rf'\b(?:val|Path)\s+{dest}\s*=\s*(?:Files\.createTempFile|'
-                               r'(?:tmp|temp|stage|staged|staging|scratch)(?:Run|Root|Dir)\.resolve)\(',
-                               code[loop:pos]))):
-            continue
+        if not moving and not call["stream"]:
+            argument = None
+            if call["file"] or call["extension"] in {"copyTo", "FileOutputStream", "FileWriter"}:
+                start = call.end()
+                if call["file"] == "copy":
+                    start = code.index(",", start + len(args[0]), close) + 1
+                argument = re.compile(r'\s*').match(code, start).end()
+            if private_destination(text, code, pairs, owner, pos, argument):
+                continue
         risks[pos] = close + 1, "unjournaled_loop"
     return risks
 
 
-def early_mutations(code, pairs, reasons=None):
+def early_mutations(code, pairs, reasons=None, text=None):
     """Compare writes and later gates within one method, including nested control blocks."""
     writes = list(WRITE.finditer(code))
     if not writes and not PUBLISH.search(code):
@@ -592,16 +681,15 @@ def early_mutations(code, pairs, reasons=None):
     opening = {end: start for start, end in pairs.items()}
     alternatives = [(opening[m.start()], m.start(), pairs[m.end() - 1])
                     for m in ELSE_BLOCK.finditer(code) if m.start() in opening and m.end() - 1 in pairs]
-    risks = publication_risks(code, pairs, scope, journaled)
+    risks = publication_risks(text or code, code, pairs, scope, journaled)
     gates.sort(key=lambda match: match.start())
     for write in writes:
+        owner = scope(write.start())
         # A staged write is private. Moving the temporary file onto an input is publication.
         if "move" not in write[0] and "copy" not in write[0] and "rename" not in write[0]:
-            if "Files" in write[0] and STAGE_ARGUMENT.match(code, write.end()):
+            argument = re.compile(r'\s*').match(code, write.end()).end() if "Files" in write[0] else None
+            if private_destination(text or code, code, pairs, owner, write.start(), argument):
                 continue
-            if STAGE_RECEIVER.search(code, max(0, write.start() - 128), write.start()):
-                continue
-        owner = scope(write.start())
         for gate in gates:
             if gate.start() <= pairs.get(write.end() - 1, write.start()) or scope(gate.start()) != owner:
                 continue
@@ -627,12 +715,20 @@ def source_findings(text, code, reasons=None):
             yield "silent_fallback", match.start(), match.end()
     for start, end in target_literals(text, code, pairs):
         yield "hardcoded_target", start, end
-    for start, end in early_mutations(code, pairs, reasons):
+    for start, end in early_mutations(code, pairs, reasons, text):
         yield "early_mutation", start, end
 
 
 def finding_key(rel, kind, text, start, end, reason=None):
-    """Bind one legacy observation to its source, including the preceding line and full statement lines."""
+    """Bind observations to full statement lines, or the whole file for nonlocal evidence."""
+    if kind == "early_mutation" and not reason:
+        # A staging name only strengthens fingerprint coverage. It never proves privacy.
+        staging = r'\b(?:tmp|temp|temporary|stage|staged|staging|scratch)(?:File|Path|Dir|Root)?\b'
+        if (re.match(r'Files\s*\.\s*copy\s*\(', text[start:end])
+                or re.match(r'Files\s*\.\s*(?:write\w*|createFile)\s*\(\s*' + staging, text[start:end])
+                or re.match(r'write\w*\s*\(', text[start:end]) and re.search(
+                    staging + r'(?:\s*\.\s*resolve\([^()]*\))?\s*\.\s*$', text[max(0, start - 256):start])):
+            reason = "destination_before_gate"
     if reason:
         # A journal or loop can change far from a write. Bind new publication
         # observations to the complete file and distinguish identical statements.
@@ -843,50 +939,93 @@ def delegated_wrappers(code):
     return code
 
 
-def pass_bases(codes):
-    """Collect abstract pass bases whose concrete implementations must supply IDs."""
-    bases = set()
-    for code in codes:
-        if "abstract" not in code:
+PASS_TYPES = {"Pass", "ProjectScopedPass", "StagedProjectPass", "OutcomeGatePass", "PlannedChangesAwarePass"}
+SUPER_TYPE = re.compile(r'\s*(?::|,|\bextends\b|\bimplements\b)\s*(?:\w+\s*\.\s*)*(\w+)')
+EMPTY_IDS = re.compile(r'\bregisteredRuleIds\b[^=\n]*=\s*(?:emptySet\s*(?:<[^>]+>)?\s*\(|setOf\s*\(\s*\))')
+PassDeclaration = namedtuple("PassDeclaration", "name abstract parents direct registered")
+
+
+def skip_generics(code, pos):
+    """Skip nested type arguments without consuming the following class declaration."""
+    start = re.compile(r'\s*<').match(code, pos)
+    if not start:
+        return pos
+    depth = 1
+    for token in re.compile(r'<|(?<!-)>|[{};]').finditer(code, start.end()):
+        if token[0] in "{};":
+            break
+        depth += 1 if token[0] == "<" else -1
+        if not depth:
+            return token.end()
+    return pos
+
+
+def pass_declarations(code):
+    """Isolate each named declaration, including bodyless and nested Kotlin classes."""
+    code = delegated_wrappers(code)
+    pairs = delimiters(code)
+    declarations = []
+    for decl in DECLARATION.finditer(code):
+        pos = skip_generics(code, decl.end())
+        constructor = re.compile(r'\s*(?:(?:(?:private|protected|internal|public)\s+)?constructor\s*)?\(').match(code, pos)
+        if constructor and constructor.end() - 1 in pairs:
+            pos = pairs[constructor.end() - 1] + 1
+        parents = set()
+        while parent := SUPER_TYPE.match(code, pos):
+            parents.add(parent[1])
+            pos = skip_generics(code, parent.end())
+            args = re.compile(r'\s*\(').match(code, pos)
+            if args and args.end() - 1 in pairs:
+                pos = pairs[args.end() - 1] + 1
+            delegate = re.compile(r'\s+by\s+[\w.]+').match(code, pos)
+            if delegate:
+                pos = delegate.end()
+        body = re.compile(r'\s*\{').match(code, pos)
+        end = pairs.get(body.end() - 1, pos - 1) + 1 if body else pos
+        declarations.append((decl, end, parents))
+
+    # Work inside out so a child's registration cannot satisfy its enclosing pass or vice versa.
+    for decl, end, parents in reversed(declarations):
+        scope = code[decl.start():end]
+        abstract = decl["kind"] == "interface" or bool({"abstract", "sealed"} & set(decl["mods"].split()))
+        registered = bool(REGISTRATION.search(scope) and not EMPTY_IDS.search(scope)
+                          and not re.search(r'\babstract\s+(?:override\s+)?val\s+registeredRuleIds\b', scope))
+        yield PassDeclaration(decl["name"] or "anonymous", abstract, parents, bool(PASS.search(scope)), registered)
+        code = code[:decl.start()] + " " * (end - decl.start()) + code[end:]
+    if PASS.search(code):
+        yield PassDeclaration("anonymous", False, set(), True, bool(REGISTRATION.search(code)))
+
+
+def required_bases(declarations):
+    """Close the component's inheritance graph independently of file/declaration order."""
+    children = defaultdict(set)
+    bases = PASS_TYPES.copy()
+    for decl in declarations:
+        if decl.registered:
             continue
-        for decl in DECLARATION.finditer(code):
-            if "abstract" not in decl[0].split():
-                continue
-            next_decl = DECLARATION.search(code, decl.end())
-            body = code[decl.end():next_decl.start() if next_decl else len(code)]
-            if PASS.search(body) and (not REGISTRATION.search(body)
-                                      or re.search(r'\babstract\s+(?:override\s+)?val\s+registeredRuleIds\b', body)):
-                bases.add(decl[1])
+        if decl.direct:
+            bases.add(decl.name)
+        for parent in decl.parents:
+            children[parent].add(decl.name)
+    pending = list(bases)
+    while pending:
+        for child in children[pending.pop()] - bases:
+            bases.add(child)
+            pending.append(child)
     return bases
 
 
+def pass_bases(codes):
+    return required_bases(decl for code in codes for decl in pass_declarations(code))
+
+
 def unregistered_passes(code, bases=None):
-    """Check each top-level class separately, including multiple passes sharing one file."""
+    declarations = list(pass_declarations(code))
     if bases is None:
-        bases = pass_bases([code])
-    code = delegated_wrappers(code)
-    # A function parameter such as run(pass: Pass, root: Path) is not a supertype.
-    if re.search(r':\s*(?:\w+\.)*(?:Pass|ProjectScopedPass|StagedProjectPass|OutcomeGatePass|PlannedChangesAwarePass)\s*,', code):
-        params = [(i, j) for i, j in delimiters(code).items() if code[i] == "("]
-        code = PASS.sub(lambda m: " " * len(m[0]) if m[0].endswith(",") and any(
-            i < m.start() < j for i, j in params) else m[0], code)
-    declarations = list(DECLARATION.finditer(code))
-    boundaries = [d.start() for d in declarations] + [len(code)]
-    for index, decl in enumerate(declarations):
-        scope = code[decl.start():boundaries[index + 1]]
-        if "abstract" in decl[0].split():
-            # Only the base itself is abstract. Keep checking any separate object in its body.
-            scope = scope.partition("{")[2]
-            if not re.search(r'\bobject\s*:', scope):
-                continue
-        header = scope.partition("{")[0]
-        inherits = bases and any(name in bases for name in re.findall(
-            r'(?::\s*|\bextends\s+)(?:\w+\.)*(\w+)\s*(?=\(|$)', header))
-        if (inherits or PASS.search(scope)) and (not REGISTRATION.search(scope) or re.search(
-                r'\bregisteredRuleIds\b[^=\n]*=\s*(?:emptySet\s*(?:<[^>]+>)?\s*\(|setOf\s*\(\s*\))', scope)):
-            yield decl[1]
-    if PASS.search(code[:boundaries[0]]) and not REGISTRATION.search(code[:boundaries[0]]):
-        yield "anonymous"
+        bases = required_bases(declarations)
+    for decl in declarations:
+        if not decl.abstract and not decl.registered and (decl.direct or decl.parents & bases):
+            yield decl.name
 
 
 def has_host_path(value):
