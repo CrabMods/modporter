@@ -12,6 +12,19 @@ import kotlin.io.path.writeText
  * Generates detailed migration reports in Markdown format.
  */
 class ReportGenerator {
+    // Evidence can also be supplied directly by an API caller. Only render the
+    // inspector's relative path and typed value, never an arbitrary diagnostic.
+    private fun publicEvidence(value: String): String {
+        val path = value.substringBefore(": ").replace('\\', '/')
+        val fact = value.substringAfter(": ", "")
+        if (path == "build.gradle + local gradle.properties" &&
+            Regex("""legacy Forge minecraft=[0-9][A-Za-z0-9_.+-]*""").matches(fact)) return value
+        if (fact != "FML library archive" && !Regex("""(?:loader|minecraft)=[A-Za-z0-9_.+-]+""").matches(fact) ||
+            path.split('/').any { it == "." || it == ".." || !Regex("""[A-Za-z0-9_.+-]+""").matches(it) }) {
+            return "[redacted]"
+        }
+        return "$path: $fact"
+    }
 
     fun generateRuleReport(result: PipelineResult, outputPath: Path) {
         val report = RuleReport(
@@ -54,7 +67,7 @@ class ReportGenerator {
                 context.route.rulePacks.forEach { id ->
                     appendLine("- Rule pack: `$id`, revision ${com.modporter.rules.RulePacks.descriptor(id).revision}")
                 }
-                context.sourceEvidence.forEach { appendLine("- Source evidence: $it") }
+                context.sourceEvidence.forEach { appendLine("- Source evidence: ${publicEvidence(it)}") }
                 appendLine()
             }
 

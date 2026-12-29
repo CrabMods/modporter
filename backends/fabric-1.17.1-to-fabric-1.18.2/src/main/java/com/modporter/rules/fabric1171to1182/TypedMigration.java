@@ -96,7 +96,10 @@ final class TypedMigration {
         private record Edit(int end, String value) {}
         private final Map<Tree, Long> constants = new IdentityHashMap<>();
         private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Set<Element> verticalAliases = new HashSet<>();
+        // An offset belongs to the attributed expression, including grouping and aliases.
+        // Missing offsets on vertical nodes mean that arithmetic is no longer proved.
+        private final Map<Tree, Long> offsets = new IdentityHashMap<>();
+        private final Map<Element, Long> verticalAliases = new HashMap<>();
         private boolean worldScope;
         private Tree fixedBound;
 
@@ -321,15 +324,16 @@ final class TypedMigration {
             if (parent == null || tree == null) return null;
             TreePath path = new TreePath(parent, tree);
             if (tree instanceof VariableTree variable && vertical.contains(variable.getInitializer())) {
-                verticalAliases.add(trees.getElement(path));
+                verticalAliases.put(trees.getElement(path), offsets.get(variable.getInitializer()));
             }
             if (tree instanceof AssignmentTree assignment && vertical.contains(assignment.getExpression())) {
-                verticalAliases.add(trees.getElement(new TreePath(path, assignment.getVariable())));
+                // A mutable alias may have different definitions on distinct control-flow paths.
+                verticalAliases.put(trees.getElement(new TreePath(path, assignment.getVariable())), null);
                 vertical.add(tree);
             }
             if (tree instanceof CompoundAssignmentTree update && vertical.contains(update.getVariable())) {
                 checkBound(update.getExpression(), false);
-                vertical.add(tree);
+                throw reject(tree, "Unresolved vertical bound");
             }
             if (!(tree instanceof ExpressionTree expr)) return null;
             TypeMirror type = trees.getTypeMirror(path);
@@ -344,7 +348,20 @@ final class TypedMigration {
                 };
                 if (vertical.contains(left)) checkBound(right, comparison);
                 if (vertical.contains(right)) checkBound(left, comparison);
-                if (!comparison && (vertical.contains(left) || vertical.contains(right))) vertical.add(expr);
+                if (!comparison && (vertical.contains(left) || vertical.contains(right))) {
+                    if (kind != TypeKind.INT && kind != TypeKind.LONG ||
+                            binary.getKind() != Tree.Kind.PLUS && binary.getKind() != Tree.Kind.MINUS) {
+                        throw reject(expr, "Unresolved vertical bound");
+                    }
+                    Long a = vertical.contains(left) ? offsets.get(left) : constants.get(left);
+                    Long b = vertical.contains(right) ? offsets.get(right) : constants.get(right);
+                    if (a == null || b == null) throw reject(expr, "Unresolved vertical bound");
+                    long delta = binary.getKind() == Tree.Kind.PLUS ? a + b : a - b;
+                    if (kind == TypeKind.INT) delta = (int) delta;
+                    if (isLimit(delta, false) || isLimit(-delta, false)) throw reject(expr, "Fixed vertical bound");
+                    vertical.add(expr);
+                    offsets.put(expr, delta);
+                }
                 if (value == null && !vertical.contains(left) && !vertical.contains(right) &&
                         (limitOperand(left, comparison) || limitOperand(right, comparison)) &&
                         !horizontalRead(path, left) && !horizontalRead(path, right) &&
@@ -353,15 +370,34 @@ final class TypedMigration {
                        expr instanceof TypeCastTree cast && vertical.contains(cast.getExpression()) ||
                        expr instanceof UnaryTree unary && vertical.contains(unary.getExpression())) {
                 vertical.add(expr);
-            } else if (expr instanceof ConditionalExpressionTree choice &&
-                       (vertical.contains(choice.getTrueExpression()) || vertical.contains(choice.getFalseExpression()))) {
-                checkBound(choice.getTrueExpression(), false);
-                checkBound(choice.getFalseExpression(), false);
-                vertical.add(expr);
+                if (expr instanceof ParenthesizedTree nested) offsets.put(expr, offsets.get(nested.getExpression()));
+                if (expr instanceof UnaryTree op) {
+                    Long delta = offsets.get(op.getExpression());
+                    if (delta == null || op.getKind() != Tree.Kind.UNARY_PLUS && op.getKind() != Tree.Kind.UNARY_MINUS) {
+                        throw reject(expr, "Unresolved vertical bound");
+                    }
+                    long next = op.getKind() == Tree.Kind.UNARY_MINUS ? -delta : delta;
+                    if (kind == TypeKind.INT) next = (int) next;
+                    if (isLimit(next, false) || isLimit(-next, false)) throw reject(expr, "Fixed vertical bound");
+                    offsets.put(expr, next);
+                }
+            } else if (expr instanceof ConditionalExpressionTree choice) {
+                ExpressionTree yes = choice.getTrueExpression(), no = choice.getFalseExpression();
+                if (vertical.contains(yes) || vertical.contains(no)) {
+                    checkBound(yes, false);
+                    checkBound(no, false);
+                    vertical.add(expr);
+                } else if (value == null && (limitOperand(yes, false) || limitOperand(no, false)) &&
+                        !horizontalArgument(parent, expr)) {
+                    fixedBound = expr;
+                }
             } else if (expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
                        expr instanceof MethodInvocationTree) {
                 Element element = trees.getElement(path);
-                if (element != null && (verticalAliases.contains(element) || verticalSource(element))) vertical.add(expr);
+                if (element != null && (verticalAliases.containsKey(element) || verticalSource(element))) {
+                    vertical.add(expr);
+                    offsets.put(expr, verticalAliases.getOrDefault(element, 0L));
+                }
             }
             if (value != null) {
                 constants.put(expr, value);

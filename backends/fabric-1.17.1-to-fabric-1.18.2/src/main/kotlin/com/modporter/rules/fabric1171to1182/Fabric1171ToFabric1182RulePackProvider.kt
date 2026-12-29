@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric1171to1182
 
+import com.modporter.report.publicPath
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -125,7 +126,7 @@ private class SlashPath(private val path: Path) : Path by path {
 
 private fun reportFile(root: Path, file: Path): Path {
     if (!file.startsWith(root) || file == root || file.normalize() != file) return Path.of(".")
-    val relative = root.relativize(file)
+    val relative = publicPath(root.relativize(file))
     if (relative.any { part -> part.toString().any { it in "\\:`" || it.isISOControl() } }) return Path.of(".")
     return if (relative.fileSystem.separator == "/") relative else SlashPath(relative)
 }
@@ -141,6 +142,10 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
     lateinit var rule: String
     var current: Path = root
     var next = 1
+    init {
+        require(root.isAbsolute && root.normalize() == root && root.toRealPath() == root &&
+            Files.isDirectory(root, NOFOLLOW_LINKS)) { "Unsafe project input" }
+    }
     private val initialInventory = inventory(emptySet())
     private val originals = linkedMapOf<Path, Snapshot>()
     private val replacements = linkedMapOf<Path, String>()
@@ -151,7 +156,7 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
     private data class Stamp(val key: Any?, val created: FileTime?, val modified: FileTime?, val size: Long?)
     private fun stamp(path: Path): Stamp {
         val a = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-        require(!a.isSymbolicLink && (a.isRegularFile || a.isDirectory)) { "Unsafe project entry" }
+        require(!a.isSymbolicLink && path.toRealPath() == path && (a.isRegularFile || a.isDirectory)) { "Unsafe project entry" }
         return if (a.isDirectory) Stamp(a.fileKey(), null, null, null)
         else Stamp(a.fileKey(), a.creationTime(), a.lastModifiedTime(), a.size())
     }
@@ -166,7 +171,7 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
         require(path.startsWith(root) && path.normalize() == path && path.toRealPath() == path &&
             Files.isRegularFile(path, NOFOLLOW_LINKS)) { "Unsafe project input" }
         val before = stamp(path)
-        val text = Files.readString(path)
+        val text = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes().decodeToString(throwOnInvalidSequence = true) }
         require(before == stamp(path)) { "Input changed during analysis" }
         return Snapshot(before, text)
     }
@@ -204,7 +209,7 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
         fun temp(path: Path) = Files.createTempFile(path.parent, ".modporter-", ".tmp").also { temporary.add(it) }
         fun stageCopy(path: Path): Path {
             val stage = temp(path)
-            return Files.copy(path, stage, REPLACE_EXISTING, COPY_ATTRIBUTES)
+            return Files.copy(path, stage, REPLACE_EXISTING, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
         }
         fun displace(path: Path): Path {
             val target = temp(path)
@@ -269,7 +274,7 @@ internal class EditPlan(val root: Path, val preview: Boolean) {
                 backups[path] = backup
                 require(snapshot(backup).text == originals.getValue(path).text) { "Input changed during analysis" }
                 val stage = stageCopy(path)
-                staged[path] = Files.writeString(stage, text)
+                staged[path] = Files.writeString(stage, text, java.nio.file.StandardOpenOption.TRUNCATE_EXISTING, NOFOLLOW_LINKS)
                 // Prove hard-link support before any install, and keep the inode alive until cleanup.
                 val anchor = Files.createLink(stage.resolveSibling("${stage.fileName}.identity"), stage)
                 temporary.add(anchor)

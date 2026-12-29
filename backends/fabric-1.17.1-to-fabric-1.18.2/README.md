@@ -8,19 +8,18 @@ Its [component manifest](component.json) declares the following profiles.
 | javaRelease | 16 | 17 |
 | mappingMode | yarn | yarn |
 | buildPlugin | fabric-loom | fabric-loom |
-| buildPluginVersion | absent | `1.8.13` |
-| gradleVersion | absent | `8.10.2` |
-| gradleDistributionSha256 | absent | `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26` |
-| loaderVersion | absent | `0.16.10` |
-| loaderRange | absent | `>=0.14.21` |
+| buildPluginVersion | `1.8.13` | `1.8.13` |
+| gradleVersion | `8.10.2` | `8.10.2` |
+| gradleDistributionSha256 | `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26` | `31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26` |
+| loaderVersion | `0.16.14` | `0.16.10` |
+| loaderRange | `>=0.16.14` | `>=0.14.21` |
 | minecraftRange | `1.17.1` | `1.18.2` |
 | dataPackFormat | 7 | 9 |
 | resourcePackFormat | 7 | 8 |
 
 The paired SDK lock supplies the exact source Loader and both Yarn builds.
-The smoke fixture's wrapper and Loom versions apply to that build only.
-Combining other scaffolds still requires a reviewed common 1.17.1 profile
-and a combined catalog check. No source pins have been inferred here.
+The shared profile describes the prepared endpoint. Both locked Loaders must
+satisfy any minimum declared by the source mod.
 
 The shared `FABRIC_STEPS` ladder includes 1.17.1 between 1.16.5 and 1.18.2
 when both endpoints use Fabric. Forge keeps its existing direct hop.
@@ -30,8 +29,8 @@ The offline tests exercise both directions for all three pairs and both loaders.
 
 From the repository root run
 `python -B -m unittest discover -s backends/fabric-1.17.1-to-fabric-1.18.2/validation -p test_smoke_runner.py`.
-The tests construct report data locally. A real smoke still needs the paired
-lock, a producer and a native build environment.
+The tests construct report data locally. The cold smoke uses the component ZIP to
+prepare the paired SDK before offline conversion. It requires a native build host.
 
 The first two passes stage changes. The final Yarn pass reports the committed
 changes under their owning rules and records one successful paired Java analysis,

@@ -116,6 +116,82 @@ class Fabric1171MigrationTest {
         if (reason != null) assertTrue(reason in refusal.reason, refusal.reason)
     }
 
+    @Test fun rejectIndirectAndOutOfRootInputsBeforeStaging() {
+        val outside = temp.resolve("outside")
+        outside.writeText("sentinel")
+        val edits = EditPlan(project, false)
+        for (path in listOf(outside, project.resolve("../outside"), project.resolve("src/../build.gradle"))) {
+            assertFailsWith<IllegalArgumentException> { edits.read(path) }
+        }
+        Files.createSymbolicLink(project.resolve("src/main/java/Alias.java"), outside)
+        refused("loom")
+        assertEquals("sentinel", outside.readText())
+    }
+
+    @Test fun staleSettingsAfterLastMoveRollBackEveryPlannedEdit() {
+        val settings = project.resolve("settings.gradle")
+        settings.put("rootProject.name = 'example'")
+        val before = snapshot()
+        val plan = twoEdits()
+        plan.read(settings)
+        assertFailsWith<IllegalArgumentException> {
+            plan.publish { from, to ->
+                install(from, to)
+                if (to == mod) settings.writeText("include ':late'")
+            }
+        }
+        assertEquals(before + (Path.of("settings.gradle") to "include ':late'"), snapshot())
+    }
+
+    @Test fun escapedMixinKeyCannotBypassResourcePreflight() {
+        mod.writeText(mod.readText().replaceFirst("{", """{"m\u0069xins":["custom.json"],"""))
+        refused("resources")
+    }
+
+    @Test fun arrowsInsideStringOrCommentCannotBindAClosureReceiver() {
+        val comment = "// -> { it.options.release = 99 }"
+        build.writeText(comment + "\n" + build.readText().replace("configureEach {", "configureEach { ->"))
+        refused("loom")
+        build.writeText(build.readText().replace("configureEach { ->", "configureEach {"))
+        assertEquals(0, run().totalErrors)
+        assertTrue(build.readText().startsWith(comment))
+    }
+
+    @Test fun rejectIndirectSdkLockBeforeReadingItsPayload() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.17.1-to-fabric-1.18.2"))
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true)
+        val outside = temp.resolve("outside-lock.json")
+        outside.writeText("not a lock")
+        val dir = Files.createDirectory(temp.resolve("locks"))
+        val link = Files.createSymbolicLink(dir.resolve("sdk.json"), outside)
+        for (input in listOf(link, dir.resolve("../outside-lock.json"))) {
+            val refusal = assertFailsWith<IllegalArgumentException> {
+                com.modporter.registry.SdkPair.resolve(input, context)
+            }
+            assertEquals("Unsafe SDK lock path", refusal.message)
+        }
+        assertEquals("not a lock", outside.readText())
+    }
+
+    @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.17.1-to-fabric-1.18.2"))
+        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
+        val result = com.modporter.core.pipeline.PipelineResult(emptyList(), false, migrationContext = context)
+        val markdown = temp.resolve("evidence.md")
+        ReportGenerator().generate(result, markdown)
+        assertTrue("sdk-canary" !in markdown.readText())
+        assertTrue(facts.last() in markdown.readText())
+        for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
+            val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
+            assertTrue(segment !in safe.toString() && safe.fileName.toString() == "Bad.java")
+        }
+    }
+
     @Test fun registrationRequiresExplicitExperimentalAndSdk() {
         val plan = MigrationRoutes.planner.plan(PlatformCoordinate.parse("fabric@1.17.1"),
             PlatformCoordinate.parse("fabric@1.18.2"))
@@ -254,6 +330,7 @@ class Fabric1171MigrationTest {
             rootProject.name = 'example'
         """)
         for (bad in listOf(
+            original.replace("configureEach {", "configureEach { ->"),
             original.replace("it.options.release = 16", "other.options.release = 16"),
             original.replace("it.options.release = 16", "it.options.release.set(16 + 1)"),
             original.replace("id 'fabric-loom'", "id('fabric-loom' + suffix)"),
@@ -315,6 +392,18 @@ class Fabric1171MigrationTest {
         }
         javaFile.writeText(original)
         assertEquals(0, pipeline.run(project).totalErrors)
+    }
+
+    @Test fun rejectsConditionalCeilingsAndSplitOffsetsWithoutPublishing() {
+        val original = javaFile.readText()
+        for (expression in listOf("world.floorOld() < 1 ? 256 : 240", "world.floorOld() < 1 ? 240 : (128 + 128)",
+            "128 - world.floorOld() + 128", "128 + (128 - world.floorOld())", "world.floorOld() - 32 - 32",
+            "world.floorOld() - 128 - 128")) {
+            javaFile.writeText(original.replace("world.floorOld()", expression))
+            refused("yarn", "Fixed vertical bound")
+        }
+        javaFile.writeText(original.replace("world.floorOld()", "world.floorOld() < 1 ? 240 : 128"))
+        assertEquals(0, run().totalErrors)
     }
 
     @Test fun evaluatesVerticalOperandsWithJavaPromotionAndOverflow() {

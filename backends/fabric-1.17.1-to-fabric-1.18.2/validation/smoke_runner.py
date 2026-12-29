@@ -1,5 +1,4 @@
-"""Cold, source-to-remapped-JAR component smoke. Requires an independently prepared SDK lock."""
-
+"""Cold public component ZIP smoke for fabric-1.17.1-to-fabric-1.18.2."""
 import argparse
 import hashlib
 import json
@@ -9,6 +8,10 @@ import re
 import shutil
 import subprocess
 import zipfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from fabric_ladder_smoke import candidate, validate_markdown
 
 ROUTE = "fabric-1.17.1-to-fabric-1.18.2"
 ROOT = Path(__file__).resolve().parents[3]
@@ -45,9 +48,7 @@ def validate_reports(markdown, ledger, *, yarn_changed):
     # Canonical serialization also distinguishes booleans and floats from integer counts.
     if json.dumps(actual, sort_keys=True) != json.dumps(expected, sort_keys=True):
         raise ValueError("Unexpected migration rule ledger")
-    if re.search(r"(?i)[a-z]:[/\\]|\\|(?<![a-z0-9_.-])/|\.\./|file:|~[/\\]|"
-                 r"\$(?:\{)?(?:home|userprofile)\b|%(?:userprofile|appdata)%", markdown):
-        raise ValueError("Nonportable location in migration report")
+    validate_markdown(markdown, actual)
     lines = markdown.splitlines()
     for prefix, value in (("**Mode**: ", "APPLIED"), ("**Total errors**: ", "0"),
                           ("**Total skipped**: ", "0"), ("**Total changes**: ", str(4 + yarn_changed)),
@@ -127,7 +128,7 @@ tasks.withType(JavaCompile).configureEach { options.release = 16 }
     (resources / "fabric.mod.json").write_text(json.dumps({
         "schemaVersion": 1, "id": "portprobe", "version": "1.0.0",
         "entrypoints": {"main": ["example.Probe"]},
-        "depends": {"minecraft": "1.17.1", "java": ">=16", "fabricloader": ">=" + loaders[0]}
+        "depends": {"minecraft": "1.17.1", "java": ">=16", "fabricloader": loaders[0]}
     }), encoding="utf8")
     (resources / "pack.mcmeta").write_text(
         '{"pack":{"pack_format":7,"description":"resource pack"}}\n', encoding="utf8")
@@ -146,18 +147,13 @@ public final class Probe implements ModInitializer {
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for key in ("jar", "work", "result"):
-        parser.add_argument("--" + key, type=Path, required=True)
+    parser = argparse.ArgumentParser()
+    for name in ("distribution", "work", "result"):
+        parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--route", choices=[ROUTE], required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC_1171_SDK_LOCK"))
     args = parser.parse_args()
-    if not args.sdk_lock:
-        parser.error("Supply --sdk-lock or FABRIC_1171_SDK_LOCK with the named 1.17.1 and 1.18.2 SDKs")
-    work = args.work.resolve(strict=True)
-    lock = args.sdk_lock.resolve(strict=True)
-    jar = args.jar.resolve(strict=True)
-    producer = digest(jar)
+    work, distribution = args.work, args.distribution
+    cli, lock, producer = candidate(distribution, work, args.result, ROUTE)
     lock_digest = digest(lock)
     source, out, report = work / "source", work / "ported", work / "report.md"
     ledger = work / "rules.json"
@@ -174,9 +170,9 @@ def main():
                         "--max-workers=2", "--console=plain"], check=True, cwd=project, env=env)
 
     build(source, "compileJava")
-    subprocess.run([java, "-jar", jar, "port", "--src", source, "--out", out,
+    subprocess.run([cli, "port", "--src", source, "--out", out,
                     "--from", "fabric@1.17.1", "--to", "fabric@1.18.2", "--experimental", "--offline",
-                    "--sdk-lock", lock, "--report", report, "--rule-report", ledger], check=True, cwd=work, env=env)
+                    "--report", report, "--rule-report", ledger], check=True, cwd=work)
     markdown_path, ledger_path = receipt_path(work, report), receipt_path(work, ledger)
     markdown, outcomes = report.read_bytes(), ledger.read_bytes()
     validate_reports(markdown.decode("utf8"), outcomes,
@@ -184,7 +180,7 @@ def main():
     build(out, "remapJar")
     jars = [path for path in (out / "build/libs").glob("*.jar")
             if not path.name.endswith(("-dev.jar", "-sources.jar", "-javadoc.jar"))]
-    if (len(jars) != 1 or digest(jar) != producer or digest(lock) != lock_digest or
+    if (len(jars) != 1 or digest(distribution) != producer or digest(lock) != lock_digest or
             markdown != report.read_bytes() or outcomes != ledger.read_bytes()):
         raise RuntimeError("Expected unchanged inputs, reports and one remapped artifact")
     artifact = receipt_path(work, jars[0])

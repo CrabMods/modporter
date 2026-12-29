@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.GradleDslToken
+import com.modporter.core.pipeline.GradleDslTokenKind
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
@@ -54,7 +55,10 @@ internal object Fabric1171Gradle {
         return parts.size in 2..3 && parts.all { part -> part.isNotEmpty() && part.all { it in '0'..'9' } }
     }
 
-    private fun script(text: String) = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced()
+    private fun script(text: String) = GradleDslParser.parse(text, GradleDslDialect.GROOVY).requireBalanced().also { document ->
+        // Explicit zero-parameter closures have no implicit 'it', even with an empty parameter list.
+        require(document.tokens.none { it.kind == GradleDslTokenKind.ARROW }) { "Unsupported closure parameters" }
+    }
 
     private fun GradleDslStatement.body(): List<GradleDslStatement> {
         val block = requireNotNull(trailingBlock) { "Expected block" }

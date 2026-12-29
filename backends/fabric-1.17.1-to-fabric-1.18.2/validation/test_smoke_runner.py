@@ -11,6 +11,19 @@ sys.path.insert(0, str(smoke.ROOT / "scripts"))
 import rules
 
 
+def tables(data):
+    summary, rules = [], []
+    for row in data["passes"]:
+        total = sum(item["changes"] for item in row["rules"])
+        summary.append(f"| {row['pass']} | {total} | {total} | 0 | 0 | 0 | 0 |")
+        for rule in row["rules"]:
+            registered = "Yes" if rule["registered"] else "\u2014"
+            rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
+                         f"0 | {rule['accepted']} | 0 | 0 |")
+    return "\n".join(["## Migration path", "## Summary by Pass", *summary,
+                      "## Observed Rule Outcomes", *rules, "## Changes Requiring Automated Validation", ""])
+
+
 class ReceiptTest(unittest.TestCase):
     def setUp(self):
         self.summary = ("**Mode**: APPLIED\n**Total changes**: 4\n**Total skipped**: 0\n"
@@ -31,7 +44,15 @@ class ReceiptTest(unittest.TestCase):
                               for p, n, a in zip(self.ledger["passes"], (2, 2, 0), (0, 0, 1))]
 
     def check(self, changed=False):
-        smoke.validate_reports(self.summary, json.dumps(self.ledger), yarn_changed=changed)
+        smoke.validate_reports(self.summary + tables(self.ledger), json.dumps(self.ledger), yarn_changed=changed)
+
+    def test_public_report_is_safe_and_matches_every_rule_row(self):
+        report = self.summary + tables(self.ledger)
+        for text in (report + "$HOMEPATH/private", report + "token=CANARY", report + "$HOME/private",
+                     report + "- Source evidence: ../private/file", report + "## Applied Fallbacks",
+                     report.replace("| Yes |", "| No |", 1), report + "## Selected Fallbacks"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                smoke.validate_reports(text, json.dumps(self.ledger), yarn_changed=False)
 
     def test_deferred_changes_require_paired_proof_even_without_java_edits(self):
         self.check()
@@ -61,6 +82,7 @@ class ReceiptTest(unittest.TestCase):
                 obj[key] = old
 
     def test_rejects_duplicate_fields_and_nonportable_evidence(self):
+        self.summary += tables(self.ledger)
         raw = json.dumps(self.ledger)
         with self.assertRaises(ValueError):
             smoke.validate_reports(self.summary, '{"dryRun":true,' + raw[1:], yarn_changed=False)
