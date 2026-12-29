@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import zipfile
 
 ROUTE_ID = "fabric-26.2-to-neoforge-26.2"
@@ -382,26 +383,29 @@ def _verify_shadowed_control(path: Path) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
-    parser.add_argument("--route", required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
+    parser.add_argument("--route", default=ROUTE_ID)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-21", type=Path, default=None)
     parser.add_argument("--java-25", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
-    jar_path = args.jar.resolve(strict=True)
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
 
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
 
-    cli_java_home = _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
+    _resolve_java_home(args.java_21, "MODPORTER_JAVA_21_HOME", "MODPORTER_GATE_JAVA_21_HOME", "JAVA_HOME")
     jdk25_home = _resolve_java_home(args.java_25, "MODPORTER_JAVA_25_HOME", "MODPORTER_GATE_JAVA_25_HOME")
 
     gradle_home_raw = args.gradle_home or (
@@ -416,15 +420,8 @@ def main(argv: list[str] | None = None) -> int:
     gradle_home = gradle_home_raw.resolve()
     gradle_home.mkdir(parents=True, exist_ok=True)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FABRIC2NEO262_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FABRIC2NEO262_SDK_LOCK", "").strip()
-        else None
-    )
-    if sdk_lock_raw is None:
-        raise ValueError("A verified 26.2 --sdk-lock or MODPORTER_FABRIC2NEO262_SDK_LOCK is required")
-    sdk_lock = sdk_lock_raw.resolve(strict=True)
-    identity = _sha256(jar_path), _sha256(sdk_lock)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
+    producer_sha = _sha256(distribution)
 
     input_dir = args.source.resolve(strict=True) if args.source else work / "input-smoke"
     ported_dir = work / "ported"
@@ -453,19 +450,27 @@ def main(argv: list[str] | None = None) -> int:
             check=True,
         )
 
-    _verify_inputs(jar_path, sdk_lock, identity)
+    _require(_sha256(distribution) == producer_sha, "Producer changed before smoke")
+    cli_env = os.environ.copy()
+    existing_jto = cli_env.get("JAVA_TOOL_OPTIONS", "").strip()
+    if "-Duser.language=" not in existing_jto:
+        cli_env["JAVA_TOOL_OPTIONS"] = f"{existing_jto} -Duser.language=en -Duser.country=US".strip()
+
     subprocess.run(
         [
-            _java_exe(cli_java_home), "-jar", str(jar_path), "port",
+            cli, "port",
             "--src", str(input_dir), "--out", str(ported_dir),
             "--from", "fabric@26.2", "--to", "neoforge@26.2",
-            "--experimental", "--offline", "--sdk-lock", str(sdk_lock),
+            "--experimental",
             "--report", str(report_path),
             "--rule-report", str(rule_report_path),
         ],
+        env=cli_env,
         check=True,
     )
-    _verify_inputs(jar_path, sdk_lock, identity)
+    sdk_lock = sdk_lock.resolve(strict=True)
+    identity = producer_sha, _sha256(sdk_lock)
+    _verify_inputs(distribution, sdk_lock, identity)
     reports = report_path.read_bytes(), rule_report_path.read_bytes()
     _check_reports(reports[0].decode("utf-8"), reports[1], not args.source)
 
@@ -502,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     _safe(receipt)
     _require(reports == (report_path.read_bytes(), rule_report_path.read_bytes())
              and _sha256(artifact) == digest, "Inspected evidence changed")
-    _verify_inputs(jar_path, sdk_lock, identity)
+    _verify_inputs(distribution, sdk_lock, identity)
     args.result.parent.mkdir(parents=True, exist_ok=True)
     with args.result.open("x", encoding="utf-8") as output:
         output.write(json.dumps(receipt, indent=2) + "\n")

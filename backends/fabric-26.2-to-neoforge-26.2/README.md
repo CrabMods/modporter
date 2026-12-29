@@ -10,10 +10,10 @@ from the same manifest.
 The source profile selects Fabric Loader 0.20.1, Loom 1.20.2 and Gradle 9.9.4.
 The smoke fixture uses Fabric API 0.161.2+26.2. The target profile selects
 NeoForge 26.2.0.95, ModDevGradle 2.0.151 and Gradle 9.2.1. Supply
-`--experimental` and a verified `modporter.sdk-pair.v1` lock for this route.
-The component smoke runner accepts `--sdk-lock` or
-`MODPORTER_FABRIC2NEO262_SDK_LOCK`. It requires the paired SDKs and JDKs
-to be provisioned separately. It checks a conversion and a built archive.
+`--experimental`; the component ZIP prepares the paired unobfuscated 26.2 SDKs
+automatically via `validation/prepare_sdk.py` (a custom `--sdk-lock` is
+optional). The component smoke runner drives the extracted component ZIP
+launcher directly and checks a conversion and a built archive.
 Native server, client and gameplay acceptance remain separate.
 
 See the [reviewed contracts](../../docs/rules/contracts/fabric-26.2-to-neoforge-26.2.md)
