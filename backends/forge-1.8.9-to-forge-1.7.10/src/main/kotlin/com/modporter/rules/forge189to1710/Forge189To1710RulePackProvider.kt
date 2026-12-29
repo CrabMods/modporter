@@ -69,29 +69,6 @@ internal class BackportPass(
     override fun analyze(projectDir: Path) = plan(projectDir, false)
     override fun apply(projectDir: Path) = plan(projectDir, true)
 
-    private class Snapshot(val key: Any, val bytes: ByteArray) {
-        fun matches(path: Path): Boolean {
-            val current = capture(path)
-            return current.key == key && bytes.contentEquals(current.bytes)
-        }
-
-        companion object {
-            fun capture(path: Path): Snapshot {
-                fun identity(): Any {
-                    val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
-                    requireInput(attrs.isRegularFile && path.toRealPath() == path.toAbsolutePath().normalize()) {
-                        "Indirect or non-regular project input"
-                    }
-                    return attrs.fileKey() ?: throw IOException("Cannot verify file identity")
-                }
-                val key = identity()
-                val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
-                requireInput(identity() == key) { "Project input changed while reading" }
-                return Snapshot(key, bytes)
-            }
-        }
-    }
-
     private class Write(val file: Path, val rule: Rule, val original: Snapshot, val replacement: String)
 
     private fun plan(root: Path, apply: Boolean): PassResult {
@@ -190,50 +167,28 @@ internal class BackportPass(
         return PassResult(name, changes, registeredRuleIds = registeredRuleIds)
     }
 
-    // Capture the occupant by atomic move, then install only into a vacant slot.
-    // Keep the original inode until every installation has been checked.
     private fun publish(root: Path, writes: List<Write>) {
-        val journal = Files.createTempDirectory(root, ".modporter-")
-        val artifacts = mutableListOf<Path>()
+        val journal = PublicationJournal(root)
         val originals = linkedMapOf<Write, Path>()
         val installed = mutableMapOf<Write, Snapshot>()
         var failure: IOException? = null
         var retain = false
-        fun artifact(name: String) = journal.resolve(name).also { artifacts.add(it) }
-        fun checkParent(path: Path) {
-            val parent = path.toAbsolutePath().normalize().parent
-            check(parent.toRealPath() == parent) { "Project parent changed" }
-        }
         try {
-            val staged = writes.mapIndexed { index, write ->
-                val path = artifact("new-$index")
-                Files.writeString(path, write.replacement, java.nio.file.StandardOpenOption.CREATE_NEW)
-                val snapshot = Snapshot.capture(path)
-                check(snapshot.bytes.contentEquals(write.replacement.toByteArray()))
-                path to snapshot
-            }
-            // Verify hard-link support before moving any project file.
-            Files.createLink(artifact("probe"), staged.first().first)
+            val staged = writes.mapIndexed { index, write -> journal.stage(index, write.replacement) }
+            journal.probe(staged.first())
             for ((index, write) in writes.withIndex()) {
-                val (prepared, expected) = staged[index]
                 val path = write.file
                 beforeInstall(path)
-                checkParent(path)
-                check(write.original.matches(path)) { "Project input changed before installation" }
-                val backup = artifact("original-$index")
-                Files.move(path, backup, ATOMIC_MOVE)
-                originals[write] = backup
-                check(write.original.matches(backup)) { "Project input changed during capture" }
-                checkParent(path)
-                Files.createLink(path, prepared)
+                originals[write] = journal.capture(path, "original-$index", write.original)
+                val expected = journal.install(path, staged[index])
                 installed[write] = expected
                 check(expected.matches(path)) { "Replacement changed during installation" }
             }
             for ((write, backup) in originals) {
-                check(write.original.matches(backup) && installed.getValue(write).matches(write.file)) {
-                    "Project changed during publication"
-                }
+                journal.verify(backup)
+                check(installed.getValue(write).matches(write.file)) { "Project changed during publication" }
             }
+            journal.verify()
         } catch (cause: Exception) {
             val error = IOException("Could not publish Forge backport", cause)
             failure = error
@@ -241,39 +196,158 @@ internal class BackportPass(
                 val (write, backup) = entry
                 val path = write.file
                 try {
-                    checkParent(path)
+                    journal.verify(backup)
                     val ours = installed[write]
-                    if (ours != null) {
-                        check(ours.matches(path)) { "Replacement no longer belongs to this transaction" }
-                        val withdrawn = artifact("withdrawn-$index")
-                        Files.move(path, withdrawn, ATOMIC_MOVE)
-                        try {
-                            check(ours.matches(withdrawn)) { "Replacement changed during rollback" }
-                        } catch (changed: Exception) {
-                            // A racing occupant must go back intact, never be replaced by our backup.
-                            checkParent(path)
-                            Files.createLink(path, withdrawn)
-                            throw changed
-                        }
-                    }
-                    checkParent(path)
-                    Files.createLink(path, backup)
+                    if (ours != null) journal.capture(path, "withdrawn-$index", ours)
+                    check(journal.install(path, backup).matches(path))
                 } catch (rollback: Exception) {
                     retain = true
-                    error.addSuppressed(IOException("Rollback conflict, preserved recovery files in $journal", rollback))
+                    error.addSuppressed(IOException("Rollback conflict, preserved recovery files in ${journal.dir}", rollback))
                 }
             }
             throw error
         } finally {
             if (!retain) {
                 try {
-                    for (path in artifacts) Files.deleteIfExists(path)
-                    Files.delete(journal)
-                } catch (cleanup: IOException) {
-                    val primary = failure ?: throw IOException("Published but could not clean journal $journal", cleanup)
+                    journal.cleanup()
+                } catch (cleanup: Exception) {
+                    val primary = failure ?: throw IOException("Published but could not clean journal ${journal.dir}", cleanup)
                     primary.addSuppressed(cleanup)
                 }
             }
         }
+    }
+}
+
+internal class Snapshot(val key: Any, val bytes: ByteArray) {
+    fun matches(path: Path): Boolean {
+        val current = capture(path)
+        return current.key == key && bytes.contentEquals(current.bytes)
+    }
+
+    companion object {
+        fun capture(path: Path): Snapshot {
+            fun identity(): Any {
+                val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+                requireInput(attrs.isRegularFile && path.toRealPath() == path.toAbsolutePath().normalize()) {
+                    "Indirect or non-regular project input"
+                }
+                return attrs.fileKey() ?: throw IOException("Cannot verify file identity")
+            }
+            val key = identity()
+            val bytes = Files.newInputStream(path, NOFOLLOW_LINKS).use { it.readBytes() }
+            requireInput(identity() == key) { "Project input changed while reading" }
+            return Snapshot(key, bytes)
+        }
+    }
+}
+
+// A pathname is not proof of ownership. Check the directory key and the exact
+// occupant before each use, including when unwinding a partially published plan.
+internal class PublicationJournal(root: Path) {
+    val dir: Path = Files.createTempDirectory(root, ".modporter-")
+    private val key = directoryKey()
+    private val owned = linkedMapOf<Path, Snapshot>()
+    var retain = false
+        private set
+
+    private fun directoryKey(): Any {
+        val attrs = Files.readAttributes(dir, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        check(attrs.isDirectory && dir.toRealPath() == dir.toAbsolutePath().normalize())
+        return checkNotNull(attrs.fileKey()) { "Cannot verify journal identity" }
+    }
+
+    fun verify() {
+        check(directoryKey() == key) { "Publication journal replaced" }
+    }
+
+    fun verify(path: Path) {
+        verify()
+        check(path.parent == dir && owned.getValue(path).matches(path)) { "Journal occupant changed" }
+        verify()
+    }
+
+    fun stage(index: Int, text: String): Path {
+        verify()
+        val path = dir.resolve("new-$index")
+        Files.newOutputStream(path, java.nio.file.StandardOpenOption.CREATE_NEW).use { output ->
+            verify()
+            val created = Snapshot.capture(path)
+            output.write(text.toByteArray())
+            output.flush()
+            verify()
+            val expected = Snapshot.capture(path)
+            check(created.key == expected.key && expected.bytes.contentEquals(text.toByteArray())) { "Staged output changed" }
+            owned[path] = expected
+        }
+        return path
+    }
+
+    fun probe(source: Path) {
+        val probe = dir.resolve("probe")
+        verify(source)
+        Files.createLink(probe, source)
+        owned[probe] = owned.getValue(source)
+        verify(probe)
+    }
+
+    fun install(path: Path, source: Path): Snapshot {
+        checkParent(path)
+        verify(source)
+        Files.createLink(path, source)
+        return owned.getValue(source)
+    }
+
+    private fun checkParent(path: Path) {
+        val parent = path.toAbsolutePath().normalize().parent
+        check(parent.toRealPath() == parent) { "Project parent changed" }
+    }
+
+    // Claim the named backup/withdrawal with link(2), which cannot replace an
+    // existing entry. Never unlink a project path after just a preflight check.
+    // Rename its actual occupant over our own freshly reserved scratch inode
+    // and check it again so a racing replacement remains recoverable.
+    fun capture(path: Path, name: String, expected: Snapshot): Path {
+        checkParent(path)
+        verify()
+        check(expected.matches(path)) { "Project occupant changed" }
+        val link = dir.resolve(name)
+        verify()
+        Files.createLink(link, path)
+        owned[link] = expected
+        verify(link)
+        val slot = Files.createTempFile(dir, "capture-", ".tmp")
+        verify()
+        val empty = Snapshot.capture(slot)
+        check(empty.bytes.isEmpty())
+        owned[slot] = empty
+        checkParent(path)
+        check(expected.matches(path))
+        verify(link)
+        verify(slot)
+        Files.move(path, slot, ATOMIC_MOVE)
+        owned[slot] = expected
+        try {
+            verify(slot)
+            verify(link)
+        } catch (changed: Exception) {
+            retain = true
+            // Keep the displaced occupant in the journal. Never restore an
+            // unverified source even if the project path is now vacant.
+            throw IOException("Capture conflict, preserved recovery files in $dir", changed)
+        }
+        return link
+    }
+
+    fun cleanup() {
+        if (retain) return
+        // Validate the entire inventory before retiring any recovery copy.
+        owned.keys.forEach { verify(it) }
+        for (path in owned.keys) {
+            verify(path)
+            Files.delete(path)
+        }
+        verify()
+        Files.delete(dir)
     }
 }

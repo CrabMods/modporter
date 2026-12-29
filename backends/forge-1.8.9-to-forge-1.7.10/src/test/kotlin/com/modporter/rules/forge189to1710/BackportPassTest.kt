@@ -132,11 +132,130 @@ class BackportPassTest {
 
     private fun faultPass(beforeInstall: (Path) -> Unit): BackportPass {
         pass() // Create the same fixture SDK pair as the service-loader tests.
-        return BackportPass(SdkPair.resolve(temp.resolve("lock.json"), context), beforeInstall)
+        return BackportPass(
+            requireNotNull(SdkPair.resolve(temp.resolve("lock.json"), context)),
+            beforeInstall
+        )
     }
 
     private fun identity(file: Path) =
         requireNotNull(Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
+
+    @Test fun journalRejectsOccupiedBackupAndWithdrawalNames() {
+        for (name in listOf("original-0", "withdrawn-0")) {
+            val root = project("input-$name")
+            val first = root.resolve("build.gradle")
+            val original = Files.readString(first)
+            val owner = fileKey(first)
+            var foreign: Any? = null
+            var calls = 0
+            val error = assertFailsWith<IOException> {
+                runPublication(root) {
+                    if (++calls == (if (name == "original-0") 1 else 2)) {
+                        val collision = journalDir(root).resolve(name)
+                        Files.writeString(collision, "other writer", java.nio.file.StandardOpenOption.CREATE_NEW)
+                        foreign = fileKey(collision)
+                        if (calls == 2) throw IOException("fail second write")
+                    }
+                }
+            }
+            val dir = journalDir(root)
+            assertEquals("other writer", Files.readString(dir.resolve(name)))
+            assertEquals(foreign, fileKey(dir.resolve(name)))
+            if (name == "original-0") {
+                assertTrue(error.cause is java.nio.file.FileAlreadyExistsException)
+                assertEquals(owner, fileKey(first))
+                assertEquals(original, Files.readString(first))
+            } else {
+                assertTrue(error.suppressed.isNotEmpty())
+                assertEquals(owner, fileKey(dir.resolve("original-0")))
+                assertEquals(original, Files.readString(dir.resolve("original-0")))
+                assertTrue(Files.readString(first) != original)
+            }
+        }
+    }
+
+    @Test fun swappedJournalOrBackupCannotSupplyARestoration() {
+        for (attack in listOf("directory", "same-bytes", "edit")) {
+            val root = project("input-$attack")
+            val first = root.resolve("build.gradle")
+            val owner = fileKey(first)
+            val original = Files.readString(first)
+            var installed: Any? = null
+            var foreign: Any? = null
+            var calls = 0
+            val error = assertFailsWith<IOException> {
+                runPublication(root) {
+                    if (++calls == 2) {
+                        installed = fileKey(first)
+                        val dir = journalDir(root)
+                        val backup = dir.resolve("original-0")
+                        when (attack) {
+                            "directory" -> {
+                                Files.move(dir, root.resolve("saved-journal"))
+                                Files.createDirectory(dir)
+                                Files.writeString(backup, "foreign")
+                            }
+                            "same-bytes" -> {
+                                Files.move(backup, root.resolve("saved-original"))
+                                Files.writeString(backup, original)
+                            }
+                            else -> Files.writeString(backup, "foreign")
+                        }
+                        foreign = fileKey(backup)
+                        throw IOException("fail after substitution")
+                    }
+                }
+            }
+            assertTrue(error.suppressed.any { "Rollback conflict" in it.message.orEmpty() })
+            assertEquals(installed, fileKey(first))
+            val backup = journalDir(root).resolve("original-0")
+            assertEquals(foreign, fileKey(backup))
+            assertEquals(if (attack == "same-bytes") original else "foreign", Files.readString(backup))
+            if (attack != "edit") {
+                val saved = root.resolve(if (attack == "directory") "saved-journal/original-0" else "saved-original")
+                assertEquals(owner, fileKey(saved))
+                assertEquals(original, Files.readString(saved))
+            }
+        }
+    }
+
+    @Test fun cleanupCannotClaimFailedStageOrSubstitutedFile() {
+        for (substitute in listOf(false, true)) {
+            val journal = PublicationJournal(temp)
+            val path = journal.dir.resolve("new-0")
+            if (substitute) {
+                journal.stage(0, "external")
+                Files.move(path, journal.dir.resolve("saved"))
+            }
+            Files.writeString(path, "external")
+            val owner = fileKey(path)
+            if (!substitute) assertFailsWith<java.nio.file.FileAlreadyExistsException> {
+                journal.stage(0, "replacement")
+            }
+            assertFailsWith<Exception> { journal.cleanup() }
+            assertEquals(owner, fileKey(path))
+            assertEquals("external", Files.readString(path))
+        }
+    }
+
+    private fun journalDir(root: Path): Path = Files.list(root).use { paths ->
+        paths.filter { it.fileName.toString().startsWith(".modporter-") }.toList().single()
+    }
+
+    private fun fileKey(path: Path): Any =
+        requireNotNull(Files.readAttributes(path, BasicFileAttributes::class.java).fileKey())
+
+    private fun runPublication(root: Path, hook: () -> Unit) {
+        faultPass { hook() }.apply(root)
+    }
+
+    @Test fun faultFixtureResolvesTheRequiredSdkAndConstructsThePass() {
+        val fixture = faultPass { fail("Preview must not install") }
+        val preview = fixture.analyze(project())
+        assertEquals(0, preview.errorCount, preview.refusals.toString())
+        assertTrue(preview.changes.isNotEmpty())
+    }
 
     @Test fun secondWriteFaultRestoresOriginalBytesAndIdentity() {
         val root = project()
