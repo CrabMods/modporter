@@ -236,5 +236,19 @@
     "revision": 1,
     "from": "neoforge@26.2",
     "to": "neoforge@26.1.2"
+  },
+  {
+    "id": "fabric1165-fabric1171",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "fabric@1.16.5",
+    "to": "fabric@1.17.1",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.nbt.CompoundTag",
+      "net.minecraft.nbt.ListTag",
+      "net.minecraft.nbt.StringTag",
+      "net.minecraft.nbt.Tag"
+    ]
   }
 ]

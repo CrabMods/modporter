@@ -33,6 +33,17 @@
     "note": "Requires --experimental. The component ZIP prepares the Forge 1.12.2 and 1.16.5 development SDKs and classpaths automatically. A custom --sdk-lock is optional."
   },
   {
+    "id": "fabric-1.16.5-to-fabric-1.17.1",
+    "from": "fabric@1.16.5",
+    "to": "fabric@1.17.1",
+    "rulePacks": [
+      "fabric1165-fabric1171"
+    ],
+    "validationProfile": "fabric-1.17.1",
+    "status": "EXPERIMENTAL",
+    "note": "Use --experimental with the paired named Yarn SDKs. The component ZIP prepares both endpoints automatically. An explicit --sdk-lock is optional."
+  },
+  {
     "id": "forge-1.16.5-to-forge-1.18.2",
     "from": "forge@1.16.5",
     "to": "forge@1.18.2",

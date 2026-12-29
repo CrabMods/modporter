@@ -23,6 +23,7 @@ builds and resources before converting a copy of your project.
 | **Forge `1.7.10` -> Forge `1.8.9`** | Experimental | Forge `11.15.1.2318-1.8.9`, Java `8`, Gradle `2.14`, ForgeGradle `2.1-SNAPSHOT` | `--experimental` | [v0.5.5](docs/strict-0.5.5.json) |
 | **Forge `1.8.9` -> Forge `1.12.2`** | Experimental | Forge `14.23.5.2860`, Java `8`, Gradle `4.9`, ForgeGradle `3.0.197` | `--experimental` | [v0.5.8](docs/strict-0.5.8.json) · [v0.5.7](docs/strict-0.5.7.json) |
 | **Forge `1.12.2` -> Forge `1.16.5`** | Experimental | Forge `36.2.42`, Java `8`, Gradle `8.4`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.9](docs/verification-0.5.9-forge1165.json) |
+| **Fabric `1.16.5` -> Fabric `1.17.1`** | Experimental (source only) | Fabric `0.16.14`, Java `16`, Gradle `8.10.2`, fabric-loom `1.8.13` | `--experimental` | Outside this release |
 | **Forge `1.16.5` -> Forge `1.18.2`** | Experimental | Forge `40.3.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.8](docs/strict-0.5.8-forge1182.json) |
 | **Forge `1.18.2` -> Forge `1.19.2`** | Experimental | Forge `43.5.0`, Java `17`, Gradle `8.8`, ForgeGradle `[6.0,6.2)` | `--experimental` | [v0.5.11](docs/strict-0.5.11-forge1192.json) |
 | **Fabric `1.19.2` -> Fabric `1.20.1`** | Experimental | Fabric `0.16.10`, Java `17`, Gradle `8.10.2`, fabric-loom `1.8.13` | `--experimental` | [v0.5.21](docs/verification-0.5.21-fabric1192.json) |
