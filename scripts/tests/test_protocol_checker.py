@@ -328,6 +328,44 @@ class ProtocolTest(unittest.TestCase):
                 write(path, bad)
                 self.check(False, "missing registeredRuleIds")
 
+    def test_abstract_pass_requires_registration_on_concrete_children(self):
+        base = self.provider.with_name("Plans.kt")
+        child = self.provider.with_name("Step.kt")
+        write(base, """internal abstract class PlannedPass(private val shared: Edits) : ProjectScopedPass {
+            protected abstract fun plan(root: Path): PassResult
+            final override fun apply(root: Path) = plan(root)
+        }""")
+        source = '''class Step(edits: Edits) : PlannedPass(edits) {
+            override val registeredRuleIds = setOf("step")
+            override fun plan(root: Path) = evaluate(root)
+        }'''
+        write(child, source)
+        self.assertEqual(2, self.check(True)["literalRegistrations"])
+        for bad in [source.replace("registeredRuleIds", "other"), source.replace('setOf("step")', 'emptySet()')]:
+            write(child, bad)
+            self.assertEqual(["kotlin/example/Step.kt#Step"],
+                             self.check(False, "missing registeredRuleIds")["missingRegistrations"])
+        write(child, source)
+        write(base, base.read_text().replace("abstract class", "open class"))
+        self.check(False, "missing registeredRuleIds")
+
+    def test_staged_delegation_requires_typed_forwarding(self):
+        path = self.provider.with_name("Stage.kt")
+        wrapper = """fun stage(pass: Pass): Pass = object : StagedProjectPass, Pass by pass {
+            override fun apply(root: Path) = pass.apply(root)
+        }"""
+        write(path, wrapper)
+        self.check(True)
+        write(path, "class Wrapper(private val pass: Pass) : StagedProjectPass, Pass by pass")
+        self.check(True)
+        for bad in [wrapper.replace("by pass", "by other"), wrapper.replace("pass: Pass", "pass: Any"),
+                    wrapper.replace(", Pass by pass", ""), wrapper + "\nclass Broken : Pass {}"]:
+            with self.subTest(source=bad):
+                write(path, bad)
+                self.check(False, "missing registeredRuleIds")
+        write(path, wrapper.replace("pass.apply(root)", "paths.map { it.writeText(data) }"))
+        self.check(False, "early mutation")
+
     def test_orphan_backend_fails(self):
         write(self.root / "backends/orphan/src/main/kotlin/Pass.kt", GRADLE)
         self.check(False, "without component registration")
@@ -556,6 +594,70 @@ class ProtocolTest(unittest.TestCase):
                 self.assertEqual((3, "unjournaled_loop"), (hit["line"], hit["reason"]))
                 self.assertNotIn("gateLine", hit)
 
+    def test_gate_free_iteration_and_publication_sinks(self):
+        for body in [
+            "do { Files.writeString(it.next(), data) } while (it.hasNext())",
+            "do p.writeText(data); while (again);",
+            "paths.onEach { p -> Files.write(p, bytes) }",
+            "paths.map { p -> Files.writeString(p, data) }",
+            "for (p in paths) p.writeText(data)",
+            "paths.mapIndexed { i, p -> p.writeBytes(changes[i]) }",
+            "paths.forEach { p -> Files.newOutputStream(p).use { it.write(bytes) } }",
+            "paths.forEach { p -> Files.newBufferedWriter(p).use { it.write(text) } }",
+            "paths.onEach { p -> p.outputStream().use { it.write(data) } }",
+            "for (p in paths) FileOutputStream(p).write(bytes)",
+            "for (chunk in chunks) out.write(chunk)",
+            "val sink = Files.newOutputStream(file); chunks.map { sink.write(it) }",
+            "paths.map(p -> Files.copy(tmp, p, REPLACE_EXISTING))",
+            "paths.onEach { p -> tmp.copyTo(p, overwrite = true) }",
+        ]:
+            with self.subTest(body=body):
+                hit = self.assert_source_violation("early_mutation", "fun flush() {\n" + body + "\n}")
+                self.assertEqual("unjournaled_loop", hit["reason"])
+
+    def test_publication_scope_and_private_destinations(self):
+        write(self.provider.with_name("Scratch.kt"), """fun plan() {
+            do { consume(it.next()) } while (it.hasNext())
+            Files.writeString(single, data)
+            paths.map { p -> stage.resolve(p).writeText(data) }
+            paths.onEach { p -> p.copyTo(tmp) }
+            paths.map { p -> Files.copy(p, scratch.resolve(p)) }
+            val output = ByteArrayOutputStream()
+            for (p in paths) output.write(p.bytes)
+            paths.map { p -> Files.readString(p) }
+            file.writeText(finalText)
+        }""")
+        self.check(True)
+
+    def test_reverse_journal_requires_overwriting_restore_options(self):
+        source = """fun flush() {
+            try {
+                for (p in paths) {
+                    journal[p] = Files.readString(p)
+                    Files.writeString(p, data)
+                }
+            } catch (e: IOException) {
+                for ((p, old) in journal.entries.toList().asReversed()) {
+                    Files.writeString(p, old OPTIONS)
+                }
+                throw e
+            }
+        }"""
+        path = self.provider.with_name("Undo.kt")
+        for value in ["", ", UTF_8", ", StandardOpenOption.TRUNCATE_EXISTING, WRITE",
+                      ", StandardCharsets.UTF_8, CREATE, WRITE, TRUNCATE_EXISTING"]:
+            write(path, source.replace(" OPTIONS", value))
+            self.check(True)
+        for options in ["APPEND", "StandardOpenOption.APPEND", "WRITE", "CREATE", "CREATE_NEW",
+                        "TRUNCATE_EXISTING, APPEND", "TRUNCATE_EXISTING, DELETE_ON_CLOSE",
+                        "custom.TRUNCATE_EXISTING", "UTF_16", "unknown"]:
+            with self.subTest(options=options):
+                write(path, source.replace(" OPTIONS", ", " + options))
+                self.assertIn(5, [f["line"] for f in self.check(False, "early mutation")["findings"]])
+        write(path, source.replace("readString", "readAllBytes").replace("writeString", "write")
+              .replace(" OPTIONS", ", APPEND"))
+        self.check(False, "early mutation")
+
     def test_preimages_must_match_the_failed_batch_and_destination(self):
         source = '''fun flush() {
             val journal = mutableListOf<Pair<Path, ByteArray>>()
@@ -604,7 +706,9 @@ class ProtocolTest(unittest.TestCase):
         self.check(True)
         for old, new in [("copy(path", "copy(other"), ("path to backup", "path to replacement"),
                          ("Files.createTempFile", "reuseSingleBackup"),
-                         ("move(prior, file", "move(file, prior"), ("throw e", "return")]:
+                         ("move(prior, file", "move(file, prior"), ("throw e", "return"),
+                         ("prior, file, REPLACE_EXISTING", "prior, file"),
+                         ("prior, file, REPLACE_EXISTING", "prior, file, ATOMIC_MOVE")]:
             write(path, source.replace(old, new))
             self.check(False, "early mutation")
 
@@ -629,6 +733,28 @@ class ProtocolTest(unittest.TestCase):
                        safe.replace("Files.move(backup", "if (false) Files.move(backup"),
                        safe.replace("fun publish() {", "fun publish() { for (target in targets) {") + "}"]:
             self.assert_source_violation("early_mutation", change)
+
+    def test_move_chains_across_blocks_and_intervening_moves(self):
+        first = "Files.move(live, backup, REPLACE_EXISTING)"
+        last = "Files.move(staged, live, REPLACE_EXISTING)"
+        for body in [first + "\nFiles.move(tmp1, tmp2)\n" + last,
+                     first + "\nif (publish) { " + last + " }",
+                     "if (save) { " + first + " }\nrun { Files.move(staged, live) }",
+                     "Files.move(live, backup)\nFiles.move(x, y)\n" + last,
+                     "if (a) " + first + " else Files.move(x, y)\n" + last]:
+            with self.subTest(body=body):
+                hit = self.assert_source_violation("early_mutation", "fun publish() {\n" + body + "\n}")
+                self.assertEqual((2, "sequential_replace"), (hit["line"], hit["reason"]))
+
+    def test_mutually_exclusive_moves_are_not_sequential(self):
+        first = "Files.move(live, backup, REPLACE_EXISTING)"
+        last = "Files.move(staged, live, REPLACE_EXISTING)"
+        for body in [f"if (test()) {first} else {last}", f"if (a)\n {first};\nelse\n {last};",
+                     f"if (a) {{ {first} }} else {last}", f"if (a) {first} else {{ {last} }}",
+                     f"if (a) {{ {first}; return }}\n{last}"]:
+            with self.subTest(body=body):
+                write(self.provider.with_name("Choice.kt"), "fun choose() {\n" + body + "\n}")
+                self.check(True)
 
     def test_private_staging_separate_methods_and_alternatives(self):
         write(self.provider.with_name("Scratch.kt"), '''fun prepare() {
@@ -807,6 +933,44 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual({"early_mutation": 2}, self.check(True)["informational"]["reviewedFindings"])
         write(path, source.replace("fun run() {", "fun run() { journal.clear()"))
         self.assertEqual(2, len(self.check(False)["findings"]))
+
+    def test_stale_pins_block_removed_changed_and_deleted_sites(self):
+        path = self.provider.with_name("Old.kt")
+        source = "fun flush() { paths.onEach { it.writeText(data) } }"
+        write(path, source)
+        reasons = {}
+        hit, = protocol.source_findings(source, protocol.mask(source), reasons)
+        pin = protocol.finding_key(path.relative_to(self.main).as_posix(), hit[0], source,
+                                   *hit[1:], reasons[hit[1]])
+        baseline = protocol.read(self.base)
+        baseline["routes"][ROUTE]["reviewedFindings"] = [pin]
+        write(self.base, baseline)
+        self.assertEqual([], self.check(True)["stalePins"])
+        write(path, source + "\n" + source)
+        row = self.check(False, "stale reviewed finding")
+        self.assertEqual([pin], row["stalePins"])
+        self.assertEqual(2, len(row["findings"]))
+        write(path, "fun flush() {}")
+        self.assertEqual([pin], self.check(False, "stale reviewed finding")["stalePins"])
+        path.unlink()
+        self.assertEqual([pin], self.check(False, "stale reviewed finding")["stalePins"])
+        self.floor("LIVE_UNIFIED")
+        self.check(True)
+
+    def test_unicode_values_and_indirect_gradle_structure(self):
+        for expr in [r'Regex("""\p{L}+""")', r'Regex("""\d{1,3}""")',
+                     r'val sig = """[\p{L}\p{N}]+"""; Regex(sig).find(text)',
+                     r'val unused = """plugins\s*\{"""; Regex("""\P{Lu}+""")',
+                     r'fun a() { val sig = """plugins\s*\{""" }; fun b() { val sig = "x"; Regex(sig) }']:
+            with self.subTest(expr=expr):
+                write(self.gradle, GRADLE + "\n" + expr)
+                self.assertEqual("SHARED", self.check(True)["gradle"])
+        for expr in [r'Regex("""plugins\s*\{""")', r'val sig = """plugins\s*\{"""; Regex(sig).find(text)',
+                     r'val sig: String = """\p{L}+\s*\{"""; sig.toRegex()',
+                     r'final String sig = "plugins\\s*\\{"; Pattern.compile(sig)']:
+            with self.subTest(expr=expr):
+                write(self.gradle, GRADLE + "\nfun probe() { " + expr + " }")
+                self.assertEqual("BESPOKE", self.check(False, "adopted GradleDslParser regressed")["gradle"])
 
     def test_shared_parser_can_match_values_without_lexing_the_script(self):
         self.floor(None)

@@ -125,13 +125,16 @@ can also advertise a direct pass's ID on the same route. The checker counts
 that overlap in `informational.namedSetOverlaps` and compares the full union
 against other routes and tables. `conflictingRegistrations` counts those conflicts.
 
-The checker recognizes a typed Kotlin `Pass by delegate` wrapper and a
+The checker follows unregistered abstract pass bases to their concrete
+subclasses within the component. It recognizes a typed Kotlin
+`Pass by delegate` wrapper, including `StagedProjectPass, Pass by pass`, and a
 typed pass/plan list whose mapped wrapper directly forwards each step's
 registration. It still checks the underlying passes and scans the wrapper for
 writes. A parameter of type `Pass` alone declares no implementation.
 
-A production parser call can coexist with regexes for version strings or
-coordinates. The scanner checks structural patterns such as comment stripping,
+A production parser call can coexist with regexes for version strings,
+Unicode properties or coordinates. The scanner checks direct regexes and
+local string constants for structural patterns such as comment stripping,
 brace walks, block regexes and script tokenizers even in a file that calls
 the shared parser. One file's parser call cannot qualify a separate private
 scanner. SDK package guards for `org.spongepowered`, `cpw.mods` and `org.joml` do
@@ -140,14 +143,19 @@ not exempt mod ID or resource namespace dispatch.
 The checker accounts for argument evaluation, explicitly named temporary
 destinations and separate braced success and refusal arms. Moving a temporary
 file onto an input counts as publication. A write before a later gate reports
-`gateLine`. Even with no later gate, `Files.write`, `Files.writeString` and
-`Files.move` in a loop can leave partial output. The checker reports
-`unjournaled_loop` for these writes and `sequential_replace` for a pair of replacement moves.
-Two linked moves also qualify when only one uses replacement semantics.
+`gateLine`. Even with no later gate, writes, stream output, copies and moves in
+`for`, `while`, `do/while`, `forEach`, `onEach` and `map` can leave partial
+output. The checker reports `unjournaled_loop` for these operations and
+`sequential_replace` for a pair of replacement moves. It tracks earlier
+moves across nested blocks and intervening moves, excluding opposite
+`if/else` arms even without braces. Two linked moves also qualify when
+only one uses replacement semantics.
 Recognized recovery includes a preimage recorded before a write and restored
 from the same journal in reverse order, or an isolated move aside followed
 by a guarded install and restoration of that target. Both handlers must
-propagate failure. Per-file rollback alone cannot protect earlier iterations.
+propagate failure. Reverse writes must use default truncation or recognized
+options including `TRUNCATE_EXISTING`. Restoring a backup over a published
+file requires `REPLACE_EXISTING`. Per-file rollback alone cannot protect earlier iterations.
 Only paired stale-input and recovery probes are excluded from later gate
 checks. A later rule refusal still blocks. These patterns cannot prove
 that a staging path is private or follow arbitrary aliases and helper calls.
@@ -166,6 +174,42 @@ anywhere in that file invalidates those pins. Each entry covers one occurrence. 
 excerpt, another copy, a different file or a new route gets no exemption.
 The original fallback API and registration checks remain independent.
 Review any change to this list separately and remove resolved entries.
+Every unconsumed fingerprint appears in the route's `stalePins` and fails
+the check, including when the source file has been deleted.
+
+### Catalog review at `8ed63766a` (v0.5.22)
+
+The 17 routes contain 7,294 unified rules across 12 shadow tables, five
+legacy implementations and zero live adapters. All 410 earlier fingerprints
+still match. The 285 additional observations below bring the total to 695.
+Each new pin covers a single site. Direct writes remain publication risks
+pending backend review and failure testing.
+
+| Route | Added | Source review |
+| --- | ---: | --- |
+| Fabric 1.18.2 → 1.19.2 | 2 | Verified recovery and staging copies described below |
+| Fabric 1.20.1 → 1.21.1 | 1 | Typed API source flush |
+| Fabric 1.21.1 → 26.1.2 | 4 | Metadata, mapping and API source writes |
+| Forge 1.7.10 → 1.8.9 | 1 | Temporary bundled API archive |
+| Forge 1.8.9 → 1.12.2 | 2 | Temporary bundled API archive and library copy |
+| Forge 1.12.2 → 1.16.5 | 1 | In-memory JAR assembly in `NativeRegistryCompanionProjection` |
+| Forge 1.16.5 → 1.18.2 | 2 | Library copy and UTF-8 normalization during parsing |
+| Forge 1.18.2 → 1.19.2 | 1 | Library copy |
+| Forge 1.19.2 → 1.20.1 | 3 | Library, nested JAR and dependency copies |
+| Forge 1.20.1 → 1.19.2 | 1 | Library copy |
+| Forge 1.20.1 → NeoForge 1.21.1 | 242 | 240 text writes across build, Java, resource and recovery loops, a scratch snapshot and a temporary project restore |
+| NeoForge 1.21.1 → Forge 1.20.1 | 12 | Build, metadata, Java and resource writes |
+| NeoForge 1.21.1 → 26.1.2 | 8 | Classpath archive and seven source, build, metadata or resource flushes |
+| NeoForge 26.1.2 → 1.21.1 | 4 | Staged classpath copy and three API, build or metadata flushes |
+| NeoForge 26.2 → 26.1.2 | 1 | Recreating a recovery copy during reverse rollback |
+
+Fabric 1.18.2 → 1.19.2 uses the shared parser in its build pass and
+layout reader. The baseline protects that adoption. In
+`Fabric1182ToFabric1192RulePackProvider.kt`, `stage` creates a private
+temporary directory. Lines 129 and 133 copy into that directory. Lines
+130 and 135 check the recovery bytes and staged text before installation.
+The abstract `Fabric1182PlannedPass` has three concrete passes registering
+46 distinct IDs in total, with no registration or fallback exceptions.
 
 ### Catalog review at `204df36d1`
 
