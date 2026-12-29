@@ -2,6 +2,7 @@ package com.modporter.core.transforms.build
 
 internal data class DataRunPlan(
     val programArgumentsLine: String,
+    val kotlinProgramArgumentsLine: String,
     val generatedResourceDir: String?,
     val outputRoot: String,
     val explicitAuthoredArgs: Boolean,
@@ -10,7 +11,8 @@ internal data class DataRunPlan(
 
 /**
  * Prove and preserve Forge 1.20.1 `runs.data` arguments and `sourceSets.main.resources` alignment
- * across the full active Gradle script. The caller strips comments and multiline strings without
+ * across the full active Gradle script (Groovy DSL `minecraft`/`legacyForge` AND Kotlin DSL
+ * `configure<UserDevExtension>`). The caller strips comments and multiline strings without
  * shifting offsets; all scans here are token-based so single-line string literals cannot trigger
  * false positives.
  */
@@ -19,17 +21,25 @@ internal object DataRunInputs {
     // Tokenize string literals atomically, dotted identifiers split on '.' so chains like
     // minecraft.runs['data'].args or runs.data.args parse uniformly without matching inside strings.
     private val token = Regex("""${literal.pattern}|[A-Za-z_][\w]*|\n|\S""")
+    private val identifier = Regex("""[A-Za-z_][\w]*""")
     private val pathCall = Regex("""(?:project\.)?file\((['"])([a-zA-Z0-9_./ -]+)\1\)(?:\.absolutePath|\.getAbsolutePath\(\))?""")
     private val idLiteral = Regex("""(['"])([a-z][a-z0-9_]{1,63})\1""")
     private val gstringInterpolation = Regex("""(?<!\\)\$""")
     private val modeFlags = setOf("--all", "--client", "--server", "--validate", "--reports", "--dev")
     private val argKeywords = setOf("args", "arg", "setArgs", "programArguments", "programArgument", "arguments")
     private val forbiddenRunOps = setOf("{", "}", "setArgs", "programArguments", "programArgument", "arguments")
-    private val namedRunLookups = setOf("named", "getByName", "findByName", "getAt")
+    private val namedRunLookups = setOf("named", "getByName", "findByName", "getAt", "create", "register", "maybeCreate")
+    private val nonAliasKeywords = setOf(
+        "if", "else", "for", "while", "return", "switch", "case", "catch", "class", "interface",
+        "enum", "def", "val", "var", "final", "static", "public", "private", "protected", "import",
+        "package", "true", "false", "null", "new", "in", "as", "try", "finally", "throw"
+    )
 
     private const val DEFAULT_OUTPUT_ROOT = "src/generated/resources"
     private const val DEFAULT_PROGRAM_ARGS =
         "'--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()"
+    private const val DEFAULT_KOTLIN_PROGRAM_ARGS =
+        "\"--mod\", project.property(\"mod_id\").toString(), \"--all\", \"--output\", file(\"src/generated/resources/\").getAbsolutePath(), \"--existing\", file(\"src/main/resources/\").getAbsolutePath()"
 
     private fun refuse(reason: String): Nothing = error("Cannot prove data run inputs: $reason")
 
@@ -101,15 +111,46 @@ internal object DataRunInputs {
         return -1
     }
 
+    /** Return index of matching opening delimiter for closeIdx, or -1. */
+    private fun matchingOpen(tokens: List<String>, closeIdx: Int, open: String, close: String): Int {
+        var depth = 0
+        for (i in closeIdx downTo 0) {
+            if (tokens[i] == close) depth++
+            else if (tokens[i] == open) {
+                depth--
+                if (depth == 0) return i
+            }
+        }
+        return -1
+    }
+
     private fun nextNonNl(tokens: List<String>, from: Int): Int {
         var i = from
         while (i < tokens.size && tokens[i] == "\n") i++
         return i
     }
 
+    private fun prevNonNl(tokens: List<String>, from: Int): Int {
+        var i = from
+        while (i >= 0 && tokens[i] == "\n") i--
+        return i
+    }
+
     private fun sliceBlockOrLine(tokens: List<String>, startIdx: Int): List<String> {
         var i = startIdx
-        while (i < tokens.size && tokens[i] !in setOf("\n", ";", "{")) i++
+        var parenDepth = 0
+        var bracketDepth = 0
+        while (i < tokens.size) {
+            val tok = tokens[i]
+            if (parenDepth == 0 && bracketDepth == 0 && tok in setOf("\n", ";", "{")) break
+            when (tok) {
+                "(" -> parenDepth++
+                ")" -> if (parenDepth > 0) parenDepth--
+                "[" -> bracketDepth++
+                "]" -> if (bracketDepth > 0) bracketDepth--
+            }
+            i++
+        }
         if (i < tokens.size && tokens[i] == "{") {
             val end = matchingClose(tokens, i, "{", "}")
             if (end < 0) refuse("unbalanced block")
@@ -119,7 +160,112 @@ internal object DataRunInputs {
     }
 
     /**
-     * Validate a `runs.named(...)` / `runs[...]` key expression.
+     * Collect variable aliases assigned from `runs` (e.g., `def r = minecraft.runs`,
+     * `val r = (minecraft.runs)`, `def r2 = r`, `def r = minecraft.getRuns()`) via fixed-point scan
+     * so aliased receivers such as `r['da' + 'ta']` or `r.data` cannot bypass the pre-write contract.
+     */
+    private fun collectRunAliases(tokens: List<String>): Set<String> {
+        val aliases = linkedSetOf("runs")
+        var changed = true
+        while (changed) {
+            changed = false
+            var i = 0
+            while (i < tokens.size) {
+                val lhs = tokens[i]
+                if (identifier.matches(lhs) && lhs !in nonAliasKeywords && lhs !in aliases) {
+                    val eqIdx = nextNonNl(tokens, i + 1)
+                    if (eqIdx < tokens.size && tokens[eqIdx] == "=" &&
+                        tokens.getOrNull(eqIdx + 1) != "=" &&
+                        tokens.getOrNull(eqIdx - 1) !in setOf("!", "=", "<", ">", "+", "-", "*", "/")
+                    ) {
+                        val rhs = mutableListOf<String>()
+                        var j = nextNonNl(tokens, eqIdx + 1)
+                        var depth = 0
+                        while (j < tokens.size) {
+                            val tok = tokens[j]
+                            if (depth == 0 && tok in setOf("\n", ";", "}", ",")) break
+                            if (tok in setOf("(", "[", "{")) depth++
+                            else if (tok in setOf(")", "]", "}")) {
+                                if (depth == 0) break
+                                depth--
+                            }
+                            if (tok != "\n") rhs += tok
+                            j++
+                        }
+                        if (rhsEvaluatesToRuns(rhs, aliases)) {
+                            aliases += lhs
+                            changed = true
+                        }
+                    }
+                }
+                i++
+            }
+        }
+        return aliases
+    }
+
+    private fun rhsEvaluatesToRuns(rhsTokens: List<String>, aliases: Set<String>): Boolean {
+        var slice = rhsTokens
+        while (slice.size >= 2 && slice.first() == "(" && slice.last() == ")" &&
+            matchingClose(slice, 0, "(", ")") == slice.lastIndex
+        ) {
+            slice = slice.subList(1, slice.lastIndex)
+        }
+        if (slice.isEmpty()) return false
+        val asIdx = slice.indexOf("as")
+        if (asIdx > 0) {
+            slice = slice.subList(0, asIdx)
+            while (slice.size >= 2 && slice.first() == "(" && slice.last() == ")" &&
+                matchingClose(slice, 0, "(", ")") == slice.lastIndex
+            ) {
+                slice = slice.subList(1, slice.lastIndex)
+            }
+        }
+        if (slice.size == 1 && slice[0] in aliases) return true
+        if (slice.size >= 2 && slice[slice.lastIndex - 1] == "." && slice.last() in aliases) return true
+        if (slice.size >= 4 &&
+            slice[slice.lastIndex - 3] == "." &&
+            slice[slice.lastIndex - 2] == "getRuns" &&
+            slice[slice.lastIndex - 1] == "(" &&
+            slice.last() == ")"
+        ) return true
+        return false
+    }
+
+    /**
+     * Advance past grouping closing parentheses enclosing a receiver expression such as
+     * `(minecraft.runs)['data']` or `((minecraft.runs)).'data'`, while refusing to skip past
+     * function-call argument lists like `foo(minecraft.runs).bar()`.
+     */
+    private fun advancePastGroupingCloseParens(tokens: List<String>, receiverIdx: Int, afterIdx: Int): Int {
+        var pos = nextNonNl(tokens, afterIdx)
+        while (pos < tokens.size && tokens[pos] == ")") {
+            val openIdx = matchingOpen(tokens, pos, "(", ")")
+            if (openIdx < 0 || openIdx >= receiverIdx) break
+            val beforeOpen = prevNonNl(tokens, openIdx - 1)
+            if (beforeOpen >= 0 && identifier.matches(tokens[beforeOpen]) && tokens[beforeOpen] !in nonAliasKeywords) {
+                break
+            }
+            pos = nextNonNl(tokens, pos + 1)
+        }
+        return pos
+    }
+
+    /** Extract the first argument (before any top-level `,`) from a parenthesized call argument slice. */
+    private fun firstCallArg(argSlice: List<String>): Pair<List<String>, Boolean> {
+        var depth = 0
+        for ((idx, tok) in argSlice.withIndex()) {
+            when (tok) {
+                "(", "[", "{" -> depth++
+                ")", "]", "}" -> if (depth > 0) depth--
+                "," -> if (depth == 0) return argSlice.subList(0, idx) to true
+            }
+        }
+        return argSlice to false
+    }
+
+    /**
+     * Validate a `runs.named(...)` / `runs[...]` / `runs.'...'` key expression.
      * Only a single static non-interpolated string literal different from `"data"` is provably unrelated
      * to `data`; `'data'` and any dynamic/concatenated/interpolated key (e.g. `'da' + 'ta'`, `"da$x"`,
      * variables) refuse pre-write.
@@ -135,12 +281,63 @@ internal object DataRunInputs {
     }
 
     /**
-     * Scan token sequence (outside the primary `runs { ... }` block, both inside `minecraft { ... }`
-     * and elsewhere in `build.gradle`) for ANY external/indirect `runs.data`, dynamic `runs[...]` /
-     * `runs.named(...)`, or shared-runs configuration. Because string literals are single tokens,
-     * comments and string examples cannot false-trigger.
+     * Return closing `}` index if `minecraft.runs.data { ... }` is strictly the legal top-level
+     * mod-sources-only form `minecraft.runs.data { mods { <id> { source <sourceSet> } ... } }`
+     * migrated by `BuildSystemPass.migrateTopLevelRunModSources` (with zero custom args); otherwise -1.
      */
-    private fun checkExternalRunTokens(tokens: List<String>, allowSecondRootCheck: Boolean) {
+    private fun allowedTopLevelRunModSourcesEnd(tokens: List<String>, receiverIdx: Int, dataIdx: Int): Int {
+        if (tokens[receiverIdx] != "runs") return -1
+        val dotBeforeRuns = prevNonNl(tokens, receiverIdx - 1)
+        if (dotBeforeRuns < 0 || tokens[dotBeforeRuns] != ".") return -1
+        val ownerBeforeDot = prevNonNl(tokens, dotBeforeRuns - 1)
+        if (ownerBeforeDot < 0 || tokens[ownerBeforeDot] != "minecraft") return -1
+        val openBrace = nextNonNl(tokens, dataIdx + 1)
+        if (openBrace >= tokens.size || tokens[openBrace] != "{") return -1
+        val closeBrace = matchingClose(tokens, openBrace, "{", "}")
+        if (closeBrace < 0) return -1
+        val body = tokens.subList(openBrace + 1, closeBrace)
+        val modsMatch = try {
+            findNamedChildBlock(body, "mods")
+        } catch (_: IllegalStateException) {
+            return -1
+        } ?: return -1
+        val outsideMods = body.subList(0, modsMatch.second) + body.subList(modsMatch.third + 1, body.size)
+        if (outsideMods.any { it != "\n" && it != ";" }) return -1
+        val modsBody = modsMatch.first
+        var k = 0
+        var entries = 0
+        while (k < modsBody.size) {
+            val tok = modsBody[k]
+            if (tok == "\n" || tok == ";") {
+                k++
+                continue
+            }
+            if (!identifier.matches(tok)) return -1
+            val lb = nextNonNl(modsBody, k + 1)
+            if (lb >= modsBody.size || modsBody[lb] != "{") return -1
+            val rb = matchingClose(modsBody, lb, "{", "}")
+            if (rb < 0) return -1
+            val entryToks = modsBody.subList(lb + 1, rb).filter { it != "\n" && it != ";" }
+            if (entryToks.size < 2 || entryToks[0] != "source") return -1
+            val sourceExpr = entryToks.subList(1, entryToks.size)
+            if (sourceExpr.any { it in argKeywords || it in setOf("{", "}", "(", ")", "[", "]") }) return -1
+            entries++
+            k = rb + 1
+        }
+        return if (entries > 0) closeBrace else -1
+    }
+
+    /**
+     * Scan token sequence (outside the primary `runs { ... }` block, both inside `minecraft { ... }`
+     * and elsewhere in `build.gradle` / `build.gradle.kts`) for ANY external/indirect `runs.data`,
+     * dynamic `runs[...]` / `runs.named(...)` / `runs.'...'`, aliased receivers (`def r = minecraft.runs`),
+     * parenthesized receivers (`(minecraft.runs)[...]`), or shared-runs configuration.
+     */
+    private fun checkExternalRunTokens(
+        tokens: List<String>,
+        allowSecondRootCheck: Boolean,
+        runAliases: Set<String>
+    ) {
         var i = 0
         while (i < tokens.size) {
             val t = tokens[i]
@@ -150,28 +347,50 @@ internal object DataRunInputs {
                     refuse("multiple minecraft/legacyForge blocks")
                 }
             }
-            if (t == "runs") {
-                val p1 = nextNonNl(tokens, i + 1)
+            if (t in runAliases) {
+                val p1 = advancePastGroupingCloseParens(tokens, i, i + 1)
                 if (p1 < tokens.size) {
                     when (tokens[p1]) {
                         "." -> {
                             val p2 = nextNonNl(tokens, p1 + 1)
                             if (p2 < tokens.size) {
                                 when (tokens[p2]) {
-                                    "data" -> refuse("external runs.data configuration")
+                                    "data" -> {
+                                        val allowedEnd = allowedTopLevelRunModSourcesEnd(tokens, i, p2)
+                                        if (allowedEnd >= 0) {
+                                            i = allowedEnd + 1
+                                            continue
+                                        }
+                                        refuse("external runs.data configuration")
+                                    }
                                     in namedRunLookups -> {
                                         val lp = nextNonNl(tokens, p2 + 1)
                                         if (lp < tokens.size && tokens[lp] == "(") {
                                             val rp = matchingClose(tokens, lp, "(", ")")
                                             if (rp < 0) refuse("unbalanced runs.${tokens[p2]} call")
                                             val argSlice = tokens.subList(lp + 1, rp).filter { it != "\n" }
-                                            checkRunKeySlice(argSlice, "external runs.${tokens[p2]}")
+                                            val (keyArg, _) = firstCallArg(argSlice)
+                                            checkRunKeySlice(keyArg, "external runs.${tokens[p2]}")
                                         }
                                     }
                                     "configureEach", "all", "matching" -> {
                                         val scope = sliceBlockOrLine(tokens, p2 + 1)
                                         if (scope.any { it in argKeywords || (isStringLiteral(it) && unquote(it) == "data") }) {
                                             refuse("external shared run arguments")
+                                        }
+                                    }
+                                    "with", "configure", "tap" -> {
+                                        val lb = nextNonNl(tokens, p2 + 1)
+                                        if (lb < tokens.size && tokens[lb] == "{") {
+                                            val rb = matchingClose(tokens, lb, "{", "}")
+                                            if (rb < 0) refuse("unbalanced external runs.${tokens[p2]} block")
+                                            val body = tokens.subList(lb + 1, rb)
+                                            checkExternalRunsBlockBody(body, runAliases)
+                                        }
+                                    }
+                                    else -> {
+                                        if (isStringLiteral(tokens[p2])) {
+                                            checkRunKeySlice(listOf(tokens[p2]), "external runs.<quoted>")
                                         }
                                     }
                                 }
@@ -184,20 +403,11 @@ internal object DataRunInputs {
                             checkRunKeySlice(keySlice, "external runs[...]")
                         }
                         "{" -> {
-                            // Standalone `minecraft.runs { ... }` or `runs { ... }` outside primary runs block
+                            // Standalone `minecraft.runs { ... }` or `r { ... }` outside primary runs block
                             val rb = matchingClose(tokens, p1, "{", "}")
                             if (rb < 0) refuse("unbalanced external runs block")
                             val body = tokens.subList(p1 + 1, rb)
-                            if (child(body, "data") != null ||
-                                body.any { isStringLiteral(it) && unquote(it) == "data" } ||
-                                child(body, "configureEach")?.any { it in argKeywords } == true ||
-                                child(body, "all")?.any { it in argKeywords } == true ||
-                                child(body, "matching")?.any { it in argKeywords } == true
-                            ) {
-                                refuse("external runs.data configuration")
-                            }
-                            checkRunsInnerLookups(body)
-                            checkExternalRunTokens(body, allowSecondRootCheck = false)
+                            checkExternalRunsBlockBody(body, runAliases)
                         }
                     }
                 }
@@ -206,33 +416,85 @@ internal object DataRunInputs {
         }
     }
 
-    /** Check `named(...)` / `getByName(...)` / `findByName(...)` / `getAt(...)` calls inside a `runs { ... }` body. */
-    private fun checkRunsInnerLookups(runsOutsideData: List<String>) {
+    private fun checkExternalRunsBlockBody(body: List<String>, runAliases: Set<String>) {
+        if (child(body, "data") != null ||
+            child(body, "configureEach")?.any { it in argKeywords } == true ||
+            child(body, "all")?.any { it in argKeywords } == true ||
+            child(body, "matching")?.any { it in argKeywords } == true
+        ) {
+            refuse("external runs.data configuration")
+        }
+        checkRunsInnerLookups(body, runAliases)
+        checkExternalRunTokens(body, allowSecondRootCheck = false, runAliases = runAliases)
+    }
+
+    /**
+     * Depth-aware scan inside a `runs { ... }` body (excluding the canonical `data { ... }` block):
+     * - At brace depth 0 (run-container level): refuses `data({ ... })`, `data(...)`, `data.args`,
+     *   `'data' { ... }`, dynamic run names, and `named(...)` / `getByName(...)` / `create(...)` with
+     *   `'data'` or dynamic keys.
+     * - Inside sibling run blocks (brace depth > 0, e.g., `client { args '--username', 'data' }`):
+     *   NEVER treats string literal `'data'` as a `data` run key!
+     */
+    private fun checkRunsInnerLookups(runsOutsideData: List<String>, runAliases: Set<String>) {
         var idx = 0
+        var braceDepth = 0
         while (idx < runsOutsideData.size) {
             val tok = runsOutsideData[idx]
-            if (isStringLiteral(tok) && unquote(tok) == "data") {
-                refuse("indirect data configuration")
+            if (tok == "{") {
+                braceDepth++
+                idx++
+                continue
             }
-            if (tok == "data") {
-                val nx = nextNonNl(runsOutsideData, idx + 1)
-                if (nx < runsOutsideData.size && runsOutsideData[nx] == ".") {
-                    refuse("indirect data configuration")
+            if (tok == "}") {
+                if (braceDepth > 0) braceDepth--
+                idx++
+                continue
+            }
+            if (braceDepth == 0) {
+                if (tok == "data") {
+                    val nx = nextNonNl(runsOutsideData, idx + 1)
+                    if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf(".", "(")) {
+                        refuse("indirect data configuration")
+                    }
                 }
-            }
-            if (tok in namedRunLookups) {
-                val lp = nextNonNl(runsOutsideData, idx + 1)
-                if (lp < runsOutsideData.size && runsOutsideData[lp] == "(") {
-                    val rp = matchingClose(runsOutsideData, lp, "(", ")")
-                    if (rp < 0) refuse("unbalanced runs $tok call")
-                    val argSlice = runsOutsideData.subList(lp + 1, rp).filter { it != "\n" }
-                    checkRunKeySlice(argSlice, "runs.$tok")
-                    idx = rp + 1
+                if (isStringLiteral(tok)) {
+                    if (isStaticStringLiteral(tok)) {
+                        if (unquote(tok) == "data") {
+                            refuse("indirect data configuration")
+                        }
+                    } else {
+                        val nx = nextNonNl(runsOutsideData, idx + 1)
+                        if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf("{", "(", ".", "[")) {
+                            refuse("dynamic runs key configuration")
+                        }
+                    }
+                }
+                if (tok in namedRunLookups) {
+                    val lp = nextNonNl(runsOutsideData, idx + 1)
+                    if (lp < runsOutsideData.size && runsOutsideData[lp] == "(") {
+                        val rp = matchingClose(runsOutsideData, lp, "(", ")")
+                        if (rp < 0) refuse("unbalanced runs $tok call")
+                        val argSlice = runsOutsideData.subList(lp + 1, rp).filter { it != "\n" }
+                        val (keyArg, _) = firstCallArg(argSlice)
+                        checkRunKeySlice(keyArg, "runs.$tok")
+                        idx = rp + 1
+                        continue
+                    }
+                }
+                if (tok == "[") {
+                    val rb = matchingClose(runsOutsideData, idx, "[", "]")
+                    if (rb < 0) refuse("unbalanced runs[...] subscript")
+                    val keySlice = runsOutsideData.subList(idx + 1, rb).filter { it != "\n" }
+                    checkRunKeySlice(keySlice, "runs[...]")
+                    idx = rb + 1
                     continue
                 }
             }
             idx++
         }
+        // Catch any nested `minecraft.runs.data` or aliased `r[...]` even inside sibling run blocks
+        checkExternalRunTokens(runsOutsideData, allowSecondRootCheck = false, runAliases = runAliases)
     }
 
     private fun parseStaticResourcePathExpr(exprTokens: List<String>, strictRefusal: Boolean): String? {
@@ -550,6 +812,82 @@ internal object DataRunInputs {
     }
 
     /**
+     * Handle `named(...)`, `getByName(...)`, `findByName(...)`, `maybeCreate(...)`,
+     * `configureEach`, `all`, `matching` on `sourceSets` (both dotted `sourceSets.named(...)`
+     * AND block-scoped `sourceSets { named('main') { resources.setSrcDirs(['wrong']) } }`).
+     */
+    private fun handleSourceSetLookup(
+        toks: List<String>,
+        opIdx: Int,
+        dirs: MutableList<String>,
+        strictRefusal: Boolean
+    ): Int {
+        val op = toks[opIdx]
+        if (op in setOf("named", "getByName", "findByName", "maybeCreate")) {
+            val lp = nextNonNl(toks, opIdx + 1)
+            if (lp < toks.size && toks[lp] == "(") {
+                val rp = matchingClose(toks, lp, "(", ")")
+                if (rp < 0) {
+                    if (strictRefusal) refuse("unbalanced sourceSets.$op call")
+                    return toks.size
+                }
+                val argSlice = toks.subList(lp + 1, rp).filter { it != "\n" }
+                val (keySlice, hasExtraArgs) = firstCallArg(argSlice)
+                val staticKey = if (keySlice.size == 1 && isStaticStringLiteral(keySlice[0])) {
+                    unquote(keySlice[0])
+                } else null
+                val after = nextNonNl(toks, rp + 1)
+                if (staticKey != null && staticKey != "main") {
+                    // Unrelated sourceSet (e.g., 'test', 'api') — skip cleanly
+                    return if (after < toks.size && toks[after] == "{") {
+                        val close = matchingClose(toks, after, "{", "}")
+                        if (close >= 0) close + 1 else toks.size
+                    } else after
+                }
+                if (staticKey == "main" && !hasExtraArgs) {
+                    if (after < toks.size && toks[after] == "{") {
+                        val close = matchingClose(toks, after, "{", "}")
+                        if (close < 0) {
+                            if (strictRefusal) refuse("unbalanced sourceSets.$op('main') block")
+                            return toks.size
+                        }
+                        parseMainBlockTokens(toks.subList(after + 1, close), dirs, strictRefusal)
+                        return close + 1
+                    }
+                    if (after < toks.size && toks[after] == ".") {
+                        val member = nextNonNl(toks, after + 1)
+                        if (member < toks.size && toks[member] == "resources") {
+                            return parseResourcesContinuation(toks, member + 1, dirs, strictRefusal)
+                        }
+                        if (member < toks.size && toks[member] == "configure") {
+                            val cb = nextNonNl(toks, member + 1)
+                            if (cb < toks.size && toks[cb] == "{") {
+                                val close = matchingClose(toks, cb, "{", "}")
+                                if (close < 0) {
+                                    if (strictRefusal) refuse("unbalanced sourceSets.$op('main').configure block")
+                                    return toks.size
+                                }
+                                parseMainBlockTokens(toks.subList(cb + 1, close), dirs, strictRefusal)
+                                return close + 1
+                            }
+                        }
+                    }
+                }
+                val scope = sliceBlockOrLine(toks, rp + 1)
+                if (strictRefusal && scope.any { it == "resources" }) {
+                    refuse("unprovable custom main.resources source directory configuration")
+                }
+                return rp + 1 + scope.size
+            }
+        }
+        val scope = sliceBlockOrLine(toks, opIdx + 1)
+        if (strictRefusal && scope.any { it == "resources" }) {
+            refuse("unprovable custom main.resources source directory configuration")
+        }
+        return opIdx + 1 + scope.size
+    }
+
+    /**
      * Token-based `sourceSets.main.resources` extractor (ignores comments & string literals).
      * When [strictRefusal] is true (explicit authored `runs.data` args present), any dynamic or
      * unprovable `sourceSets.main.resources` construct refuses pre-write.
@@ -575,26 +913,35 @@ internal object DataRunInputs {
                     }
                     val body = outsideTokens.subList(p1 + 1, close)
                     var j = 0
+                    var bodyDepth = 0
                     while (j < body.size) {
-                        if (body[j] == "main") {
-                            val mNext = nextNonNl(body, j + 1)
-                            if (mNext < body.size) {
-                                if (body[mNext] == "{") {
-                                    val mClose = matchingClose(body, mNext, "{", "}")
-                                    if (mClose < 0) {
-                                        if (strictRefusal) refuse("unbalanced sourceSets.main block")
-                                        break
-                                    }
-                                    parseMainBlockTokens(body.subList(mNext + 1, mClose), dirs, strictRefusal)
-                                    j = mClose + 1
-                                    continue
-                                } else if (body[mNext] == ".") {
-                                    val m2 = nextNonNl(body, mNext + 1)
-                                    if (m2 < body.size && body[m2] == "resources") {
-                                        j = parseResourcesContinuation(body, m2 + 1, dirs, strictRefusal)
+                        val bt = body[j]
+                        if (bt == "{") { bodyDepth++; j++; continue }
+                        if (bt == "}") { if (bodyDepth > 0) bodyDepth--; j++; continue }
+                        if (bodyDepth == 0) {
+                            if (bt == "main") {
+                                val mNext = nextNonNl(body, j + 1)
+                                if (mNext < body.size) {
+                                    if (body[mNext] == "{") {
+                                        val mClose = matchingClose(body, mNext, "{", "}")
+                                        if (mClose < 0) {
+                                            if (strictRefusal) refuse("unbalanced sourceSets.main block")
+                                            break
+                                        }
+                                        parseMainBlockTokens(body.subList(mNext + 1, mClose), dirs, strictRefusal)
+                                        j = mClose + 1
                                         continue
+                                    } else if (body[mNext] == ".") {
+                                        val m2 = nextNonNl(body, mNext + 1)
+                                        if (m2 < body.size && body[m2] == "resources") {
+                                            j = parseResourcesContinuation(body, m2 + 1, dirs, strictRefusal)
+                                            continue
+                                        }
                                     }
                                 }
+                            } else if (bt in setOf("named", "getByName", "findByName", "maybeCreate", "configureEach", "all", "matching")) {
+                                j = handleSourceSetLookup(body, j, dirs, strictRefusal)
+                                continue
                             }
                         }
                         j++
@@ -627,26 +974,39 @@ internal object DataRunInputs {
                             }
                             i = p2 + 1
                         }
-                        "named", "getByName", "findByName", "configureEach", "all", "matching" -> {
-                            if (strictRefusal) {
-                                val scope = sliceBlockOrLine(outsideTokens, p2 + 1)
-                                if (scope.any { it == "resources" }) {
-                                    refuse("unprovable custom main.resources source directory configuration")
-                                }
-                            }
-                            i = p2 + 1
+                        "named", "getByName", "findByName", "maybeCreate", "configureEach", "all", "matching" -> {
+                            i = handleSourceSetLookup(outsideTokens, p2, dirs, strictRefusal)
                         }
                         else -> i = p2 + 1
                     }
                 }
                 "[" -> {
-                    if (strictRefusal) {
+                    val rb = matchingClose(outsideTokens, p1, "[", "]")
+                    if (rb < 0) {
+                        if (strictRefusal) refuse("unbalanced sourceSets[...] subscript")
+                        break
+                    }
+                    val keySlice = outsideTokens.subList(p1 + 1, rb).filter { it != "\n" }
+                    val staticKey = if (keySlice.size == 1 && isStaticStringLiteral(keySlice[0])) {
+                        unquote(keySlice[0])
+                    } else null
+                    val after = nextNonNl(outsideTokens, rb + 1)
+                    if (staticKey != null && staticKey != "main") {
+                        i = rb + 1
+                    } else if (staticKey == "main" && after < outsideTokens.size && outsideTokens[after] == ".") {
+                        val member = nextNonNl(outsideTokens, after + 1)
+                        if (member < outsideTokens.size && outsideTokens[member] == "resources") {
+                            i = parseResourcesContinuation(outsideTokens, member + 1, dirs, strictRefusal)
+                        } else {
+                            i = rb + 1
+                        }
+                    } else {
                         val scope = sliceBlockOrLine(outsideTokens, p1)
-                        if (scope.any { it == "resources" }) {
+                        if (strictRefusal && scope.any { it == "resources" }) {
                             refuse("unprovable custom main.resources source directory configuration")
                         }
+                        i = p1 + 1
                     }
-                    i = p1 + 1
                 }
                 else -> i++
             }
@@ -657,120 +1017,94 @@ internal object DataRunInputs {
     /**
      * Non-refusing harvest of statically declared `sourceSets.main.resources` directories for
      * already-migrated scripts (`neoForge { }`) so repeated runs preserve custom resource roots
-     * for GameTest structure discovery and stay idempotent.
+     * for GameTest structure discovery and NEVER re-add the default `src/generated/resources` root.
      */
     fun extractKnownStaticResourceRoots(fullActiveScript: String): List<String> {
         val tokens = tokenize(fullActiveScript)
         val dirs = extractMainResourceDirs(tokens, strictRefusal = false)
-        return (listOf("src/main/resources", DEFAULT_OUTPUT_ROOT) + dirs).distinct()
+        return if (dirs.isNotEmpty()) {
+            (listOf("src/main/resources") + dirs).distinct()
+        } else {
+            listOf("src/main/resources", DEFAULT_OUTPUT_ROOT)
+        }
     }
 
-    fun analyze(fullActiveScript: String, blockStartOffset: Int, blockEndOffset: Int): DataRunPlan {
-        val outsideText = fullActiveScript.substring(0, blockStartOffset) + "\n" + fullActiveScript.substring(blockEndOffset + 1)
-        val outsideTokens = tokenize(outsideText)
-        checkExternalRunTokens(outsideTokens, allowSecondRootCheck = true)
-
-        val block = fullActiveScript.substring(blockStartOffset, blockEndOffset + 1)
-        val blockTokens = tokenize(block.substringAfter('{').substringBeforeLast('}'))
-        val runsMatch = findNamedChildBlock(blockTokens, "runs")
-        // Also scan tokens inside minecraft/legacyForge OUTSIDE the primary `runs { ... }` block
-        // (e.g., `minecraft { runs { data { ... } } runs.data.args '--existing-mod', 'addon' }`).
-        val blockOutsideRuns = if (runsMatch != null) {
-            blockTokens.subList(0, runsMatch.second) + listOf("\n") + blockTokens.subList(runsMatch.third + 1, blockTokens.size)
-        } else {
-            blockTokens
-        }
-        checkExternalRunTokens(blockOutsideRuns, allowSecondRootCheck = false)
-
-        val runs = runsMatch?.first
-        if (runs != null) {
-            // Check indirect/dynamic data references inside `runs { ... }` (excluding direct `data { ... }`)
-            val dataMatch = findNamedChildBlock(runs, "data")
-            val runsOutsideData = if (dataMatch != null) {
-                runs.subList(0, dataMatch.second) + listOf("\n") + runs.subList(dataMatch.third + 1, runs.size)
-            } else {
-                runs
-            }
-            checkRunsInnerLookups(runsOutsideData)
-            for (shared in listOf("configureEach", "all", "matching")) {
-                if (child(runs, shared)?.any { it in argKeywords } == true) {
-                    refuse("shared run arguments")
-                }
-            }
-        }
-
-        val data = runs?.let { child(it, "data") }
+    private fun extractDataRunArgs(data: List<String>): List<String> {
         val args = mutableListOf<String>()
-        if (data != null) {
-            var i = 0
-            while (i < data.size) {
-                val t = data[i++]
-                if (t in setOf("\n", ";")) continue
-                if (t !in setOf("args", "arg")) {
-                    if (t == "mods" && data.getOrNull(nextNonNl(data, i)) == "{") {
-                        i = nextNonNl(data, i)
-                        var depth = 0
-                        while (i < data.size) {
-                            val tok = data[i++]
-                            if (tok == "{") depth++
-                            else if (tok == "}") {
-                                depth--
-                                if (depth == 0) break
-                            } else if (tok in argKeywords) {
-                                refuse("indirect or nested arguments")
-                            }
-                        }
-                        if (depth != 0) refuse("unbalanced mods block")
-                        continue
-                    }
-                    if (t in forbiddenRunOps) {
-                        refuse("indirect or nested arguments")
-                    }
-                    while (i < data.size && data[i] !in setOf("\n", ";")) {
+        var i = 0
+        while (i < data.size) {
+            val t = data[i++]
+            if (t in setOf("\n", ";")) continue
+            if (t !in setOf("args", "arg")) {
+                if (t == "mods" && data.getOrNull(nextNonNl(data, i)) == "{") {
+                    i = nextNonNl(data, i)
+                    var depth = 0
+                    while (i < data.size) {
                         val tok = data[i++]
-                        if (tok in setOf("{", "}", "args", "arg", "setArgs", "programArguments", "programArgument", "arguments")) {
-                            refuse("conditional or indirect arguments")
+                        if (tok == "{") depth++
+                        else if (tok == "}") {
+                            depth--
+                            if (depth == 0) break
+                        } else if (tok in argKeywords) {
+                            refuse("indirect or nested arguments")
                         }
                     }
+                    if (depth != 0) refuse("unbalanced mods block")
                     continue
                 }
-                val wrapped = data.getOrNull(i) == "("
-                if (wrapped) i++
-                var depth = 0
-                val value = StringBuilder()
-                while (i < data.size) {
-                    val part = data[i]
-                    if (depth == 0 && (part == ";" || (part == "\n" && !wrapped && value.isNotEmpty()) ||
-                            (wrapped && part == ")"))) break
-                    i++
-                    if (part == "\n") continue
-                    if (part == "," && depth == 0) {
-                        if (value.isEmpty()) refuse("empty argument")
-                        args += value.toString()
-                        value.clear()
-                        continue
+                if (t in forbiddenRunOps) {
+                    refuse("indirect or nested arguments")
+                }
+                while (i < data.size && data[i] !in setOf("\n", ";")) {
+                    val tok = data[i++]
+                    if (tok in setOf("{", "}", "args", "arg", "setArgs", "programArguments", "programArgument", "arguments")) {
+                        refuse("conditional or indirect arguments")
                     }
-                    if (part == "(") depth++
-                    if (part == ")") depth--
-                    value.append(part)
                 }
-                if (depth != 0 || value.isEmpty()) refuse("incomplete arguments")
-                if (wrapped && (data.getOrNull(i++) != ")" || data.getOrNull(i) !in listOf(null, "\n", ";"))) {
-                    refuse("ambiguous args call")
-                }
-                args += value.toString()
+                continue
             }
+            val wrapped = data.getOrNull(i) == "("
+            if (wrapped) i++
+            var depth = 0
+            val value = StringBuilder()
+            while (i < data.size) {
+                val part = data[i]
+                if (depth == 0 && (part == ";" || (part == "\n" && !wrapped && value.isNotEmpty()) ||
+                        (wrapped && part == ")"))) break
+                i++
+                if (part == "\n") continue
+                if (part == "," && depth == 0) {
+                    if (value.isEmpty()) refuse("empty argument")
+                    args += value.toString()
+                    value.clear()
+                    continue
+                }
+                if (part == "(") depth++
+                if (part == ")") depth--
+                value.append(part)
+            }
+            if (depth != 0 || value.isEmpty()) refuse("incomplete arguments")
+            if (wrapped && (data.getOrNull(i++) != ")" || data.getOrNull(i) !in listOf(null, "\n", ";"))) {
+                refuse("ambiguous args call")
+            }
+            args += value.toString()
         }
+        return args
+    }
 
-        val programArgsLine: String
+    private fun buildPlanFromArgs(args: List<String>, outsideTokens: List<String>): DataRunPlan {
+        val groovyProgramArgsLine: String
+        val kotlinProgramArgsLine: String
         val outputRoot: String
         val explicit: Boolean
         if (args.isEmpty()) {
-            programArgsLine = DEFAULT_PROGRAM_ARGS
+            groovyProgramArgsLine = DEFAULT_PROGRAM_ARGS
+            kotlinProgramArgsLine = DEFAULT_KOTLIN_PROGRAM_ARGS
             outputRoot = DEFAULT_OUTPUT_ROOT
             explicit = false
         } else {
-            val rendered = mutableListOf<String>()
+            val groovyRendered = mutableListOf<String>()
+            val kotlinRendered = mutableListOf<String>()
             val seenModes = mutableSetOf<String>()
             var modCount = 0
             var outputCount = 0
@@ -791,39 +1125,53 @@ internal object DataRunInputs {
                             refuse("conflicting options: --all cannot be combined with $opt")
                         }
                         seenModes += opt
-                        rendered += "'$opt'"
+                        groovyRendered += "'$opt'"
+                        kotlinRendered += "\"$opt\""
                     }
                     "--mod" -> {
                         modCount++
                         if (modCount > 1) refuse("multiple --mod options")
                         val value = next()
-                        val formatted = when {
-                            value in setOf("mod_id", "project.mod_id") -> "project.mod_id"
-                            value in setOf("modId", "project.modId") -> "project.modId"
-                            idLiteral.matches(value) -> "'${idLiteral.matchEntire(value)!!.groupValues[2]}'"
+                        val (groovyFmt, kotlinFmt) = when {
+                            value in setOf("mod_id", "project.mod_id") ->
+                                "project.mod_id" to "project.property(\"mod_id\").toString()"
+                            value in setOf("modId", "project.modId") ->
+                                "project.modId" to "modId"
+                            idLiteral.matches(value) -> {
+                                val id = idLiteral.matchEntire(value)!!.groupValues[2]
+                                "'$id'" to "\"$id\""
+                            }
                             else -> refuse("dynamic mod ID")
                         }
-                        rendered += "'--mod'"
-                        rendered += formatted
+                        groovyRendered += "'--mod'"
+                        groovyRendered += groovyFmt
+                        kotlinRendered += "\"--mod\""
+                        kotlinRendered += kotlinFmt
                     }
                     "--output" -> {
                         outputCount++
                         if (outputCount > 1) refuse("duplicate --output option")
                         val raw = pathCall.matchEntire(next())?.groupValues?.get(2) ?: refuse("dynamic resource root")
                         parsedOutputRoot = normalizeRelPath(raw)
-                        rendered += "'--output'"
-                        rendered += "file('$raw').getAbsolutePath()"
+                        groovyRendered += "'--output'"
+                        groovyRendered += "file('$raw').getAbsolutePath()"
+                        kotlinRendered += "\"--output\""
+                        kotlinRendered += "file(\"$raw\").getAbsolutePath()"
                     }
                     "--existing" -> {
                         val raw = pathCall.matchEntire(next())?.groupValues?.get(2) ?: refuse("dynamic resource root")
                         normalizeRelPath(raw)
-                        rendered += "'--existing'"
-                        rendered += "file('$raw').getAbsolutePath()"
+                        groovyRendered += "'--existing'"
+                        groovyRendered += "file('$raw').getAbsolutePath()"
+                        kotlinRendered += "\"--existing\""
+                        kotlinRendered += "file(\"$raw\").getAbsolutePath()"
                     }
                     "--existing-mod" -> {
                         val mod = idLiteral.matchEntire(next())?.groupValues?.get(2) ?: refuse("dynamic existing mod ID")
-                        rendered += "'--existing-mod'"
-                        rendered += "'$mod'"
+                        groovyRendered += "'--existing-mod'"
+                        groovyRendered += "'$mod'"
+                        kotlinRendered += "\"--existing-mod\""
+                        kotlinRendered += "\"$mod\""
                     }
                     else -> refuse("unknown option $flag")
                 }
@@ -831,7 +1179,8 @@ internal object DataRunInputs {
             if (modCount == 0) refuse("missing --mod option")
             if (outputCount == 0 || parsedOutputRoot == null) refuse("missing --output option")
             if (seenModes.isEmpty()) refuse("missing datagen mode option")
-            programArgsLine = rendered.joinToString(", ")
+            groovyProgramArgsLine = groovyRendered.joinToString(", ")
+            kotlinProgramArgsLine = kotlinRendered.joinToString(", ")
             outputRoot = parsedOutputRoot
             explicit = true
         }
@@ -852,11 +1201,282 @@ internal object DataRunInputs {
         val resourceRoots = (listOf("src/main/resources", outputRoot) + declaredResourceDirs).distinct()
 
         return DataRunPlan(
-            programArgumentsLine = programArgsLine,
+            programArgumentsLine = groovyProgramArgsLine,
+            kotlinProgramArgumentsLine = kotlinProgramArgsLine,
             generatedResourceDir = generatedResourceDir,
             outputRoot = outputRoot,
             explicitAuthoredArgs = explicit,
             resourceRoots = resourceRoots,
         )
+    }
+
+    fun analyze(fullActiveScript: String, blockStartOffset: Int, blockEndOffset: Int): DataRunPlan {
+        val fullTokens = tokenize(fullActiveScript)
+        val runAliases = collectRunAliases(fullTokens)
+
+        val outsideText = fullActiveScript.substring(0, blockStartOffset) + "\n" + fullActiveScript.substring(blockEndOffset + 1)
+        val outsideTokens = tokenize(outsideText)
+        checkExternalRunTokens(outsideTokens, allowSecondRootCheck = true, runAliases = runAliases)
+
+        val block = fullActiveScript.substring(blockStartOffset, blockEndOffset + 1)
+        val blockTokens = tokenize(block.substringAfter('{').substringBeforeLast('}'))
+        val runsMatch = findNamedChildBlock(blockTokens, "runs")
+        // Also scan tokens inside minecraft/legacyForge OUTSIDE the primary `runs { ... }` block
+        // (e.g., `minecraft { runs { data { ... } } runs.data.args '--existing-mod', 'addon' }`).
+        val blockOutsideRuns = if (runsMatch != null) {
+            blockTokens.subList(0, runsMatch.second) + listOf("\n") + blockTokens.subList(runsMatch.third + 1, blockTokens.size)
+        } else {
+            blockTokens
+        }
+        checkExternalRunTokens(blockOutsideRuns, allowSecondRootCheck = false, runAliases = runAliases)
+
+        val runs = runsMatch?.first
+        if (runs != null) {
+            // Check indirect/dynamic data references inside `runs { ... }` (excluding direct `data { ... }`)
+            val dataMatch = findNamedChildBlock(runs, "data")
+            val runsOutsideData = if (dataMatch != null) {
+                runs.subList(0, dataMatch.second) + listOf("\n") + runs.subList(dataMatch.third + 1, runs.size)
+            } else {
+                runs
+            }
+            checkRunsInnerLookups(runsOutsideData, runAliases)
+            for (shared in listOf("configureEach", "all", "matching")) {
+                if (child(runs, shared)?.any { it in argKeywords } == true) {
+                    refuse("shared run arguments")
+                }
+            }
+        }
+
+        val data = runs?.let { child(it, "data") }
+        val args = if (data != null) extractDataRunArgs(data) else emptyList()
+        return buildPlanFromArgs(args, outsideTokens)
+    }
+
+    /**
+     * Strip comments and triple-quoted strings while preserving character offsets for Kotlin DSL
+     * `build.gradle.kts` scripts so `analyzeKotlinScript` can be invoked directly by both
+     * `BuildSystemPass.preflightDataRunInputs` and `ForgeGradleKotlinModule.migrate`.
+     */
+    private fun stripCommentsAndRawStringsKotlin(text: String): String {
+        val out = StringBuilder(text.length)
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n && text[i] != '\n') {
+                        out.append(' ')
+                        i++
+                    }
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    out.append("  ")
+                    i += 2
+                    while (i < n) {
+                        if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                            out.append("  ")
+                            i += 2
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                c == '"' && i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"' -> {
+                    out.append("   ")
+                    i += 3
+                    while (i < n) {
+                        if (text[i] == '"' && i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"') {
+                            out.append("   ")
+                            i += 3
+                            break
+                        }
+                        out.append(if (text[i] == '\n') '\n' else ' ')
+                        i++
+                    }
+                }
+                c == '"' -> {
+                    out.append(c)
+                    i++
+                    while (i < n) {
+                        val ch = text[i]
+                        out.append(ch)
+                        i++
+                        if (ch == '\\' && i < n) {
+                            out.append(text[i])
+                            i++
+                            continue
+                        }
+                        if (ch == '"' || ch == '\n') break
+                    }
+                }
+                else -> {
+                    out.append(c)
+                    i++
+                }
+            }
+        }
+        return out.toString()
+    }
+
+    private fun maskCommentsAndStringsKotlin(text: String): String {
+        val active = stripCommentsAndRawStringsKotlin(text)
+        val out = StringBuilder(active.length)
+        var i = 0
+        val n = active.length
+        while (i < n) {
+            val c = active[i]
+            if (c == '"') {
+                out.append(' ')
+                i++
+                while (i < n) {
+                    val ch = active[i]
+                    if (ch == '\\' && i + 1 < n) {
+                        out.append(' ')
+                        out.append(if (active[i + 1] == '\n') '\n' else ' ')
+                        i += 2
+                        continue
+                    }
+                    if (ch == '\n') {
+                        out.append('\n')
+                        i++
+                        break
+                    }
+                    out.append(' ')
+                    i++
+                    if (ch == '"') break
+                }
+            } else {
+                out.append(c)
+                i++
+            }
+        }
+        return out.toString()
+    }
+
+    private fun findMatchingBraceOffset(text: String, openBrace: Int): Int {
+        var depth = 0
+        var i = openBrace
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '{') depth++
+            else if (ch == '}') {
+                depth--
+                if (depth == 0) return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    /**
+     * Enforce the exact same pre-write data-run contract on ForgeGradle Kotlin-DSL multi-module
+     * scripts (`configure<UserDevExtension> { runs { create("data") { ... } } }`).
+     * Returns `null` when no `data` run is configured (preserving existing client/server modules
+     * without widening refusal scope), a proven [DataRunPlan] when a statically provable `data` run
+     * is present, or throws via [refuse] on any missing `--output`, dynamic key/arg, or indirect config.
+     */
+    fun analyzeKotlinScript(rawScript: String): DataRunPlan? {
+        val active = stripCommentsAndRawStringsKotlin(rawScript)
+        val codeOnly = maskCommentsAndStringsKotlin(rawScript)
+        val userDevRegex = Regex("""(?:^|\n)[ \t]*(?:extensions\s*\.\s*)?configure\s*<\s*(?:[\w.]+\.)?UserDevExtension\s*>\s*\{""")
+        val matches = userDevRegex.findAll(codeOnly).toList()
+        if (matches.isEmpty()) return null
+        if (matches.size > 1) refuse("multiple configure<UserDevExtension> blocks")
+
+        val match = matches.single()
+        val braceStart = match.range.last
+        val blockEnd = findMatchingBraceOffset(codeOnly, braceStart)
+        if (blockEnd <= braceStart) refuse("unbalanced configure<UserDevExtension> block")
+
+        val fullTokens = tokenize(active)
+        val runAliases = collectRunAliases(fullTokens)
+        val outsideText = active.substring(0, match.range.first) + "\n" + active.substring(blockEnd + 1)
+        val outsideTokens = tokenize(outsideText)
+        checkExternalRunTokens(outsideTokens, allowSecondRootCheck = false, runAliases = runAliases)
+
+        val block = active.substring(match.range.first, blockEnd + 1)
+        val blockTokens = tokenize(block.substringAfter('{').substringBeforeLast('}'))
+        val runsMatch = findNamedChildBlock(blockTokens, "runs")
+        val blockOutsideRuns = if (runsMatch != null) {
+            blockTokens.subList(0, runsMatch.second) + listOf("\n") + blockTokens.subList(runsMatch.third + 1, blockTokens.size)
+        } else {
+            blockTokens
+        }
+        checkExternalRunTokens(blockOutsideRuns, allowSecondRootCheck = false, runAliases = runAliases)
+
+        val runs = runsMatch?.first ?: return null
+        for (shared in listOf("configureEach", "all", "matching")) {
+            if (child(runs, shared)?.any { it in argKeywords } == true) {
+                refuse("shared run arguments")
+            }
+        }
+
+        // Scan depth-0 run declarations in Kotlin `runs { ... }`
+        var dataBody: List<String>? = null
+        val nonDataTokens = mutableListOf<String>()
+        var idx = 0
+        var braceDepth = 0
+        while (idx < runs.size) {
+            val tok = runs[idx]
+            if (braceDepth == 0 && tok in namedRunLookups) {
+                val lp = nextNonNl(runs, idx + 1)
+                if (lp < runs.size && runs[lp] == "(") {
+                    val rp = matchingClose(runs, lp, "(", ")")
+                    if (rp < 0) refuse("unbalanced runs $tok call")
+                    val argSlice = runs.subList(lp + 1, rp).filter { it != "\n" }
+                    val (keySlice, hasExtraArgs) = firstCallArg(argSlice)
+                    val staticKey = if (keySlice.size == 1 && isStaticStringLiteral(keySlice[0])) {
+                        unquote(keySlice[0])
+                    } else null
+                    if (staticKey == null) {
+                        refuse("dynamic runs.$tok configuration")
+                    }
+                    if (staticKey == "data") {
+                        if (hasExtraArgs) {
+                            refuse("indirect data configuration")
+                        }
+                        val lb = nextNonNl(runs, rp + 1)
+                        if (lb >= runs.size || runs[lb] != "{") {
+                            refuse("indirect data configuration")
+                        }
+                        val rb = matchingClose(runs, lb, "{", "}")
+                        if (rb < 0) refuse("unbalanced data run block")
+                        if (dataBody != null) refuse("multiple data blocks")
+                        dataBody = runs.subList(lb + 1, rb)
+                        idx = rb + 1
+                        continue
+                    }
+                    // Static non-data run (e.g., create("client") { ... }): keep tokens for nested checks
+                    nonDataTokens.addAll(runs.subList(idx, rp + 1))
+                    idx = rp + 1
+                    continue
+                }
+            }
+            if (braceDepth == 0 && tok == "data") {
+                val nx = nextNonNl(runs, idx + 1)
+                if (nx < runs.size && runs[nx] == "{") {
+                    val rb = matchingClose(runs, nx, "{", "}")
+                    if (rb < 0) refuse("unbalanced data run block")
+                    if (dataBody != null) refuse("multiple data blocks")
+                    dataBody = runs.subList(nx + 1, rb)
+                    idx = rb + 1
+                    continue
+                }
+            }
+            if (tok == "{") braceDepth++
+            else if (tok == "}" && braceDepth > 0) braceDepth--
+            nonDataTokens += tok
+            idx++
+        }
+
+        checkRunsInnerLookups(nonDataTokens, runAliases)
+
+        val foundData = dataBody ?: return null
+        val args = extractDataRunArgs(foundData)
+        return buildPlanFromArgs(args, outsideTokens)
     }
 }

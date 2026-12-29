@@ -54,7 +54,8 @@ internal class LegacyMigrationInventoryPrepass(
     private val sourceBinding: LegacyMigrationSourceBinding,
     private val sourcePreflight: LegacyMigrationSourcePreflight,
     private val sourcePlatform: LegacyMigrationSourcePlatformGate =
-        LegacyMigrationSourcePlatformGate { true }
+        LegacyMigrationSourcePlatformGate { true },
+    private val buildPreflight: ((Path) -> List<String>)? = null
 ) : ProjectScopedPass {
     override val name = "Legacy migration dependency inventory"
     override val order = -1
@@ -69,7 +70,8 @@ internal class LegacyMigrationInventoryPrepass(
         inventory = ProductionLegacyMigrationInventoryDriver(buildSystemPass),
         sourceBinding = ProjectInputLegacyMigrationSourceBinding,
         sourcePreflight = ProductionLegacyMigrationSourcePreflight,
-        sourcePlatform = ReviewedSourceDeclarationGate
+        sourcePlatform = ReviewedSourceDeclarationGate,
+        buildPreflight = buildSystemPass::preflightDataRunContract
     )
 
     override fun analyze(projectDir: Path): PassResult =
@@ -80,6 +82,10 @@ internal class LegacyMigrationInventoryPrepass(
 
     private fun prepare(projectDir: Path, dryRun: Boolean): PassResult {
         val owner = projectDir.toAbsolutePath().normalize()
+        val dataContractErrors = buildPreflight?.invoke(owner).orEmpty()
+        if (dataContractErrors.isNotEmpty()) {
+            return PassResult(name, emptyList(), errors = dataContractErrors)
+        }
         val leaf = GradleModLayout.modModule(owner).toAbsolutePath().normalize()
         val surface = try {
             detector.detect(owner, leaf)

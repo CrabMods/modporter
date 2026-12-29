@@ -294,6 +294,159 @@ class BuildSystemPass(
     }
 
     /**
+     * Replace Gradle property identifier patterns ONLY in executable code and GString
+     * interpolations (`${...}` or `$ident` inside double-quoted strings), NEVER inside comments
+     * or plain quoted strings (such as `file('src/mc_version/out')` or `"src/mc_version/out"`).
+     */
+    private fun replaceGradlePropertyReferences(
+        text: String,
+        rules: List<Pair<Regex, String>>
+    ): String {
+        fun applyRules(segment: String): String {
+            var current = segment
+            for ((regex, replacement) in rules) {
+                current = current.replace(regex, replacement)
+            }
+            return current
+        }
+
+        val out = StringBuilder(text.length)
+        val codeBuf = StringBuilder()
+        fun flushCode() {
+            if (codeBuf.isNotEmpty()) {
+                out.append(applyRules(codeBuf.toString()))
+                codeBuf.clear()
+            }
+        }
+
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            val c = text[i]
+            when {
+                c == '/' && i + 1 < n && text[i + 1] == '/' -> {
+                    flushCode()
+                    val start = i
+                    i += 2
+                    while (i < n && text[i] != '\n') i++
+                    out.append(text, start, i)
+                }
+                c == '/' && i + 1 < n && text[i + 1] == '*' -> {
+                    flushCode()
+                    val start = i
+                    i += 2
+                    while (i < n) {
+                        if (text[i] == '*' && i + 1 < n && text[i + 1] == '/') {
+                            i += 2
+                            break
+                        }
+                        i++
+                    }
+                    out.append(text, start, i)
+                }
+                c == '\'' && i + 2 < n && text[i + 1] == '\'' && text[i + 2] == '\'' -> {
+                    flushCode()
+                    val start = i
+                    i += 3
+                    while (i < n) {
+                        if (text[i] == '\\' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        if (text[i] == '\'' && i + 2 < n && text[i + 1] == '\'' && text[i + 2] == '\'') {
+                            i += 3
+                            break
+                        }
+                        i++
+                    }
+                    out.append(text, start, i)
+                }
+                c == '\'' -> {
+                    flushCode()
+                    val start = i
+                    i++
+                    while (i < n) {
+                        val ch = text[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            i += 2
+                            continue
+                        }
+                        i++
+                        if (ch == '\'' || ch == '\n') break
+                    }
+                    out.append(text, start, i)
+                }
+                c == '"' -> {
+                    flushCode()
+                    val triple = i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"'
+                    if (triple) {
+                        out.append("\"\"\"")
+                        i += 3
+                    } else {
+                        out.append('"')
+                        i++
+                    }
+                    while (i < n) {
+                        val ch = text[i]
+                        if (ch == '\\' && i + 1 < n) {
+                            out.append(text, i, i + 2)
+                            i += 2
+                            continue
+                        }
+                        if (triple && ch == '"' && i + 2 < n && text[i + 1] == '"' && text[i + 2] == '"') {
+                            out.append("\"\"\"")
+                            i += 3
+                            break
+                        }
+                        if (!triple && (ch == '"' || ch == '\n')) {
+                            out.append(ch)
+                            i++
+                            break
+                        }
+                        if (ch == '$' && i + 1 < n && text[i + 1] == '{') {
+                            out.append("\${")
+                            i += 2
+                            val exprStart = i
+                            var braceDepth = 1
+                            while (i < n && braceDepth > 0) {
+                                val ec = text[i]
+                                if (ec == '{') braceDepth++
+                                else if (ec == '}') braceDepth--
+                                if (braceDepth > 0) i++
+                            }
+                            val exprEnd = i
+                            if (exprEnd > exprStart) {
+                                out.append(replaceGradlePropertyReferences(text.substring(exprStart, exprEnd), rules))
+                            }
+                            if (i < n && text[i] == '}') {
+                                out.append('}')
+                                i++
+                            }
+                            continue
+                        }
+                        if (ch == '$' && i + 1 < n && (text[i + 1].isLetter() || text[i + 1] == '_')) {
+                            out.append('$')
+                            i++
+                            val identStart = i
+                            while (i < n && (text[i].isLetterOrDigit() || text[i] == '_' || text[i] == '.')) i++
+                            out.append(applyRules(text.substring(identStart, i)))
+                            continue
+                        }
+                        out.append(ch)
+                        i++
+                    }
+                }
+                else -> {
+                    codeBuf.append(c)
+                    i++
+                }
+            }
+        }
+        flushCode()
+        return out.toString()
+    }
+
+    /**
      * Find the exclusive end offset of a Gradle dependency statement starting at [startIndex],
      * respecting quoted literals (including GString braces), multiline strings, and balanced `(...)`,
      * and stopping cleanly before top-level `;`, `}`, `{`, line comments, block comments, or newline.
@@ -348,6 +501,11 @@ class BuildSystemPass(
         return end
     }
 
+    internal fun preflightDataRunContract(projectDir: Path): List<String> {
+        val moduleDir = GradleModLayout.modModule(projectDir)
+        return preflightDataRunInputs(projectDir, moduleDir).first
+    }
+
     private fun preflightDataRunInputs(projectDir: Path, moduleDir: Path): Pair<List<String>, Map<Path, List<String>>> {
         val errors = mutableListOf<String>()
         val resourceRootsByModule = mutableMapOf<Path, List<String>>()
@@ -360,6 +518,17 @@ class BuildSystemPass(
         for (file in candidates) {
             if (!file.exists()) continue
             val content = file.readText()
+            if (file.fileName.toString() == "build.gradle.kts" && ForgeGradleKotlinModule.applies(content)) {
+                try {
+                    val plan = DataRunInputs.analyzeKotlinScript(content)
+                    if (plan != null) {
+                        resourceRootsByModule[file.parent.toAbsolutePath().normalize()] = plan.resourceRoots
+                    }
+                } catch (e: Exception) {
+                    errors.add("Failed to transform ${file.fileName}: ${e.message}")
+                }
+                continue
+            }
             val active = stripGradleCommentsAndMultilineStrings(content)
             val codeOnly = maskGradleCommentsAndAllStrings(content)
             var matchedForgeBlock = false
@@ -388,6 +557,12 @@ class BuildSystemPass(
         return errors to resourceRootsByModule
     }
 
+    private sealed interface ManagedFileSnapshot {
+        data object Absent : ManagedFileSnapshot
+        data class RegularFile(val bytes: ByteArray) : ManagedFileSnapshot
+        data class PreservedNonRegular(val symlinkTarget: Path?) : ManagedFileSnapshot
+    }
+
     private fun managedBuildFilePaths(projectDir: Path, moduleDir: Path): List<Path> = linkedSetOf(
         moduleDir.resolve("build.gradle"),
         moduleDir.resolve("build.gradle.kts"),
@@ -403,22 +578,37 @@ class BuildSystemPass(
         projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")
     ).map { it.toAbsolutePath().normalize() }
 
-    private fun captureManagedBuildFiles(paths: List<Path>): Map<Path, ByteArray?> =
+    private fun captureManagedBuildFiles(paths: List<Path>): Map<Path, ManagedFileSnapshot> =
         paths.associateWith { path ->
-            if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) Files.readAllBytes(path) else null
+            when {
+                !Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) -> ManagedFileSnapshot.Absent
+                Files.isSymbolicLink(path) -> ManagedFileSnapshot.PreservedNonRegular(Files.readSymbolicLink(path))
+                Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) ->
+                    ManagedFileSnapshot.RegularFile(Files.readAllBytes(path))
+                else -> ManagedFileSnapshot.PreservedNonRegular(null)
+            }
         }
 
-    private fun rollbackManagedBuildFiles(snapshot: Map<Path, ByteArray?>) {
-        for ((path, originalBytes) in snapshot) {
-            if (originalBytes == null) {
-                Files.deleteIfExists(path)
-            } else {
-                path.parent?.createDirectories()
-                val current = if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
-                    Files.readAllBytes(path)
-                } else null
-                if (current == null || !current.contentEquals(originalBytes)) {
-                    Files.write(path, originalBytes)
+    private fun rollbackManagedBuildFiles(snapshot: Map<Path, ManagedFileSnapshot>) {
+        for ((path, entry) in snapshot) {
+            when (entry) {
+                ManagedFileSnapshot.Absent -> {
+                    if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        Files.deleteIfExists(path)
+                    }
+                }
+                is ManagedFileSnapshot.PreservedNonRegular -> {
+                    // Never delete or overwrite a pre-existing symbolic link or non-regular entry on rollback.
+                }
+                is ManagedFileSnapshot.RegularFile -> {
+                    if (Files.isSymbolicLink(path)) continue
+                    path.parent?.createDirectories()
+                    val current = if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        Files.readAllBytes(path)
+                    } else null
+                    if (current == null || !current.contentEquals(entry.bytes)) {
+                        Files.write(path, entry.bytes)
+                    }
                 }
             }
         }
@@ -460,7 +650,10 @@ class BuildSystemPass(
             provenResourceRoots = moduleResourceRoots,
             rollbackSnapshot = rollbackSnapshot
         )
-        if (module.errors.any { it.startsWith("Failed to transform build.gradle") }) {
+        if (module.errors.any {
+                it.startsWith("Failed to transform ") || it.startsWith("Failed to update gradle-wrapper.properties")
+            }
+        ) {
             if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
             return PassResult(name, emptyList(), module.errors, module.skipped, notes = module.notes)
         }
@@ -479,7 +672,13 @@ class BuildSystemPass(
                 return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
-        updateGradleWrapper(projectDir, dryRun, changes)
+        try {
+            updateGradleWrapper(projectDir, dryRun, changes)
+        } catch (e: Exception) {
+            errors.add("Failed to update gradle-wrapper.properties: ${e.message}")
+            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+            return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
+        }
         if (dependencyOnly == null) {
             try {
                 changes.addAll(BuildSrcPlugins.migrate(projectDir, dryRun))
@@ -507,7 +706,7 @@ class BuildSystemPass(
         dependencyOnly: DependencyOnlyContext?,
         plannedChanges: List<Change>,
         provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources"),
-        rollbackSnapshot: Map<Path, ByteArray?> = emptyMap()
+        rollbackSnapshot: Map<Path, ManagedFileSnapshot> = emptyMap()
     ): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -541,7 +740,13 @@ class BuildSystemPass(
         } else null
         if (kotlinModuleModId != null) {
             // a module script of a multi-project build is migrated statement by statement
-            changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun))
+            try {
+                changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun))
+            } catch (e: Exception) {
+                errors.add("Failed to transform build.gradle.kts: ${e.message}")
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                return PassResult(name, emptyList(), errors, notes = notes)
+            }
         } else if (buildGradleKts.exists()) {
             try {
                 val result = transformBuildGradle(
@@ -570,6 +775,8 @@ class BuildSystemPass(
                     errors.addAll(result.second)
                 } catch (e: Exception) {
                     errors.add("Failed to transform $settingsFile: ${e.message}")
+                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    return PassResult(name, emptyList(), errors, notes = notes)
                 }
             }
         }
@@ -587,11 +794,23 @@ class BuildSystemPass(
                 ruleId = "build-create-settings"
             ))
             if (!dryRun) {
-                settingsPath.writeText(SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName))
+                try {
+                    settingsPath.writeText(SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName))
+                } catch (e: Exception) {
+                    errors.add("Failed to transform settings.gradle: ${e.message}")
+                    if (rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    return PassResult(name, emptyList(), errors, notes = notes)
+                }
             }
         }
 
-        updateGradleWrapper(projectDir, dryRun, changes)
+        try {
+            updateGradleWrapper(projectDir, dryRun, changes)
+        } catch (e: Exception) {
+            errors.add("Failed to update gradle-wrapper.properties: ${e.message}")
+            if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+            return PassResult(name, emptyList(), errors, notes = notes)
+        }
 
         try {
             changes.addAll(GradleJavaVersionMigration().migrate(projectDir, dryRun))
@@ -1618,15 +1837,19 @@ class BuildSystemPass(
 
         content = addMavenRepositoryContentFilters(content, file, changes)
 
-        // 6. Replace forge version property references (careful not to double-prefix).
+        // 6. Replace forge version property references (careful not to double-prefix; code & GString
+        // interpolations only so quoted file paths are never rewritten).
         // GradleJavaVersionMigration owns Java target updates for this build and every applied or
         // subproject script so comments and string literals remain untouched.
-        // Handle forge_version_range -> neoforge_version_range first (more specific)
-        content = content.replace("forge_version_range", "neoforge_version_range")
-        // Then forge_version -> neo_forge_version (avoid matching neo_forge_version again)
-        content = content.replace(Regex("""(?<!neo_)\bforge_version\b"""), "neo_forge_version")
-        content = content.replace(Regex("""\bneoforge_version\b"""), "neo_forge_version")
-        content = content.replace(Regex("""\bforgeVersion\b"""), "neoForgeVersion")
+        content = replaceGradlePropertyReferences(
+            content,
+            listOf(
+                Regex("""\bforge_version_range\b""") to "neoforge_version_range",
+                Regex("""(?<!neo_)\bforge_version\b""") to "neo_forge_version",
+                Regex("""\bneoforge_version\b""") to "neo_forge_version",
+                Regex("""\bforgeVersion\b""") to "neoForgeVersion"
+            )
+        )
         // Also replace property key neoforge_version -> neo_forge_version in maps/references
         content = content.replace("neoforge_version            : neoforge_version", "neo_forge_version            : neo_forge_version")
 
@@ -1850,12 +2073,18 @@ class BuildSystemPass(
         }
         content = migrateForgeGradleReobfuscationDsl(content, changes, errors, file)
 
-        // 14. Replace old property references in build.gradle body
-        content = content.replace(Regex("""\bproject\.mc_version\b"""), "project.minecraft_version")
-        content = content.replace(Regex("""\bmc_version\b"""), "minecraft_version")
-        content = content.replace(Regex("""\bmcversion\b"""), "minecraft_version")
-        content = content.replace(Regex("""\bmcVersion\b"""), "minecraft_version")
-        content = content.replace(Regex("""(?<!neo_)\bforgeversion\b"""), "neo_forge_version")
+        // 14. Replace old property references in build.gradle body (code and GString interpolations only;
+        // never rewrite plain quoted string paths like file('src/mc_version/out') or "src/mc_version/out").
+        content = replaceGradlePropertyReferences(
+            content,
+            listOf(
+                Regex("""\bproject\.mc_version\b""") to "project.minecraft_version",
+                Regex("""\bmc_version\b""") to "minecraft_version",
+                Regex("""\bmcversion\b""") to "minecraft_version",
+                Regex("""\bmcVersion\b""") to "minecraft_version",
+                Regex("""(?<!neo_)\bforgeversion\b""") to "neo_forge_version"
+            )
+        )
 
         // 15. Remove MixinConfigs from jar manifest
         content = content.replace(Regex("""^\s*"MixinConfigs"\s*:.*$""", RegexOption.MULTILINE), "")

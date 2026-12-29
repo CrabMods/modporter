@@ -36,6 +36,7 @@ internal object ForgeGradleKotlinModule {
     fun migrate(file: Path, modId: String, neoForgeVersion: String, dryRun: Boolean): List<Change> {
         val original = file.readText()
         if (!applies(original)) return emptyList()
+        val dataPlan = DataRunInputs.analyzeKotlinScript(original)
         val newline = if (original.contains("\r\n")) "\r\n" else "\n"
         val statements = KotlinScriptStatements.split(original)
         // the default java variants are skipped only to publish the reobfuscated ones instead
@@ -44,7 +45,7 @@ internal object ForgeGradleKotlinModule {
         val runClasspathParents = runClasspathParents(statements)
         val migrated = statements
             .filterNot { reobfVariants && skippedDefaults.containsMatchIn(it) }
-            .mapNotNull { statement -> migrateStatement(statement, modId, neoForgeVersion, newline, runClasspathParents) }
+            .mapNotNull { statement -> migrateStatement(statement, modId, neoForgeVersion, newline, runClasspathParents, dataPlan) }
             // the resource migration renames the mod metadata the build expands
             .map { it.replace("\"META-INF/mods.toml\"", "\"META-INF/neoforge.mods.toml\"") }
         val result = migrated.joinToString("").replace(Regex("""(\r?\n){3,}"""), "$newline$newline")
@@ -70,7 +71,14 @@ internal object ForgeGradleKotlinModule {
         return Regex("""extendsFrom\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)""").findAll(creation).map { it.groupValues[1].trim() }.toList()
     }
 
-    private fun migrateStatement(statement: String, modId: String, neoForgeVersion: String, newline: String, runClasspathParents: List<String>): String? {
+    private fun migrateStatement(
+        statement: String,
+        modId: String,
+        neoForgeVersion: String,
+        newline: String,
+        runClasspathParents: List<String>,
+        dataPlan: DataRunPlan?
+    ): String? {
         val code = statement.trim()
         return when {
             code.startsWith("import net.minecraftforge.gradle.") -> null
@@ -78,7 +86,7 @@ internal object ForgeGradleKotlinModule {
                 .replace(Regex("""id\s*\(\s*"net\.minecraftforge\.gradle"\s*\)"""), "id(\"net.neoforged.moddev\")")
                 .replace(Regex("""(?m)^[ \t]*id\s*\(\s*"org\.spongepowered\.mixin"\s*\)[^\r\n]*\r?\n"""), "")
             Regex("""^configure\s*<\s*(?:[\w.]+\.)?UserDevExtension\s*>""").containsMatchIn(code) ->
-                neoForgeBlock(statement, modId, neoForgeVersion, newline, runClasspathParents)
+                neoForgeBlock(statement, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
             Regex("""^configure\s*<\s*(?:[\w.]+\.)?MixinExtension\s*>""").containsMatchIn(code) -> null
             Regex("""\breobf|RenameJarInPlace""").containsMatchIn(code) -> null
             code.startsWith("repositories") && code.contains("maven.minecraftforge.net") && !hasOtherRepository(code) -> null
@@ -102,7 +110,14 @@ internal object ForgeGradleKotlinModule {
     private fun hasOtherRepository(code: String): Boolean =
         Regex("""\bmaven\s*\{""").findAll(code).count() > 1 || Regex("""\b(?:mavenCentral|mavenLocal|google)\s*\(""").containsMatchIn(code)
 
-    private fun neoForgeBlock(statement: String, modId: String, neoForgeVersion: String, newline: String, runClasspathParents: List<String>): String {
+    private fun neoForgeBlock(
+        statement: String,
+        modId: String,
+        neoForgeVersion: String,
+        newline: String,
+        runClasspathParents: List<String>,
+        dataPlan: DataRunPlan?
+    ): String {
         val accessTransformers = Regex("""accessTransformer\s*\(\s*(file\s*\(\s*"[^"]+"\s*\)|"[^"]+")\s*\)""").findAll(statement)
             .map { it.groupValues[1] }.toList()
         val runNames = Regex("""\bcreate\s*\(\s*"(\w+)"""").findAll(statement).map { it.groupValues[1] }.toSet()
@@ -124,6 +139,14 @@ internal object ForgeGradleKotlinModule {
         if ("server" in runNames || runNames.isEmpty()) {
             lines += listOf("        register(\"server\") {", "            server()", "            programArgument(\"--nogui\")", "        }")
         }
+        if (dataPlan != null) {
+            lines += listOf(
+                "        register(\"data\") {",
+                "            data()",
+                "            programArguments.addAll(${dataPlan.kotlinProgramArgumentsLine})",
+                "        }"
+            )
+        }
         lines += listOf(
             "        register(\"gameTestServer\") {",
             "            type = \"gameTestServer\"",
@@ -142,6 +165,14 @@ internal object ForgeGradleKotlinModule {
             "    toolchain.languageVersion.set(JavaLanguageVersion.of(21))",
             "}"
         )
+        if (dataPlan?.generatedResourceDir != null) {
+            lines += listOf(
+                "",
+                "sourceSets.named(\"main\") {",
+                "    resources.srcDir(\"${dataPlan.generatedResourceDir}\")",
+                "}"
+            )
+        }
         if (runClasspathParents.isNotEmpty()) {
             lines += listOf("", "configurations.named(\"additionalRuntimeClasspath\") {")
             runClasspathParents.forEach { lines += "    extendsFrom($it)" }

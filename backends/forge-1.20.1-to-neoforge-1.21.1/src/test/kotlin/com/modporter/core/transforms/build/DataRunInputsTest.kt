@@ -1,9 +1,18 @@
 package com.modporter.core.transforms.build
 
+import com.modporter.core.pipeline.PassSkipReason
+import com.modporter.core.pipeline.Pipeline
+import com.modporter.mapping.MappingDatabase
+import com.modporter.platforms.PlatformProfiles
+import com.modporter.registry.PipelineOptions
+import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.legacy.Forge1201ToNeo1211RulePackProvider
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.security.MessageDigest
 import kotlin.io.path.createDirectories
@@ -36,14 +45,35 @@ class DataRunInputsTest {
     private fun snapshotProject(dir: Path): Map<String, String> {
         val result = sortedMapOf<String, String>()
         Files.walk(dir).use { stream ->
-            stream.filter { Files.isRegularFile(it) }.forEach { file ->
-                val rel = dir.relativize(file).toString().replace('\\', '/')
-                val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file))
-                    .joinToString("") { "%02x".format(it) }
-                result[rel] = digest
+            stream.filter { it != dir }.forEach { entry ->
+                val rel = dir.relativize(entry).toString().replace('\\', '/')
+                when {
+                    Files.isSymbolicLink(entry) -> result[rel] = "SYMLINK:${Files.readSymbolicLink(entry)}"
+                    Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS) -> result["$rel/"] = "DIR"
+                    Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS) -> {
+                        val digest = MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(entry))
+                            .joinToString("") { "%02x".format(it) }
+                        result[rel] = "FILE:$digest"
+                    }
+                }
             }
         }
         return result
+    }
+
+    private fun runFullForgePipeline(projectDir: Path, dryRun: Boolean) = run {
+        val route = requireNotNull(MigrationRoutes.get("forge2neo"))
+        val context = MigrationContext(
+            route,
+            PlatformProfiles.get(route.source),
+            PlatformProfiles.get(route.target)
+        )
+        val passes = Forge1201ToNeo1211RulePackProvider().create(
+            context,
+            PipelineOptions(offline = true, resolveDeps = false),
+            MappingDatabase.load("/mappings/forge2neo")
+        )
+        Pipeline(passes, dryRun = dryRun, migrationContext = context).run(projectDir)
     }
 
     private fun createMultiFileProject(buildGradle: String, includeSettings: Boolean = true): Path {
@@ -487,6 +517,28 @@ class DataRunInputsTest {
                 script("$validPrefix, '--unknown-flag'"),
                 "Cannot prove data run inputs: unknown option '--unknown-flag'"
             ),
+            // P2-01: Restored legacy negative cases from parent DataRunInputsTest.kt:55,61-62,74
+            // with a legal --output prefix so their original refusal reasons are preserved unmasked.
+            Triple(
+                "P2-01 legacy provider someProvider.get()",
+                script("$validPrefix, '--existing-mod', someProvider.get()"),
+                "Cannot prove data run inputs: dynamic existing mod ID"
+            ),
+            Triple(
+                "P2-01 legacy provider modProvider.get()",
+                script("$validPrefix, '--existing-mod', modProvider.get()"),
+                "Cannot prove data run inputs: dynamic existing mod ID"
+            ),
+            Triple(
+                "P2-01 legacy conditional branch inside data block",
+                script("$validPrefix\nif (dev) { args '--existing-mod', 'maybe' }"),
+                "Cannot prove data run inputs: conditional or indirect arguments"
+            ),
+            Triple(
+                "P2-01 legacy variable args values",
+                script("$validPrefix\nargs values"),
+                "Cannot prove data run inputs: dynamic option"
+            ),
         )
 
         for ((label, buildGradle, expectedReason) in exactReasonCases) {
@@ -527,5 +579,357 @@ class DataRunInputsTest {
         )
         assertTrue(result.changes.isEmpty(), "Early-exit rollback must report 0 applied changes")
         assertEquals(before, snapshotProject(proj), "Rollback after early exit must restore exact full-path tree digest!")
+    }
+
+    // ─── P1-06: Project-Level Pre-Write Gate & True 0-Write Isolation Across Java/Resources/Build ─
+
+    @Test fun fullPipelineRefusalLeavesConvertibleJavaResourcesAndBuildZeroWrite_P1_06() {
+        val refusalScripts = listOf(
+            "missing --output" to script("args '--mod', 'sample', '--all'"),
+            "dynamic concat key" to script(
+                "args '--mod', mod_id, '--server', '--output', file('src/generated/resources/')",
+                extra = "minecraft.runs['da' + 'ta'].args '--existing-mod', 'addon'"
+            ),
+            "closure arg data({...})" to """
+                plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+                minecraft {
+                    runs {
+                        data({ args '--mod', 'sample', '--all' })
+                    }
+                }
+                dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent(),
+        )
+        for ((label, buildGradle) in refusalScripts) {
+            val proj = createMultiFileProject(buildGradle, includeSettings = true)
+            // Add realistic convertible Forge 1.20.1 Java code + pack.mcmeta so earlier passes WOULD mutate if not gated!
+            proj.resolve("src/main/java/com/example/sample/SampleMod.java").writeText("""
+                package com.example.sample;
+                import net.minecraftforge.common.MinecraftForge;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod("sample")
+                public class SampleMod {
+                    public SampleMod() {
+                        MinecraftForge.EVENT_BUS.register(this);
+                    }
+                }
+            """.trimIndent())
+            proj.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"description":"Sample","pack_format":15}}""")
+            val before = snapshotProject(proj)
+
+            val dry = runFullForgePipeline(proj, dryRun = true)
+            assertTrue(dry.totalErrors > 0, "$label (dry): expected pipeline error")
+            assertEquals(before, snapshotProject(proj), "$label (dry): mutated project!")
+
+            val apply = runFullForgePipeline(proj, dryRun = false)
+            assertTrue(apply.totalErrors > 0, "$label (apply): expected pipeline error")
+            assertTrue(
+                apply.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it },
+                "$label: missing data-contract refusal reason: ${apply.passResults.flatMap { it.errors }}"
+            )
+            assertEquals(
+                dry.passResults.map { it.passName to it.errors },
+                apply.passResults.map { it.passName to it.errors },
+                "$label: dry-run vs apply mismatch!"
+            )
+            val unrunNames = apply.unrunPasses.filter { it.reason == PassSkipReason.EARLIER_FAILURE }.map { it.passName }.toSet()
+            assertTrue("Text Replacement" in unrunNames, "$label: Text Replacement must not run after preflight refusal")
+            assertTrue("Resource Migration" in unrunNames, "$label: Resource Migration must not run after preflight refusal")
+            assertTrue("Build System" in unrunNames, "$label: Build System must not run after preflight refusal")
+            assertEquals(before, snapshotProject(proj), "$label: full-tree 0-write violated (Java/resources/build mutated)!")
+            assertTrue(proj.resolve("src/main/resources/META-INF/mods.toml").exists(), "$label: mods.toml must still exist")
+            assertFalse(proj.resolve("src/main/resources/META-INF/neoforge.mods.toml").exists(), "$label: neoforge.mods.toml must NOT be created")
+        }
+    }
+
+    // ─── P1-01 & Static Clue 1: Closure Args, Aliased/Parenthesized Receivers, Quoted Property ─
+
+    @Test fun refusesClosureArgsAliasedParenthesizedAndQuotedDataRunAccess_P1_01() {
+        val validPrefix = "args '--mod', mod_id, '--server', '--output', file('src/generated/resources/')"
+        val cases = listOf(
+            "closure arg runs { data({ ... }) }" to """
+                plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+                minecraft {
+                    runs {
+                        data({ args '--mod', 'sample', '--all' })
+                    }
+                }
+                dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+            """.trimIndent(),
+            "aliased receiver def r = minecraft.runs; r['da' + 'ta']" to script(
+                validPrefix,
+                extra = "def r = minecraft.runs\nr['da' + 'ta'].args '--existing-mod', 'addon'"
+            ),
+            "aliased receiver def r = minecraft.runs; r.data.args" to script(
+                validPrefix,
+                extra = "def r = minecraft.runs\nr.data.args '--existing-mod', 'addon'"
+            ),
+            "parenthesized receiver (minecraft.runs)['data'].args" to script(
+                validPrefix,
+                extra = "(minecraft.runs)['data'].args '--existing-mod', 'addon'"
+            ),
+            "parenthesized receiver (minecraft.runs)['da' + 'ta']" to script(
+                validPrefix,
+                extra = "(minecraft.runs)['da' + 'ta'] { args '--existing-mod', 'addon' }"
+            ),
+            "quoted property access minecraft.runs.'data'.args" to script(
+                validPrefix,
+                extra = "minecraft.runs.'data'.args '--existing-mod', 'addon'"
+            ),
+            "quoted property access minecraft.runs.\"data\"" to script(
+                validPrefix,
+                extra = "minecraft.runs.\"data\" { args '--existing-mod', 'addon' }"
+            ),
+            "external minecraft.runs.data with mods AND args still refuses" to script(
+                validPrefix,
+                extra = "minecraft.runs.data { mods { sample { source sourceSets.main } } args '--existing-mod', 'addon' }"
+            ),
+        )
+        for ((label, buildGradle) in cases) {
+            val proj = createMultiFileProject(buildGradle, includeSettings = true)
+            val before = snapshotProject(proj)
+            val res = runFullForgePipeline(proj, dryRun = false)
+            assertTrue(
+                res.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it },
+                "$label: expected refusal, got ${res.passResults.flatMap { it.errors }}"
+            )
+            assertEquals(before, snapshotProject(proj), "$label: expected 0 writes across entire project!")
+        }
+    }
+
+    // ─── Static Clue 2 & P1-03: Legal DSL Must NOT Be Refused ──────────
+
+    @Test fun legalClientDataArgAndExternalModSourcesAreNotRefused_P1_03() {
+        val clientDataProj = root.resolve("legal_client_data_arg").createDirectories()
+        clientDataProj.resolve("gradle.properties").writeText("mod_id=sample\nminecraft_version=1.20.1\n")
+        clientDataProj.resolve("build.gradle").writeText("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft {
+                runs {
+                    client { args '--username', 'data' }
+                }
+            }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent())
+        val clientRes = BuildSystemPass().apply(clientDataProj)
+        assertTrue(clientRes.errors.isEmpty(), "client '--username', 'data' must NOT be refused: ${clientRes.errors}")
+        val clientOut = clientDataProj.resolve("build.gradle").readText()
+        assertContains(clientOut, "neoForge {")
+        assertValidGroovyAst(clientOut, "legal_client_data_arg")
+
+        val modSourcesProj = root.resolve("legal_external_mod_sources").createDirectories()
+        modSourcesProj.resolve("gradle.properties").writeText("mod_id=sample\nminecraft_version=1.20.1\n")
+        modSourcesProj.resolve("build.gradle").writeText("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft {
+                mappings channel: 'official', version: '1.20.1'
+            }
+            minecraft.runs.data {
+                mods {
+                    sample {
+                        source sourceSets.main
+                    }
+                }
+            }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent())
+        val modSourcesRes = BuildSystemPass().apply(modSourcesProj)
+        assertTrue(modSourcesRes.errors.isEmpty(), "external minecraft.runs.data mods-only must NOT be refused: ${modSourcesRes.errors}")
+        val modSourcesOut = modSourcesProj.resolve("build.gradle").readText()
+        assertContains(modSourcesOut, "sourceSet(sourceSets.main)")
+        assertContains(modSourcesOut, "if (run.name != 'data') run.loadedMods.set(")
+        assertValidGroovyAst(modSourcesOut, "legal_external_mod_sources")
+    }
+
+    // ─── P1-02: Kotlin Multi-Module configure<UserDevExtension> ────────
+
+    @Test fun kotlinMultiModuleUserDevExtensionEnforcesDataContract_P1_02() {
+        fun makeMultiModuleKotlin(runsBody: String): Path {
+            val proj = root.resolve("kts_multi_${System.nanoTime()}").createDirectories()
+            proj.resolve("settings.gradle.kts").writeText("""
+                rootProject.name = "multi-sample"
+                include("forge")
+            """.trimIndent())
+            val forgeMod = proj.resolve("forge").createDirectories()
+            forgeMod.resolve("src/main/resources/META-INF").createDirectories()
+            forgeMod.resolve("src/main/resources/META-INF/mods.toml").writeText("modLoader=\"javafml\"\n[[mods]]\nmodId=\"sample\"\n")
+            forgeMod.resolve("src/main/resources/pack.mcmeta").writeText("""{"pack":{"description":"Sample","pack_format":15}}""")
+            forgeMod.resolve("src/main/java/com/example/sample").createDirectories()
+            forgeMod.resolve("src/main/java/com/example/sample/SampleMod.java").writeText("""
+                package com.example.sample;
+                import net.minecraftforge.fml.common.Mod;
+                @Mod("sample")
+                public class SampleMod {}
+            """.trimIndent())
+            forgeMod.resolve("build.gradle.kts").writeText("""
+                import net.minecraftforge.gradle.userdev.UserDevExtension
+                plugins {
+                    id("net.minecraftforge.gradle")
+                }
+                configure<UserDevExtension> {
+                    runs {
+                        $runsBody
+                    }
+                }
+                dependencies {
+                    "minecraft"("net.minecraftforge:forge:1.20.1-47.2.0")
+                }
+            """.trimIndent())
+            return proj
+        }
+
+        // 1. Missing --output in Kotlin create("data") -> pre-write refusal across entire multi-module tree
+        val missingOutProj = makeMultiModuleKotlin("""
+            create("data") {
+                args("--mod", "sample", "--all")
+            }
+        """.trimIndent())
+        val beforeMissing = snapshotProject(missingOutProj)
+        val missingRes = runFullForgePipeline(missingOutProj, dryRun = false)
+        assertTrue(
+            missingRes.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs: missing --output option" in it },
+            "Kotlin create(\"data\") missing --output must refuse pre-write: ${missingRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeMissing, snapshotProject(missingOutProj), "Kotlin multi-module refusal must produce 0 writes!")
+
+        // 2. Dynamic key create("da" + "ta") -> pre-write refusal
+        val dynKeyProj = makeMultiModuleKotlin("""
+            create("da" + "ta") {
+                args("--mod", "sample", "--all", "--output", file("src/out"))
+            }
+        """.trimIndent())
+        val beforeDyn = snapshotProject(dynKeyProj)
+        val dynRes = runFullForgePipeline(dynKeyProj, dryRun = false)
+        assertTrue(
+            dynRes.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs: dynamic runs.create configuration" in it },
+            "Kotlin dynamic create(\"da\" + \"ta\") must refuse pre-write: ${dynRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeDyn, snapshotProject(dynKeyProj), "Kotlin dynamic key refusal must produce 0 writes!")
+
+        // 3. Valid Kotlin create("data") with explicit --output -> migrated and preserved (not dropped!)
+        val validProj = makeMultiModuleKotlin("""
+            create("client") {}
+            create("data") {
+                args("--mod", "sample", "--server", "--output", file("src/datagen/generated"), "--existing", file("src/main/resources"))
+            }
+        """.trimIndent())
+        val validRes = BuildSystemPass().apply(validProj)
+        assertTrue(validRes.errors.isEmpty(), "Valid Kotlin create(\"data\") should migrate cleanly: ${validRes.errors}")
+        val migratedKts = validProj.resolve("forge/build.gradle.kts").readText()
+        assertContains(migratedKts, "register(\"data\") {")
+        assertContains(migratedKts, "data()")
+        assertContains(
+            migratedKts,
+            "programArguments.addAll(\"--mod\", \"sample\", \"--server\", \"--output\", file(\"src/datagen/generated\").getAbsolutePath(), \"--existing\", file(\"src/main/resources\").getAbsolutePath())"
+        )
+        assertContains(migratedKts, "resources.srcDir(\"src/datagen/generated\")")
+    }
+
+    // ─── P1-04: sourceSets { named('main') { setSrcDirs } }, src/mc_version/out, No Default Re-Add ─
+
+    @Test fun sourceSetsNamedMainSetSrcDirsMcVersionPathAndNoRepeatedDefaultRoot_P1_04() {
+        // 1. sourceSets { named('main') { resources.setSrcDirs(['wrong']) } } with explicit data args -> REFUSE
+        val namedSetSrcDirsProj = createMultiFileProject(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')",
+                extra = "sourceSets { named('main') { resources.setSrcDirs(['wrong']) } }"
+            ),
+            includeSettings = true
+        )
+        val beforeNamed = snapshotProject(namedSetSrcDirsProj)
+        val namedRes = runFullForgePipeline(namedSetSrcDirsProj, dryRun = false)
+        assertTrue(
+            namedRes.passResults.flatMap { it.errors }.any { "unprovable custom main.resources source directory configuration" in it },
+            "sourceSets { named('main') { resources.setSrcDirs(['wrong']) } } must refuse: ${namedRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeNamed, snapshotProject(namedSetSrcDirsProj), "Refused named('main').setSrcDirs must have 0 writes!")
+
+        // 2. Validated path file('src/mc_version/out') must NOT be corrupted to src/minecraft_version/out,
+        //    and repeated runs must NOT re-add default src/generated/resources!
+        val mcVerProj = root.resolve("mc_version_path_root").createDirectories()
+        mcVerProj.resolve("gradle.properties").writeText("mod_id=sample\nminecraft_version=1.20.1\n")
+        mcVerProj.resolve("build.gradle").writeText(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/mc_version/out')",
+                extra = """version = "${'$'}{mc_version}-1.0.0""""
+            )
+        )
+        // Put an unrelated dimension file under src/generated/resources/data to prove Run 2 does NOT re-add default root!
+        val unrelatedDefaultDim = mcVerProj.resolve("src/generated/resources/data/sample/dimension/unused.json")
+        unrelatedDefaultDim.parent.createDirectories()
+        unrelatedDefaultDim.writeText("""{"type":"sample:unused"}""")
+        val realDim = mcVerProj.resolve("src/mc_version/out/data/sample/dimension/real.json")
+        realDim.parent.createDirectories()
+        realDim.writeText("""{"type":"sample:real"}""")
+
+        val run1 = BuildSystemPass().apply(mcVerProj)
+        assertTrue(run1.errors.isEmpty(), run1.errors.joinToString())
+        val out1 = mcVerProj.resolve("build.gradle").readText()
+        assertContains(out1, "file('src/mc_version/out').getAbsolutePath()")
+        assertContains(out1, "srcDir 'src/mc_version/out'")
+        assertContains(out1, """version = "${'$'}{minecraft_version}-1.0.0"""")
+        assertFalse("src/minecraft_version/out" in out1, "Global mc_version replacement corrupted validated path:\n$out1")
+        assertFalse("src/generated/resources" in out1, "Run 1 must not add default src/generated/resources:\n$out1")
+        assertValidGroovyAst(out1, "mc_version_path_run1")
+        val snap1 = snapshotProject(mcVerProj)
+
+        val run2 = BuildSystemPass().apply(mcVerProj)
+        assertTrue(run2.errors.isEmpty(), run2.errors.joinToString())
+        val out2 = mcVerProj.resolve("build.gradle").readText()
+        assertFalse("src/generated/resources" in out2, "Repeated run re-added default src/generated/resources:\n$out2")
+        assertEquals(snap1, snapshotProject(mcVerProj), "Repeated run must remain 100% idempotent!")
+    }
+
+    // ─── P1-05: Unified Rollback Across Settings/Wrapper & NOFOLLOW_LINKS Symlink Preservation ─
+
+    @Test fun rollbackPreservesExistingSymlinkAndCoversWrapperWriteFailure_P1_05() {
+        // 1. Pre-existing symlinked settings.gradle MUST NOT be deleted on rollback (NOFOLLOW_LINKS)!
+        val symProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
+            includeSettings = false
+        )
+        val externalSettings = root.resolve("external_settings_${System.nanoTime()}.gradle")
+        externalSettings.writeText("rootProject.name = 'external'\n")
+        val symSettings = symProj.resolve("settings.gradle")
+        Files.createSymbolicLink(symSettings, externalSettings)
+        val beforeSym = snapshotProject(symProj)
+
+        val pass = BuildSystemPass()
+        pass.buildFileAfterWriteHook = { throw IOException("Simulated failure with symlinked settings.gradle") }
+        val symRes = pass.apply(symProj)
+        assertTrue(symRes.errors.any { "Simulated failure with symlinked settings.gradle" in it }, symRes.errors.joinToString())
+        assertTrue(Files.isSymbolicLink(symSettings), "Rollback MUST NOT delete pre-existing symbolic link settings.gradle!")
+        assertEquals(externalSettings, Files.readSymbolicLink(symSettings))
+        assertEquals(beforeSym, snapshotProject(symProj), "Full tree (including symlink) must match before snapshot!")
+
+        // 2. Wrapper write failure rolls back already-mutated build.gradle and settings.gradle cleanly
+        val wrapProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')"),
+            includeSettings = true
+        )
+        val wrapperProps = wrapProj.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val beforeWrap = snapshotProject(wrapProj)
+        // Make wrapper file read-only on POSIX (non-root Linux) or directory-blocked to trigger real write failure
+        val isPosix = wrapperProps.fileSystem.supportedFileAttributeViews().contains("posix")
+        if (isPosix) {
+            Files.setPosixFilePermissions(
+                wrapperProps,
+                java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--")
+            )
+            try {
+                val wrapRes = BuildSystemPass().apply(wrapProj)
+                assertTrue(
+                    wrapRes.errors.any { "Failed to update gradle-wrapper.properties" in it },
+                    "Expected wrapper write failure, got: ${wrapRes.errors}"
+                )
+                assertTrue(wrapRes.changes.isEmpty(), "Wrapper failure rollback must report 0 applied changes")
+                assertEquals(beforeWrap, snapshotProject(wrapProj), "Wrapper write failure must roll back build.gradle & settings.gradle!")
+            } finally {
+                Files.setPosixFilePermissions(
+                    wrapperProps,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--")
+                )
+            }
+        }
     }
 }
