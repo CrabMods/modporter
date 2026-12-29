@@ -115,6 +115,111 @@ class Fabric1171MigrationTest {
         }
     }
 
+    @Test fun renameThenThrowRestoresBothDestinations() {
+        val root = project()
+        val before = snapshot(root)
+        val plan = DeferredPlan(root)
+        for (file in listOf("gradle.properties", metadata)) {
+            plan.at("properties", file)
+            plan.stage("planned", "test")
+        }
+        var count = 0
+        assertFailsWith<IOException> {
+            plan.commit { from, to ->
+                Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING)
+                if (++count == 2) throw IOException("after rename")
+            }
+        }
+        assertEquals(2, count)
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test fun recoveryPreservesAnotherWritersEditAndTheOriginal() {
+        val root = project()
+        val first = root.resolve("gradle.properties")
+        val old = first.readText()
+        val plan = DeferredPlan(root)
+        for (file in listOf("gradle.properties", metadata)) {
+            plan.at("properties", file)
+            plan.stage("planned", "test")
+        }
+        val failure = assertFailsWith<IOException> {
+            plan.commit { from, to ->
+                if (to != first) {
+                    first.writeText("other writer")
+                    throw IOException("second move")
+                }
+                Files.move(from, to, ATOMIC_MOVE, REPLACE_EXISTING)
+            }
+        }
+        assertEquals("other writer", first.readText())
+        val saved = failure.suppressed.filterIsInstance<RecoveryFailure>().single()
+        assertEquals(old, root.resolve(saved.backup).readText())
+    }
+
+    @Test fun traversalAndIndirectParentsAreRefusedWithoutWrites() {
+        val root = project()
+        val plan = DeferredPlan(root)
+        val outside = tmp.resolve("outside")
+        outside.writeText("sentinel")
+        for (name in listOf("../outside", "src/../build.gradle", outside.toString())) {
+            assertFailsWith<IllegalArgumentException> { plan.at("layout", name) }
+        }
+        Files.createSymbolicLink(root.resolve("src/main/java/Alias.java"), outside)
+        refuses(root, "layout")
+        assertEquals("sentinel", outside.readText())
+    }
+
+    @Test fun nestedDecoyWithArrowIsNeverATopLevelDependency() {
+        val root = project()
+        val build = root.resolve("build.gradle")
+        build.writeText("// -> dependencies { }\n" + build.readText()
+            .replace("dependencies {", "java { dependencies { } }\ndependencies {"))
+        refuses(root, "gradle")
+    }
+
+    @Test fun escapedMixinKeyNeverReachesApiPublication() {
+        val root = project()
+        val file = root.resolve(metadata)
+        file.writeText(file.readText().replaceFirst("{", """{"m\u0069xins":["custom.json"],"""))
+        refuses(root, "metadata")
+    }
+
+    @Test fun rejectIndirectSdkLockBeforeReadingItsPayload() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.17.1-to-fabric-1.16.5"))
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), allowExperimental = true)
+        val outside = tmp.resolve("outside-lock.json")
+        outside.writeText("not a lock")
+        val dir = Files.createDirectory(tmp.resolve("locks"))
+        val link = Files.createSymbolicLink(dir.resolve("sdk.json"), outside)
+        for (input in listOf(link, dir.resolve("../outside-lock.json"))) {
+            val refusal = assertFailsWith<IllegalArgumentException> {
+                com.modporter.registry.SdkPair.resolve(input, context)
+            }
+            assertEquals("Unsafe SDK lock path", refusal.message)
+        }
+        assertEquals("not a lock", outside.readText())
+    }
+
+    @Test fun reportsRedactCredentialSegmentsAndUntrustedContextEvidence() {
+        val route = requireNotNull(MigrationRoutes.get("fabric-1.17.1-to-fabric-1.16.5"))
+        val facts = listOf("/private/sdk-canary", "src/main/resources/fabric.mod.json: loader=fabric")
+        val context = com.modporter.routes.MigrationContext(route,
+            com.modporter.platforms.PlatformProfiles.get(route.source),
+            com.modporter.platforms.PlatformProfiles.get(route.target), sourceEvidence = facts, allowExperimental = true)
+        val result = com.modporter.core.pipeline.PipelineResult(emptyList(), false, migrationContext = context)
+        val markdown = tmp.resolve("evidence.md")
+        ReportGenerator().generate(result, markdown)
+        assertTrue("sdk-canary" !in markdown.readText())
+        assertTrue(facts.last() in markdown.readText())
+        for (segment in listOf("\$HOMEPATH", "\$HOME", "token=CANARY")) {
+            val safe = com.modporter.report.publicPath(Path.of("src", segment, "Bad.java"))
+            assertTrue(segment !in safe.toString() && safe.fileName.toString() == "Bad.java")
+        }
+    }
+
     @Test fun `ServiceLoader requires opt in and a paired SDK`() {
         assertFailsWith<IllegalArgumentException> { MigrationEngine.context(request) }
         assertEquals(16, context.source.javaRelease)
@@ -141,7 +246,7 @@ class Fabric1171MigrationTest {
         val properties = root.resolve("gradle.properties").readText()
         assertContains(properties, "minecraft_version=1.16.5")
         assertContains(properties, "yarn_mappings=1.16.5+build.1")
-        assertContains(properties, "loader_version=0.16.10")
+        assertContains(properties, "loader_version=0.16.14")
         assertContains(properties, "mod_version=1.17.1")
         assertContains(root.resolve(wrapper).readText(), "gradle-8.10.2-bin.zip")
         assertContains(root.resolve(wrapper).readText(), "distributionSha256Sum=31c55713")
@@ -532,7 +637,7 @@ class Fabric1171MigrationTest {
         val lock = mutableMapOf<String, Any>("schema" to "modporter.sdk-pair.v1", "route" to route.id)
         for (src in listOf(true, false)) {
             val side = if (src) "source" else "target"
-            val loaderVersion = if (src) "0.14.21" else "0.16.10"
+            val loaderVersion = if (src) "0.14.21" else "0.16.14"
             val loader = archive("loader-$side.jar", mapOf("fabric.mod.json" to
                 """{"id":"fabricloader","version":"$loaderVersion"}""".toByteArray()))
             val version = if (src) "1.17.1" else "1.16.5"

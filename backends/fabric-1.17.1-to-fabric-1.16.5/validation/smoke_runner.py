@@ -1,4 +1,4 @@
-"""Standalone component smoke. Run only inside the prepared Linux verification workspace."""
+"""Cold public component ZIP smoke for fabric-1.17.1-to-fabric-1.16.5."""
 import argparse
 import hashlib
 import json
@@ -8,11 +8,15 @@ import re
 import shutil
 import subprocess
 import zipfile
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+from fabric_ladder_smoke import candidate, validate_markdown
 
 ROUTE = "fabric-1.17.1-to-fabric-1.16.5"
 ROOT = Path(__file__).resolve().parents[3]
 GRADLE_SHA = "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
-VERSIONS = (("1.17.1", "1.17.1+build.65", 16), ("1.16.5", "1.16.5+build.1", 8))
+SOURCE = ("1.17.1", "1.17.1+build.65", 16)
 PASSES = ["Fabric 1.17.1 -> 1.16.5 (Yarn)"]
 # The fixture already uses the target wrapper and distribution digest.
 CHANGES = {"fabric1171." + name: count for name, count in {
@@ -65,9 +69,7 @@ def validate_reports(markdown, raw_ledger):
                              ("**Total errors**: ", "0"), ("**Total skipped**: ", "0")):
         if [line for line in lines if line.startswith(prefix)] != [prefix + expected]:
             raise ValueError("Markdown disagrees with the applied rule report")
-    if re.search(r"\\|(?<![\w.-])(?:/|[a-z]:/|~/|\.\./)|(?:^|/)\.\./|"
-                 r"\b(?:password|token|secret|api[_-]?key)\s*[:=]", markdown, re.I | re.M):
-        raise ValueError("Unsafe path or credential in smoke report")
+    validate_markdown(markdown, ledger)
 
 
 def receipt_path(work, path):
@@ -108,7 +110,7 @@ def fixture(folder, mc, yarn, release):
 rootProject.name = 'fabric-backport-smoke'
 """, encoding="utf-8")
     (folder / "gradle.properties").write_text(
-        f"minecraft_version={mc}\nyarn_mappings={yarn}\nloader_version=0.16.10\n", encoding="utf-8")
+        f"minecraft_version={mc}\nyarn_mappings={yarn}\nloader_version=0.16.14\n", encoding="utf-8")
     (folder / "build.gradle").write_text("""plugins {
     id 'fabric-loom' version '1.8.13'
 }
@@ -131,7 +133,7 @@ tasks.withType(JavaCompile).configureEach {
         (resources / "fabric.mod.json").write_text(json.dumps(dict(
             schemaVersion=1, id="backport_smoke", version="1.0.0",
             entrypoints={"main": ["example.Probe"]},
-            depends={"minecraft": "1.17.1", "java": ">=16", "fabricloader": ">=0.16.10"}
+            depends={"minecraft": "1.17.1", "java": ">=16", "fabricloader": ">=0.16.14"}
         )), encoding="utf-8")
         (resources / "pack.mcmeta").write_text(
             '{"pack":{"pack_format":7,"description":"Backport probe"}}', encoding="utf-8")
@@ -163,64 +165,30 @@ def gradle(folder, *tasks):
                    cwd=folder, env={**os.environ, "JAVA_HOME": str(launcher.parent.parent)}, check=True)
 
 
-def export(work, label, folder, versions):
-    fixture(folder, *versions)
-    # An init script on the disposable fixture keeps export tasks out of the migration input.
-    init = work / "export.gradle"
-    if not init.exists():
-        init.write_text("""allprojects {
-    afterEvaluate { p ->
-        p.tasks.register('exportNamedClasspath') {
-            dependsOn p.tasks.named('compileJava')
-            doLast {
-                def yarn = p.dependencies.create("net.fabricmc:yarn:${p.yarn_mappings}:v2")
-                def archive = p.configurations.detachedConfiguration(yarn).singleFile
-                def files = p.configurations.compileClasspath.files + [archive]
-                p.file('build/export.json').text = groovy.json.JsonOutput.toJson(files.collect { it.absolutePath })
-            }
-        }
-    }
-}
-""", encoding="utf-8")
-    gradle(folder, "-I", init, "exportNamedClasspath")
-    named, libraries = [], []
-    for index, raw in enumerate(json.loads((folder / "build/export.json").read_text(encoding="utf-8"))):
-        path = Path(raw).resolve(strict=True)
-        with zipfile.ZipFile(path) as jar:
-            bucket = named if "net/minecraft/item/ItemStack.class" in jar.namelist() else libraries
-        copy = work / "sdk" / label / str(index) / path.name
-        copy.parent.mkdir(parents=True)
-        shutil.copyfile(path, copy)
-        bucket.append({"path": receipt_path(work, copy), "sha256": digest(copy)})
-    if len(named) != 1:
-        raise ValueError(f"Expected one named Minecraft SDK for {versions[0]}")
-    return {label: named[0], label + "Classpath": libraries}
-
-
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--route", choices=[ROUTE], required=True)
-    for name in ("work", "result", "jar"):
+    for name in ("distribution", "work", "result"):
         parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--route", choices=[ROUTE], required=True)
     args = parser.parse_args()
-    work = args.work.resolve(strict=True)
+    work, distribution = args.work, args.distribution
+    cli, sdk, producer = candidate(distribution, work, args.result, ROUTE)
     src, out, report = work / "source", work / "ported", work / "report.md"
     ledger = work / "rule-report.json"
-    producer = digest(args.jar)
-    lock = {"schema": "modporter.sdk-pair.v1", "route": ROUTE}
-    lock.update(export(work, "source", src, VERSIONS[0]))
-    lock.update(export(work, "target", work / "target", VERSIONS[1]))
-    sdk = work / "sdk-lock.json"
-    sdk.write_text(json.dumps(lock), encoding="utf-8")
-    subprocess.run([java(21), "-jar", args.jar.resolve(), "port", "--src", src, "--out", out,
+    fixture(src, *SOURCE)
+    gradle(src, "compileJava")
+    lock_digest = digest(sdk)
+    subprocess.run([cli, "port", "--src", src, "--out", out,
                     "--from", "fabric@1.17.1", "--to", "fabric@1.16.5", "--experimental",
-                    "--offline", "--sdk-lock", sdk, "--report", report, "--rule-report", ledger], check=True)
+                    "--offline", "--report", report, "--rule-report", ledger], check=True)
+    if digest(sdk) != lock_digest:
+        raise ValueError("Changed SDK lock during conversion")
     validate_reports(report.read_text(encoding="utf-8"), ledger.read_bytes())
     evidence = (digest(report), digest(ledger), digest(sdk))
     gradle(out, "remapJar")
     built = [path for path in (out / "build/libs").glob("*.jar")
              if not path.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
-    if len(built) != 1 or digest(args.jar) != producer:
+    if len(built) != 1 or digest(distribution) != producer:
         raise ValueError("Ambiguous production output or changed producer")
     with zipfile.ZipFile(built[0]) as archive:
         metadata = json.loads(archive.read("fabric.mod.json"))

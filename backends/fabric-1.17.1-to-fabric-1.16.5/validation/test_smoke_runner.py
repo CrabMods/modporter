@@ -27,10 +27,34 @@ def ledger():
                 requiredWorldGates=["modporter.dimension-visits.v1", "modporter.world-content.v1"])
 
 
+def tables(data):
+    summary, rules = [], []
+    for row in data["passes"]:
+        total = sum(item["changes"] for item in row["rules"])
+        summary.append(f"| {row['pass']} | {total} | {total} | 0 | 0 | 0 | 0 |")
+        for rule in row["rules"]:
+            registered = "Yes" if rule["registered"] else "\u2014"
+            rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
+                         f"0 | {rule['accepted']} | 0 | 0 |")
+    return "\n".join(["## Migration path", "## Summary by Pass", *summary,
+                      "## Observed Rule Outcomes", *rules, "## Changes Requiring Automated Validation", ""])
+
+
+MARKDOWN += tables(ledger())
+
+
 class SmokeReportTest(unittest.TestCase):
     def reject(self, data):
         with self.assertRaises(ValueError):
             smoke.validate_reports(MARKDOWN, json.dumps(data))
+
+    def test_public_report_is_safe_and_matches_every_rule_row(self):
+        report = MARKDOWN
+        for text in (report + "$HOMEPATH/private", report + "token=CANARY", report + "$HOME/private",
+                     report + "- Source evidence: ../private/file", report + "## Applied Fallbacks",
+                     report.replace("| Yes |", "| No |", 1), report + "## Selected Fallbacks"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                smoke.validate_reports(text, json.dumps(ledger()))
 
     def test_exact_applied_fixture(self):
         smoke.validate_reports(MARKDOWN, json.dumps(ledger()))

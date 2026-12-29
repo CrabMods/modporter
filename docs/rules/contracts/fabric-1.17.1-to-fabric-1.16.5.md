@@ -10,7 +10,7 @@ only. There is no executable forward edge.
 Each SDK must contain named Minecraft classes and its matching `version.json`.
 Supply the full compile classpath, including exactly one
 `yarn-<version>+build.<n>-v2.jar` with intermediary and named Tiny v2 columns
-and one Fabric Loader. The target profile pins Loader 0.16.10, Loom 1.8.13
+and one Fabric Loader. The target profile pins Loader 0.16.14, Loom 1.8.13
 and Gradle 8.10.2. A build using Fabric API needs both matching aggregate
 artifacts and the named libraries that its sources use.
 
@@ -46,7 +46,7 @@ Only a type-qualified ordinary call can use the helper.
   atomically one at a time and restores backups on a later move failure.
   This does not provide crash atomicity across multiple files.
 * The JUnit fixtures use synthetic, digest-locked SDKs. The component smoke
-  runner exports real Loom classpaths, compiles the source, ports it and
+  runner prepares real Loom classpaths through the ZIP, compiles the source, ports it offline and
   checks the remapped mod and class release. Catalog checks alone establish
   neither JVM execution nor native acceptance. Real-mod and runtime matrix
   results remain separate from component smoke.

@@ -21,8 +21,9 @@ MINECRAFT_STEPS = (
     ("1.19.2",), ("1.20.1",), ("1.21.1",), ("26.1.2",), ("26.2",),
 )
 STEP_BY_VERSION = {version: i for i, step in enumerate(MINECRAFT_STEPS) for version in step}
-# Fabric has a 1.17.1 step. Keep Forge's direct 1.16.5 <-> 1.18 hop.
-FABRIC_STEPS = MINECRAFT_STEPS[:4] + (("1.17.1",),) + MINECRAFT_STEPS[4:]
+# Insert the Fabric step without invalidating Forge's existing 1.16.5 to 1.18.2 hop.
+_fabric_split = MINECRAFT_STEPS.index(("1.16.5",)) + 1
+FABRIC_STEPS = MINECRAFT_STEPS[:_fabric_split] + (("1.17.1",),) + MINECRAFT_STEPS[_fabric_split:]
 FABRIC_STEP_BY_VERSION = {version: i for i, step in enumerate(FABRIC_STEPS) for version in step}
 # Existing reporting call. This is a debt baseline, not permission to emit a new fallback.
 LEGACY = ("backends/forge-1.20.1-to-neoforge-1.21.1/src/main/kotlin/com/modporter/core/"

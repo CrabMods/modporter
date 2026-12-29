@@ -21,7 +21,7 @@ internal data class YarnBindings(
     )
 
     companion object {
-        private const val TARGET_LOADER = "0.16.10"
+        private const val TARGET_LOADER = "0.16.14"
         private const val STACK = "net/minecraft/class_1799"
         private const val COMPOUND = "Lnet/minecraft/class_2487;"
         private val signatures = mapOf(
