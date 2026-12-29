@@ -956,15 +956,67 @@ class Fabric1171MigrationTest {
         )
     }
 
-    @Test fun erasedAndInlineCallbacksReceiveVerticalArguments() {
-        val forward = """
-            class Forward {
-                static void call(Object f, int x) {
-                    ((java.util.function.IntConsumer) f).accept(x);
-                }
+    @Test fun callbackResultsExposeCapturedStorageAcrossScopes() {
+        val source = "var a = java.util.List.of(world.floorOld()); Integer[] out = {7};"
+        val supplier = "java.util.function.Supplier<Integer[]>"
+        val read = "class Reader { boolean check() { return out[0] + 32L > 31L; } } return new Reader().check();"
+        checkVerticalFlows(
+            "$source $supplier s = () -> out; a.toArray(s.get()); return out[0] + 32L > 31L;",
+            """
+                $source
+                var slots = new java.util.HashMap<String, Integer[]>();
+                a.toArray(slots.computeIfAbsent("k", k -> out));
+                long h = 32L;
+                h += out[0];
+                return true;
+            """,
+            "$source $supplier s = () -> { var result = out; return result; }; a.toArray(s.get()); $read",
+            """
+                $source
+                class Source { Integer[] data() { return out; } }
+                $supplier s = new Source()::data;
+                a.toArray(s.get());
+                $read
+            """,
+            """
+                $source
+                $supplier s = new $supplier() { public Integer[] get() { return out; } };
+                a.toArray(s.get());
+                $read
+            """,
+            """
+                $source
+                class Source implements $supplier { public Integer[] get() { return out; } }
+                $supplier s = new Source();
+                a.toArray(s.get());
+                $read
+            """,
+            """
+                $source
+                var slots = new java.util.HashMap<String, Integer[]>();
+                slots.computeIfAbsent("k", k -> out);
+                a.toArray(slots.get("k"));
+                $read
+            """,
+            """
+                $source
+                java.util.function.Consumer<java.util.List<Integer>> copy = values -> values.toArray(out);
+                copy.accept(a);
+                $read
+            """
+        )
+    }
+
+    private val forward = """
+        class Forward {
+            static void call(Object f, int x) {
+                ((java.util.function.IntConsumer) f).accept(x);
             }
-            long[] h = {32L};
-        """
+        }
+        long[] h = {32L};
+    """
+
+    @Test fun erasedAndInlineCallbacksReceiveVerticalArguments() {
         val lambda = "(java.util.function.IntConsumer) (v -> h[0] += v)"
         val anonymous = "new java.util.function.IntConsumer() { public void accept(int v) { h[0] += v; } }"
         val call = "Forward.call(alias, world.floorOld()); return true;"
@@ -989,6 +1041,101 @@ class Fabric1171MigrationTest {
                 $call
             """
         )
+    }
+
+    @Test fun factoryResultsRetainNestedExecutableParametersAfterErasure() {
+        val consumer = "java.util.function.IntConsumer"
+        val factory = "java.util.function.Supplier<$consumer>"
+        val call = "Object alias = make.get(); Forward.call(alias, world.floorOld()); return true;"
+        val sink = "class Sink { void take(int v) { h[0] += v; } }"
+        checkVerticalFlows(
+            "$forward $factory make = () -> v -> h[0] += v; $call",
+            "$forward $sink $factory make = () -> new Sink()::take; $call",
+            """
+                $forward
+                $factory make = () -> new $consumer() { public void accept(int v) { h[0] += v; } };
+                $call
+            """,
+            """
+                $forward
+                class Sink implements $consumer { public void accept(int v) { h[0] += v; } }
+                $factory make = Sink::new;
+                $call
+            """,
+            """
+                $forward
+                class Factory { $consumer create() { return v -> { long local = 32L; local += v; }; } }
+                $factory make = new Factory()::create;
+                $call
+            """,
+            """
+                $forward
+                class Base implements $consumer { public void accept(int v) { long local = 32L; local += v; } }
+                class Sink extends Base {}
+                $factory make = () -> new Sink();
+                $call
+            """,
+            """
+                $forward
+                $factory make = new $factory() {
+                    public $consumer get() { return v -> h[0] += v; }
+                };
+                $call
+            """,
+            """
+                $forward
+                class Factory implements $factory {
+                    final $consumer stored = v -> h[0] += v;
+                    public $consumer get() { return stored; }
+                }
+                $factory make = new Factory();
+                $call
+            """,
+            """
+                $forward
+                $sink
+                java.util.function.Supplier<$factory> outer = () -> () -> new Sink()::take;
+                var make = outer.get();
+                $call
+            """
+        )
+    }
+
+    @Test fun anErasedFactoryResultKeepsTheOpaqueGuardEvenWithoutASourceTarget() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world, java.util.function.Supplier<Object> factory, int x) {
+                $forward
+                Forward.call(factory.get(), world.floorOld());
+                h[0] += x;
+                return true;
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun opaqueCallbacksGuardOperatorsWithoutLiteralThresholds() {
+        val original = javaFile.readText()
+        val updates = listOf("+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", ">>>=")
+        val operations = updates.map { "x $it y;" } +
+            updates.map { "long result = x ${it.dropLast(1)} y;" } +
+            listOf("long result = -x;", "long result = +x;", "long result = ~x;", "++x;", "x--;",
+                "boolean result = x < y;", "boolean result = x != y;")
+        for (operation in operations) {
+            val code = original.replace("int height(World world) { return world.floorOld(); }", """
+                boolean height(World world, java.util.function.IntConsumer unknown, int x, int y) {
+                    unknown.accept(world.floorOld());
+                    $operation
+                    return true;
+                }
+            """.trimIndent())
+            javaFile.writeText(code)
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(code.replace("world.floorOld()", "7"))
+            assertEquals(0, run(preview = true).totalErrors, operation)
+        }
     }
 
     @Test fun erasedCallbackKeepsTheOpaqueGuardForUnresolvedAlternatives() {
@@ -1224,9 +1371,72 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun compareToRequiresProofOfEveryReceiverDefinition() {
+        val gate = """
+            class Gate implements Comparable<Integer> {
+                public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; }
+            }
+        """
+        val compare = "return c.compareTo(world.floorOld());"
+        checkVerticalFlows(
+            "$gate Comparable<Integer> c = new Gate(); $compare",
+            "$gate Gate c = new Gate(); $compare",
+            "$gate Comparable<Integer> c = 7; if (world != null) c = new Gate(); $compare",
+            "$gate Object x = new Gate(); Comparable<Integer> c = (Comparable<Integer>) x; $compare",
+            "$gate Comparable<Integer> c = world == null ? 7 : new Gate(); $compare",
+            """
+                class Base { public int compareTo(Integer v) { return v + 32L > 31L ? 1 : -1; } }
+                class Gate extends Base implements Comparable<Integer> {}
+                Gate c = new Gate();
+                $compare
+            """,
+            """
+                class Custom extends java.math.BigInteger {
+                    Custom() { super("7"); }
+                    public int compareTo(java.math.BigInteger v) { return v.intValue() + 32L > 31L ? 1 : -1; }
+                }
+                java.math.BigInteger c = new Custom();
+                return c.compareTo(java.math.BigInteger.valueOf(world.floorOld()));
+            """,
+            returnType = "int"
+        )
+    }
+
+    @Test fun unboundComparableCannotClaimTheQueryExemption() {
+        val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            int height(World world, Comparable<Integer> external) {
+                return external.compareTo(world.floorOld());
+            }
+        """.trimIndent())
+        javaFile.writeText(code)
+        refused("yarn", "Unresolved vertical bound")
+        javaFile.writeText(code.replace("world.floorOld()", "7"))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
     @Test fun readOnlyComparisonsSkipBothMutationAndOpaqueCallbackChecks() {
         val original = javaFile.readText()
         for (body in listOf(
+            """
+                Integer value = Integer.valueOf(7);
+                Comparable<Integer> c = value;
+                Comparable<Integer> alias = c;
+                alias.compareTo(world.floorOld());
+                value.compareTo(world.floorOld());
+                long h = 32L;
+                h += value;
+                return h > 31L;
+            """,
+            """
+                java.math.BigInteger n = new java.math.BigInteger("7");
+                n.compareTo(java.math.BigInteger.valueOf(world.floorOld()));
+                java.math.BigDecimal d = java.math.BigDecimal.valueOf(7);
+                d.compareTo(java.math.BigDecimal.valueOf(world.floorOld()));
+                "7".compareTo(String.valueOf(world.floorOld()));
+                int[] a = {7};
+                java.util.Arrays.binarySearch(a, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
             """
                 Comparable<Integer> c = 7;
                 c.compareTo(world.floorOld());
