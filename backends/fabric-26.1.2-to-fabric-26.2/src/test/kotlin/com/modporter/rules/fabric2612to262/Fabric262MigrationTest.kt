@@ -1580,6 +1580,79 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun `allows proven minecraft_version in mod version and base archivesName metadata while refusing non-minecraft keys and opaque calls`() {
+        val rootOk = tempDir.resolve("mc-metadata-ok")
+        writeProject(rootOk)
+        val buildOk = rootOk.resolve("build.gradle")
+        buildOk.writeText(
+            buildOk.readText() + """
+                version = "v1.0.0+mc-${'$'}{project.minecraft_version}"
+                base {
+                    archivesName = "demo-${'$'}{project.minecraft_version}"
+                }
+            """.trimIndent() + "\n"
+        )
+        val resOk = migrate(rootOk)
+        assertEquals(0, resOk.totalErrors, resOk.toString())
+        assertTrue("minecraft_version=26.2" in rootOk.resolve("gradle.properties").readText())
+
+        // Negative control 1: non-minecraft migrated key (loader_version) in version metadata must still refuse
+        val caseBadKey = tempDir.resolve("mc-metadata-bad-key")
+        val rootBadKey = caseBadKey.resolve("input")
+        writeProject(rootBadKey)
+        val buildBadKey = rootBadKey.resolve("build.gradle")
+        buildBadKey.writeText(
+            buildBadKey.readText() + """version = "v1.0.0+loader-${'$'}{project.loader_version}"""" + "\n"
+        )
+        val resBadKey = refused(caseBadKey, rootBadKey, null, false)
+        assertTrue(resBadKey.passResults.flatMap { it.refusals }.any {
+            it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
+        })
+
+        // Negative control 2: opaque function call consuming minecraft_version must still refuse
+        val caseBadCall = tempDir.resolve("mc-metadata-bad-call")
+        val rootBadCall = caseBadCall.resolve("input")
+        writeProject(rootBadCall)
+        val buildBadCall = rootBadCall.resolve("build.gradle")
+        buildBadCall.writeText(
+            buildBadCall.readText() + """version = computeVersion(project.minecraft_version)""" + "\n"
+        )
+        val resBadCall = refused(caseBadCall, rootBadCall, null, false)
+        assertTrue(resBadCall.passResults.flatMap { it.refusals }.any {
+            it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
+        })
+    }
+
+    @Test
+    fun `allows Gradle task inputs properties expansion while still refusing project properties access`() {
+        val rootOk = tempDir.resolve("inputs-properties-ok")
+        writeProject(rootOk)
+        val buildOk = rootOk.resolve("build.gradle")
+        buildOk.writeText(
+            buildOk.readText() + """
+                processResources {
+                    inputs.property "version", project.version
+                    filesMatching("fabric.mod.json") {
+                        expand "version": inputs.properties.version
+                    }
+                }
+            """.trimIndent() + "\n"
+        )
+        val resOk = migrate(rootOk)
+        assertEquals(0, resOk.totalErrors, resOk.toString())
+
+        val caseBad = tempDir.resolve("project-properties-bad")
+        val rootBad = caseBad.resolve("input")
+        writeProject(rootBad)
+        val buildBad = rootBad.resolve("build.gradle")
+        buildBad.writeText(buildBad.readText() + """def m = project.properties""" + "\n")
+        val resBad = refused(caseBad, rootBad, null, false)
+        assertTrue(resBad.passResults.flatMap { it.refusals }.any {
+            it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES
+        })
+    }
+
+    @Test
     fun `refuses unparseable Java source cleanly`() {
         val proj = tempDir.resolve("broken-java")
         writeProject(

@@ -60,7 +60,7 @@ internal object Fabric262ProjectLayout {
     }
 
     private val SOURCE_PATH = Regex(
-        """\bsourceSets\.main\.(java|resources)\.srcDirs?\s*(?:\+=|=)?\s*(?:\(\s*)?(?:\[\s*)?((?:['"][^'"\r\n]+['"][ \t]*,?[ \t]*)+)(?:][ \t]*)?(?:\)[ \t]*)?(?=$|[;}\r\n])""",
+        """\bsourceSets\.main\.(java|resources)\.srcDirs?\s*(?:\+=|=)?\s*(?:\(\s*)?(?:\[\s*)?((?:(?:file\s*\(\s*['"][^'"\r\n]+['"]\s*\)|['"][^'"\r\n]+['"])[ \t]*,?[ \t]*)+)(?:][ \t]*)?(?:\)[ \t]*)?(?=$|[;}\r\n])""",
         RegexOption.MULTILINE
     )
     private val QUOTED = Regex("""['"]([^'"]+)['"]""")

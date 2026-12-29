@@ -2,6 +2,8 @@ package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatementKind
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
 import java.nio.file.Path
@@ -91,6 +93,64 @@ internal class Fabric262BuildScript(
         verifyConsumers()
     }
 
+    private fun consumeSafeMinecraftMetadata() {
+        val mcKeys = owners.filterValues { it == "minecraft" }.keys
+        if (mcKeys.isEmpty()) return
+        val nonMcMigrated = (owners.keys - mcKeys) +
+            info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
+        val interpRx = Regex("""^\$(?:\{(?:project\.)?([A-Za-z_]\w*)}|(?:project\.)?([A-Za-z_]\w*))$""")
+
+        for (parsedStmt in document.allStatements) {
+            if (parsedStmt.statementKind != GradleDslStatementKind.ASSIGNMENT) continue
+            val isVersionAssign = parsedStmt.ownerChain.isEmpty() &&
+                parsedStmt.assignmentTarget in setOf("version", "archivesBaseName", "base.archivesName")
+            val isBaseArchivesAssign = parsedStmt.ownerChain == listOf("base") &&
+                parsedStmt.assignmentTarget in setOf("archivesName", "archivesBaseName")
+            if (!isVersionAssign && !isBaseArchivesAssign) continue
+            val valueSpan = parsedStmt.assignmentValueSpan ?: continue
+            val assignIdx = parsedStmt.tokens.indexOfFirst { it.kind == GradleDslTokenKind.ASSIGN }
+            if (assignIdx < 0) continue
+            val rhsTokens = parsedStmt.tokens.subList(assignIdx + 1, parsedStmt.tokens.size)
+            if (rhsTokens.isEmpty()) continue
+
+            var safe = true
+            var usesMcKey = false
+            for (tok in rhsTokens) {
+                when (tok.kind) {
+                    GradleDslTokenKind.STRING -> {
+                        for (interp in tok.interpolations) {
+                            val expr = interp.slice(source)
+                            val m = interpRx.matchEntire(expr)
+                            if (m == null) {
+                                safe = false
+                                break
+                            }
+                            val id = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                            if (id in nonMcMigrated) {
+                                safe = false
+                                break
+                            }
+                            if (id in mcKeys) usesMcKey = true
+                        }
+                    }
+                    GradleDslTokenKind.IDENTIFIER -> {
+                        if (tok.text in nonMcMigrated) safe = false
+                        if (tok.text in mcKeys) usesMcKey = true
+                    }
+                    GradleDslTokenKind.DOT -> Unit
+                    GradleDslTokenKind.OPERATOR -> if (tok.text != "+") safe = false
+                    else -> safe = false
+                }
+                if (!safe) break
+            }
+            if (safe && usesMcKey) {
+                for (index in valueSpan.startOffset until valueSpan.endOffset) {
+                    consumed.setCharAt(index, ' ')
+                }
+            }
+        }
+    }
+
     private fun add(owner: String, artifact: String?, version: String, start: Int, value: String) {
         val key = if ('$' in version) {
             val match = requireNotNull(property.matchEntire(version)) { "Opaque Gradle version expression" }
@@ -105,12 +165,13 @@ internal class Fabric262BuildScript(
     }
 
     private fun verifyConsumers() {
+        consumeSafeMinecraftMetadata()
         val keys = owners.keys + info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
         if (keys.isEmpty()) return
         val usages = Regex("""(?<![\w])(?:${keys.joinToString("|") { Regex.escape(it) }})(?![\w])""")
         fun verify(text: String) {
             require(!usages.containsMatchIn(text) &&
-                !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
+                !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|(?<!\binputs\.)\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
                     .containsMatchIn(text)) { "Unproven Gradle property consumer" }
         }
         verify(consumed.toString())
