@@ -41,6 +41,7 @@ internal object FabricToNeo262ProjectLayout {
         val name: String,
         val description: String,
         val authors: List<String>,
+        val contributors: List<String> = emptyList(),
         val license: String,
         val icon: String?,
         val homepage: String?,
@@ -123,10 +124,26 @@ internal object FabricToNeo262ProjectLayout {
         fun string(value: JsonElement?) = value is JsonPrimitive && value.isString && value.content.isNotBlank()
         require(obj["schemaVersion"]?.toString() == "1") { "Expected Fabric schemaVersion 1" }
         val unsupported = obj.keys - setOf("schemaVersion", "id", "version", "name", "description", "authors",
-            "contact", "license", "icon", "environment", "entrypoints", "depends", "mixins", "accessWidener")
+            "contributors", "contact", "license", "icon", "environment", "entrypoints", "depends", "suggests",
+            "mixins", "accessWidener")
         require(unsupported.isEmpty()) { "Unsupported Fabric metadata: $unsupported" }
         for (key in listOf("icon", "environment", "name", "license")) {
             if (key in obj) require(string(obj[key])) { "Expected one string for '$key'" }
+        }
+        obj["contributors"]?.let { el ->
+            val validPerson = { item: JsonElement ->
+                string(item) || (item is JsonObject && string(item["name"]))
+            }
+            require(validPerson(el) || (el is JsonArray && el.all(validPerson))) {
+                "Malformed contributors metadata"
+            }
+        }
+        obj["suggests"]?.let { el ->
+            require(el is JsonObject) { "Malformed suggests metadata" }
+            el.forEach { (id, range) ->
+                val validRange = string(range) || (range is JsonArray && range.isNotEmpty() && range.all(::string))
+                require(id.isNotBlank() && validRange) { "Unsupported suggests constraint: $id" }
+            }
         }
         obj["entrypoints"]?.jsonObject?.forEach { (group, array) ->
             require(array is JsonArray) { "Malformed entrypoints for $group" }
@@ -286,6 +303,7 @@ internal object FabricToNeo262ProjectLayout {
                     props,
                 )
                 val authors = extractStringList(obj["authors"])
+                val contributors = extractStringList(obj["contributors"])
                 val license = resolvePropertyTemplate(
                     extractStringList(obj["license"]).firstOrNull()?.trim().orEmpty(),
                     props,
@@ -305,6 +323,7 @@ internal object FabricToNeo262ProjectLayout {
                     name = name,
                     description = description,
                     authors = authors,
+                    contributors = contributors,
                     license = license,
                     icon = icon,
                     homepage = homepage,

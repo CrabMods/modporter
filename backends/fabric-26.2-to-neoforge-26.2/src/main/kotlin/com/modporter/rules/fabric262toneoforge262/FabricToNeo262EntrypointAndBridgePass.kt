@@ -263,14 +263,18 @@ internal class FabricToNeo262EntrypointAndBridgePass(
     private fun renderInteractions(pkg: String) = """
         package $pkg;
 
+        import java.util.Objects;
         import net.minecraft.core.BlockPos;
         import net.minecraft.core.Direction;
         import net.minecraft.world.InteractionHand;
         import net.minecraft.world.InteractionResult;
+        import net.minecraft.world.entity.Entity;
         import net.minecraft.world.entity.player.Player;
         import net.minecraft.world.level.Level;
         import net.minecraft.world.phys.BlockHitResult;
+        import net.minecraft.world.phys.EntityHitResult;
         import net.neoforged.neoforge.common.NeoForge;
+        import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
         import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 
         public final class ModporterInteractions {
@@ -285,8 +289,15 @@ internal class FabricToNeo262EntrypointAndBridgePass(
             @FunctionalInterface public interface UseItem {
                 InteractionResult interact(Player player, Level level, InteractionHand hand);
             }
+            @FunctionalInterface public interface AttackEntity {
+                InteractionResult interact(Player player, Level level, InteractionHand hand, Entity entity, EntityHitResult hit);
+            }
+            @FunctionalInterface public interface UseEntity {
+                InteractionResult interact(Player player, Level level, InteractionHand hand, Entity entity, EntityHitResult hit);
+            }
 
             public static void attackBlock(AttackBlock callback) {
+                Objects.requireNonNull(callback, "callback");
                 NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.LeftClickBlock event) -> {
                     InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand(),
                         event.getPos(), event.getFace());
@@ -295,6 +306,7 @@ internal class FabricToNeo262EntrypointAndBridgePass(
             }
 
             public static void useBlock(UseBlock callback) {
+                Objects.requireNonNull(callback, "callback");
                 NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickBlock event) -> {
                     InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand(),
                         event.getHitVec());
@@ -306,8 +318,32 @@ internal class FabricToNeo262EntrypointAndBridgePass(
             }
 
             public static void useItem(UseItem callback) {
+                Objects.requireNonNull(callback, "callback");
                 NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.RightClickItem event) -> {
                     InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand());
+                    if (result != InteractionResult.PASS) {
+                        event.setCanceled(true);
+                        event.setCancellationResult(result);
+                    }
+                });
+            }
+
+            public static void attackEntity(AttackEntity callback) {
+                Objects.requireNonNull(callback, "callback");
+                NeoForge.EVENT_BUS.addListener((AttackEntityEvent event) -> {
+                    InteractionResult result = callback.interact(event.getEntity(), event.getEntity().level(),
+                        InteractionHand.MAIN_HAND, event.getTarget(), null);
+                    if (result != InteractionResult.PASS) event.setCanceled(true);
+                });
+            }
+
+            public static void useEntity(UseEntity callback) {
+                Objects.requireNonNull(callback, "callback");
+                NeoForge.EVENT_BUS.addListener((PlayerInteractEvent.EntityInteract event) -> {
+                    EntityHitResult hit = event.getLocation() != null
+                        ? new EntityHitResult(event.getTarget(), event.getLocation()) : null;
+                    InteractionResult result = callback.interact(event.getEntity(), event.getLevel(), event.getHand(),
+                        event.getTarget(), hit);
                     if (result != InteractionResult.PASS) {
                         event.setCanceled(true);
                         event.setCancellationResult(result);

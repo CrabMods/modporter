@@ -809,8 +809,30 @@ $result"""
                 "loom", "fabricApi" -> {
                     val supported = if (block.qualifiedHeader == "loom") {
                         block.statements.all { statement ->
-                            statement.trailingBlock == null && (statement.tokens.shape() == "splitEnvironmentSourceSets()" ||
-                                (convertedAtRelPath != null && statement.headName in setOf("accessWidenerPath", "accessWidenerPath.set")))
+                            val trailing = statement.trailingBlock
+                            when {
+                                trailing == null -> statement.tokens.shape() == "splitEnvironmentSourceSets()" ||
+                                    (convertedAtRelPath != null && statement.headName in setOf("accessWidenerPath", "accessWidenerPath.set"))
+                                trailing.qualifiedHeader == "mods" && trailing.closureParameters.isEmpty() &&
+                                    trailing.statements.isNotEmpty() -> trailing.statements.all { modStmt ->
+                                    val modBlock = modStmt.trailingBlock
+                                    val nameToken = modStmt.tokens.singleOrNull()
+                                    modBlock != null && modBlock.closureParameters.isEmpty() &&
+                                        nameToken != null && script.literal(nameToken) != null &&
+                                        modBlock.statements.isNotEmpty() &&
+                                        modBlock.statements.all { ss ->
+                                            ss.trailingBlock == null && ss.tokens.shape() in setOf(
+                                                "sourceSetsourceSets.main",
+                                                "sourceSetsourceSets.client",
+                                                "sourceSet(sourceSets.main)",
+                                                "sourceSet(sourceSets.client)",
+                                                "sourceSet(sourceSets.main.get())",
+                                                "sourceSet(sourceSets.client.get())",
+                                            )
+                                        }
+                                }
+                                else -> false
+                            }
                         }
                     } else {
                         val config = block.statements.singleOrNull()?.trailingBlock
@@ -1114,12 +1136,15 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
     ) {
         // Validate required depends (fail closed on unknown Fabric-only third-party mod dependencies)
         for ((depId, depRange) in meta.depends) {
-            val constraint = FabricToNeo262ProjectLayout.resolvePropertyTemplate(depRange, info.properties)
+            val constraint = FabricToNeo262ProjectLayout.resolvePropertyTemplate(depRange, info.properties).trim()
             val proven = when (depId) {
-                "minecraft" -> constraint in setOf(TARGET_MC_VERSION, "=$TARGET_MC_VERSION", "~$TARGET_MC_VERSION", "*")
-                "java" -> constraint in setOf("25", ">=25", "*")
-                "fabricloader" -> constraint in setOf("0.20.1", ">=0.20.1", ">=0.19.0", "*")
-                "fabric-api" -> constraint in setOf("0.161.2+26.2", "*")
+                "minecraft" -> constraint in setOf(
+                    TARGET_MC_VERSION, "=$TARGET_MC_VERSION", "~$TARGET_MC_VERSION",
+                    ">=$TARGET_MC_VERSION", "$TARGET_MC_VERSION.x", "*",
+                )
+                "java" -> constraint in setOf("25", ">=25", ">=21", ">=17", "*")
+                "fabricloader" -> isSatisfiedFabricLoaderConstraint(constraint)
+                "fabric-api" -> isSatisfiedFabricApiConstraint(constraint)
                 else -> false
             }
             if (proven) continue
@@ -1164,6 +1189,9 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         }
         if (meta.authors.isNotEmpty()) {
             sb.appendLine("authors = \"${escToml(meta.authors.joinToString(", "))}\"")
+        }
+        if (meta.contributors.isNotEmpty()) {
+            sb.appendLine("credits = \"${escToml(meta.contributors.joinToString(", "))}\"")
         }
         sb.appendLine("description = \"${escToml(meta.description)}\"")
 
@@ -1210,6 +1238,22 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
         edits.put(tomlPath, sb.toString(), retire = fmj)
     }
 
+    private fun isSatisfiedFabricLoaderConstraint(constraint: String): Boolean {
+        if (constraint == "*") return true
+        val m = FABRIC_LOADER_CONSTRAINT.matchEntire(constraint) ?: return false
+        val major = m.groupValues[1].toIntOrNull() ?: return false
+        val minor = m.groupValues[2].toIntOrNull() ?: return false
+        val patch = m.groupValues[3].toIntOrNull() ?: return false
+        if (major != 0) return false
+        return minor < 20 || (minor == 20 && patch <= 1)
+    }
+
+    private fun isSatisfiedFabricApiConstraint(constraint: String): Boolean {
+        if (constraint == "*") return true
+        val raw = constraint.removePrefix(">=").removePrefix("=")
+        return raw.matches(FabricToNeo262Values.apiVersion)
+    }
+
     private fun provenVersion(coordinate: String, version: String, properties: Map<String, String>): Boolean {
         val allowed = when (coordinate) {
             "com.mojang:minecraft" -> setOf("minecraft_version")
@@ -1237,6 +1281,7 @@ java.toolchain.languageVersion = JavaLanguageVersion.of($TARGET_JAVA)
 
         private val INTERNAL_NAME = FabricToNeo262Values.internalName
         private val MEMBER_NAME = FabricToNeo262Values.memberName
+        private val FABRIC_LOADER_CONSTRAINT = Regex("""^(?:>=|=)?(\d+)\.(\d+)\.(\d+)$""")
         private val PROPERTY_LOOKUPS = setOf(
             "property", "findProperty", "getProperty", "hasProperty", "gradleProperty", "getByName", "get", "getAt",
         )

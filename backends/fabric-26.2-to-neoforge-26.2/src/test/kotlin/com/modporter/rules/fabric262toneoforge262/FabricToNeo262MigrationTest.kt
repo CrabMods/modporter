@@ -947,8 +947,11 @@ class FabricToNeo262MigrationTest {
                 import net.fabricmc.fabric.api.event.player.UseItemCallback;
                 import net.fabricmc.fabric.api.event.player.UseBlockCallback;
                 import net.fabricmc.fabric.api.event.player.AttackBlockCallback;
+                import net.fabricmc.fabric.api.event.player.AttackEntityCallback;
+                import net.fabricmc.fabric.api.event.player.UseEntityCallback;
                 import net.minecraft.world.InteractionResult;
                 import net.neoforged.neoforge.common.NeoForge;
+                import net.neoforged.neoforge.event.entity.player.AttackEntityEvent;
                 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
                 public class Probe {
                     static int selections;
@@ -964,16 +967,24 @@ class FabricToNeo262MigrationTest {
                         UseItemCallback.EVENT.register(selectHandler()::use);
                         UseBlockCallback.EVENT.register(selectHandler()::use);
                         AttackBlockCallback.EVENT.register(selectHandler()::use);
-                        if (selections != 3 || calls.length() != 0) throw new AssertionError();
+                        AttackEntityCallback.EVENT.register(selectHandler()::use);
+                        UseEntityCallback.EVENT.register(selectHandler()::use);
+                        if (selections != 5 || calls.length() != 0) throw new AssertionError();
                         try {
                             UseItemCallback.EVENT.register(missing()::use);
                             throw new AssertionError("null receiver was not rejected immediately");
                         } catch (NullPointerException expected) {}
-                        if (NeoForge.EVENT_BUS.listeners.size() != 3) throw new AssertionError();
+                        try {
+                            UseEntityCallback.EVENT.register(missing()::use);
+                            throw new AssertionError("null entity receiver was not rejected immediately");
+                        } catch (NullPointerException expected) {}
+                        if (NeoForge.EVENT_BUS.listeners.size() != 5) throw new AssertionError();
                         for (int i = 0; i < 2; i++) {
                             NeoForge.EVENT_BUS.fire(0, new PlayerInteractEvent.RightClickItem());
                             NeoForge.EVENT_BUS.fire(1, new PlayerInteractEvent.RightClickBlock());
                             NeoForge.EVENT_BUS.fire(2, new PlayerInteractEvent.LeftClickBlock());
+                            NeoForge.EVENT_BUS.fire(3, new AttackEntityEvent());
+                            NeoForge.EVENT_BUS.fire(4, new PlayerInteractEvent.EntityInteract());
                         }
                         return selections + ":" + calls;
                     }
@@ -982,10 +993,13 @@ class FabricToNeo262MigrationTest {
         ))
         val result = stagedPipeline().run(root)
         assertEquals(0, result.totalErrors, result.passResults.flatMap { it.refusals }.toString())
-        val doubles = listOf("core.BlockPos", "core.Direction", "world.InteractionHand", "world.entity.player.Player",
-            "world.level.Level", "world.phys.BlockHitResult").associate {
+        val doubles = listOf("core.BlockPos", "core.Direction", "world.entity.Entity",
+            "world.level.Level", "world.phys.BlockHitResult", "world.phys.Vec3").associate {
             "net.minecraft.$it" to "public class ${it.substringAfterLast('.')} {}"
         } + mapOf(
+            "net.minecraft.world.InteractionHand" to "public enum InteractionHand { MAIN_HAND }",
+            "net.minecraft.world.entity.player.Player" to "public class Player { public net.minecraft.world.level.Level level() { return null; } }",
+            "net.minecraft.world.phys.EntityHitResult" to "public class EntityHitResult { public EntityHitResult(net.minecraft.world.entity.Entity e, net.minecraft.world.phys.Vec3 v) {} }",
             "net.minecraft.world.InteractionResult" to "public enum InteractionResult { PASS }",
             "net.neoforged.neoforge.common.NeoForge" to """
                 import java.util.*;
@@ -996,6 +1010,13 @@ class FabricToNeo262MigrationTest {
                     public <T> void addListener(Consumer<T> listener) { listeners.add(listener); }
                     @SuppressWarnings("unchecked")
                     public <T> void fire(int i, T event) { ((Consumer<T>) listeners.get(i)).accept(event); }
+                }
+            """,
+            "net.neoforged.neoforge.event.entity.player.AttackEntityEvent" to """
+                public class AttackEntityEvent {
+                    public net.minecraft.world.entity.player.Player getEntity() { return new net.minecraft.world.entity.player.Player(); }
+                    public net.minecraft.world.entity.Entity getTarget() { return null; }
+                    public void setCanceled(boolean canceled) {}
                 }
             """,
             "net.neoforged.neoforge.event.entity.player.PlayerInteractEvent" to """
@@ -1013,10 +1034,14 @@ class FabricToNeo262MigrationTest {
                         public net.minecraft.core.BlockPos getPos() { return null; }
                         public net.minecraft.core.Direction getFace() { return null; }
                     }
+                    public static class EntityInteract extends PlayerInteractEvent {
+                        public net.minecraft.world.entity.Entity getTarget() { return null; }
+                        public net.minecraft.world.phys.Vec3 getLocation() { return null; }
+                    }
                 }
             """,
         )
-        assertEquals("3:132435132435", runProbe(root, doubles))
+        assertEquals("5:13243545551324354555", runProbe(root, doubles))
     }
 
     @Test
@@ -2258,6 +2283,95 @@ class FabricToNeo262MigrationTest {
             if (folder == "docs") assertEquals(null, actual)
             else assertTrue(payload.contentEquals(actual))
             assertEquals(null, FabricToNeo262SdkContext.findClassBytesInJars(listOf(jar), listOf("demo/Other.class")))
+        }
+    }
+
+    @Test
+    fun `migrates BreakBlockEvent, suggests, contributors, semver depends, and template loom mods block while refusing invalid variants`() {
+        val good = tempDir.resolve("template-good")
+        writeFabric262Project(
+            good,
+            entrypointsJson = """{"main": ["demo.DemoMod"]}""",
+            javaFiles = mapOf(
+                "demo/DemoMod.java" to """
+                    package demo;
+                    import net.fabricmc.api.ModInitializer;
+                    import net.fabricmc.fabric.api.event.player.PlayerBlockBreakEvents;
+                    public class DemoMod implements ModInitializer {
+                        @Override
+                        public void onInitialize() {
+                            PlayerBlockBreakEvents.BEFORE.register((world, player, pos, state, be) -> !world.isClientSide());
+                        }
+                    }
+                """.trimIndent(),
+            ),
+        )
+        good.resolve("src/main/resources/fabric.mod.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "id": "demomod",
+              "version": "${'$'}{mod_version}",
+              "name": "Demo Mod",
+              "description": "Template checks",
+              "authors": ["Alice"],
+              "contributors": ["Bob", {"name": "Carol"}],
+              "license": "MIT",
+              "environment": "*",
+              "entrypoints": {"main": ["demo.DemoMod"]},
+              "depends": {
+                "fabricloader": ">=0.19.3",
+                "fabric-api": ">=0.152.1+26.2",
+                "minecraft": ">=26.2",
+                "java": ">=21"
+              },
+              "suggests": {
+                "another-mod": "*"
+              }
+            }
+            """.trimIndent() + "\n",
+        )
+        val buildFile = good.resolve("build.gradle")
+        buildFile.writeText(
+            buildFile.readText() + """
+            loom {
+                splitEnvironmentSourceSets()
+                mods {
+                    "demomod" {
+                        sourceSet sourceSets.main
+                        sourceSet sourceSets.client
+                    }
+                }
+            }
+            """.trimIndent() + "\n",
+        )
+        val okResult = stagedPipeline().run(good)
+        assertEquals(0, okResult.totalErrors, okResult.passResults.flatMap { it.refusals }.toString())
+        val migratedJava = good.resolve("src/main/java/demo/DemoMod.java").readText()
+        assertTrue("net.neoforged.neoforge.event.level.block.BreakBlockEvent" in migratedJava, migratedJava)
+        assertTrue("BreakBlockEvent _mpEv" in migratedJava, migratedJava)
+        assertTrue("_mpEv.getLevel() instanceof net.minecraft.world.level.Level world" in migratedJava, migratedJava)
+        assertFalse("BlockEvent.BreakEvent" in migratedJava, migratedJava)
+        val toml = good.resolve("src/main/resources/META-INF/neoforge.mods.toml").readText()
+        assertTrue("""credits = "Bob, Carol"""" in toml, toml)
+        assertFalse("loom {" in buildFile.readText(), buildFile.readText())
+
+        // Negative controls: unsatisfied loader version, malformed suggests, breaks metadata, unknown loom sourceSet must refuse atomically
+        for (case in 0..3) {
+            val bad = tempDir.resolve("template-bad-$case")
+            writeFabric262Project(bad, entrypointsJson = "{}", javaFiles = emptyMap())
+            val fmj = bad.resolve("src/main/resources/fabric.mod.json")
+            val bg = bad.resolve("build.gradle")
+            when (case) {
+                0 -> fmj.writeText(fmj.readText().replace(">=0.19.0", ">=0.25.0"))
+                1 -> fmj.writeText(fmj.readText().replace(""""entrypoints": {}""", """"entrypoints": {}, "suggests": {"bad": 123}"""))
+                2 -> fmj.writeText(fmj.readText().replace(""""entrypoints": {}""", """"entrypoints": {}, "breaks": {"foo": "*"}"""))
+                3 -> bg.writeText(bg.readText() + "\nloom {\n    mods {\n        \"demomod\" {\n            sourceSet sourceSets.extra\n        }\n    }\n}\n")
+            }
+            val before = tree(bad)
+            val res = stagedPipeline().run(bad)
+            assertTrue(res.totalErrors > 0, "Expected refusal for negative case $case")
+            assertEquals(before, tree(bad), "Negative case $case must leave tree untouched")
         }
     }
 

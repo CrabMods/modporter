@@ -1492,13 +1492,13 @@ internal class FabricToNeo262ApiPass(
                     } else {
                         val (world, player, pos, stateVar, beVar) = callback.parameters.map { it.nameAsString }
                         val bodyExpr = callback.expressionBody.map { it.toString() }.orElse("")
-                        val helperCall = "((java.util.function.BooleanSupplier) () -> { var $world = _mpEv.getLevel(); var $player = _mpEv.getPlayer(); var $pos = _mpEv.getPos(); var $stateVar = _mpEv.getState(); var $beVar = $world.getBlockEntity($pos); ${if (callback.body is BlockStmt) (callback.body as BlockStmt).statements.joinToString(" ") else "return $bodyExpr;"} }).getAsBoolean()"
-                        val after = "NeoForge.EVENT_BUS.addListener((BlockEvent.BreakEvent _mpEv) -> { if (!$helperCall) _mpEv.setCanceled(true); })"
+                        val helperCall = "((java.util.function.BooleanSupplier) () -> { var $player = _mpEv.getPlayer(); var $pos = _mpEv.getPos(); var $stateVar = _mpEv.getState(); var $beVar = $world.getBlockEntity($pos); ${if (callback.body is BlockStmt) (callback.body as BlockStmt).statements.joinToString(" ") else "return $bodyExpr;"} }).getAsBoolean()"
+                        val after = "NeoForge.EVENT_BUS.addListener((BreakBlockEvent _mpEv) -> { if (_mpEv.getLevel() instanceof net.minecraft.world.level.Level $world && !$helperCall) _mpEv.setCanceled(true); })"
                         call.replace(parseExpr(after))
                         neededImports.add("net.neoforged.neoforge.common.NeoForge")
-                        neededImports.add("net.neoforged.neoforge.event.level.BlockEvent")
+                        neededImports.add("net.neoforged.neoforge.event.level.block.BreakBlockEvent")
                         removableFabricImports.add(ownerFqn)
-                        recordEdit(FabricToNeo262RuleIds.API_INTERACT_EVENTS, line, "PlayerBlockBreakEvents.BEFORE -> BlockEvent.BreakEvent", before, after, Confidence.HIGH)
+                        recordEdit(FabricToNeo262RuleIds.API_INTERACT_EVENTS, line, "PlayerBlockBreakEvents.BEFORE -> BreakBlockEvent", before, after, Confidence.HIGH)
                         true
                     }
                 }
@@ -1506,12 +1506,16 @@ internal class FabricToNeo262ApiPass(
             }
             "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
             "net.fabricmc.fabric.api.event.player.UseBlockCallback",
-            "net.fabricmc.fabric.api.event.player.UseItemCallback" -> {
+            "net.fabricmc.fabric.api.event.player.UseItemCallback",
+            "net.fabricmc.fabric.api.event.player.AttackEntityCallback",
+            "net.fabricmc.fabric.api.event.player.UseEntityCallback" -> {
                 if (eventField != "EVENT") return false
                 val (adapter, arity) = when (ownerFqn.substringAfterLast('.')) {
                     "AttackBlockCallback" -> "attackBlock" to 5
                     "UseBlockCallback" -> "useBlock" to 4
                     "UseItemCallback" -> "useItem" to 3
+                    "AttackEntityCallback" -> "attackEntity" to 5
+                    "UseEntityCallback" -> "useEntity" to 5
                     else -> return false
                 }
                 if (!(callback is LambdaExpr && callback.parameters.size == arity ||
@@ -2305,6 +2309,8 @@ internal class FabricToNeo262ApiPass(
             "net.fabricmc.fabric.api.event.player.AttackBlockCallback",
             "net.fabricmc.fabric.api.event.player.UseBlockCallback",
             "net.fabricmc.fabric.api.event.player.UseItemCallback",
+            "net.fabricmc.fabric.api.event.player.AttackEntityCallback",
+            "net.fabricmc.fabric.api.event.player.UseEntityCallback",
             "net.fabricmc.fabric.api.loot.v3.LootTableEvents",
             "net.fabricmc.fabric.api.loot.v3.LootTableSource",
             "net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry",
