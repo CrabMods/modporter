@@ -11,6 +11,17 @@
     "note": "Requires --experimental. The component ZIP prepares the 1.7.10 and 1.8.9 Forge development SDKs and source/target classpaths automatically. A custom --sdk-lock is optional."
   },
   {
+    "id": "forge-1.8.9-to-forge-1.7.10",
+    "from": "forge@1.8.9",
+    "to": "forge@1.7.10",
+    "rulePacks": [
+      "forge189-forge1710"
+    ],
+    "validationProfile": "forge-1.7.10-backport",
+    "status": "EXPERIMENTAL",
+    "note": "Requires --experimental. The component ZIP prepares the required SDKs automatically on first use. An explicit --sdk-lock is optional for development. Only reviewed literal builds, resources and Java uses are supported."
+  },
+  {
     "id": "forge-1.8.9-to-forge-1.12.2",
     "from": "forge@1.8.9",
     "to": "forge@1.12.2",

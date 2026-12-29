@@ -226,7 +226,7 @@ class BackportPassTest {
 
     @Test fun cleanupDetachesAndRechecksTheWholeJournal() {
         for (directory in listOf(false, true)) {
-            val journal = PublicationJournal(temp)
+            val journal = PublicationJournal(Files.createDirectory(temp.resolve("project-$directory")))
             val staged = journal.stage(0, "same bytes")
             var foreign: Any? = null
             assertFailsWith<Exception> {
@@ -244,6 +244,30 @@ class BackportPassTest {
             assertEquals(foreign, fileKey(staged))
             assertEquals("same bytes", Files.readString(staged))
         }
+    }
+
+    @Test fun finalDeleteBoundaryPreservesSameByteReplacementAndReportsIncompleteCleanup() {
+        val root = Files.createDirectory(temp.resolve("project"))
+        val journal = PublicationJournal(root)
+        val staged = journal.stage(0, "same bytes")
+        val owner = fileKey(staged)
+        val saved = temp.resolve("saved-stage")
+        val replacement = Files.writeString(temp.resolve("replacement"), "same bytes")
+        val foreign = fileKey(replacement)
+        assertNotEquals(owner, foreign)
+        lateinit var victim: Path
+        val note = journal.cleanup(beforeDelete = { verified ->
+            victim = verified
+            assertEquals(owner, fileKey(verified))
+            Files.move(verified, saved)
+            Files.move(replacement, verified)
+        })
+        assertEquals(owner, fileKey(saved))
+        assertEquals(foreign, fileKey(victim))
+        assertEquals("same bytes", Files.readString(victim))
+        assertEquals(temp, victim.parent.parent)
+        assertContains(note.text, "cleanup incomplete")
+        assertContains(note.text, victim.parent.fileName.toString())
     }
 
     @Test fun occupiedPreimageCannotBeClaimedOrClobbered() {
@@ -311,6 +335,7 @@ class BackportPassTest {
         }
         val failure = assertFailsWith<IOException> { pass.apply(root) }
         assertEquals("injected second write fault", failure.cause?.message)
+        assertContains(failure.suppressed.single().message.orEmpty(), "cleanup incomplete")
         assertEquals(2, calls)
         assertEquals(original, identity(first))
         assertEquals(before, snapshot(root).filterKeys { Files.isRegularFile(root.resolve(it)) })
@@ -381,7 +406,13 @@ class BackportPassTest {
         assertTrue(preview.changes.isNotEmpty())
         assertEquals(before, snapshot(root))
         val result = pass.apply(root)
-        assertEquals(preview, result)
+        assertEquals(preview, result.copy(notes = emptyList()))
+        val retired = Files.list(temp).use { paths ->
+            paths.filter { it.fileName.toString().startsWith(".modporter-retired-") }.toList().single()
+        }
+        assertContains(result.notes.single().text, "cleanup incomplete")
+        assertContains(result.notes.single().text, retired.fileName.toString())
+        assertEquals(build189, Files.readString(retired.resolve("preimage-original-0")))
         assertTrue(result.fallbacks.isEmpty())
         assertContains(Files.readString(root.resolve("build.gradle")), "1.7.10-10.13.4.1614")
         assertContains(Files.readString(root.resolve("gradle/wrapper/gradle-wrapper.properties")), "gradle-2.14-bin")

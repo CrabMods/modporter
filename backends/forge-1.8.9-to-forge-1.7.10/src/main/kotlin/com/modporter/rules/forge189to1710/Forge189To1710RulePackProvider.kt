@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
@@ -162,15 +163,14 @@ internal class BackportPass(
             val refusal = RuleRefusal((unsupported?.rule ?: rule).id, relative, unsupported?.line ?: 1, reason)
             return PassResult(name, emptyList(), refusals = listOf(refusal), registeredRuleIds = registeredRuleIds)
         }
-        if (apply && writes.isNotEmpty()) publish(root, writes)
-        return PassResult(name, changes, registeredRuleIds = registeredRuleIds)
+        val notes = if (apply && writes.isNotEmpty()) listOf(publish(root, writes)) else emptyList()
+        return PassResult(name, changes, notes = notes, registeredRuleIds = registeredRuleIds)
     }
 
-    private fun publish(root: Path, writes: List<Write>) {
+    private fun publish(root: Path, writes: List<Write>): ReportNote {
         val journal = PublicationJournal(root)
         val originals = linkedMapOf<Write, Path>()
         val installed = mutableMapOf<Write, Snapshot>()
-        var failure: IOException? = null
         var retain = false
         try {
             val staged = writes.mapIndexed { index, write -> journal.stage(index, write.replacement) }
@@ -190,7 +190,6 @@ internal class BackportPass(
             journal.verify()
         } catch (cause: Exception) {
             val error = IOException("Could not publish Forge backport", cause)
-            failure = error
             for ((index, entry) in originals.entries.reversed().withIndex()) {
                 val (write, backup) = entry
                 val path = write.file
@@ -204,20 +203,25 @@ internal class BackportPass(
                     error.addSuppressed(IOException("Rollback conflict, preserved recovery files in ${journal.dir}", rollback))
                 }
             }
-            throw error
-        } finally {
             if (!retain) {
                 try {
-                    journal.cleanup()
+                    error.addSuppressed(IOException(journal.cleanup().text))
                 } catch (cleanup: Exception) {
-                    val primary = failure ?: throw IOException("Published but could not clean journal ${journal.dir}", cleanup)
-                    primary.addSuppressed(cleanup)
+                    error.addSuppressed(cleanup)
                 }
             }
+            throw error
+        }
+        try {
+            return journal.cleanup()
+        } catch (cleanup: Exception) {
+            throw IOException("Published but could not retire journal ${journal.dir}", cleanup)
         }
     }
 }
 
+// P1-W1: Windows JDKs returning null fileKey() cannot prove file or directory
+// identity. Keep failing closed until shared Windows identity support is available.
 internal class Snapshot(val key: Any, val bytes: ByteArray) {
     fun matches(path: Path): Boolean {
         val current = capture(path)
@@ -336,7 +340,7 @@ internal class PublicationJournal(root: Path) {
         return backup
     }
 
-    private fun inventory(directory: Path) {
+    private fun inventory(directory: Path, afterVerify: (Path) -> Unit = {}) {
         check(directoryKey(directory) == key) { "Publication journal replaced" }
         Files.newDirectoryStream(directory).use { entries ->
             check(entries.map { it.fileName }.toSet() == owned.keys.map { it.fileName }.toSet()) {
@@ -344,75 +348,37 @@ internal class PublicationJournal(root: Path) {
             }
         }
         for ((path, expected) in owned) {
-            check(expected.matches(directory.resolve(path.fileName))) { "Journal occupant changed" }
+            val entry = directory.resolve(path.fileName)
+            check(expected.matches(entry)) { "Journal occupant changed" }
+            afterVerify(entry)
         }
         check(directoryKey(directory) == key)
     }
 
-    fun cleanup(beforeDetach: () -> Unit = {}) {
-        if (retain) return
+    fun cleanup(beforeDelete: (Path) -> Unit = {}, beforeDetach: () -> Unit = {}): ReportNote {
+        if (retain) throw IOException("Cleanup incomplete. Inspect recovery files in $dir")
         inventory(dir)
-        // A writer may still have an open handle to the original directory.
-        // Isolate retirement in a fresh private directory, never that handle's
-        // namespace. Check the actual occupants after each exclusive transfer.
-        val vault = Files.createTempDirectory(dir.parent, ".modporter-retired-")
-        val vaultKey = directoryKey(vault)
-        val detached = vault.resolve("journal")
-        fun verifyVault() = check(directoryKey(vault) == vaultKey) { "Retirement directory changed" }
-        var moved = false
+        // Keep recovery data out of the converted project. Move the whole journal
+        // without replacement so a competing writer cannot lose an occupied name.
+        val project = dir.toAbsolutePath().normalize().parent
+        val retired = checkNotNull(project.parent).resolve(".modporter-retired-${java.util.UUID.randomUUID()}")
+        beforeDetach()
+        checkParent(retired)
+        ExclusiveMove.move(dir, retired)
         try {
-            beforeDetach()
-            verifyVault()
-            ExclusiveMove.move(dir, detached)
-            moved = true
-            inventory(detached)
-            Files.newDirectoryStream(vault).use { stream ->
-                verifyVault()
-                if (stream is java.nio.file.SecureDirectoryStream<Path>) {
-                    check(stream.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java)
-                        .readAttributes().fileKey() == vaultKey)
-                }
-                // A backup modified through an open descriptor must not cost
-                // us the separately written recovery bytes.
-                for (path in owned.keys.sortedBy { it in preimages.values }) {
-                    val source = detached.resolve(path.fileName)
-                    val tomb = vault.resolve(java.util.UUID.randomUUID().toString())
-                    verifyVault()
-                    check(directoryKey(detached) == key)
-                    ExclusiveMove.move(source, tomb)
-                    try {
-                        verifyVault()
-                        check(owned.getValue(path).matches(tomb)) { "Journal occupant changed" }
-                        if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteFile(tomb.fileName)
-                        else Files.delete(tomb)
-                    } catch (changed: Exception) {
-                        try {
-                            verifyVault()
-                            check(directoryKey(detached) == key)
-                            ExclusiveMove.move(tomb, source)
-                        } catch (conflict: Exception) {
-                            changed.addSuppressed(IOException("Inspect retained occupant $tomb", conflict))
-                        }
-                        throw changed
-                    }
-                }
-                verifyVault()
-                check(directoryKey(detached) == key)
-                if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteDirectory(detached.fileName)
-                else Files.delete(detached)
-                moved = false
-            }
-            verifyVault()
-            Files.delete(vault)
+            // Even SecureDirectoryStream.deleteFile unlinks the current name, with
+            // no expected identity. The last check is diagnostic only. Preserve
+            // the entire directory at the former delete boundary, including links.
+            inventory(retired, beforeDelete)
         } catch (problem: Exception) {
             try {
-                verifyVault()
-                if (moved) ExclusiveMove.move(detached, dir)
-                Files.delete(vault)
+                ExclusiveMove.move(retired, dir)
             } catch (restore: Exception) {
-                problem.addSuppressed(IOException("Inspect detached journal $vault", restore))
+                problem.addSuppressed(IOException("Inspect detached journal $retired", restore))
             }
             throw problem
         }
+        return ReportNote("Publication", "Journal cleanup incomplete. Inspect ${retired.fileName} " +
+            "beside the project. Staged files may still be hard links to project files.")
     }
 }
