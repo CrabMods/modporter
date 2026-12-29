@@ -4,6 +4,7 @@ import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.report.ReportGenerator
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -2145,6 +2146,33 @@ class NeoForgeToFabric1211Test {
         }
     }
 
+    @Test
+    fun refusesMissingTransitiveParentsOfClassesInterfacesAndAnonymousBuilders() {
+        for ((i, source) in listOf(
+            "class Parent extends Missing {} class Tabs extends Parent { Object x = builder(); }",
+            "interface Parent extends Missing {} class Tabs implements Parent { Object x = builder(); }",
+            "class Parent extends Missing {} class Tabs { Object x = new Parent() { Object y = builder(); }; }",
+            "class Parent extends Missing {} class Tabs extends Parent { class Inner { Object x = builder(); } }",
+        ).withIndex()) {
+            val root = tempDir.resolve("transitive-tab-$i")
+            writeNeoForgeProject(root, mapOf("demo/Tabs.java" to """
+                package demo;
+                import static net.minecraft.world.item.CreativeModeTab.builder;
+                $source
+            """.trimIndent()))
+            assertAmbiguousWithoutWrites(root, testSdk(tabMappings()), "enclosing ancestry")
+        }
+    }
+
+    private fun assertAmbiguousWithoutWrites(root: Path, sdk: NeoForgeToFabricSdkContext, reason: String) {
+        val before = snapshotProjectTree(root)
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.any { it.ruleId == "neo2fabric.map.ambiguous" && reason in it.reason },
+            result.refusals.toString())
+        assertTrue(result.changes.isEmpty(), result.changes.toString())
+        assertEquals(before, snapshotProjectTree(root))
+    }
+
     private fun tabMappings() = NeoForgeToFabricSdkContext.MappingTable.fromTexts(
         """
         net.minecraft.world.item.CreativeModeTab -> cta:
@@ -2440,6 +2468,153 @@ class NeoForgeToFabric1211Test {
         assertTrue("void mapped(int i)" in text && "mapped(1);" in text && "this.mapped(2);" in text, text)
         assertTrue("void probe(String s)" in text && "this.probe(3);" in text, text)
         assertTrue("probe(\"local\");" in text && "this.probe(\"stillLocal\");" in text, text)
+    }
+
+    private fun probeSdk(body: String, vararg mappings: Pair<String, String>): NeoForgeToFabricSdkContext {
+        val owner = "net.minecraft.test.Probe"
+        val target = "net.minecraft.target.MappedProbe"
+        val table = NeoForgeToFabricSdkContext.MappingTable(mapOf(owner to target), mapOf(target to owner),
+            mapOf((owner to "probe") to mappings.map { (desc, name) ->
+                NeoForgeToFabricSdkContext.MappedMethod(owner, "probe", name, desc, desc)
+            }), emptyMap())
+        val sources = mappingFixtureSources(table)
+        sources.resolve("net/minecraft/test/Probe.java").writeText("package net.minecraft.test; public class Probe { $body }")
+        return NeoForgeToFabricSdkContext(sdkPair = null, overrideMappingTable = table,
+            overrideTargetClasspath = testTargetSdkClasspath(), fixtureSourceRoot = sources)
+    }
+
+    @Test
+    fun oneUnresolvedOverloadInvalidatesTheEntireCandidateSet() {
+        for ((i, broken) in listOf(
+            "public Missing probe(long n) { return null; }",
+            "public void probe(Missing n) {}",
+            "public <T extends Missing> void probe(T n) {}",
+            "public <T extends U, U extends T> void probe(T n) {}",
+        ).withIndex()) {
+            val root = tempDir.resolve("broken-overload-$i")
+            writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+                package demo;
+                import net.minecraft.test.Probe;
+                class Use { void run(Probe value) { value.probe(1); } }
+            """.trimIndent()))
+            val sdk = probeSdk("public void probe(int n) {} $broken", "(I)V" to "mapped")
+            assertAmbiguousWithoutWrites(root, sdk, "method candidates")
+        }
+    }
+
+    @Test
+    fun incompleteArgumentHierarchyCannotEliminateAnOverload() {
+        val root = tempDir.resolve("broken-assignability")
+        writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+            package demo;
+            import net.minecraft.test.Probe;
+            class Input extends Missing {}
+            class Use { void run(Probe value, Input arg) { value.probe(arg); } }
+        """.trimIndent()))
+        val sdk = probeSdk("public void probe(Object x) {} public void probe(Runnable x) {}",
+            "(Ljava/lang/Object;)V" to "mapped")
+        assertAmbiguousWithoutWrites(root, sdk, "method candidates")
+    }
+
+    @Test
+    fun inheritedCallsRequireCompleteReceiverAncestryAndDistinctDeclaringOwners() {
+        val left = "net.minecraft.test.Left"
+        val right = "net.minecraft.test.Right"
+        for ((i, parents) in listOf(
+            "interface Parent extends Missing {} interface Both extends Left, Parent {}",
+            "interface Both extends Left, Right {}",
+            "interface Both extends Right, Left {}",
+        ).withIndex()) {
+            val root = tempDir.resolve("unproven-receiver-$i")
+            writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+                package demo;
+                import $left;
+                import $right;
+                $parents
+                class Use { void run(Both value) { value.probe(1); } }
+            """.trimIndent()))
+            assertAmbiguousWithoutWrites(root, testSdk(conflictingProbeMappings(left, right)), "method candidates")
+        }
+    }
+
+    @Test
+    fun streamForEachAndGenericRecordAccessorsUseConcreteReceiverArguments() {
+        val root = tempDir.resolve("generic-stream")
+        writeNeoForgeProject(root, mapOf(
+            "demo/Box.java" to """
+                package demo;
+                import java.util.stream.Stream;
+                public record Box<T>(T value, Stream<T> elements) {}
+            """.trimIndent(),
+            "demo/Use.java" to """
+                package demo;
+                import java.util.stream.Stream;
+                import net.minecraft.test.Probe;
+                class Use {
+                    void run(Stream<Probe> values, Box<Probe> box) {
+                        values.forEach(p -> p.probe());
+                        box.value().probe();
+                        box.elements().forEach(q -> q.probe());
+                    }
+                }
+            """.trimIndent()))
+        val result = NeoForgeToFabricMappingsPass(probeSdk("public void probe() {}", "()V" to "mapped")).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Use.java").readText()
+        assertTrue("values.forEach(p -> p.mapped())" in text, text)
+        assertTrue("box.value().mapped()" in text && "box.elements().forEach(q -> q.mapped())" in text, text)
+    }
+
+    @Test
+    fun primitiveStreamConsumersSelectTheirOwnOverloads() {
+        val root = tempDir.resolve("primitive-streams")
+        writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+            package demo;
+            import java.util.stream.*;
+            import net.minecraft.test.Probe;
+            class Use {
+                void run(Probe p, IntStream ints, LongStream longs, DoubleStream doubles) {
+                    ints.forEach(i -> p.probe(i));
+                    longs.forEach(l -> p.probe(l));
+                    doubles.forEach(d -> p.probe(d));
+                }
+            }
+        """.trimIndent()))
+        val sdk = probeSdk("public void probe(int x) {} public void probe(long x) {} public void probe(double x) {}",
+            "(I)V" to "takeInt", "(J)V" to "takeLong", "(D)V" to "takeDouble")
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Use.java").readText()
+        assertTrue("p.takeInt(i)" in text && "p.takeLong(l)" in text && "p.takeDouble(d)" in text, text)
+    }
+
+    @Test
+    fun refusesCompetingForEachSamInsteadOfBorrowingIterableElementType() {
+        val root = tempDir.resolve("ambiguous-consumer")
+        writeNeoForgeProject(root, mapOf("demo/Use.java" to """
+            package demo;
+            import net.minecraft.test.Probe;
+            interface Other { void accept(String value); }
+            interface Both extends Iterable<Probe> { void forEach(Other other); }
+            class Use { void run(Both values) { values.forEach(p -> p.probe()); } }
+        """.trimIndent()))
+        assertAmbiguousWithoutWrites(root, probeSdk("public void probe() {}", "()V" to "mapped"), "method candidates")
+    }
+
+    @Test
+    fun chainedTypeVariableBoundsEraseToNumberForParametersAndReturn() {
+        val root = tempDir.resolve("chained-erasure")
+        val method = "public <T extends Number, U extends T> U probe(U value) { return value; }"
+        writeNeoForgeProject(root, mapOf("demo/Child.java" to """
+            package demo;
+            import net.minecraft.test.Probe;
+            public class Child extends Probe { @Override $method }
+        """.trimIndent()))
+        val sdk = probeSdk(method, "(Ljava/lang/Number;)Ljava/lang/Number;" to "mapped")
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Child.java").readText()
+        assertTrue("U mapped(U value)" in text, text)
     }
 
     @Test
@@ -5339,7 +5514,9 @@ class NeoForgeToFabric1211Test {
                 assertTrue("public static void modPorterRegisterEvents()" in out, out)
                 assertTrue("ModPorterConfigSpec.addLoadingListener(Events::load);" in out, out)
                 val fmj = project.resolve("src/main/resources/fabric.mod.json").readText()
-                assertTrue("\"demo.Events::modPorterRegisterEvents\"" in fmj, fmj)
+                val main = Json.parseToJsonElement(fmj).jsonObject.getValue("entrypoints")
+                    .jsonObject.getValue("main").jsonArray
+                assertTrue(JsonPrimitive("demo.Events::modPorterRegisterEvents") in main, fmj)
                 assertTrue(sdk.mainEntrypoints(project).isEmpty())
             } else {
                 assertTrue(api.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, input)

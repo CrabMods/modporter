@@ -24,9 +24,11 @@ import com.github.javaparser.ast.expr.MethodReferenceExpr
 import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.TypePatternExpr
 import com.github.javaparser.ast.expr.UnaryExpr
-import com.github.javaparser.resolution.declarations.ResolvedFieldDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
+import com.github.javaparser.resolution.logic.FunctionalInterfaceLogic
+import com.github.javaparser.resolution.model.typesystem.ReferenceTypeImpl
+import com.github.javaparser.resolution.types.ResolvedReferenceType
 import com.github.javaparser.resolution.types.ResolvedType
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
@@ -162,7 +164,13 @@ internal class NeoForgeToFabricMappingsPass(
     }
 
     private fun jvmTypeDescriptor(type: ResolvedType): String {
-        val erased = type.erasure()
+        var erased = type
+        val seen = hashSetOf<String>()
+        while (erased.isTypeVariable) {
+            val variable = erased.asTypeVariable().asTypeParameter().qualifiedName
+            check(seen.add(variable)) { "Cyclic erasure of $variable" }
+            erased = erased.erasure()
+        }
         return when {
             erased.isVoid -> "V"
             erased.isPrimitive -> when (erased.asPrimitive().name.lowercase()) {
@@ -280,110 +288,220 @@ internal class NeoForgeToFabricMappingsPass(
         }
     }
 
+    private fun parentTypes(td: TypeDeclaration<*>): List<ClassOrInterfaceType> = when (td) {
+        is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
+        is RecordDeclaration -> td.implementedTypes.toList()
+        is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
+        else -> emptyList()
+    }
+
+    // Walk direct, complete edges. getAllMethods can hide equal signatures from
+    // different owners, and incomplete ancestor lists cannot establish uniqueness.
+    private fun hierarchy(root: ResolvedReferenceTypeDeclaration): List<ResolvedReferenceTypeDeclaration> {
+        val seen = linkedMapOf<String, ResolvedReferenceTypeDeclaration>()
+        val visiting = hashSetOf<String>()
+        fun visit(type: ResolvedReferenceTypeDeclaration) {
+            val id = type.id
+            check(id !in visiting) { "Cyclic ancestry at $id" }
+            if (seen.putIfAbsent(id, type) != null) return
+            visiting.add(id)
+            val parents = type.getAncestors(false)
+            // JavaParser can return an empty list for a local declaration even
+            // when incomplete lists were forbidden. Check explicit source edges.
+            val source = type.toAst().orElse(null)
+            if (source is TypeDeclaration<*>) {
+                check(parents.size >= parentTypes(source).size) { "Incomplete ancestry at $id" }
+            }
+            for (parent in parents) visit(parent.typeDeclaration.orElseThrow())
+            visiting.remove(id)
+        }
+        visit(root)
+        return seen.values.toList()
+    }
+
+    private fun receiverBounds(type: ResolvedType): List<ResolvedReferenceType> {
+        val visiting = hashSetOf<String>()
+        fun visit(bound: ResolvedType): List<ResolvedReferenceType> {
+            if (!bound.isTypeVariable) return listOf(bound.asReferenceType())
+            val variable = bound.asTypeVariable().asTypeParameter()
+            check(visiting.add(variable.qualifiedName)) { "Cyclic receiver bounds" }
+            val result = variable.bounds.flatMap { visit(it.type) }
+            visiting.remove(variable.qualifiedName)
+            return result
+        }
+        return visit(type)
+    }
+
+    private fun verifyReceiver(type: ResolvedType) {
+        if (type.isReferenceType || type.isTypeVariable) {
+            for (bound in receiverBounds(type)) hierarchy(bound.typeDeclaration.orElseThrow())
+        }
+    }
+
+    private fun candidates(receiver: ResolvedReferenceType, call: MethodCallExpr): List<ResolvedMethodDeclaration> {
+        val methods = linkedMapOf<ProjectMethod, ResolvedMethodDeclaration>()
+        for (owner in hierarchy(receiver.typeDeclaration.orElseThrow())) {
+            for (method in owner.declaredMethods) {
+                if (method.name != call.nameAsString) continue
+                val arity = method.numberOfParams
+                val acceptsArity = if (method.hasVariadicParameter()) call.arguments.size >= arity - 1
+                    else call.arguments.size == arity
+                if (!acceptsArity) continue
+                val key = ProjectMethod(jvmInternalName(method.declaringType()), method.name, jvmMethodDescriptor(method))
+                methods.putIfAbsent(key, method)
+            }
+        }
+        return methods.values.toList()
+    }
+
+    // Select a unique declaration before inspecting its functional parameter.
+    // This also works when JavaParser cannot resolve a synthetic record accessor
+    // in the receiver of the outer call (so call.resolve() is unavailable).
+    private fun lambdaInput(call: MethodCallExpr, receiver: ResolvedReferenceType): ResolvedType {
+        val method = candidates(receiver, call).single()
+        require(!method.isStatic && !method.hasVariadicParameter())
+        val owner = method.declaringType().qualifiedName
+        val name = method.name
+        val primitive = when (owner) {
+            "java.util.Optional" -> {
+                require(name in setOf("map", "flatMap", "filter", "ifPresent", "ifPresentOrElse"))
+                null
+            }
+            "java.lang.Iterable" -> {
+                require(name == "forEach")
+                null
+            }
+            "java.util.Collection" -> {
+                require(name == "removeIf")
+                null
+            }
+            "java.util.stream.Stream", "java.util.stream.IntStream",
+            "java.util.stream.LongStream", "java.util.stream.DoubleStream" -> {
+                require(name in setOf("map", "flatMap", "filter", "forEach", "forEachOrdered",
+                    "peek", "anyMatch", "allMatch", "noneMatch"))
+                when (owner) {
+                    "java.util.stream.IntStream" -> "int"
+                    "java.util.stream.LongStream" -> "long"
+                    "java.util.stream.DoubleStream" -> "double"
+                    else -> null
+                }
+            }
+            else -> error("Unverified lambda target $owner.$name")
+        }
+        val functional = receiver.useThisTypeParametersOnTheGivenType(method.getParam(0).type).asReferenceType()
+        val sam = FunctionalInterfaceLogic.getFunctionalMethod(functional).orElseThrow().declaration
+        require(sam.isAbstract && !sam.isStatic && sam.numberOfParams == 1 &&
+            sam.declaringType().qualifiedName == functional.qualifiedName)
+        val input = functional.useThisTypeParametersOnTheGivenType(sam.getParam(0).type)
+        if (primitive != null) {
+            require(input.isPrimitive && input.describe() == primitive)
+            return input
+        }
+        val ground = if (input.isWildcard) {
+            require(input.asWildcard().isSuper)
+            input.asWildcard().boundedType
+        } else input
+        require(ground.isReferenceType)
+        return ground
+    }
+
     private fun resolveExprType(expr: Expression, activeSolver: CombinedTypeSolver?): ResolvedType? {
-        runCatching { expr.calculateResolvedType() }.getOrNull()?.let { return it }
-        if (activeSolver == null) return null
         val unwrapped = unwrapEnclosed(expr)
-        if (unwrapped !== expr) return resolveExprType(unwrapped, activeSolver)
+        if (activeSolver == null) return null
+        fun calculated() = runCatching { unwrapped.calculateResolvedType() }.getOrNull()
         if (unwrapped is NameExpr) {
             val name = unwrapped.nameAsString
-            resolvePatternVariableType(name, unwrapped, activeSolver)?.let { return it }
             var child: Node = unwrapped
             var cur: Node? = unwrapped.parentNode.orElse(null)
             while (true) {
-                val node = cur ?: return null
+                val node = cur ?: break
                 when (node) {
                     is BlockStmt -> {
                         val idx = node.statements.indexOfFirst { it === child }
                         for (i in idx - 1 downTo 0) {
                             val vde = (node.statements[i] as? ExpressionStmt)?.expression as? VariableDeclarationExpr
-                            if (vde != null && vde.variables.any { it.nameAsString == name }) return null
+                            if (vde != null && vde.variables.any { it.nameAsString == name }) return calculated()
                         }
                     }
-                    is ForEachStmt -> if (node.variable.variables.any { it.nameAsString == name }) return null
-                    is CatchClause -> if (node.parameter.nameAsString == name) return null
+                    is ForEachStmt -> if (node.variable.variables.any { it.nameAsString == name }) return calculated()
+                    is CatchClause -> if (node.parameter.nameAsString == name) return calculated()
                     is LambdaExpr -> {
-                        val matchingParam = node.parameters.singleOrNull { it.nameAsString == name }
-                        if (matchingParam != null) {
-                            if (node.parameters.size == 1 && matchingParam.type.isUnknownType) {
-                                val parentCall = node.parentNode.orElse(null) as? MethodCallExpr
-                                if (parentCall != null && parentCall.arguments.firstOrNull() === node && parentCall.scope.isPresent) {
-                                    val recvType = resolveExprType(parentCall.scope.get(), activeSolver)
-                                    if (recvType != null && recvType.isReferenceType) {
-                                        val rt = recvType.asReferenceType()
-                                        val mName = parentCall.nameAsString
-                                        val allRefTypes = listOf(rt) + runCatching { rt.allAncestors }.getOrDefault(emptyList())
-                                        val elemType = when {
-                                            mName in setOf("map", "flatMap", "filter", "ifPresent", "ifPresentOrElse") &&
-                                                rt.qualifiedName == "java.util.Optional" ->
-                                                rt.typeParametersValues().singleOrNull()
-                                            mName in setOf("forEach", "removeIf") ->
-                                                allRefTypes.firstOrNull { it.qualifiedName == "java.lang.Iterable" }
-                                                    ?.typeParametersValues()?.singleOrNull()
-                                            mName in setOf("map", "flatMap", "filter", "forEach", "forEachOrdered", "peek", "anyMatch", "allMatch", "noneMatch") ->
-                                                allRefTypes.firstOrNull { it.qualifiedName == "java.util.stream.Stream" }
-                                                    ?.typeParametersValues()?.singleOrNull()
-                                            else -> null
-                                        }
-                                        if (elemType != null) return elemType
-                                    }
-                                }
+                        val param = node.parameters.singleOrNull { it.nameAsString == name }
+                        if (param != null) {
+                            val call = node.parentNode.orElse(null) as? MethodCallExpr
+                            if (param.type.isUnknownType && node.parameters.size == 1 && call != null &&
+                                call.arguments.firstOrNull() === node && call.scope.isPresent
+                            ) {
+                                val recv = resolveExprType(call.scope.get(), activeSolver) ?: return null
+                                return lambdaInput(call, recv.asReferenceType())
                             }
-                            return null
+                            return calculated()
                         }
                     }
-                    is CallableDeclaration<*>, is TypeDeclaration<*> -> return null
+                    is CallableDeclaration<*>, is TypeDeclaration<*> -> break
                 }
                 child = node
                 cur = node.parentNode.orElse(null)
             }
+            return calculated() ?: resolvePatternVariableType(name, unwrapped, activeSolver)
         }
         if (unwrapped is MethodCallExpr && unwrapped.arguments.isEmpty() && unwrapped.scope.isPresent) {
-            val recv = resolveExprType(unwrapped.scope.get(), activeSolver) ?: return null
-            if (recv.isReferenceType) {
-                val decl = recv.asReferenceType().typeDeclaration.orElse(null)
+            val recv = resolveExprType(unwrapped.scope.get(), activeSolver)
+            if (recv != null && recv.isReferenceType) {
+                val reference = recv.asReferenceType()
+                val decl = reference.typeDeclaration.orElseThrow()
                 if (decl is JavaParserRecordDeclaration) {
                     val comp = decl.wrappedNode.parameters.singleOrNull { it.nameAsString == unwrapped.nameAsString }
                     if (comp != null && decl.wrappedNode.methods.none { it.nameAsString == unwrapped.nameAsString && it.parameters.isEmpty() }) {
-                        return runCatching { JavaParserFacade.get(activeSolver).convert(comp.type, comp) }.getOrNull()
+                        require(!reference.isRawType)
+                        val type = JavaParserFacade.get(activeSolver).convert(comp.type, comp)
+                        return reference.useThisTypeParametersOnTheGivenType(type)
                     }
                 }
             }
         }
-        return null
+        return calculated()
     }
 
-    private fun resolveMethodOnProvenTypes(call: MethodCallExpr, activeSolver: CombinedTypeSolver?): ResolvedMethodDeclaration? {
-        if (activeSolver == null) return null
-        val scope = call.scope.orElse(null) ?: return null
-        val recv = resolveExprType(scope, activeSolver) ?: return null
-        if (!recv.isReferenceType) return null
-        val recvDecl = recv.asReferenceType().typeDeclaration.orElse(null) ?: return null
-        val argTypes = call.arguments.map { resolveExprType(it, activeSolver) ?: return null }
-        val candidates = runCatching { recvDecl.allMethods.map { it.declaration } }.getOrDefault(emptyList()).mapNotNull { m ->
-            if (m.name != call.nameAsString) return@mapNotNull null
-            val arity = m.numberOfParams
-            val variadic = m.hasVariadicParameter()
-            if (if (variadic) argTypes.size < arity - 1 else argTypes.size != arity) return@mapNotNull null
-            val matched = argTypes.indices.all { i ->
-                runCatching {
-                    val paramIdx = if (variadic && i >= arity - 1) arity - 1 else i
-                    val rawParamType = m.getParam(paramIdx).type
-                    val expectedType = if (variadic && i >= arity - 1 && rawParamType.isArray) {
-                        rawParamType.asArrayType().componentType
-                    } else {
-                        rawParamType
-                    }
-                    val argType = argTypes[i]
-                    runCatching { expectedType.isAssignableBy(argType) }.getOrDefault(false) ||
-                        expectedType.erasure().describe() == argType.erasure().describe()
-                }.getOrDefault(false)
+    private fun resolveMethodOnProvenTypes(
+        call: MethodCallExpr, receiver: ResolvedReferenceType, activeSolver: CombinedTypeSolver,
+        selected: ResolvedMethodDeclaration?,
+    ): ResolvedMethodDeclaration {
+        val methods = candidates(receiver, call)
+        check(methods.isNotEmpty()) { "No method with the required name and arity" }
+        val args = call.arguments.map {
+            val type = resolveExprType(it, activeSolver) ?: error("Unresolved argument")
+            verifyReceiver(type)
+            type
+        }
+        val matches = methods.filter { method ->
+            val last = method.numberOfParams - 1
+            val variadic = method.hasVariadicParameter()
+            var matchesAll = true
+            for ((index, arg) in args.withIndex()) {
+                val param = receiver.useThisTypeParametersOnTheGivenType(method.getParam(minOf(index, last)).type)
+                val matched = if (variadic && index >= last) {
+                    val component = param.asArrayType().componentType
+                    val packed = args.size == last + 1 && param.isAssignableBy(arg)
+                    component.isAssignableBy(arg) || packed
+                } else param.isAssignableBy(arg)
+                // Inspect every argument even after a mismatch. A later exception
+                // invalidates the entire candidate set, never just this overload.
+                if (!matched) matchesAll = false
             }
-            if (!matched) return@mapNotNull null
-            val desc = runCatching { jvmMethodDescriptor(m) }.getOrNull() ?: return@mapNotNull null
-            desc to m
-        }.distinctBy { it.first }
-        return candidates.singleOrNull()?.second
+            matchesAll
+        }
+        if (selected != null) {
+            val key = projectMethod(selected)
+            require(matches.any { projectMethod(it) == key }) { "Selected declaration is not applicable" }
+            // A resolved override may legitimately hide a declaration on its own
+            // supertype. An unrelated owner with the same descriptor cannot.
+            val lineage = hierarchy(selected.declaringType()).map { it.qualifiedName }.toSet()
+            require(matches.none { jvmMethodDescriptor(it) == key.descriptor &&
+                it.declaringType().qualifiedName !in lineage }) { "Conflicting method owners" }
+            return selected
+        }
+        return matches.single()
     }
 
     private data class PlannedShadowMethodRename(
@@ -549,6 +667,7 @@ internal class NeoForgeToFabricMappingsPass(
         val projectOwners = projectTypes.keys
         val projectSimpleNames = projectOwners.mapTo(hashSetOf()) { it.substringAfterLast('.') }
         val mappedNames = table.methodsByOwnerAndName.keys.mapTo(hashSetOf()) { it.second }
+        val mappedFieldNames = table.fieldsByOwnerAndName.keys.mapTo(hashSetOf()) { it.second }
         val projectRenames = mutableMapOf<ProjectMethod, String>()
         val applyUnits = mutableListOf<() -> Unit>()
         for ((javaFile, cu) in parsedUnits) {
@@ -661,12 +780,29 @@ internal class NeoForgeToFabricMappingsPass(
                     ?: runCatching { type.resolve().describe() }.getOrNull()?.substringBefore('<')
             }
 
-            fun parentTypes(td: TypeDeclaration<*>): List<ClassOrInterfaceType> = when (td) {
-                is ClassOrInterfaceDeclaration -> td.extendedTypes + td.implementedTypes
-                is RecordDeclaration -> td.implementedTypes.toList()
-                is com.github.javaparser.ast.body.EnumDeclaration -> td.implementedTypes.toList()
-                else -> emptyList()
+            fun ambiguous(node: Node, message: String) {
+                refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile,
+                    node.begin.map { it.line }.orElse(1), message))
             }
+
+            fun <T> prove(node: Node, subject: String, action: () -> T): T? =
+                runCatching(action).getOrElse { failure ->
+                    ambiguous(node, "Cannot verify $subject (${failure.javaClass.simpleName}).")
+                    null
+                }
+
+            fun verifiedEnclosing(site: Node): Boolean = prove(site, "enclosing ancestry") {
+                var current: Node? = site
+                while (true) {
+                    val node = current ?: break
+                    when (node) {
+                        is ObjectCreationExpr -> if (node.anonymousClassBody.isPresent) verifyReceiver(node.type.resolve())
+                        is TypeDeclaration<*> -> parentTypes(node).forEach { verifyReceiver(it.resolve()) }
+                    }
+                    current = node.parentNode.orElse(null)
+                }
+                true
+            } == true
 
             fun directParentMojangTypes(td: TypeDeclaration<*>): List<String> =
                 parentTypes(td).mapNotNull { resolveTypeFqn(it) }.filter { isMojangNs(it) }
@@ -708,6 +844,10 @@ internal class NeoForgeToFabricMappingsPass(
                 val imported = scope == null && tabImports.isNotEmpty()
                 val qualified = scope != null && resolveStaticTypeChain(scope) == tabOwner
                 if (!imported && !qualified) continue
+                if (!verifiedEnclosing(call)) continue
+                if (prove(call, "CreativeModeTab receiver ancestry") {
+                        hierarchy(requireNotNull(solver).solveType(tabOwner))
+                    } == null) continue
                 val declaration = runCatching { call.resolve() }.getOrNull()
                 val owner = declaration?.let { runCatching { it.declaringType().qualifiedName }.getOrNull() }
                 val enclosing = call.findAncestor(TypeDeclaration::class.java).orElse(null)
@@ -723,28 +863,9 @@ internal class NeoForgeToFabricMappingsPass(
                     enclosing.parentNode.orElse(null) is CompilationUnit && enclosing.extendedTypes.isEmpty() &&
                     enclosing.implementedTypes.isEmpty() && own.isEmpty() &&
                     call.findAncestor(ObjectCreationExpr::class.java).isEmpty
-                val hasUnresolvedEnclosingAncestor = run {
-                    var unresolved = false
-                    var cur: Node? = call.parentNode.orElse(null)
-                    while (!unresolved) {
-                        val node = cur ?: break
-                        when (node) {
-                            is ObjectCreationExpr -> if (node.anonymousClassBody.isPresent &&
-                                runCatching { node.type.resolve() }.isFailure
-                            ) {
-                                unresolved = true
-                            }
-                            is TypeDeclaration<*> -> if (parentTypes(node).any { runCatching { it.resolve() }.isFailure }) {
-                                unresolved = true
-                            }
-                        }
-                        cur = node.parentNode.orElse(null)
-                    }
-                    unresolved
-                }
                 if (call.arguments.isNotEmpty() || call.typeArguments.isPresent ||
                     (declaration != null && (owner != tabOwner || !declaration.isStatic || declaration.numberOfParams != 0)) ||
-                    (imported && (builderImports.size != 1 || hasUnresolvedEnclosingAncestor || (!plainImport && owner != tabOwner) ||
+                    (imported && (builderImports.size != 1 || (!plainImport && owner != tabOwner) ||
                         isShadowedByValue("net", call) || "net" in explicitImports || "net" in localTopLevelNames)) ||
                     (qualified && owner == null && cu.findAll(TypeDeclaration::class.java).any { it.nameAsString == "CreativeModeTab" }) ||
                     table.mapClass(tabOwner) != "net.minecraft.item.ItemGroup"
@@ -772,11 +893,6 @@ internal class NeoForgeToFabricMappingsPass(
                     refusals.add(RuleRefusal("neo2fabric.map.refuse-tab-order", javaFile, ref.begin.map { it.line }.orElse(1),
                         "Cannot verify ordering uses of a creative tab builder method reference."))
                 }
-            }
-
-            fun ambiguous(node: Node, message: String) {
-                refusals.add(RuleRefusal("neo2fabric.map.ambiguous", javaFile,
-                    node.begin.map { it.line }.orElse(1), message))
             }
 
             fun <T> uniqueBinding(node: Node, bindings: List<T>): T? {
@@ -878,9 +994,18 @@ internal class NeoForgeToFabricMappingsPass(
             // reconstruct a failed binding from a spelling, accessor or guessed return type.
             fun resolveExprOwner(expr: Expression?): String? {
                 if (expr == null) return null
-                if (expr in builderValues) return sdkOwner("$tabOwner.Builder")
-                resolveStaticTypeChain(expr)?.let { return sdkOwner(it) }
-                val resolved = resolveExprType(expr, solver)
+                val known = if (expr in builderValues) "$tabOwner.Builder" else resolveStaticTypeChain(expr)
+                if (known != null) {
+                    val owner = sdkOwner(known) ?: return null
+                    if (!verifiedEnclosing(expr)) return null
+                    return prove(expr, "static receiver ancestry") {
+                        hierarchy(requireNotNull(solver).solveType(owner))
+                        owner
+                    }
+                }
+                val resolved = prove(expr, "receiver type and ancestry") {
+                    resolveExprType(expr, solver)?.also { verifyReceiver(it) }
+                }
                 if (resolved == null) {
                     // A candidate name can justify a refusal, never an inferred owner.
                     val member = when (val use = expr.parentNode.orElse(null)) {
@@ -895,7 +1020,8 @@ internal class NeoForgeToFabricMappingsPass(
                     return null
                 }
                 if (!resolved.isReferenceType) return null
-                return sdkOwner(resolved.asReferenceType().qualifiedName)
+                val owner = sdkOwner(resolved.asReferenceType().qualifiedName) ?: return null
+                return owner.takeIf { verifiedEnclosing(expr) }
             }
 
             fun resolveAnyExprFqn(expr: Expression): String? = runCatching {
@@ -921,6 +1047,7 @@ internal class NeoForgeToFabricMappingsPass(
                     val staticOwner = resolveStaticTypeChain(scopeExpr)?.let(::sdkOwner)
                     val regKey = staticOwner?.let { tagCreateHelperMap[it] }
                     if (regKey != null) {
+                        if (resolveExprOwner(scopeExpr) == null) continue
                         plannedVanillaPatches.add(PlannedVanillaPatchRewrite(call, "tag-create", regKey))
                         continue
                     }
@@ -1026,7 +1153,35 @@ internal class NeoForgeToFabricMappingsPass(
                     }
                 }
 
-                val resolvedDecl = runCatching { call.resolve() }.getOrNull() ?: resolveMethodOnProvenTypes(call, solver)
+                if (oldName !in mappedNames && oldName != "forName") continue
+                val selected = runCatching { call.resolve() }.getOrNull()
+                val selectedOwner = selected?.let { prove(call, "declaring owner") { it.declaringType().qualifiedName } }
+                val checkCall = oldName in mappedNames && when {
+                    selectedOwner == null -> relevant(oldName, scopeExpr)
+                    else -> isMojangNs(selectedOwner) || selectedOwner in projectOwners
+                }
+                val resolvedDecl = if (checkCall) {
+                    if (!verifiedEnclosing(call)) continue
+                    prove(call, "method candidates for $oldName") {
+                        val active = requireNotNull(solver)
+                        val receiver = scopeExpr?.let { scope ->
+                            val staticOwner = resolveStaticTypeChain(scope)
+                            if (staticOwner != null) ReferenceTypeImpl(active.solveType(staticOwner))
+                            else resolveExprType(scope, active)
+                        }
+                        val target = when {
+                            receiver != null -> {
+                                val bounds = receiverBounds(receiver)
+                                if (bounds.size != 1) bounds.forEach(::verifyReceiver)
+                                bounds.single()
+                            }
+                            scopeExpr != null -> error("Unresolved method receiver")
+                            selected != null -> ReferenceTypeImpl(selected.declaringType())
+                            else -> error("Unresolved implicit method")
+                        }
+                        resolveMethodOnProvenTypes(call, target, active, selected)
+                    }
+                } else selected
                 // Reflection survives import validation. Only inspect the JDK owner, including
                 // the Module overload whose class name is the second argument.
                 if (oldName == "forName" && call.arguments.size in 1..3) {
@@ -1102,11 +1257,21 @@ internal class NeoForgeToFabricMappingsPass(
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                 if (resolveStaticTypeChain(fa) != null) continue
                 val oldName = fa.nameAsString
+                if (oldName !in mappedFieldNames) continue
                 val resolved = runCatching { fa.resolve() }.getOrNull()
-                val fieldDecl: ResolvedFieldDeclaration? = when {
-                    resolved != null -> if (resolved.isField) resolved.asField() else null
-                    else -> resolveExprType(fa.scope, solver)?.takeIf { it.isReferenceType }?.let { rt ->
-                        runCatching { rt.asReferenceType().typeDeclaration.orElse(null)?.getField(oldName) }.getOrNull()
+                val fieldDecl = prove(fa, "field receiver and ancestry") {
+                    val staticOwner = resolveStaticTypeChain(fa.scope)
+                    val receiver = if (staticOwner != null) ReferenceTypeImpl(requireNotNull(solver).solveType(staticOwner))
+                        else resolveExprType(fa.scope, solver)
+                    if (receiver != null) verifyReceiver(receiver)
+                    else if (resolved != null && resolved.isField && isMojangNs(resolved.asField().declaringType().qualifiedName)) {
+                        error("Unresolved field receiver")
+                    }
+                    when {
+                        resolved != null -> if (resolved.isField) resolved.asField() else null
+                        receiver != null && receiver.isReferenceType ->
+                            receiver.asReferenceType().typeDeclaration.orElseThrow().getField(oldName)
+                        else -> null
                     }
                 }
                 if (resolved == null && fieldDecl == null) {
@@ -1116,6 +1281,7 @@ internal class NeoForgeToFabricMappingsPass(
                 if (fieldDecl == null) continue
                 val declaring = fieldDecl.declaringType().qualifiedName
                 val owner = sdkOwner(declaring) ?: continue
+                if (!verifiedEnclosing(fa)) continue
                 val mapped = table.resolveUniqueField(owner, oldName)
                 if (mapped == null) {
                     if ((owner to oldName) in table.fieldsByOwnerAndName) ambiguous(fa, "No unique SDK field declaration.")
@@ -1196,6 +1362,19 @@ internal class NeoForgeToFabricMappingsPass(
                         parent.scope.orElse(null)?.calculateResolvedType()?.asReferenceType()?.qualifiedName == "java.util.Optional"
                     ) optionalPredicate(mref, parent) else mref.resolve()
                 }.getOrNull()
+                if (oldName in mappedNames && (declaration != null || relevant(oldName, mref.scope))) {
+                    if (!verifiedEnclosing(mref)) continue
+                    prove(mref, "method reference receiver ancestry") {
+                        val scope = mref.scope
+                        val type = if (scope is TypeExpr && isShadowedByValue(scope.toString(), mref)) {
+                            com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+                                .getContext(mref, requireNotNull(solver)).solveSymbol(scope.toString())
+                                .correspondingDeclaration.type
+                        } else if (scope is TypeExpr) scope.type.resolve()
+                        else requireNotNull(resolveExprType(scope, solver))
+                        verifyReceiver(type)
+                    }
+                }
                 val mapped = bindDeclaration(mref, oldName, mref.scope, declaration, null) ?: continue
                 if (mapped.yarnName != oldName) {
                     plannedMethodRefs.add(PlannedMethodRefRename(mref, mapped.ownerMojang, oldName, mapped.yarnName))
@@ -1213,6 +1392,7 @@ internal class NeoForgeToFabricMappingsPass(
                 val mapped = uniqueBinding(ne, supers.mapNotNull { sdkOwner(it)?.let { key ->
                     table.resolveUniqueField(key, oldName)
                 } }) ?: continue
+                if (!verifiedEnclosing(ne)) continue
                 recordSdkWidenedField(mapped)
                 if (mapped.yarnName != oldName) {
                     plannedInheritedFields.add(PlannedInheritedFieldRename(ne, mapped.ownerMojang, oldName, mapped.yarnName))
@@ -1274,7 +1454,7 @@ internal class NeoForgeToFabricMappingsPass(
             ) {
                 val overrides = methods.filter { !it.isPrivate && !it.isStatic &&
                     (it.nameAsString in mappedNames || it.nameAsString == "onDestroyedByPlayer") }
-                if (overrides.isEmpty()) return
+                if (overrides.isEmpty() || !verifiedEnclosing(site)) return
                 val allSupers = overrideRoots(site, parents).flatMap { listOf(it) + supertypes(it) }.distinct()
                 for (method in overrides) {
                     val oldName = method.nameAsString
