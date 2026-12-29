@@ -8,6 +8,12 @@ import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
 import java.nio.file.Path
 
+private val RECEIVER_SCOPE_FUNCTIONS = setOf("run", "let", "apply", "also", "with", "use", "tap")
+private val EXTRA_READS = setOf("get", "getAt", "getProperty", "has", "hasProperty", "getValue", "getProperties")
+private val EXTENSION_LOOKUPS = setOf(
+    "get", "getAt", "getByName", "findByName", "getByType", "findByType", "getExtraProperties",
+)
+
 private val GROOVY_NON_CALLABLE_KEYWORDS = setOf(
     "return", "yield", "assert", "throw", "if", "else", "while", "for", "switch", "case", "synchronized",
     "catch", "do", "try", "finally", "break", "continue", "new", "in", "as", "instanceof",
@@ -52,15 +58,19 @@ internal class Fabric262BuildScript(
         else -> if (kind == GradleDslTokenKind.IDENTIFIER) 0 else null
     }
 
-    private fun List<GradleDslToken>.isMember(i: Int): Boolean {
+    private fun List<GradleDslToken>.beforeTypeArguments(i: Int): Int? {
         var before = i - 1
         if (getOrNull(before)?.text?.endsWith('>') == true) {
             var depth = 0
             do {
-                depth -= getOrNull(before--)?.typeArgumentDelta() ?: return false
+                depth -= getOrNull(before--)?.typeArgumentDelta() ?: return null
             } while (depth > 0)
         }
-        val kind = getOrNull(before)?.kind
+        return before
+    }
+
+    private fun List<GradleDslToken>.isMember(i: Int): Boolean {
+        val kind = getOrNull(beforeTypeArguments(i) ?: return false)?.kind
         return kind == GradleDslTokenKind.DOT || kind == GradleDslTokenKind.SAFE_DOT
     }
 
@@ -267,7 +277,15 @@ internal class Fabric262BuildScript(
         }
     }
 
-    private fun Fabric262GradleSource.afterReceiver(i: Int, end: Int = i + 1): Int {
+    private data class ReceiverUse(val after: Int, val passedToWith: Boolean = false, val indexedCall: Boolean = false)
+
+    private fun Fabric262GradleSource.isWithCall(open: Int): Boolean {
+        val callee = code.beforeTypeArguments(open) ?: return false
+        return memberName(code, callee) == "with" &&
+            (!code.isMember(callee) || code.getOrNull(callee - 2)?.text == "kotlin")
+    }
+
+    private fun Fabric262GradleSource.receiverUse(i: Int, end: Int = i + 1): ReceiverUse {
         var left = i - 1
         var after = end
         while (true) {
@@ -282,7 +300,8 @@ internal class Fabric262BuildScript(
                     continue
                 }
             }
-            if (code.getOrNull(after)?.text != ")") break
+            val delimiter = code.getOrNull(after)?.text
+            if (delimiter != ")" && delimiter != ",") break
             while (code.getOrNull(left)?.text in setOf(".", "?.")) {
                 val dot = code[left]
                 val prefix = code.getOrNull(left - 1)
@@ -298,19 +317,28 @@ internal class Fabric262BuildScript(
                 left = open - 1
                 continue
             }
+            if (dialect == GradleDslDialect.KOTLIN && code.getOrNull(left)?.text == "=" &&
+                code.getOrNull(left - 1)?.text == "receiver" && code.getOrNull(left - 2)?.text == "(" &&
+                callTargetBefore(left - 2) != null && isWithCall(left - 2)) {
+                return ReceiverUse(after, passedToWith = true)
+            }
             if (code.getOrNull(left)?.text != "(") break
             val target = callTargetBefore(left)
             if (target != null) {
-                if (code.isCallable(left - 1, dialect)) break
+                if (isWithCall(left)) return ReceiverUse(after, passedToWith = true)
+                if (code.isCallable(left - 1, dialect)) {
+                    return ReceiverUse(after, indexedCall = delimiter == ")" && code.isSubscript(after + 1))
+                }
                 if (target.kind == GradleDslTokenKind.RPAREN && isCallResultClose(left - 1, dialect)) break
                 // An assignment RHS requires an expression, so yield here is an identifier, not a statement.
                 if (dialect == GradleDslDialect.GROOVY && target.text == "yield" &&
                     code.getOrNull(left - 2)?.kind == GradleDslTokenKind.ASSIGN) break
             }
+            if (delimiter == ",") break
             left--
             after++
         }
-        return after
+        return ReceiverUse(after)
     }
 
     private fun List<GradleDslToken>.isSubscript(at: Int): Boolean {
@@ -384,7 +412,7 @@ internal class Fabric262BuildScript(
                 "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" ->
                     code.isMember(i) || next?.text == "(" || next?.text == "{"
                 ".", "?." -> next?.text == "&"
-                "dependencies" -> code.isSubscript(input.afterReceiver(i)) ||
+                "dependencies" -> code.isSubscript(input.receiverUse(i).after) ||
                     embedded && next?.text in setOf("(", "{")
                 // An interpolation cannot be a standalone, editable declaration.
                 "add", "minecraft" -> embedded &&
@@ -628,14 +656,29 @@ internal class Fabric262BuildScript(
             at = end
         }
         // Inspect the target argument only, leaving unrelated configuration bodies alone.
+        val start = at
         while (code.getOrNull(at)?.text == "(") at++
         val target = code.getOrNull(at) ?: return false
-        if (target.kind == GradleDslTokenKind.STRING) return literalValue(target) == "ext"
+        if (target.kind == GradleDslTokenKind.STRING) {
+            val stringValue = if (isSlashy(target) && original[target.startOffset] == '/' &&
+                expressionsIn(target).isEmpty()) {
+                original.substring(target.startOffset + 1, target.endOffset - 1)
+            } else literalValue(target)
+            if (stringValue == null || stringValue == "ext") return true
+            // A literal prefix alone does not prove the name of a compound expression.
+            var end = at + 1
+            repeat((at - start - 1).coerceAtLeast(0)) {
+                if (code.getOrNull(end++)?.text != ")") return true
+            }
+            return code.getOrNull(end)?.text !in setOf(")", ",", "{")
+        }
+        if (target.text == "{" || target.text == ")") return false
         while (code.getOrNull(at + 1)?.text == ".") {
             if (memberName(code, at) == "ExtraPropertiesExtension") return true
             at += 2
         }
-        return memberName(code, at) == "ExtraPropertiesExtension"
+        // A class literal identifies the type. A variable or call could supply any name.
+        return memberName(code, at) != "class"
     }
 
     private fun verifyConsumers() {
@@ -675,21 +718,22 @@ internal class Fabric262BuildScript(
                             name == "findProject" -> continue
                             else -> i + 1
                         }
-                        val after = input.afterReceiver(i, end)
+                        val after = input.receiverUse(i, end).after
                         val memberIndex = code.memberAfterDot(after)
-                        val getAt = memberIndex != null && input.memberName(code, memberIndex) == "getAt"
-                        require(!code.isSubscript(after) && !getAt) { message }
+                        val member = memberIndex?.let { input.memberName(code, it) }
+                        require(!code.isSubscript(after) && member != "getAt" && member !in RECEIVER_SCOPE_FUNCTIONS) { message }
                     }
                     "ext", "extra", "extraProperties", "getExtraProperties" -> {
                         val end = if (name == "getExtraProperties") {
                             if (!call || code.getOrNull(i + 2)?.text != ")") continue
                             i + 3
                         } else i + 1
-                        val after = input.afterReceiver(i, end)
+                        val (after, passedToWith) = input.receiverUse(i, end)
                         val memberIndex = code.memberAfterDot(after)
                         val member = memberIndex?.let { input.memberName(code, it) }
                         val suffix = code.getOrNull(after)?.text
-                        require(!code.isSubscript(after) && member !in setOf("get", "getAt", "has", "getValue") &&
+                        require(!code.isSubscript(after) && member !in EXTRA_READS &&
+                            member !in RECEIVER_SCOPE_FUNCTIONS && !passedToWith &&
                             suffix != "{" && !(name in setOf("ext", "extra") && suffix == "(")) { message }
                     }
                     "extensions", "getExtensions" -> {
@@ -697,11 +741,15 @@ internal class Fabric262BuildScript(
                             if (!call || code.getOrNull(i + 2)?.text != ")") continue
                             i + 3
                         } else i + 1
-                        val after = input.afterReceiver(i, end)
+                        val (after, passedToWith) = input.receiverUse(i, end)
                         val memberIndex = code.memberAfterDot(after)
                         val member = memberIndex?.let { input.memberName(code, it) }
-                        require(!code.isSubscript(after) &&
-                            member !in setOf("getAt", "getByName", "findByName", "getByType", "findByType") &&
+                        // In fn((extensions.getExtraProperties()))[0] only the call result is indexed.
+                        val indexedCall = member == "getExtraProperties" && memberIndex != null &&
+                            code.getOrNull(memberIndex + 1)?.text == "(" && code.getOrNull(memberIndex + 2)?.text == ")" &&
+                            input.receiverUse(memberIndex, memberIndex + 3).indexedCall
+                        require(!code.isSubscript(after) && member !in RECEIVER_SCOPE_FUNCTIONS && !passedToWith &&
+                            (member !in EXTENSION_LOOKUPS || indexedCall) &&
                             !(member == "configure" && memberIndex != null &&
                                 input.configuresExtraProperties(after, memberIndex))) { message }
                     }

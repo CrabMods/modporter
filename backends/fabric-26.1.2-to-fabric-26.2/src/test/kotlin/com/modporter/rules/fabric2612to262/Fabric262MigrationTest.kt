@@ -2427,6 +2427,100 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsExtraAccessorsDynamicConfigurationAndForwardedReceivers() {
+        val common = listOf(
+            """extraProperties.getProperty("other")""",
+            """getExtraProperties().hasProperty("other")""",
+            """project.extra.getProperties()""",
+            "extensions.configure(\"\$name\") { }",
+            """extensions.configure(name) { }""",
+            """extensions.configure(("e") + "xt") { }""",
+            """getExtensions().get("ext")""",
+            """project.extensions.getExtraProperties()""",
+            """extra.let { it.get("fabric_version") }""",
+            """extraProperties.apply { get("fabric_version") }""",
+            """getExtraProperties().also { it.get("fabric_version") }""",
+            """extensions.with { get("ext") }""",
+            """getExtensions().use { it.get("ext") }""",
+            """project.tap { getAt("fabric_version") }""",
+            """rootProject.run { getAt("fabric_version") }""",
+            """getProject().let { it.getAt("fabric_version") }""",
+            """getRootProject().apply { getAt("fabric_version") }""",
+            """findProject(":")?.also { it.getAt("fabric_version") }""",
+            """with(project.extra) { get("fabric_version") }""",
+            """with(ext) { get("fabric_version") }""",
+            """with(project.extensions) { get("ext") }""",
+            """with((project.getExtensions()), { get("ext") })""",
+            """with((project.extensions.getExtraProperties())) { get("fabric_version") }""",
+        )
+        val groovy = listOf(
+            "def v = project.ext.getProperty('minecraft_version')",
+            "extensions.configure(/ext/) { e -> e.get('minecraft_version') }",
+            "extensions.configure(/\$name/) { }",
+            "extensions.configure(\$/ext/\$) { }",
+            "def v = project.extensions.get('ext').get('minecraft_version')",
+            "project.ext.tap { get('minecraft_version') }",
+        )
+        val kotlin = listOf(
+            """val v = project.extra.getProperty("fabric_version")""",
+            "extensions.configure(\"\${name}\") { get(\"fabric_version\") }",
+            """val v = (project.extensions.get("ext") as
+                org.gradle.api.plugins.ExtraPropertiesExtension).get("fabric_version")""",
+            """val v = project.extra.run { get("fabric_version") }""",
+            """with(receiver = project.extra) { get("fabric_version") }""",
+            """kotlin.with<ExtraPropertiesExtension, Any>(project.extra) { get("fabric_version") }""",
+        )
+        for ((file, specific) in listOf("build.gradle" to groovy, "build.gradle.kts" to kotlin)) {
+            for ((i, snippet) in (common + specific).withIndex()) {
+                val case = tempDir.resolve("forwarded-property-$file-$i")
+                val root = case.resolve("input")
+                writeProject(root, kotlinDsl = file.endsWith(".kts"))
+                val build = root.resolve(file)
+                build.writeText(build.readText() + snippet + "\n")
+                val result = refused(case, root, case.resolve("output"), false)
+                assertTrue(result.passResults.flatMap { it.refusals }.any {
+                    it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+                }, "$file $snippet $result")
+            }
+        }
+    }
+
+    @Test
+    fun preservesLiteralNonExtraConfigurationAndOrdinaryReceiverArguments() {
+        val common = """
+            other.getProperty("fabric_version")
+            other.hasProperty("other")
+            other.get("ext")
+            other.getExtraProperties()
+            other.run { get("fabric_version") }
+            with(other) { get("fabric_version") }
+            other.with(project.extra) { }
+            with(fn(project.extra)) { }
+            fn(project.extra)[0]
+            fn((project.extensions.getExtraProperties()))[0]
+            extensions.configure("java") { }
+        """.trimIndent()
+        val groovy = """
+            def comparisons = [ext <= other, extra >= other]
+            extensions.configure(/java/) { }
+        """.trimIndent()
+        val kotlin = """
+            val comparisons = listOf(ext <= other, extra >= other)
+            extensions.configure<JavaPluginExtension> { }
+        """.trimIndent()
+        for ((file, specific) in listOf("build.gradle" to groovy, "build.gradle.kts" to kotlin)) {
+            val root = tempDir.resolve("safe-forwarding-$file")
+            writeProject(root, kotlinDsl = file.endsWith(".kts"))
+            val build = root.resolve(file)
+            val snippet = "$common\n$specific\n"
+            build.writeText(build.readText() + snippet)
+            val result = migrate(root)
+            assertEquals(0, result.totalErrors, "$file $result")
+            assertTrue(build.readText().endsWith(snippet))
+        }
+    }
+
+    @Test
     fun rejectsGradleReceiverShadowsInLaterGroovyDeclarators() {
         for ((i, declaration) in listOf(
             "java.lang.Object n = 0, project\n= [:].withDefault { '1.21.1' }",
