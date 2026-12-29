@@ -14,9 +14,16 @@ internal class Fabric262GradleSource private constructor(
     private val interpolatedSlashy: Boolean,
 ) {
     val document by lazy { GradleDslParser.parse(text, dialect) }
+    val code by lazy { document.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE } }
 
     fun isSlashy(token: GradleDslToken) =
         token.kind == GradleDslTokenKind.STRING && original[token.startOffset] == '/'
+
+    // Braced interpolation stops scanning. Short $name forms survive only in the original.
+    fun hasSlashyInterpolation(token: GradleDslToken) = isSlashy(token) &&
+        (token.startOffset + 1 until token.endOffset - 1).any {
+            original[it] == '$' && Character.isJavaIdentifierStart(original.codePointAt(it + 1))
+        }
 
     fun checkedStatements(): String {
         require(!interpolatedSlashy) { "Unproven Gradle dependency addition in slashy interpolation" }
@@ -60,7 +67,9 @@ internal class Fabric262GradleSource private constructor(
                 val start = offset + token.startOffset
                 val end = offset + token.endOffset
                 if (token.isTrivia) {
-                    for (i in start until end) if (source[i] !in "\r\n") statements[i] = ' '
+                    // A block comment is one gap, even across lines. Line terminators
+                    // outside comments are separate tokens. Pad to preserve edit offsets.
+                    statements.fill(' ', start, end)
                     continue
                 }
                 if (token.text == "\\" && end < source.length && source[end] in "\r\n") {

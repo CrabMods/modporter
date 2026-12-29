@@ -1777,12 +1777,28 @@ class Fabric262MigrationTest {
             "def mc = dependencies?.'getMetaClass'()",
             "def mc = dependencies.metaClass",
             "def mc = dependencies.getMetaClass()",
+            "dependencies.\"meta\${'Class'}\".\"invoke\${'Method'}\"(\n" +
+                "    dependencies, 'add',\n" +
+                "    ['minecraft', 'com.mojang:minecraft:1.21.1'] as Object[])",
+            "dependencies?.\"\"\"put\$name\"\"\"(args)",
+            "dependencies*./put\$name/(args)",
+            "dependencies./put\${'Name'}/(args)",
+            "dependencies.('a' + 'dd')(args)",
+            "dependencies?.(name)(args)",
+            "dependencies*.(name)(args)",
+            "dependencies*.'getMetaMethod'('add', types)",
+            "dependencies.\"add\"('minecraft', libs.game)",
+            "dependencies./add/('minecraft', libs.game)",
+            "invokeMethod('add', args)",
+            "getMetaClass { handler }",
             "def put = project.dependencies /* lookup */\n['add']",
             "def put = (dependencies)['add']",
             "handler.add { config }",
             "handler.add 'minecraft', libs.game",
             "dependencies.add \\\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
             "dependencies.add \\\r\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
+            "dependencies.add \\\n    /* continued\n       argument */ 'minecraft', 'com.mojang:minecraft:1.21.1'",
+            "dependencies.add \\\r\n    /* continued\r\n       argument */ 'minecraft', 'com.mojang:minecraft:1.21.1'",
             "def text = /prefix \${dependencies.add('minecraft', 'com.mojang:minecraft:1.21.1')}/",
             "def ratio = total / dependencies.add('minecraft', libs.game) / scale",
         ).withIndex()) {
@@ -1806,11 +1822,16 @@ class Fabric262MigrationTest {
         val build = root.resolve("build.gradle")
         val reads = """
             def first = [add: 'ok'].add [0]
-            def text = /dependencies.&add/
+            def labels = [metaClass: 'ok']
+            def keys = [getMetaClass: 1, invokeMethod: 2, getMetaMethod: 3]
+            def text = /project.properties/
+            def dispatch = /dependencies.&add/
+            def title = obj."title"
             def escaped = /don't \/ invokeMethod project = {/
             def label = 'metaClass'
             def pattern = { return /getMetaMethod ::add/ }
         """.trimIndent() + "\n"
+        root.resolve("extra.gradle").writeText("def text = /project.properties/\n")
         val extra = "dependencies.add(\\\r\n    'minecraft', 'com.mojang:minecraft:26.1.2')\n"
         val before = build.readText().replace("dependencies {", reads + "dependencies {") + extra
         build.writeText(before)
@@ -1820,6 +1841,26 @@ class Fabric262MigrationTest {
         assertTrue(reads in after)
         assertTrue(after.endsWith(extra.replace("26.1.2", "26.2")))
         assertTrue("minecraft_version=26.2" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun rejectsSlashyPropertyInterpolationInBuildAndSiblingScripts() {
+        val expressions = listOf("\${project.properties}", "\$project.properties", "\$minecraft_version")
+        for (file in listOf("build.gradle", "extra.gradle")) {
+            for ((i, expression) in expressions.withIndex()) {
+                val case = tempDir.resolve("slashy-consumer-$file-$i")
+                val root = case.resolve("input")
+                writeProject(root)
+                val build = root.resolve(file)
+                val before = if (file == "build.gradle") build.readText() else ""
+                build.writeText(before + "def text = /prefix $expression suffix/\n")
+                val result = refused(case, root, case.resolve("output"), false)
+                assertTrue(result.passResults.flatMap { it.refusals }.any {
+                    it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES &&
+                        ("slashy interpolation" in it.reason || "property consumer" in it.reason)
+                }, "$file $expression $result")
+            }
+        }
     }
 
     @Test

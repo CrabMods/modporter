@@ -36,10 +36,14 @@ internal class Fabric262BuildScript(
         """\$(?:\{(?:project\.)?([\w]+)}|(?:project\.)?(\w+)|\{project\.property\("(\w+)"\)})"""
     )
 
+    // The shared lexer splits Groovy's spread operator into '*' and '.'.
+    private fun List<GradleDslToken>.isMember(i: Int) =
+        getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT || getOrNull(i - 1)?.kind == GradleDslTokenKind.SAFE_DOT
+
     private fun List<GradleDslToken>.memberName(i: Int): String? {
         val token = this[i]
         if (token.kind == GradleDslTokenKind.IDENTIFIER) return token.text.removeSurrounding("`")
-        if (token.kind != GradleDslTokenKind.STRING || getOrNull(i - 1)?.text !in setOf(".", "?.")) return null
+        if (token.kind != GradleDslTokenKind.STRING || !isMember(i)) return null
         if (script.isSlashy(token)) return statements.substring(token.startOffset + 1, token.endOffset - 1)
         return token.unquotedLiteralOrNull(dialect)
     }
@@ -48,12 +52,16 @@ internal class Fabric262BuildScript(
         require(document.isBalanced) { "Unbalanced Gradle build" }
         // Statements omit closure parameters and may split before '='. Keep literals opaque
         // in the token stream so neither their contents nor tokens across them can match.
-        val code = document.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+        val code = script.code
         require(code.indices.none { i ->
             val token = code[i]
             val next = code.getOrNull(i + 1)
+            if (code.isMember(i) && (token.kind == GradleDslTokenKind.LPAREN ||
+                    token.hasInterpolation || script.hasSlashyInterpolation(token))) return@none true
             when (code.memberName(i) ?: token.text) {
-                "::", "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" -> true
+                "::" -> true
+                "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" ->
+                    code.isMember(i) || next?.text == "(" || next?.text == "{"
                 ".", "?." -> next?.text == "&"
                 "dependencies" -> {
                     var after = i + 1
@@ -301,12 +309,20 @@ internal class Fabric262BuildScript(
         val keys = owners.keys + info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
         if (keys.isEmpty()) return
         val usages = Regex("""(?<![\w])(?:${keys.joinToString("|") { Regex.escape(it) }})(?![\w])""")
-        fun verify(text: String) {
+        fun verify(input: Fabric262GradleSource, text: StringBuilder = StringBuilder(input.checkedStatements())) {
+            // Only hide inert slashy bodies here. Keep member names and shorthand
+            // GString reads visible, and leave the coordinate checks untouched.
+            if (input.dialect == GradleDslDialect.GROOVY) {
+                for ((i, token) in input.code.withIndex()) {
+                    if (!input.isSlashy(token) || input.code.isMember(i) || input.hasSlashyInterpolation(token)) continue
+                    for (offset in token.startOffset + 1 until token.endOffset - 1) text.setCharAt(offset, ' ')
+                }
+            }
             require(!usages.containsMatchIn(text) &&
                 !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
                     .containsMatchIn(text)) { "Unproven Gradle property consumer" }
         }
-        verify(consumed.toString())
+        verify(script, consumed)
         fun visit(dir: Path) {
             Files.list(dir).use { paths ->
                 paths.forEach { path ->
@@ -316,7 +332,7 @@ internal class Fabric262BuildScript(
                     if (Files.isDirectory(path)) visit(path)
                     else if (path.toString().endsWith(".gradle") || path.toString().endsWith(".gradle.kts")) {
                         val otherDialect = GradleDslDialect.fromFileName(path.fileName.toString())
-                        verify(Fabric262GradleSource.scan(Files.readString(path), otherDialect).checkedStatements())
+                        verify(Fabric262GradleSource.scan(Files.readString(path), otherDialect))
                     }
                 }
             }
