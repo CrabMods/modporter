@@ -390,15 +390,9 @@ final class TypedMigration {
             // javac leaves an implicitly unboxed operand at its declared type. Recover
             // the numeric width before looking up aliases, including those without a form.
             if (type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner) {
-                kind = switch (owner.getQualifiedName().toString()) {
-                    case "java.lang.Byte" -> TypeKind.BYTE;
-                    case "java.lang.Short" -> TypeKind.SHORT;
-                    case "java.lang.Integer" -> TypeKind.INT;
-                    case "java.lang.Long" -> TypeKind.LONG;
-                    default -> kind;
-                };
-            }
-            if (!kind.isPrimitive()) return null;
+                kind = integralKind(owner);
+                if (kind == TypeKind.NONE) return null;
+            } else if (!kind.isPrimitive()) return null;
             Long value = type.getKind().isPrimitive() ? constant(expr, path, kind) : null;
             if (expr instanceof BinaryTree binary) {
                 ExpressionTree left = binary.getLeftOperand(), right = binary.getRightOperand();
@@ -440,7 +434,9 @@ final class TypedMigration {
                     vertical.add(expr);
                     forms.put(expr, forms.get(nested.getExpression()));
                 } else if (expr instanceof TypeCastTree conversion) {
-                    recordForm(expr, promote(expr, requireForm(conversion.getExpression()), kind));
+                    ExpressionTree input = conversion.getExpression();
+                    if (kind == TypeKind.DECLARED) recordVertical(expr, forms.get(input), kind);
+                    else recordForm(expr, promote(expr, requireForm(input), kind));
                 } else if (expr instanceof UnaryTree op) {
                     Vertical form = promote(expr, requireForm(op.getExpression()), kind);
                     recordForm(expr, switch (op.getKind()) {
@@ -462,12 +458,11 @@ final class TypedMigration {
             } else if (expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
                        expr instanceof MethodInvocationTree) {
                 Element element = trees.getElement(path);
-                if (element != null && (verticalAliases.containsKey(element) || verticalSource(element))) {
-                    vertical.add(expr);
-                    Vertical form = verticalAliases.getOrDefault(element, new Vertical(1, 0, kind, null));
-                    if (form != null && (kind == TypeKind.INT || kind == TypeKind.LONG)) {
-                        forms.put(expr, promote(expr, form, kind));
-                    }
+                ExpressionTree operand = expr instanceof MethodInvocationTree call ? integralOperand(call, element) : null;
+                if (operand != null && vertical.contains(operand)) {
+                    recordVertical(expr, forms.get(operand), kind);
+                } else if (element != null && (verticalAliases.containsKey(element) || verticalSource(element))) {
+                    recordVertical(expr, verticalAliases.getOrDefault(element, new Vertical(1, 0, kind, null)), kind);
                 }
             }
             if (value != null) {
@@ -480,6 +475,42 @@ final class TypedMigration {
                     context instanceof ConditionalExpressionTree || horizontalArgument(parent, expr))) fixedBound = expr;
             }
             return null;
+        }
+
+        private static TypeKind integralKind(TypeElement owner) {
+            return switch (owner.getQualifiedName().toString()) {
+                case "java.lang.Byte" -> TypeKind.BYTE;
+                case "java.lang.Short" -> TypeKind.SHORT;
+                case "java.lang.Integer" -> TypeKind.INT;
+                case "java.lang.Long" -> TypeKind.LONG;
+                case "java.lang.Number" -> TypeKind.DECLARED; // Retain provenance without assuming a width.
+                default -> TypeKind.NONE;
+            };
+        }
+
+        private static ExpressionTree integralOperand(MethodInvocationTree call, Element element) {
+            if (!(element instanceof ExecutableElement method) ||
+                    !(method.getEnclosingElement() instanceof TypeElement owner)) return null;
+            TypeKind width = integralKind(owner);
+            if (width == TypeKind.NONE) return null;
+            String name = method.getSimpleName().toString();
+            if (width.isPrimitive() && name.equals("valueOf") && method.getParameters().size() == 1 &&
+                    method.getParameters().get(0).asType().getKind() == width) return call.getArguments().get(0);
+            if (call.getArguments().isEmpty() && call.getMethodSelect() instanceof MemberSelectTree select &&
+                    Set.of("byteValue", "shortValue", "intValue", "longValue").contains(name)) {
+                return select.getExpression();
+            }
+            return null;
+        }
+
+        private void recordVertical(ExpressionTree expr, Vertical form, TypeKind kind) {
+            // Preserve the marker even for mutable aliases and unproved narrow conversions.
+            vertical.add(expr);
+            if (form != null && (kind == TypeKind.INT || kind == TypeKind.LONG)) {
+                forms.put(expr, promote(expr, form, kind));
+            } else if (kind == TypeKind.DECLARED) {
+                forms.put(expr, form);
+            }
         }
 
         private Vertical requireForm(ExpressionTree term) {

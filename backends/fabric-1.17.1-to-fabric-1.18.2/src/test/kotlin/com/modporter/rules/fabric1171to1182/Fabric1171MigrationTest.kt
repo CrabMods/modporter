@@ -566,6 +566,47 @@ class Fabric1171MigrationTest {
         assertEquals(0, run(preview = true).totalErrors)
     }
 
+    @Test fun explicitUnboxingCannotHideVerticalCompoundUpdates() {
+        val original = javaFile.readText()
+        fun body(alias: String, operand: String) = javaFile.writeText(original.replace(
+            "int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $alias long h = 32L; h += $operand; return h > 31L; }"))
+        for ((alias, operand) in listOf(
+            "Integer y = world.floorOld();" to "y.intValue()",
+            "Short y = world.shortOld();" to "y.shortValue()",
+            "Byte y = world.byteOld();" to "y.byteValue()",
+            "Long y = (long) world.floorOld();" to "y.longValue()",
+            "Integer y; y = world.floorOld();" to "y.longValue()",
+            "Number y = Integer.valueOf(world.floorOld());" to "y.intValue()",
+            "Integer y = world.floorOld();" to "((Number) y).longValue()",
+            "" to "((Integer) world.floorOld()).intValue()",
+            "" to "Long.valueOf(world.floorOld()).longValue()",
+            "" to "Integer.valueOf(world.floorOld())",
+            "" to "Integer.valueOf(world.floorOld()).byteValue()"
+        )) {
+            body(alias, operand)
+            refused("yarn", "Unresolved vertical bound")
+        }
+        body("Integer y = Integer.valueOf(3);", "y.intValue()")
+        assertEquals(0, run(preview = true).totalErrors)
+        body("class LocalBox { Integer valueOf(int n) { return 3; } }",
+            "new LocalBox().valueOf(world.floorOld()).intValue()")
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun integralConversionsRetainTheProvedComparisonWidth() {
+        val original = javaFile.readText()
+        for (term in listOf("Integer.valueOf(world.floorOld()).intValue()",
+            "Integer.valueOf(world.floorOld()).longValue()", "Long.valueOf(world.floorOld()).longValue()")) {
+            fun body(op: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+                "boolean height(World world) { return $term + 32L $op 31L; }"))
+            body(">")
+            refused("yarn", "Fixed vertical bound")
+            body(">=")
+            assertEquals(0, run(preview = true).totalErrors, term)
+        }
+    }
+
     @Test fun boxedVerticalAliasesPreserveProvedComparisonWidths() {
         val original = javaFile.readText()
         for (alias in listOf("Integer y = world.floorOld();", "Long y = (long) world.floorOld();")) {
