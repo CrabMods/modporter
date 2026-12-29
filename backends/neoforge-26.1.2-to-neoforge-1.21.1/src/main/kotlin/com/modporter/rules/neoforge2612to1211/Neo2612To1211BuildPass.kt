@@ -446,102 +446,163 @@ internal class Neo2612To1211BuildPass(
         else -> unquotedLiteralOrNull(dialect)
     }
 
-    private fun hasVersionWrite(doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean): Boolean {
+    private enum class BindingOwner { PROJECT, BAG, LOADER }
+
+    private fun hasVersionWrite(
+        doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean,
+        aliases: Map<String, BindingOwner> = emptyMap(), loaderScope: Boolean = false, ownerScope: BindingOwner? = null
+    ): Boolean {
         val dialect = doc.dialect
         val tokens = doc.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
         fun text(i: Int) = tokens.getOrNull(i)?.text
         fun dot(i: Int) = text(i) == "." || text(i) == "?."
         fun name(i: Int) = tokens.getOrNull(i)?.staticName(dialect)
         fun literal(i: Int) = name(i)?.takeIf { tokens[i].kind == GradleDslTokenKind.STRING }
+        fun invocation(i: Int): Boolean {
+            val next = tokens.getOrNull(i + 1) ?: return false
+            if (next.text == "(") return true
+            if (dialect != GradleDslDialect.GROOVY) return false
+            val end = tokens[i].endOffset
+            // A list argument needs separation. An adjacent '[' indexes the value.
+            if (next.text == "[" && end == next.startOffset) return false
+            return (next.text == "/" || next.kind in setOf(GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER,
+                GradleDslTokenKind.NUMBER, GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LBRACE)) &&
+                '\n' !in doc.source.substring(end, next.startOffset)
+        }
         fun writes(i: Int) = tokens.getOrNull(i)?.kind in
             setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
             text(i) in setOf("++", "--", "by") ||
             (text(i) in setOf("?", "&", "|", "^", "<<", ">>") && text(i + 1) == "=")
 
         val bags = setOf("ext", "extra", "properties", "extraProperties")
-        val owners = (bags + setOf("project", "rootProject")).toMutableSet()
+        val owners = bags.associateWith { BindingOwner.BAG }.toMutableMap()
+        owners["project"] = BindingOwner.PROJECT
+        owners["rootProject"] = BindingOwner.PROJECT
+        owners.putAll(aliases)
+        val loader = doc.topLevelBlocks.singleOrNull { it.qualifiedHeader == "neoForge" }
+        val loaderKeys = pins + setOf("version", "neoFormVersion")
         val setters = setOf("set", "setProperty", "putAt", "put", "putIfAbsent", "remove",
             "replace", "compute", "computeIfAbsent", "computeIfPresent", "merge")
         val bulk = setOf("putAll", "setProperties", "replaceAll", "clear", "leftShift", "invokeMethod")
         val getters = setOf("getExt", "getExtra", "getExtraProperties", "getProperties", "getProject")
-        val ownerEnds = mutableSetOf<Int>()
-        val scopes = ArrayDeque<Boolean>()
+        val reads = setOf("get", "getAt", "getOrDefault", "getProperty", "has", "hasProperty", "containsKey",
+            "containsValue", "size", "isEmpty", "keySet", "values", "entrySet", "toString", "equals", "hashCode")
+        val ownerEnds = mutableMapOf<Int, BindingOwner>()
+        // Resolve aliases only at the end of the complete RHS. The delimiter stacks
+        // propagate ownership through ((project.ext)) and stop at (project.ext).label.
+        val aliasAtEnd = doc.allStatements.mapNotNull { statement ->
+            val equals = statement.tokens.indexOfFirst { it.kind == GradleDslTokenKind.ASSIGN }
+            val target = statement.tokens.getOrNull(equals - 1) ?: return@mapNotNull null
+            if (target.kind != GradleDslTokenKind.IDENTIFIER) return@mapNotNull null
+            statement.endOffset to target.text.removeSurrounding("`")
+        }.toMap()
+        fun track(end: Int, owner: BindingOwner) {
+            ownerEnds[end] = owner
+            aliasAtEnd[tokens[end].endOffset]?.let { owners[it] = owner }
+        }
+        val scopes = ArrayDeque<BindingOwner?>()
         val brackets = ArrayDeque<Int>()
         val parens = ArrayDeque<Int>()
         for (i in tokens.indices) {
             val token = tokens[i]
             val member = dot(i - 1)
-            val receiver = member && i - 2 in ownerEnds
+            val receiver = if (member) ownerEnds[i - 2] else null
             val segment = name(i)
             val identifier = token.kind == GradleDslTokenKind.IDENTIFIER
-            val inScope = scopes.lastOrNull() == true
+            val inLoader = loaderScope ||
+                (loader != null && token.startOffset in loader.bodyStartOffset until loader.bodyEndOffset)
+            val scope = scopes.lastOrNull() ?: ownerScope
+            val keys = if (inLoader) loaderKeys else pins
             for (span in token.interpolations) {
                 val expression = span.slice(doc.source)
                 if (expression.startsWith("\${") &&
-                    hasVersionWrite(bindingDocument(expression.substring(2, expression.length - 1), dialect), pins, false)) {
+                    hasVersionWrite(bindingDocument(expression.substring(2, expression.length - 1), dialect),
+                        pins, false, owners, inLoader, scope)) {
                     return true
                 }
             }
-            if ((identifier || member) && segment in owners) ownerEnds += i
-            if (inScope && identifier && segment in setOf("delegate", "it")) ownerEnds += i
-            if (identifier && text(i + 1) == "=" && tokens.getOrNull(i + 2)?.kind == GradleDslTokenKind.IDENTIFIER) {
-                // Follow direct aliases (def e = project.ext) without treating a property read
-                // such as def v = ext.neo_version as a reference to the container.
-                var last = i + 2
-                while (dot(last + 1)) last += 2
-                if (name(last) in owners && text(last + 1) != "[" && segment != null) owners += segment
-            }
+            if (segment != null && (identifier || member)) owners[segment]?.let { track(i, it) }
+            if (scope != null && identifier && segment in setOf("delegate", "it", "this")) track(i, scope)
+            // Static setter counting cannot see computed names, including implicit calls.
+            if ((inLoader || (!member && scope == BindingOwner.BAG)) &&
+                segment == null && token.kind == GradleDslTokenKind.STRING && invocation(i)) return true
             if (rootScript && identifier && text(i - 1) in setOf("def", "val", "var") &&
                 (segment in pins || segment == "project" || segment == "version")) return true
             when (token.text) {
-                "{" -> scopes.addLast(inScope || i - 1 in ownerEnds ||
-                    (name(i - 1) in setOf("with", "tap") && dot(i - 2) && i - 3 in ownerEnds))
-                "}" -> requireNotNull(scopes.removeLastOrNull()) { "Unmatched Gradle closure" }
+                "<<" -> if (i - 1 in ownerEnds) return true
+                "," -> {
+                    // Groovy Map.get(key, defaultValue) can insert the default.
+                    val open = parens.lastOrNull() ?: continue
+                    if (name(open - 1) == "get" && dot(open - 2) && ownerEnds[open - 3] == BindingOwner.BAG &&
+                        (brackets.lastOrNull() ?: -1) < open) {
+                        val key = if (i == open + 2) literal(open + 1) else null
+                        if (key == null || key in keys) return true
+                    }
+                }
+                "{" -> scopes.addLast(when {
+                    token.startOffset == loader?.openBraceOffset -> BindingOwner.LOADER
+                    name(i - 1) in setOf("with", "tap") && dot(i - 2) -> ownerEnds[i - 3] ?: scope
+                    else -> ownerEnds[i - 1] ?: scope
+                })
+                "}" -> {
+                    require(scopes.isNotEmpty()) { "Unmatched Gradle closure" }
+                    scopes.removeLast()
+                }
                 "[" -> brackets.addLast(i)
                 "]" -> {
                     val open = requireNotNull(brackets.removeLastOrNull()) { "Unmatched Gradle subscript" }
                     val owner = if (text(open - 1) == "?") open - 2 else open - 1
                     val key = if (i == open + 2) literal(open + 1) else null
-                    if (writes(i + 1) && (key in pins || (owner in ownerEnds && key == null))) return true
-                    if (owner in ownerEnds && (key == null || key in owners)) ownerEnds += i
+                    if (writes(i + 1) && (key in pins || (owner in ownerEnds && (key == null || key in keys)))) return true
+                    if (owner in ownerEnds) {
+                        if (key != null) owners[key]?.let { track(i, it) }
+                        else if (i != open + 2 || tokens[open + 1].kind != GradleDslTokenKind.NUMBER) {
+                            track(i, BindingOwner.BAG)
+                        }
+                    }
                 }
                 "(" -> parens.addLast(i)
                 ")" -> {
                     val open = requireNotNull(parens.removeLastOrNull()) { "Unmatched Gradle parenthesis" }
-                    if (dot(open - 1) && open - 2 in ownerEnds) {
-                        if (writes(i + 1) || text(i + 1) == "(") return true
-                        ownerEnds += i
+                    if (dot(open - 1) && (inLoader || open - 2 in ownerEnds)) {
+                        if (writes(i + 1) || invocation(i)) return true
+                        track(i, BindingOwner.BAG)
+                    } else if (name(open - 1) in getters) {
+                        track(i, if (name(open - 1) == "getProject") BindingOwner.PROJECT else BindingOwner.BAG)
+                    } else if (name(open - 1) == null) {
+                        ownerEnds[i - 1]?.let { track(i, it) }
                     }
-                    if (i - 1 in ownerEnds || name(open - 1) in getters) ownerEnds += i
                 }
                 else -> {
-                    if (receiver && (token.text == "\\" || text(i + 1) == "\\")) return true
+                    if (receiver != null && (token.text == "\\" || text(i + 1) == "\\")) return true
                     if (!identifier && !member) continue
                     if (writes(i + 1) && (segment in pins || segment == "project" ||
-                            segment in bags || (receiver && segment == null))) return true
-                    if (i in ownerEnds && (text(i + 1) == "<<" || text(i - 1) in setOf("++", "--"))) return true
-                    if (segment !in setters && segment !in bulk && !(receiver && segment == null)) continue
-                    val call = text(i + 1) == "("
-                    val next = tokens.getOrNull(i + 1)
-                    val command = dialect == GradleDslDialect.GROOVY && next != null &&
-                        next.kind in setOf(GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER,
-                            GradleDslTokenKind.NUMBER, GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LBRACE) &&
-                        '\n' !in doc.source.substring(token.endOffset, next.startOffset)
-                    if (receiver && segment == null) {
+                            segment in bags || (receiver != null && (segment == null || segment in keys)))) return true
+                    if (i in ownerEnds && text(i - 1) in setOf("++", "--")) return true
+                    if (receiver != null && segment == null) {
                         // A computed member can itself be a property container or a mutator.
-                        if (call || command || text(i + 1) == "/") return true
-                        ownerEnds += i
+                        if (invocation(i)) return true
+                        track(i, BindingOwner.BAG)
+                        continue
                     }
-                    val implicit = !member && (inScope || segment == "setProperty")
-                    if (!call && !command && text(i + 1) != "/") continue
-                    if ((receiver || implicit) && segment in bulk) return true
+                    val implicit = !member && (scope != null || segment == "setProperty")
+                    if (receiver != BindingOwner.BAG && segment !in setters && segment !in bulk) continue
+                    if (!invocation(i)) continue
+                    // An unknown extension method has no proof that it leaves both pins intact.
+                    if (receiver == BindingOwner.BAG && segment !in setters) {
+                        if (segment !in reads && segment !in getters && segment !in setOf("with", "tap")) return true
+                        if (segment == "get" && text(i + 2) == "," &&
+                            (literal(i + 1) == null || literal(i + 1) in keys)) return true
+                    }
+                    if ((receiver != null || implicit) && segment in bulk) return true
                     if (segment !in setters) continue
+                    val call = text(i + 1) == "("
                     val arg = if (call) i + 2 else i + 1
                     val key = literal(arg)
                     if (key in pins && segment in setOf("set", "setProperty", "putAt")) return true
-                    if (receiver || implicit) {
+                    if (receiver != null || implicit) {
                         val complete = text(arg + 1) == "," || (segment == "remove" && call && text(arg + 1) == ")")
-                        if (key == null || key in pins || !complete) return true
+                        if (key == null || key in keys || !complete) return true
                     }
                 }
             }

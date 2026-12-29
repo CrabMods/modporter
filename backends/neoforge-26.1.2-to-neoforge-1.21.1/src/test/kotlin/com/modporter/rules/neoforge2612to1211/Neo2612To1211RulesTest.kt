@@ -291,6 +291,14 @@ class Neo2612To1211RulesTest {
             "neoForge { version = neo_version; version = '26.1.2.76' }",
             "neoForge { version = neo_version; setVersion('26.1.2.76') }",
             "neoForge { version = neo_version; delegate./setVersion/('26.1.2.76') }",
+            "neoForge { version = neo_version; delegate.\"set\${'Version'}\"('26.1.2.76') }",
+            "neoForge { version = neo_version; this?.\"\$method\" '26.1.2.76' }",
+            "neoForge { version = neo_version; \"\$method\"('26.1.2.76') }",
+            "neoForge { version = neo_version; runs { other./\$method/('26.1.2.76') } }",
+            "neoForge { version = neo_version; other.('set' + suffix) '26.1.2.76' }",
+            "neoForge { version = neo_version; delegate.setProperty(key, '26.1.2.76') }",
+            "neoForge { version = neo_version; this['version'] = '26.1.2.76' }",
+            "neoForge { version = neo_version; def target = (delegate); target[key] = '26.1.2.76' }",
             "$binding\nproject.'neoForge'.\"version\" = '26.1.2.76'",
             "def neo_version = '26.1.2.76'\nneoForge { version = neo_version }",
             "$binding\nneoForge.version = '26.1.2.76'", "$binding\n$binding",
@@ -325,6 +333,18 @@ class Neo2612To1211RulesTest {
             "properties.\"\$method\"(pin, '26.1.2')",
             "project.'ext'.\"\$method\" pin, '26.1.2'",
             "def bag = project.'ext'\nbag[pin] = '26.1.2'",
+            "def key = 'neo_version'\ndef bag = (project.'ext')\nbag.'set'(key, '26.1.2.76')",
+            "def bag = ((project?.\"extra\"))\ndef copy = (bag)\ncopy[pin] += 'x'",
+            "def bag = (project.properties)\nbag.put('neo_' + suffix, '26.1.2.76')",
+            "def bag = (project.getProperties())\nbag.clear()",
+            "def bag = (project.properties)\nbag.removeAll { it.key == pin }",
+            "def bag = (project.properties)\nbag.get(key, '26.1.2')",
+            "def bag = (project.ext)\nbag.customWrite(pin, '26.1.2')",
+            "(project.properties) << values",
+            "def bag = (project['ext'])\nbag.\"\$pin\" = '26.1.2'",
+            "def bag = (project.ext)\ndef changed = \"\${bag.set(pin, '26.1.2')}\"",
+            "def bag = (project.ext)\nbag.\"\$method\" [pin, '26.1.2']",
+            "project.ext.\"\$key\"[0] = '26.1.2'",
             "def changed = \"\${ext.set(pin, '26.1.2')}\"",
             "project.'extra'.with { delegate.set(pin, '26.1.2') }",
             "++properties[pin]",
@@ -375,14 +395,20 @@ class Neo2612To1211RulesTest {
                 "ext.'unrelated' = 'ok'\next['other'] = 'ok'\next.set('label', 'ok')\n" +
                 "project.'ext'./label/ = 'ok'\nproject./extra/[\$/other/\$] = 'ok'\n" +
                 "project.\$/properties/\$.'''put'''(/label/, 'ok')\n" +
-                "def read = project.\"ext\"./neo_version/\ndef dynamicRead = extra[key]\n" +
-                "def value = properties.get(key)\ndef methodName = ext.'set'\n" +
+                "def key = 'neo_version'\ndef read = project.\"ext\"./neo_version/\ndef dynamicRead = extra[key]\n" +
+                "def first = project.ext.\"\$key\"[0]\ndef upper = first.toUpperCase()\n" +
+                "def bag = ((project.'ext'))\ndef indexed = bag.\"\${key}\"[0]\n" +
+                "def present = bag.has(key)\ndef item = bag.get(key)\ndef dir = project.file('src')\n" +
+                "bag.set('label', 'ok')\ndef label = (project.ext).label\nlabel.replace(key, 'ok')\n" +
+                "def value = properties.get(key)\ndef nested = properties.get(keys[0])\ndef methodName = ext.'set'\n" +
                 "def text = 'old'.replace('neo_version', 'new')\n" +
                 "def example = \"ext./neo_version/ = 'ignored'\"\ndef ratio = 8 / 4 / 2\n" +
-                "def seen = ext['neo_version']\n// neoForge.version = 'ignored'\nneoForge { version = $rhs }"
+                "def seen = ext['neo_version']\n// neoForge.version = 'ignored'\n" +
+                "neoForge { version = $rhs; def sample = delegate.\"\$key\"[0] }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
             assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
             assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+            assertTrue("def first = project.ext.\"\$key\"[0]" in root.resolve("build.gradle").readText())
         }
     }
 
