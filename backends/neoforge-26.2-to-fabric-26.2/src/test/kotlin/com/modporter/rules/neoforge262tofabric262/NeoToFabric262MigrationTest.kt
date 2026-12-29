@@ -119,6 +119,9 @@ class NeoToFabric262MigrationTest {
         override fun source(owner: String) {
             require(owner.startsWith("net.neoforged.") && owner != missing) { "Missing source $owner" }
         }
+        override fun genericSubinterface(owner: String, base: String) {
+            require(owner != missing && base != missing)
+        }
         override fun getter(owner: String, name: String, descriptor: String) {
             source(owner)
             require(name != missing && descriptor.startsWith("()L"))
@@ -656,6 +659,56 @@ class NeoToFabric262MigrationTest {
         assertEquals(before - "gradle.properties", snapshot(root) - "gradle.properties")
     }
 
+    private fun recoverySlot(file: Path) = Files.list(file.parent).use { paths ->
+        paths.toList().single { it.fileName.toString().startsWith(".modporter-") }
+    }
+
+    @Test fun occupiedOriginalPreservesBothEntries() {
+        val root = project()
+        val file = root.resolve(main)
+        val prior = Files.createLink(temp.resolve("prior"), file)
+        val foreign = Files.writeString(temp.resolve("foreign"), "other work")
+        val plan = publication(root)
+        val error = assertThrows(IOException::class.java) {
+            plan.commit { target ->
+                if (target == file) Files.createLink(recoverySlot(file).resolve(file.fileName), foreign)
+            }
+        }
+        assertEquals(1, error.suppressed.size)
+        assertTrue(Files.isSameFile(file, prior))
+        assertEquals(mod, file.readText())
+        assertTrue(Files.isSameFile(recoverySlot(file).resolve(file.fileName), foreign))
+        assertEquals("other work", foreign.readText())
+        assertFalse(Files.exists(root.resolve(generated)))
+        assertEquals(toml, root.resolve(TOML).readText())
+    }
+
+    @Test fun occupiedWithdrawalPreservesOutputAndOriginal() {
+        val root = project()
+        val file = root.resolve(main)
+        val prior = Files.createLink(temp.resolve("prior"), file)
+        val foreign = Files.writeString(temp.resolve("foreign"), "other work")
+        val plan = publication(root)
+        val error = assertThrows(IOException::class.java) {
+            plan.commit { target ->
+                if (target == root.resolve(generated)) {
+                    Files.createLink(recoverySlot(file).resolve("withdrawn.tmp"), foreign)
+                    throw IOException("stop after first install")
+                }
+            }
+        }
+        assertEquals(1, error.suppressed.size)
+        val slot = recoverySlot(file)
+        assertTrue(Files.isSameFile(slot.resolve("withdrawn.tmp"), foreign))
+        assertEquals("other work", foreign.readText())
+        assertTrue(Files.isSameFile(slot.resolve(file.fileName), prior))
+        assertEquals(mod, prior.readText())
+        assertTrue(Files.isSameFile(file, slot.resolve("staged.tmp")))
+        assertEquals("rewritten", file.readText())
+        assertFalse(Files.exists(root.resolve(generated)))
+        assertEquals(toml, root.resolve(TOML).readText())
+    }
+
     @Test fun changedRecoveryCopyCannotReplaceTheInstalledFile() {
         val root = project()
         val file = root.resolve(main)
@@ -663,10 +716,7 @@ class NeoToFabric262MigrationTest {
         val error = assertThrows(IOException::class.java) {
             plan.commit { target ->
                 if (target == root.resolve(generated)) {
-                    val slot = Files.list(file.parent).use { paths ->
-                        paths.toList().single { it.fileName.toString().startsWith(".modporter-") }
-                    }
-                    slot.resolve(file.fileName).writeText("untrusted replacement")
+                    recoverySlot(file).resolve(file.fileName).writeText("untrusted replacement")
                     throw IOException("stop after first install")
                 }
             }
@@ -792,7 +842,9 @@ class NeoToFabric262MigrationTest {
             val sdk = compileSymbols(dir,
                 source("world.item", "Block", "class Block {}"),
                 source("resources", "Identifier", "class Identifier {}"),
-                source("core", "DefaultedRegistry", "interface DefaultedRegistry<T> extends Registry<T> {}"),
+                source("core", "DefaultedRegistry", if (wrong == "superinterface")
+                    "interface DefaultedRegistry<T> extends Registry<Block> {}"
+                else "interface DefaultedRegistry<T> extends Registry<T> {}"),
                 source("core", "Registry", """
                     interface Registry<V> {
                         static <V, T extends V> T register(Registry<V> r, ResourceKey<${if (wrong == "register") "Block" else "V"}> k, T v) { return v; }
@@ -813,6 +865,7 @@ class NeoToFabric262MigrationTest {
                 source("core.registries", "BuiltInRegistries",
                     "class BuiltInRegistries { public static DefaultedRegistry${if (wrong == "raw") "" else "<${type("registry")}>"} ITEM; }"))
             return object : Symbols by FixtureSymbols() {
+                override fun genericSubinterface(owner: String, base: String) = sdk.genericSubinterface(owner, base)
                 override fun target(owner: String, member: String, descriptor: String, static: Boolean, signature: String?) {
                     if (member in setOf("ITEM", "create", "register", "setId")) {
                         requireNotNull(signature)
@@ -825,7 +878,7 @@ class NeoToFabric262MigrationTest {
         write(root, main, items)
         val valid = AtomicMigration(registrySymbols("")).analyze(root)
         assertEquals(0, valid.errorCount, valid.refusals.toString())
-        for (wrong in listOf("registry", "key", "raw", "setId", "create", "register")) {
+        for (wrong in listOf("superinterface", "registry", "key", "raw", "setId", "create", "register")) {
             refuse(root, Rule.SDK, registrySymbols(wrong))
         }
     }

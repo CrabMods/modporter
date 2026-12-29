@@ -5,7 +5,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.FileTime
@@ -150,21 +149,31 @@ internal class OwnedFiles(private val root: Path) {
         }
 
         private fun withdraw(destination: Path, expected: Snapshot) {
-            confirm(destination, null)
             confirm(path, expected)
             checkDirectory(slot)
-            Files.move(path, destination, ATOMIC_MOVE)
+            // Only an exclusive link may claim a named recovery entry.
+            Files.createLink(destination, path)
+            confirm(destination, expected)
+            confirm(path, expected)
+            check(Files.isSameFile(destination, path))
+            val detached = slot.resolve("detach-" + java.util.UUID.randomUUID())
+            Files.move(path, detached)
+            val displaced = snapshot(detached)
             try {
                 confirm(destination, expected)
+                check(displaced == expected && Files.isSameFile(detached, destination))
             } catch (changed: Exception) {
-                // A writer won the check/rename interval. Only return the
-                // actual displaced entry, never the planned replacement.
-                val displaced = snapshot(destination)
-                confirm(path, null)
-                confirm(destination, displaced)
-                Files.createLink(path, destination)
+                // Restore the actual displaced file exclusively. If another writer
+                // already took the path, retain both recovery entries for inspection.
+                confirm(detached, displaced)
+                Files.createLink(path, detached)
+                confirm(path, displaced)
+                confirm(detached, displaced)
+                check(Files.isSameFile(path, detached))
+                Files.delete(detached)
                 throw changed
             }
+            Files.delete(detached)
         }
 
         fun install() {
@@ -193,6 +202,8 @@ internal class OwnedFiles(private val root: Path) {
                 confirm(path, null)
                 Files.createLink(path, original)
                 confirm(path, old)
+                confirm(original, old)
+                check(Files.isSameFile(path, original))
             }
         }
 

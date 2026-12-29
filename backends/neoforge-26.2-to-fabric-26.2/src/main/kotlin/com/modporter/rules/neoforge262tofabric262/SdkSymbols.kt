@@ -11,6 +11,7 @@ import java.util.zip.ZipInputStream
 internal interface Symbols {
     fun source(owner: String)
     fun callback(api: String, field: String, listener: String, method: String, descriptor: String, signature: String?)
+    fun genericSubinterface(owner: String, base: String)
     fun getter(owner: String, name: String, descriptor: String)
     fun target(owner: String, member: String = "", descriptor: String = "", static: Boolean = false,
                signature: String? = null)
@@ -32,6 +33,16 @@ internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symb
             current = type.parent
         }
         error("Missing public event getter")
+    }
+
+    override fun genericSubinterface(owner: String, base: String) {
+        val type = target.lookup(owner)
+        val internal = base.replace('.', '/')
+        require(type.isInterface && target.lookup(base).isInterface && type.parent == "java.lang.Object" &&
+            type.interfaces == listOf(internal) &&
+            type.signature == "<T:Ljava/lang/Object;>Ljava/lang/Object;L$internal<TT;>;") {
+            "Expected $owner<T> to extend $base<T>"
+        }
     }
 
     override fun target(owner: String, member: String, descriptor: String, static: Boolean, signature: String?) {
@@ -58,7 +69,7 @@ internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symb
         require(base.signature == "<T:Ljava/lang/Object;>Ljava/lang/Object;" &&
             base.members[Member("register", "(Ljava/lang/Object;)V", false)]?.signature == "(TT;)V")
         val callback = target.lookup(listener)
-        require(callback.isInterface && callback.interfaces == 0 && callback.signature == null)
+        require(callback.isInterface && callback.interfaces.isEmpty() && callback.signature == null)
         val sam = callback.members.entries.single { it.value.isAbstract && !it.key.static }
         require(sam.key == Member(method, descriptor, false) && sam.value.signature == signature)
     }
@@ -67,7 +78,7 @@ internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symb
 
     private data class Attributes(val signature: String?, val isAbstract: Boolean)
     private data class Definition(val parent: String, val members: Map<Member, Attributes>,
-                                  val isInterface: Boolean, val interfaces: Int, val signature: String?)
+                                  val isInterface: Boolean, val interfaces: List<String>, val signature: String?)
     private class Index(private val jars: List<Path>) {
         private val classes = mutableMapOf<String, Definition>()
         private val nested by lazy {
@@ -132,8 +143,9 @@ internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symb
             require(access and 1 != 0 &&
                 names[classes[input.readUnsignedShort()]] == owner) { "Non-public or mismatched SDK class $owner" }
             val parent = requireNotNull(names[classes[input.readUnsignedShort()]]).replace('/', '.')
-            val interfaces = input.readUnsignedShort()
-            input.skipNBytes(2L * interfaces)
+            val interfaces = List(input.readUnsignedShort()) {
+                requireNotNull(names[classes[input.readUnsignedShort()]])
+            }
             fun signature(): String? {
                 var result: String? = null
                 repeat(input.readUnsignedShort()) {

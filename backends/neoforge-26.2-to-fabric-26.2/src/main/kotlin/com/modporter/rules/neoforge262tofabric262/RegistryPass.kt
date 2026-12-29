@@ -118,6 +118,7 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
         val key = "Lnet/minecraft/resources/ResourceKey"
         val identifier = "Lnet/minecraft/resources/Identifier;"
         val properties = "Lnet/minecraft/world/item/Item\$Properties;"
+        sdk.genericSubinterface("net.minecraft.core.DefaultedRegistry", "net.minecraft.core.Registry")
         sdk.target("net.minecraft.core.registries.Registries", "ITEM", "$key;", true,
             "$key<$registry<$item>;>;")
         sdk.target("net.minecraft.core.registries.BuiltInRegistries", "ITEM", "Lnet/minecraft/core/DefaultedRegistry;", true,
