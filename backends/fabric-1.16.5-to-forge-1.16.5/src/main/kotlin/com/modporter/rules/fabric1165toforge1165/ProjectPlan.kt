@@ -33,12 +33,16 @@ internal class ProjectPlan(private val root: Path) {
 
     private val layout = sortedSetOf<String>()
 
-    fun inspect() {
-        require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Expected physical project directory" }
+    private fun verifyAbsentBuildInputs() {
         for (name in listOf("build.gradle.kts", "settings.gradle.kts", "buildSrc", "build-logic", "gradle.lockfile")) {
             file = root.resolve(name)
             require(Files.notExists(file, NOFOLLOW_LINKS)) { "Unsupported build input $name" }
         }
+    }
+
+    fun inspect() {
+        require(Files.isDirectory(root, NOFOLLOW_LINKS) && root.toRealPath() == root) { "Expected physical project directory" }
+        verifyAbsentBuildInputs()
         val seen = mutableSetOf<String>()
         for (name in listOf("gradle", "src")) {
             file = root.resolve(name)
@@ -190,6 +194,7 @@ internal class ProjectPlan(private val root: Path) {
             }
         }
         require(expected.isEmpty()) { "Missing project input" }
+        verifyAbsentBuildInputs()
     }
 
     fun commit(publication: Publication) =

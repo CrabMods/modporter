@@ -48,7 +48,8 @@ class ReportGenerator {
                 appendLine("- Route: `${context.route.id}`")
                 appendLine("- Platforms: `${context.source.platform}` → `${context.target.platform}`")
                 appendLine("- Target Java: ${context.target.javaRelease}; mappings: ${context.target.mappingMode}")
-                appendLine("- Target loader: ${context.target.loaderVersion}; Gradle: ${context.target.gradleVersion}")
+                appendLine("- Target loader: ${context.target.loaderVersion}")
+                appendLine("- Gradle (platform profile): ${context.target.gradleVersion}")
                 appendLine("- Validation profile: `${context.route.validationProfile}` (separate acceptance gate)")
                 appendLine("- Required world checks: " + context.route.requiredWorldGates.joinToString(", "))
                 context.route.rulePacks.forEach { id ->

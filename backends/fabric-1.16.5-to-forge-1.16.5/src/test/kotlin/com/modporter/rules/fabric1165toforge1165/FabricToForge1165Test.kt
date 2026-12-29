@@ -276,11 +276,13 @@ class FabricToForge1165Test {
                     val result = MigrationEngine.run(root, context, PipelineOptions(), dryRun = dry)
                     val step = result.passResults.single()
                     val (markdown, structured) = render(result)
+                    assertTrue("Gradle (platform profile): 6.8.3" in markdown)
                     for (text in listOf(markdown, structured)) {
                         assertFalse(root.fileName.toString() in text || "modporter-preview-" in text)
                         assertFalse(temp.toString().replace('\\', '/') in text)
                     }
                     if (bad) {
+                        assertFalse("Generated project:" in markdown)
                         val refusal = step.refusals.single()
                         assertEquals(json, refusal.file.toString())
                         assertTrue("$json:1" in markdown)
@@ -289,6 +291,10 @@ class FabricToForge1165Test {
                         assertEquals(json, report.getValue("file").jsonPrimitive.content)
                     } else {
                         assertEquals(0, result.totalErrors)
+                        val toolchain = step.notes.single { it.section == "Build toolchain" }.text
+                        assertTrue("Generated project: Gradle 8.4 / ForgeGradle 6.0.54" in toolchain)
+                        assertTrue("Shared native profile: Gradle 6.8.3 / ForgeGradle 4.1.+" in toolchain)
+                        assertTrue(toolchain in markdown && toolchain in route.note)
                         assertTrue(step.changes.all { !it.file.isAbsolute && '\\' !in it.file.toString() })
                         assertTrue("$main:" in markdown && "$bridge:" in markdown)
                     }
@@ -399,13 +405,13 @@ class FabricToForge1165Test {
         val planned = migration.analyze(root)
         val result = migration.apply(root)
         assertTrue(result.changes.isNotEmpty())
-        assertEquals(planned, result.copy(notes = emptyList()))
+        assertEquals(planned, result.copy(notes = result.notes.filterNot { it.section == "Cleanup warnings" }))
         assertEquals(0, result.errorCount)
         assertTrue(Files.notExists(root.resolve(json)) && Files.exists(root.resolve(toml)) && Files.exists(root.resolve(bridge)))
         val recovery = root.resolve(".modporter-fabric1165.lock")
         val backup = Files.list(recovery).use { it.toList().single() }
         assertEquals(original, Files.readString(backup))
-        val warning = result.notes.single()
+        val warning = result.notes.single { it.section == "Cleanup warnings" }
         assertEquals("Cleanup warnings", warning.section)
         assertTrue("committed" in warning.text && backup.fileName.toString() in warning.text && json in warning.text)
         assertFalse(root.fileName.toString() in warning.text)
@@ -421,6 +427,24 @@ class FabricToForge1165Test {
         val result = pass().apply(root)
         assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
         assertEquals(before, tree(root))
+    }
+
+    @Test fun rootBuildInputsAddedDuringPublicationSurviveRollback() {
+        for (name in listOf("build.gradle.kts", "settings.gradle.kts", "buildSrc", "build-logic", "gradle.lockfile")) {
+            val root = project()
+            val before = tree(root).mapValues { it.value.first }
+            val directory = name == "buildSrc" || name == "build-logic"
+            val added = if (directory) "$name/build.gradle" else name
+            val publication = Publication(moveOriginal = { path, backup ->
+                Files.move(path, backup, ATOMIC_MOVE)
+                if (path == root.resolve(json)) root.put(added, "external edit")
+            })
+            val result = FabricToForgeProject(context, publication).apply(root)
+            assertEquals("external edit", root.read(added))
+            assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
+            val restored = tree(root) - setOf(name, Path.of(added).toString())
+            assertEquals(before, restored.mapValues { it.value.first }, name)
+        }
     }
 
     @Test fun lateConditionalDataAndIoErrorsAbortWithoutLosingUserFiles() {

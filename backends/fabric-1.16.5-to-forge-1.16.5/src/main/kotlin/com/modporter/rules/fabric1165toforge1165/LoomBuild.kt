@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.routes.MigrationContext
 
 internal data class LoomBuild(
@@ -16,8 +17,14 @@ internal data class LoomBuild(
         private const val WRAPPER = "gradle/wrapper/gradle-wrapper.properties"
         // Match the pinned target SDK recipe in the Forge 1.12.2 -> 1.16.5 component.
         // The shared 1.16.5 source profile describes an older, native FG4 build.
-        private const val TARGET_DIST = "gradle-8.4-all.zip"
+        private const val TARGET_GRADLE = "8.4"
+        private const val TARGET_FORGE_GRADLE = "6.0.54"
+        private const val TARGET_DIST = "gradle-$TARGET_GRADLE-all.zip"
         private const val TARGET_SHA = "f2b9ed0faf8472cbe469255ae6c86eddb77076c75191741b4a462f33128dd419"
+
+        fun toolchainNote(context: MigrationContext) = ReportNote("Build toolchain",
+            "Generated project: Gradle $TARGET_GRADLE / ForgeGradle $TARGET_FORGE_GRADLE. " +
+                "Shared native profile: Gradle ${context.target.gradleVersion} / ForgeGradle ${context.target.buildPluginVersion}.")
 
         private fun word(c: Char) = c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '_'
         private fun name(value: String) = value.isNotEmpty() && value.all { word(it) || it in ".-" }
@@ -199,7 +206,7 @@ internal data class LoomBuild(
         internal fun verifyForgeBuild(text: String, archive: Boolean) {
             val (plugins, body) = buildSections(text, archive)
             require(plugins.map { it.command() } == listOf(
-                listOf("id", "'java'"), listOf("id", "'net.minecraftforge.gradle'", "version", "'6.0.54'")
+                listOf("id", "'java'"), listOf("id", "'net.minecraftforge.gradle'", "version", "'$TARGET_FORGE_GRADLE'")
             )) { "Unverified ForgeGradle plugins" }
             require(body.size == 4 && body[0].leaf() == listOf(
                 "java", ".", "toolchain", ".", "languageVersion", "=", "JavaLanguageVersion", ".", "of", "(", "8", ")"
@@ -247,7 +254,7 @@ internal data class LoomBuild(
             val forge = """
                 plugins {
                     id 'java'
-                    id '${target.buildPlugin}' version '6.0.54'
+                    id '${target.buildPlugin}' version '$TARGET_FORGE_GRADLE'
                 }
 
                 version = project.mod_version

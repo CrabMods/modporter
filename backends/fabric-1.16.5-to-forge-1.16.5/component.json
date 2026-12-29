@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.16.5-fabric-port",
       "status": "EXPERIMENTAL",
-      "note": "Use --experimental for single-project Java 8 Loom/Yarn sources. Linux JVM and dedicated-server verified; Windows Client Strict pending."
+      "note": "Use --experimental for single-project Java 8 Loom/Yarn sources. Generated project: Gradle 8.4 / ForgeGradle 6.0.54. Shared native profile: Gradle 6.8.3 / ForgeGradle 4.1.+. Prior Linux JVM and dedicated-server checks passed. Windows Client Strict pending."
     }
   ],
   "packs": [

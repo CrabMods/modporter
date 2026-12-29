@@ -83,7 +83,7 @@ internal class FabricToForgeProject(
             return refused("Cannot enumerate project inputs")
         }
         check(plan.changes.all { it.ruleId in registeredRuleIds })
-        val notes = if (write) {
+        val warnings = if (write) {
             try {
                 plan.commit(publication)
             } catch (e: Exception) {
@@ -92,7 +92,8 @@ internal class FabricToForgeProject(
                 return PassResult(name, emptyList(), errors = failures, registeredRuleIds = registeredRuleIds)
             }
         } else emptyList()
-        return PassResult(name, plan.changes, notes = notes, acceptedMatches = plan.changes.map { it.ruleId },
+        return PassResult(name, plan.changes, notes = listOf(LoomBuild.toolchainNote(context)) + warnings,
+            acceptedMatches = plan.changes.map { it.ruleId },
             registeredRuleIds = registeredRuleIds)
     }
 }

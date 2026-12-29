@@ -1,12 +1,91 @@
-"""Exercise only the structured report reader. No CLI or build subprocesses."""
+"""Exercise ZIP provenance and structured reports without CLI or build subprocesses."""
 
+import hashlib
 import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
+import zipfile
 
 import smoke_runner as smoke
+
+
+class DistributionTest(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.work = self.root / "work"
+        self.work.mkdir()
+        self.archive = self.root / "components.zip"
+        self.jar = "components/route.jar"
+        self.files = {"modporter": b"shell", "modporter.cmd": b"batch", "core/modporter.jar": b"core",
+                      "sdk/scripts/zip_sdk.py": b"sdk", self.jar: b"backend"}
+        self.lock = dict(api=1, format=1, components={"fixture": dict(jar=self.jar, routes=[smoke.ROUTE])},
+                         files={k: hashlib.sha256(v).hexdigest() for k, v in self.files.items()})
+
+    def pack(self):
+        with zipfile.ZipFile(self.archive, "w") as archive:
+            archive.writestr("components.lock.json", json.dumps(self.lock))
+            for name, data in self.files.items():
+                archive.writestr(name, data)
+        return smoke.digest(self.archive)
+
+    def test_only_fresh_verified_payload_is_selected_despite_stale_sibling(self):
+        sibling = self.root / "cli"
+        for name in (*self.files, "components/extra.jar"):
+            (sibling / name).parent.mkdir(parents=True, exist_ok=True)
+            (sibling / name).write_bytes(b"stale")
+        producer = self.pack()
+        cli, proof = smoke.verified_cli(self.archive, self.work, producer)
+        self.assertEqual(cli.parent, self.work / "verified-cli")
+        self.assertEqual(cli.read_bytes(), self.files[cli.name])
+        self.assertEqual((cli.parent / self.jar).read_bytes(), b"backend")
+        self.assertFalse((cli.parent / "components/extra.jar").exists())
+        with zipfile.ZipFile(self.archive) as archive:
+            self.assertEqual(proof, {name: hashlib.sha256(archive.read(name)).hexdigest()
+                                     for name in ("components.lock.json", cli.name, self.jar)})
+        with self.assertRaisesRegex(ValueError, "fresh CLI"):
+            smoke.verified_cli(self.archive, self.work, producer)
+
+    def test_changed_archive_or_missing_route_is_rejected(self):
+        producer = self.pack()
+        self.lock["components"]["fixture"]["routes"] = ["other"]
+        changed = self.pack()
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch"):
+            smoke.verified_cli(self.archive, self.work, producer)
+        with self.assertRaises(ValueError):
+            smoke.verified_cli(self.archive, self.work, changed)
+
+    def test_invalid_component_stops_runner_before_any_subprocess_or_receipt(self):
+        self.files[self.jar] = b"unlocked replacement"
+        self.pack()
+        receipt = self.work / "result.json"
+        argv = ["smoke_runner", "--distribution", str(self.archive), "--route", smoke.ROUTE,
+                "--work", str(self.work), "--result", str(receipt)]
+        with (patch.object(smoke.sys, "argv", argv), patch.dict(smoke.os.environ, GRADLE_USER_HOME=str(self.root)),
+              patch.object(smoke, "jdk", return_value=self.root / "bin/java"),
+              patch.object(smoke.subprocess, "run") as run):
+            with self.assertRaisesRegex(ValueError, "Changed ZIP entry"):
+                smoke.main()
+            run.assert_not_called()
+        self.assertFalse(receipt.exists())
+
+    def test_corrupted_extraction_cannot_be_launched(self):
+        producer = self.pack()
+        extract = zipfile.ZipFile.extract
+        for name in (*self.files, "components.lock.json"):
+            def corrupt(archive, entry, directory):
+                path = extract(archive, entry, directory)
+                if entry.filename == name:
+                    Path(path).write_bytes(b"changed")
+                return path
+
+            with self.subTest(name=name), patch.object(zipfile.ZipFile, "extract", corrupt):
+                with self.assertRaisesRegex(ValueError, "Extracted"):
+                    smoke.verified_cli(self.archive, self.work / name, producer)
 
 
 def report():
