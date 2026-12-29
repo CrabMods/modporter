@@ -96,6 +96,7 @@ final class TypedMigration {
         private record Edit(int end, String value) {}
         private final Map<Tree, Long> constants = new IdentityHashMap<>();
         private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Set<Tree> verticalDescendants = Collections.newSetFromMap(new IdentityHashMap<>());
         // Each stage is sign * y + offset modulo its Java width. Widening sign-extends
         // the int result, so keep that stage separate even if a later long offset cancels it.
         private record Vertical(int sign, long offset, TypeKind width, Vertical narrow) {
@@ -371,10 +372,27 @@ final class TypedMigration {
             super.scan(tree, p);
             if (parent == null || tree == null) return null;
             TreePath path = new TreePath(parent, tree);
-            if (tree instanceof VariableTree variable && vertical.contains(variable.getInitializer())) {
+            recordOperand(path);
+            // Carry evidence through every AST node, including switch cases and yield statements.
+            // An enclosing expression need not itself be a coordinate or have a proved width.
+            if (vertical.contains(tree) || verticalDescendants.contains(tree)) {
+                verticalDescendants.add(parent.getLeaf());
+            }
+            return null;
+        }
+
+        private boolean verticalValue(TreePath target, ExpressionTree value) {
+            return vertical.contains(value) ||
+                (verticalDescendants.contains(value) && !trees.getTypeMirror(target).getKind().isPrimitive());
+        }
+
+        private void recordOperand(TreePath path) {
+            Tree tree = path.getLeaf();
+            TreePath parent = path.getParentPath();
+            if (tree instanceof VariableTree variable && verticalValue(path, variable.getInitializer())) {
                 verticalAliases.put(trees.getElement(path), forms.get(variable.getInitializer()));
             }
-            if (tree instanceof AssignmentTree assignment && vertical.contains(assignment.getExpression())) {
+            if (tree instanceof AssignmentTree assignment && verticalValue(path, assignment.getExpression())) {
                 // A mutable alias may have different definitions on distinct control-flow paths.
                 verticalAliases.put(trees.getElement(new TreePath(path, assignment.getVariable())), null);
                 vertical.add(tree);
@@ -383,20 +401,25 @@ final class TypedMigration {
                     (vertical.contains(update.getVariable()) || vertical.contains(update.getExpression()))) {
                 throw reject(tree, "Unresolved vertical bound");
             }
-            if (!(tree instanceof ExpressionTree expr)) return null;
+            if (!(tree instanceof ExpressionTree expr)) return;
             TypeMirror type = trees.getTypeMirror(path);
-            if (type == null) return null;
+            if (type == null) return;
             TypeKind kind = type.getKind();
             Element element = expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
                 expr instanceof MethodInvocationTree ? trees.getElement(path) : null;
             if (!kind.isPrimitive()) {
+                // A reference conditional can erase the box type. Retain only provenance,
+                // even when the vertical read occurs inside a branch or the condition.
+                if (expr instanceof ConditionalExpressionTree && verticalDescendants.contains(expr)) {
+                    vertical.add(expr);
+                }
                 kind = type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner
                     ? integralKind(owner) : TypeKind.NONE;
                 if (kind == TypeKind.NONE) {
                     // A reference upcast can hide the box's width, but cannot change its value.
                     // Carry only existing provenance through aliases, casts and parentheses.
                     if (!(expr instanceof TypeCastTree || expr instanceof ParenthesizedTree ||
-                            (element != null && verticalAliases.containsKey(element)))) return null;
+                            (element != null && verticalAliases.containsKey(element)))) return;
                     kind = TypeKind.DECLARED;
                 }
             }
@@ -479,7 +502,6 @@ final class TypedMigration {
                     context instanceof TypeCastTree || context instanceof ParenthesizedTree ||
                     context instanceof ConditionalExpressionTree || horizontalArgument(parent, expr))) fixedBound = expr;
             }
-            return null;
         }
 
         private static TypeKind integralKind(TypeElement owner) {

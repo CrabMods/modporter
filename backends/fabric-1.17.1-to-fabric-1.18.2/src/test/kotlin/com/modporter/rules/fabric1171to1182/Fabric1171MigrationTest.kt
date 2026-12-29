@@ -611,6 +611,27 @@ class Fabric1171MigrationTest {
         refused("yarn", "Unresolved vertical bound")
     }
 
+    @Test fun referenceDefinitionsRetainVerticalReadsAnywhereInTheValue() {
+        val original = javaFile.readText()
+        fun body(alias: String) = javaFile.writeText(original.replace(
+            "int height(World world) { return world.floorOld(); }",
+            "boolean height(World world) { $alias long h = 32L; h += ((Integer) y).intValue(); return h > 31L; }"))
+        for (value in listOf(
+            "world == null ? Integer.valueOf(3) : (Object) Integer.valueOf(world.floorOld())",
+            "world.floorOld() > 12 ? (Object) 3 : (Object) 4",
+            "switch (world == null ? 1 : 2) { case 1 -> 3; default -> { yield (Object) world.floorOld(); } }",
+            "(Object) java.util.Objects.requireNonNull(Integer.valueOf(world.floorOld()))",
+            "Math.abs(world.floorOld())"
+        )) {
+            for (definition in listOf("Object y = $value;", "Object y; y = $value;")) {
+                body(definition)
+                refused("yarn", "Unresolved vertical bound")
+                body(definition.replace("world.floorOld()", "7"))
+                assertEquals(0, run(preview = true).totalErrors, definition)
+            }
+        }
+    }
+
     @Test fun referenceCastsPreserveProvedVerticalComparisonWidths() {
         val original = javaFile.readText()
         fun body(op: String) = javaFile.writeText(original.replace(

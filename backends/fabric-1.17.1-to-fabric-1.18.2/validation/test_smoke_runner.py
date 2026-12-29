@@ -65,10 +65,22 @@ class ReceiptTest(unittest.TestCase):
         data = self.ledger
         report = self.summary + tables(data)
         raw = json.dumps(data)
-        smoke.validate_reports(report + "- [Route details](#summary): see above", raw, yarn_changed=False)
+        smoke.validate_reports(report, raw, yarn_changed=False)
         for key in ("**Mode**", "**Total changes**", "**Total skipped**", "**Total errors**", "- Route"):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 smoke.validate_reports(report.replace(key, "  " + key, 1), raw, yarn_changed=False)
+
+    def test_rejects_markup_anywhere_in_the_scanned_report(self):
+        data = self.ledger
+        report = self.summary + tables(data)
+        raw = json.dumps(data)
+        for extra in ("- [R](#a(b(c)))oute: other", "- R<!--\n  -->oute: other",
+                      "<!--", "-->", "<span>note</span>", "- [Route details](#summary): see above",
+                      "[note][ref]", "[ref]: #summary", "[note][]"):
+            for marker in ("**Mode**", "## Summary by Pass", "## Observed Rule Outcomes", None):
+                forged = report.replace(marker, extra + "\n" + marker, 1) if marker else report + extra
+                with self.subTest(extra=extra, marker=marker), self.assertRaises(ValueError):
+                    smoke.validate_reports(forged, raw, yarn_changed=False)
 
     def test_rejects_nested_and_inline_summary_duplicates(self):
         data = self.ledger
