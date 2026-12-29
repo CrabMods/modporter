@@ -1513,18 +1513,7 @@ class Fabric1171MigrationTest {
                 }
             }
         """
-        fun body(forwarder: String, call: String) = """
-            $forwarder
-            class Base implements $consumer {
-                public void accept(int v) {}
-            }
-            class Outer extends Base {
-                @Override public void accept(int v) { long n = 32L; n += v; }
-                void run() { $call }
-            }
-            new Outer().run();
-            return true;
-        """
+        fun body(forwarder: String, call: String) = samOverride(call, forwarder)
         for (forwarder in listOf(forwardCall, patternForward)) {
             val safe = body(forwarder, "Forward.call(($consumer) super::accept, world.floorOld());")
             javaFile.writeText(original.replace(signature, "boolean height(World world) { $safe }"))
@@ -1544,6 +1533,95 @@ class Fabric1171MigrationTest {
             direct.replace("super.accept", "this.accept"),
             direct.replace("super.accept", "new Outer().accept"),
             direct.replace("accept(int v) {}", "accept(int v) { long n = 32L; n += v; }")
+        )
+    }
+
+    private fun checkAcceptedFlows(vararg bodies: String) {
+        val original = javaFile.readText()
+        for (body in bodies) {
+            javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+                "boolean height(World world) { $body }"))
+            val result = run(preview = true)
+            assertEquals(0, result.totalErrors, "$body\n$result")
+        }
+        javaFile.writeText(original)
+    }
+
+    private fun samOverride(call: String, forwarder: String = forwardCall) = """
+        $forwarder
+        class Base implements java.util.function.IntConsumer {
+            public void accept(int v) {}
+        }
+        class Outer extends Base {
+            @Override public void accept(int v) { long n = 32L; n += v; }
+            void run() { $call }
+        }
+        new Outer().run();
+        return true;
+    """
+
+    @Test fun interfaceCastsPreserveThisAndQualifiedThis() {
+        val consumer = "java.util.function.IntConsumer"
+        val direct = samOverride("(($consumer) this).accept(world.floorOld());")
+        val qualified = samOverride("""
+            class Inner {
+                void call() { (($consumer) Outer.this).accept(world.floorOld()); }
+            }
+            new Inner().call();
+        """)
+        checkAcceptedFlows(direct.replace("n += v", "n += 1"), qualified.replace("n += v", "n += 1"))
+        checkVerticalFlows(direct, qualified)
+    }
+
+    @Test fun samArgumentsBindOnlyToTheReceivingImplementation() {
+        val action = "java.util.function.IntConsumer"
+        val relay = "java.util.function.Consumer<$action>"
+        val body = """
+            class Relay implements $relay {
+                public void accept($action action) { action.accept(world.floorOld()); }
+                static void start($relay r) {
+                    r.accept(v -> { long n = 32L; n += v; });
+                }
+            }
+            class Other implements $relay {
+                public void accept($action action) { action.accept(7); }
+            }
+            Relay.start(new Relay());
+            return true;
+        """
+        checkAcceptedFlows(body.replace("new Relay()", "new Other()"), body.replace("n += v", "n += 1"))
+        checkVerticalFlows(body, body.replace("r.accept(", "$relay alias = r; alias.accept("))
+    }
+
+    @Test fun nestedSamInvocationFollowsTheBoundSuperReference() {
+        val consumer = "java.util.function.IntConsumer"
+        val safe = samOverride("""
+            $consumer safe = super::accept;
+            Forward.call(($consumer) v -> safe.accept(v), world.floorOld());
+        """)
+        checkAcceptedFlows(safe)
+        checkVerticalFlows(safe.replace("super::accept", "this::accept"),
+            safe.replace("super::accept", "new Outer()"))
+    }
+
+    @Test fun independentForwardingSitesKeepTheirOwnCallbacks() {
+        val safe = "Forward.call((java.util.function.IntConsumer) super::accept, world.floorOld());"
+        val other = "Forward.call(new Outer(), 7);"
+        val unsafe = other.replace("7", "world.floorOld()")
+        checkAcceptedFlows(samOverride("$safe $other"), samOverride("$other $safe"))
+        checkVerticalFlows(
+            samOverride("$safe $unsafe"),
+            samOverride("${safe.replace("world.floorOld()", "7")} $unsafe"),
+            samOverride("""
+                class Both {
+                    void call(java.util.function.IntConsumer f, int x) {
+                        f.accept(x);
+                        f.accept(world.floorOld());
+                    }
+                }
+                new Both().call(super::accept, world.floorOld());
+                new Both().call(new Outer(), 7);
+            """)
         )
     }
 
