@@ -145,6 +145,17 @@ internal object FixtureSdks {
     )
 
     private val forge = game + mapOf(
+        "net.minecraft.world.item.Item" to """
+            public class Item {
+                public Item(Properties p) {
+                    net.minecraftforge.registries.RegisterEvent.constructItem(p.tab != null);
+                }
+                public static class Properties {
+                    private CreativeModeTab tab;
+                    public Properties tab(CreativeModeTab tab) { this.tab = tab; return this; }
+                }
+            }
+        """,
         "net.minecraftforge.fml.common.Mod" to """
             public @interface Mod {
                 String value();
@@ -171,9 +182,21 @@ internal object FixtureSdks {
             public class MinecraftForge { public static net.minecraftforge.eventbus.api.IEventBus EVENT_BUS; }
         """,
         "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext" to """
-            public class FMLJavaModLoadingContext {
-                public static FMLJavaModLoadingContext get() { return null; }
-                public net.minecraftforge.eventbus.api.IEventBus getModEventBus() { return null; }
+            import java.util.function.Consumer;
+            import net.minecraftforge.registries.RegisterEvent;
+            public class FMLJavaModLoadingContext implements net.minecraftforge.eventbus.api.IEventBus {
+                private static final FMLJavaModLoadingContext INSTANCE = new FMLJavaModLoadingContext();
+                private final java.util.List<Consumer<RegisterEvent>> listeners = new java.util.ArrayList<>();
+                public static FMLJavaModLoadingContext get() { return INSTANCE; }
+                public net.minecraftforge.eventbus.api.IEventBus getModEventBus() { return this; }
+                @SuppressWarnings("unchecked")
+                public <T> void addListener(Consumer<T> listener) {
+                    listeners.add(event -> listener.accept((T) event));
+                }
+                public <T> void addGenericListener(Class<?> owner, Consumer<T> listener) {
+                    throw new UnsupportedOperationException();
+                }
+                public void post(RegisterEvent event) { listeners.forEach(listener -> listener.accept(event)); }
             }
         """,
         "net.minecraftforge.event.TickEvent" to """
@@ -196,12 +219,35 @@ internal object FixtureSdks {
         "io.netty.buffer.Unpooled" to "public class Unpooled { public static Object buffer() { return null; } }",
         "net.minecraftforge.registries.RegisterEvent" to """
             public class RegisterEvent {
+                public static final java.util.List<String> trace = new java.util.ArrayList<>();
+                private static boolean frozen = true;
+                private final Object registry;
+                private RegisterEvent(Object registry) { this.registry = registry; }
+                public static void constructItem(boolean hasTab) {
+                    if (frozen) throw new IllegalStateException("Registry is already frozen");
+                    trace.add(hasTab ? "construct:tab" : "construct:plain");
+                }
+                public static void post(Object registry) {
+                    frozen = registry != ForgeRegistries.Keys.ITEMS;
+                    try {
+                        net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext.get().post(new RegisterEvent(registry));
+                    } finally {
+                        frozen = true;
+                    }
+                }
                 public void register(Object key, net.minecraft.resources.ResourceLocation id,
-                    java.util.function.Supplier<net.minecraft.world.item.Item> item) {}
+                    java.util.function.Supplier<net.minecraft.world.item.Item> item) {
+                    if (key != registry) {
+                        trace.add("skip:" + id.path());
+                        return;
+                    }
+                    java.util.Objects.requireNonNull(item.get());
+                    trace.add("register:" + id.namespace() + ":" + id.path());
+                }
             }
         """,
         "net.minecraftforge.registries.ForgeRegistries" to """
-            public class ForgeRegistries { public static class Keys { public static Object ITEMS; } }
+            public class ForgeRegistries { public static class Keys { public static final Object ITEMS = new Object(); } }
         """,
         "net.minecraftforge.client.event.RegisterKeyMappingsEvent" to """
             public class RegisterKeyMappingsEvent { public void register(net.minecraft.client.KeyMapping key) {} }

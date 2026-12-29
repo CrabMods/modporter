@@ -118,12 +118,13 @@ final class ItemRegistrations {
         String key = path(call.getArgument(1), REGISTRY, itemPaths);
         var item = creation(call.getArgument(2), "Item", 1, REGISTRY);
         String properties = properties(item.getArgument(0));
-        // Capture both constructor arguments here, in order. RegisterEvent can be
-        // posted for multiple registries and must never re-evaluate either argument.
+        // Only the matching ITEMS event invokes the supplier while the registry is unfrozen.
+        // properties() emits fresh properties with at most a proven static tab reference.
         api.replace(statement, REGISTRY, "{ final var mpItemId = new " + LOCATION + "(\"" + id + "\", \"" + key +
-                "\"); final var mpItemValue = new " + ITEM + "(" + properties + "); " + MOD_BUS +
+                "\"); " + MOD_BUS +
                 ".addListener((net.minecraftforge.registries.RegisterEvent mpEvent) -> " +
-                "mpEvent.register(net.minecraftforge.registries.ForgeRegistries.Keys.ITEMS, mpItemId, () -> mpItemValue)); }");
+                "mpEvent.register(net.minecraftforge.registries.ForgeRegistries.Keys.ITEMS, mpItemId, () -> new " +
+                ITEM + "(" + properties + "))); }");
     }
 
     private String properties(Expression expression) {
