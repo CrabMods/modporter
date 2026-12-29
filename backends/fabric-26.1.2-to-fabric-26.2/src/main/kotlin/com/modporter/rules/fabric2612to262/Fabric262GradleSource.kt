@@ -2,33 +2,36 @@ package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslSpan
 import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 
-/** Both views retain the original offsets. Only the parser sees placeholders for slashy literals. */
+/** Parser and statement offsets are local to this script or interpolation body. */
 internal class Fabric262GradleSource private constructor(
     val original: String,
     val dialect: GradleDslDialect,
     val text: String,
     val statements: String,
-    private val interpolatedSlashy: Boolean,
+    private val groovyExpressions: List<Expression> = emptyList(),
 ) {
+    data class Expression(val literalStart: Int, val span: GradleDslSpan, val body: Fabric262GradleSource)
+
     val document by lazy { GradleDslParser.parse(text, dialect) }
     val code by lazy { document.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE } }
-
-    fun isSlashy(token: GradleDslToken) =
-        token.kind == GradleDslTokenKind.STRING && original[token.startOffset] == '/'
-
-    // Braced interpolation stops scanning. Short $name forms survive only in the original.
-    fun hasSlashyInterpolation(token: GradleDslToken) = isSlashy(token) &&
-        (token.startOffset + 1 until token.endOffset - 1).any {
-            original[it] == '$' && Character.isJavaIdentifierStart(original.codePointAt(it + 1))
+    val expressions by lazy {
+        if (dialect == GradleDslDialect.GROOVY) groovyExpressions else code.flatMap { token ->
+            token.interpolations.map { span ->
+                val raw = span.slice(original)
+                val body = if (raw.startsWith("\${")) raw.drop(2).dropLast(1) else raw.drop(1)
+                Expression(token.startOffset, span, scan(body, dialect))
+            }
         }
-
-    fun checkedStatements(): String {
-        require(!interpolatedSlashy) { "Unproven Gradle dependency addition in slashy interpolation" }
-        return statements
     }
+    private val byLiteral by lazy { expressions.groupBy { it.literalStart } }
+    fun expressionsIn(token: GradleDslToken) = byLiteral[token.startOffset].orEmpty()
+
+    fun isSlashy(token: GradleDslToken) = token.kind == GradleDslTokenKind.STRING &&
+        (original[token.startOffset] == '/' || original.startsWith("$/", token.startOffset))
 
     companion object {
         // Groovy 4 GroovyLexer.g4 isRegexAllowed / REGEX_CHECK_ARRAY. The shared lexer
@@ -43,78 +46,150 @@ internal class Fabric262GradleSource private constructor(
             "volatile", "while",
         )
 
-        private fun endsValue(token: GradleDslToken) = when (token.kind) {
-            GradleDslTokenKind.IDENTIFIER -> token.text !in nonValueKeywords
-            GradleDslTokenKind.NUMBER, GradleDslTokenKind.STRING, GradleDslTokenKind.RBRACE,
-            GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RPAREN -> true
-            else -> token.text == "++" || token.text == "--"
-        }
+        fun scan(source: String, dialect: GradleDslDialect): Fabric262GradleSource =
+            if (dialect == GradleDslDialect.GROOVY) GroovyScanner(source).code()
+            else Fabric262GradleSource(source, dialect, source,
+                GradleDslParser.maskCode(source, dialect, maskStrings = false))
+    }
 
-        fun scan(source: String, dialect: GradleDslDialect): Fabric262GradleSource {
-            if (dialect != GradleDslDialect.GROOVY) {
-                return Fabric262GradleSource(source, dialect, source,
-                    GradleDslParser.maskCode(source, dialect, maskStrings = false), false)
-            }
-            val text = source.toCharArray()
-            val statements = source.toCharArray()
+    // Determine literal boundaries before the shared lexer can treat $/ as an identifier
+    // and division, or mistake a quote, comment or brace inside a slashy for outer code.
+    private class GroovyScanner(private val source: String) {
+        private val text = source.toCharArray()
+        private val statements = source.toCharArray()
+        private var pos = 0
+
+        fun code(depth: Int = 0): Fabric262GradleSource {
+            require(depth <= 128) { "Excessive Gradle interpolation nesting" }
+            val start = pos
+            val expressions = mutableListOf<Expression>()
             val hiddenNewlines = ArrayDeque<Boolean>()
             var afterValue = false
             var afterTry = false
-            var offset = 0
-            var tokens = GradleDslParser.lex(source, dialect).first.iterator()
-            while (tokens.hasNext()) {
-                val token = tokens.next()
-                val start = offset + token.startOffset
-                val end = offset + token.endOffset
-                if (token.isTrivia) {
-                    // A block comment is one gap, even across lines. Line terminators
-                    // outside comments are separate tokens. Pad to preserve edit offsets.
-                    statements.fill(' ', start, end)
-                    continue
-                }
-                if (token.text == "\\" && end < source.length && source[end] in "\r\n") {
-                    val newline = tokens.next()
-                    val after = offset + newline.endOffset
-                    text.fill(' ', start, after)
-                    statements.fill(' ', start, after)
-                    continue
-                }
-                when (token.text) {
-                    "(" -> hiddenNewlines.addLast(!afterTry)
-                    "[" -> hiddenNewlines.addLast(true)
-                    "{" -> hiddenNewlines.addLast(false)
-                    ")", "]", "}" -> hiddenNewlines.removeLastOrNull()
-                }
-                if (token.kind == GradleDslTokenKind.NEWLINE && hiddenNewlines.lastOrNull() == true) continue
-                afterTry = token.text == "try"
-                if (source[start] == '/' && !afterValue) {
-                    var close = start + 1
-                    while (close < source.length && source[close] != '/') {
-                        if (source.startsWith("\${", close)) {
-                            // Never hide executable interpolation, even if its expression contains slashes.
-                            return Fabric262GradleSource(source, dialect, String(text), String(statements), true)
-                        }
-                        close += if (source.startsWith("\\/", close)) 2 else 1
-                    }
-                    if (close < source.length) {
-                        text[start] = '\''
-                        text.fill(' ', start + 1, close)
-                        text[close] = '\''
-                        afterValue = true
-                        // A quote or comment inside a slashy can swallow tokens beyond its delimiter.
-                        // Resume at the exact boundary in that case.
-                        var through = end
-                        while (through <= close && tokens.hasNext()) through = offset + tokens.next().endOffset
-                        if (through > close + 1) {
-                            offset = close + 1
-                            tokens = GradleDslParser.lex(source.substring(offset), dialect).first.iterator()
-                        }
+            var braces = 0
+            while (pos < source.length) {
+                val at = pos
+                val ch = source[pos]
+                if (ch == '}' && depth > 0 && braces == 0) break
+                when {
+                    source.startsWith("//", pos) -> {
+                        while (pos < source.length && source[pos] !in "\r\n") pos++
+                        statements.fill(' ', at, pos)
                         continue
                     }
+                    source.startsWith("/*", pos) -> {
+                        val end = source.indexOf("*/", pos + 2)
+                        pos = if (end < 0) source.length else end + 2
+                        statements.fill(' ', at, pos)
+                        continue
+                    }
+                    ch == '\\' && pos + 1 < source.length && source[pos + 1] in "\r\n" -> {
+                        pos += if (source.startsWith("\r\n", pos + 1)) 3 else 2
+                        text.fill(' ', at, pos)
+                        statements.fill(' ', at, pos)
+                        continue
+                    }
+                    ch.isWhitespace() -> {
+                        pos++
+                        if (ch !in "\r\n" || hiddenNewlines.lastOrNull() == true) continue
+                        afterValue = false
+                    }
+                    ch == '"' || ch == '\'' || source.startsWith("$/", pos) || ch == '/' && !afterValue -> {
+                        literal(start, depth, expressions)
+                        afterValue = true
+                    }
+                    Character.isJavaIdentifierStart(source.codePointAt(pos)) -> {
+                        advanceIdentifier(inString = false)
+                        val word = source.substring(at, pos)
+                        afterValue = word !in nonValueKeywords
+                        afterTry = word == "try"
+                        continue
+                    }
+                    source.startsWith("++", pos) || source.startsWith("--", pos) -> {
+                        pos += 2
+                        afterValue = true
+                    }
+                    else -> {
+                        when (ch) {
+                            '(' -> hiddenNewlines.addLast(!afterTry)
+                            '[' -> hiddenNewlines.addLast(true)
+                            '{' -> { braces++; hiddenNewlines.addLast(false) }
+                            '}' -> { braces--; hiddenNewlines.removeLastOrNull() }
+                            ')', ']' -> hiddenNewlines.removeLastOrNull()
+                        }
+                        pos++
+                        afterValue = ch.isDigit() || ch in ")]}"
+                    }
                 }
-                afterValue = endsValue(token)
+                afterTry = false
             }
-            return Fabric262GradleSource(source, dialect, String(text), String(statements), false)
+            require(depth == 0 || pos < source.length) { "Unterminated Gradle interpolation" }
+            return Fabric262GradleSource(source.substring(start, pos), GradleDslDialect.GROOVY,
+                text.concatToString(start, pos), statements.concatToString(start, pos), expressions)
+        }
+
+        private fun literal(base: Int, depth: Int, expressions: MutableList<Expression>) {
+            val start = pos
+            val quote = source[pos]
+            val dollarSlashy = quote == '$'
+            val slashy = dollarSlashy || quote == '/'
+            val end = when {
+                dollarSlashy -> "/$"
+                !slashy && source.startsWith(quote.toString().repeat(3), pos) -> quote.toString().repeat(3)
+                else -> quote.toString()
+            }
+            pos += end.length
+            while (pos < source.length) {
+                when {
+                    source.startsWith(end, pos) -> {
+                        pos += end.length
+                        if (slashy) {
+                            text[start] = '\''
+                            text.fill(' ', start + 1, pos - 1)
+                            text[pos - 1] = '\''
+                        }
+                        return
+                    }
+                    dollarSlashy && source.startsWith("$$", pos) -> pos += 2
+                    dollarSlashy && source.startsWith("$/$", pos) && source[pos - 1] != '$' -> pos += 3
+                    dollarSlashy && source.startsWith("$/", pos) && !source.startsWith("$/$", pos) -> pos += 2
+                    quote == '/' && source.startsWith("\\/", pos) -> pos += 2
+                    !slashy && source[pos] == '\\' -> pos += if (source.startsWith("\r\n", pos + 1)) 3 else 2
+                    quote != '\'' && source[pos] == '$' && source.startsWith("\${", pos) -> {
+                        val at = pos
+                        pos += 2
+                        val body = code(depth + 1)
+                        // Capture the child first. Only the surrounding string is opaque to its parent.
+                        text.fill(' ', at + 2, pos)
+                        pos++
+                        expressions.add(Expression(start - base, GradleDslSpan(at - base, pos - base), body))
+                    }
+                    quote != '\'' && source[pos] == '$' && startsName(pos + 1) -> {
+                        val at = pos++
+                        advanceIdentifier(inString = true)
+                        while (source.getOrNull(pos) == '.' && startsName(pos + 1)) {
+                            pos++
+                            advanceIdentifier(inString = true)
+                        }
+                        val path = source.substring(at + 1, pos)
+                        expressions.add(Expression(start - base, GradleDslSpan(at - base, pos - base),
+                            Fabric262GradleSource(path, GradleDslDialect.GROOVY, path, path)))
+                    }
+                    else -> pos++
+                }
+            }
+            throw IllegalArgumentException("Unterminated Gradle string at $start")
+        }
+
+        private fun startsName(at: Int) = at < source.length && source[at] != '$' &&
+            Character.isJavaIdentifierStart(source.codePointAt(at))
+
+        private fun advanceIdentifier(inString: Boolean) {
+            while (pos < source.length && (!inString || source[pos] != '$')) {
+                val cp = source.codePointAt(pos)
+                if (!Character.isJavaIdentifierPart(cp)) break
+                pos += Character.charCount(cp)
+            }
         }
     }
 }

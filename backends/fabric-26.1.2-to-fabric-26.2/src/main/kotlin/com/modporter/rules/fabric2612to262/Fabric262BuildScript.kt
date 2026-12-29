@@ -1,7 +1,6 @@
 package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.GradleDslDialect
-import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatementKind
 import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
@@ -18,11 +17,9 @@ internal class Fabric262BuildScript(
                        val key: String?, val range: IntRange)
 
     private val script = info.gradleSource
-    private val dialect = script.dialect
-    private val source = script.text
-    private val statements = script.checkedStatements()
+    private val statements = script.statements
     private val document = script.document
-    private val consumed = StringBuilder(statements)
+    private val consumed = BooleanArray(statements.length)
     val bindings = mutableListOf<Binding>()
     val owners = mutableMapOf<String, String>()
 
@@ -40,25 +37,51 @@ internal class Fabric262BuildScript(
     private fun List<GradleDslToken>.isMember(i: Int) =
         getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT || getOrNull(i - 1)?.kind == GradleDslTokenKind.SAFE_DOT
 
-    private fun List<GradleDslToken>.memberName(i: Int): String? {
-        val token = this[i]
-        if (token.kind == GradleDslTokenKind.IDENTIFIER) return token.text.removeSurrounding("`")
-        if (token.kind != GradleDslTokenKind.STRING || !isMember(i)) return null
-        if (script.isSlashy(token)) return statements.substring(token.startOffset + 1, token.endOffset - 1)
-        return token.unquotedLiteralOrNull(dialect)
+    private fun Fabric262GradleSource.literalValue(token: GradleDslToken): String? {
+        if (token.kind != GradleDslTokenKind.STRING || expressionsIn(token).isNotEmpty() || isSlashy(token)) return null
+        if (dialect != GradleDslDialect.GROOVY) return token.unquotedLiteralOrNull(dialect)
+        val raw = token.span.slice(original)
+        val width = if (raw.startsWith(raw.first().toString().repeat(3))) 3 else 1
+        return decodeGroovy(raw.substring(width, raw.length - width))
     }
 
-    init {
-        require(document.isBalanced) { "Unbalanced Gradle build" }
-        // Statements omit closure parameters and may split before '='. Keep literals opaque
-        // in the token stream so neither their contents nor tokens across them can match.
-        val code = script.code
+    private fun Fabric262GradleSource.memberName(tokens: List<GradleDslToken>, i: Int): String? {
+        val token = tokens[i]
+        if (token.kind == GradleDslTokenKind.IDENTIFIER) return token.text.removeSurrounding("`")
+        if (token.kind != GradleDslTokenKind.STRING || !tokens.isMember(i)) return null
+        if (isSlashy(token)) return original.substring(token.startOffset + 1, token.endOffset - 1)
+        return literalValue(token)
+    }
+
+    private fun Fabric262GradleSource.isInvocation(
+        tokens: List<GradleDslToken>, i: Int, trailingBrace: Int? = null,
+    ): Boolean {
+        val next = tokens.getOrNull(i + 1)
+        val start = next?.startOffset ?: trailingBrace ?: return false
+        if ((tokens[i].endOffset until start).any { this.statements[it] in "\r\n;" }) return false
+        if (this.statements[start] in "({") return true
+        if (dialect != GradleDslDialect.GROOVY || next == null) return false
+        return when (next.kind) {
+            GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> true
+            GradleDslTokenKind.IDENTIFIER -> next.text !in setOf("as", "in", "instanceof")
+            // Groovy permits whitespace before a subscript, e.g. map.add [0].
+            else -> false
+        }
+    }
+
+    private fun verifyDispatch(input: Fabric262GradleSource, embedded: Boolean = false) {
+        require(input.document.isBalanced) { "Unbalanced Gradle build" }
+        val code = input.code
         require(code.indices.none { i ->
             val token = code[i]
             val next = code.getOrNull(i + 1)
-            if (code.isMember(i) && (token.kind == GradleDslTokenKind.LPAREN ||
-                    token.hasInterpolation || script.hasSlashyInterpolation(token))) return@none true
-            when (code.memberName(i) ?: token.text) {
+            if (code.isMember(i)) {
+                if (token.kind == GradleDslTokenKind.LPAREN) return@none true
+                if (token.kind == GradleDslTokenKind.STRING &&
+                    (input.original.startsWith("$/", token.startOffset) || '\\' in token.span.slice(input.original) ||
+                        token.hasInterpolation || input.expressionsIn(token).isNotEmpty())) return@none true
+            }
+            when (input.memberName(code, i) ?: token.text) {
                 "::" -> true
                 "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" ->
                     code.isMember(i) || next?.text == "(" || next?.text == "{"
@@ -66,12 +89,21 @@ internal class Fabric262BuildScript(
                 "dependencies" -> {
                     var after = i + 1
                     while (code.getOrNull(after)?.text == ")") after++
-                    code.getOrNull(after)?.kind == GradleDslTokenKind.LBRACKET
+                    code.getOrNull(after)?.kind == GradleDslTokenKind.LBRACKET ||
+                        embedded && next?.text in setOf("(", "{")
                 }
+                // An interpolation cannot be a standalone, editable declaration.
+                "add", "minecraft" -> embedded &&
+                    (next?.text in setOf("(", "{") || input.isInvocation(code, i))
                 else -> false
             }
         }) { "Indirect Gradle dependency addition via callable reference or dynamic dispatch" }
-        require(!Fabric262ProjectLayout.shadowsReceiver(code, source)) { "Shadowed Gradle receiver" }
+        require(!Fabric262ProjectLayout.shadowsReceiver(code, input.text)) { "Shadowed Gradle receiver" }
+        for (expression in input.expressions) verifyDispatch(expression.body, embedded = true)
+    }
+
+    init {
+        verifyDispatch(script)
         val receivers = Fabric262ProjectLayout.receiverNames + setOf("plugins", "inputs", "tasks", "processResources")
         for (parsedStmt in document.allStatements) {
             val headerEnd = parsedStmt.trailingBlock?.openBraceOffset ?: parsedStmt.endOffset
@@ -106,21 +138,8 @@ internal class Fabric262BuildScript(
             // and cannot establish whether a local alias refers to the dependency handler.
             val tokens = parsedStmt.tokens
             val additions = tokens.indices.filter { i ->
-                if (tokens.memberName(i) != "add") return@filter false
-                // A trailing closure's opening brace is outside the statement header.
-                val next = tokens.getOrNull(i + 1)
-                val start = next?.startOffset ?: parsedStmt.trailingBlock?.openBraceOffset ?: return@filter false
-                if ((tokens[i].endOffset until start).any { statements[it] in "\r\n;" }) {
-                    return@filter false
-                }
-                if (statements[start] in "({") return@filter true
-                if (dialect != GradleDslDialect.GROOVY || next == null) return@filter false
-                when (next.kind) {
-                    GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> true
-                    GradleDslTokenKind.IDENTIFIER -> next.text !in setOf("as", "in", "instanceof")
-                    // Groovy permits whitespace before an indexing suffix, e.g. map.add [0].
-                    else -> false
-                }
+                script.memberName(tokens, i) == "add" &&
+                    script.isInvocation(tokens, i, parsedStmt.trailingBlock?.openBraceOffset)
             }
             if (additions.isNotEmpty()) {
                 val call = requireNotNull(additions.singleOrNull()) { "Multiple Gradle additions in one statement" }
@@ -131,8 +150,7 @@ internal class Fabric262BuildScript(
                     chain.isEmpty()) { "Indirect Gradle dependency addition" }
                 val configIndex = if (tokens.getOrNull(3)?.text == "(") 4 else 3
                 // A placeholder for a slashy string cannot prove a configuration name.
-                val config = tokens.getOrNull(configIndex)?.takeUnless(script::isSlashy)
-                    ?.unquotedLiteralOrNull(dialect)
+                val config = tokens.getOrNull(configIndex)?.let { script.literalValue(it) }
                 require(config != null && tokens.getOrNull(configIndex + 1)?.text == ",") { "Indirect Gradle configuration" }
                 if (config == "minecraft") {
                     require(parsedStmt.trailingBlock == null && tokens.size == 8 &&
@@ -142,7 +160,8 @@ internal class Fabric262BuildScript(
                     val arg = tokens[6]
                     require(arg.kind == GradleDslTokenKind.STRING && !script.isSlashy(arg) && arg.text.first() in "'\"" &&
                         arg.text.last() == arg.text.first()) { "Indirect Minecraft binding" }
-                    bindCoordinate(arg.text.drop(1).dropLast(1), arg.startOffset + 1, arg.text.first(), true)
+                    bindCoordinate(arg.span.slice(script.original).drop(1).dropLast(1),
+                        arg.startOffset + 1, arg.text.first(), true)
                 } else require("com.mojang:minecraft:" !in stmt) { "Unproven Minecraft configuration" }
                 continue
             }
@@ -222,8 +241,8 @@ internal class Fabric262BuildScript(
             for ((index, tok) in rhsTokens.withIndex()) {
                 when (tok.kind) {
                     GradleDslTokenKind.STRING -> {
-                        for (interp in tok.interpolations) {
-                            val expr = interp.slice(source)
+                        for (interp in script.expressionsIn(tok)) {
+                            val expr = interp.span.slice(script.original)
                             val m = interpRx.matchEntire(expr)
                             if (m == null) {
                                 safe = false
@@ -253,9 +272,7 @@ internal class Fabric262BuildScript(
                 if (!safe) break
             }
             if (safe && usesMcKey) {
-                for (index in valueSpan.startOffset until valueSpan.endOffset) {
-                    consumed.setCharAt(index, ' ')
-                }
+                consumed.fill(true, valueSpan.startOffset, valueSpan.endOffset)
             }
         }
     }
@@ -281,10 +298,10 @@ internal class Fabric262BuildScript(
         }
         val range = start until start + value.length
         bindings.add(Binding(owner, artifact, version, key, range))
-        for (index in range) consumed.setCharAt(index, ' ')
+        consumed.fill(true, start, start + value.length)
     }
 
-    private fun consumeTaskInputs() {
+    private fun taskInputOffsets(): Set<Int> = buildSet {
         for (stmt in document.allStatements) {
             if (stmt.headName != "expand" || stmt.trailingBlock != null) continue
             val blocks = document.allBlocks.filter { stmt.startOffset in it.bodyStartOffset until it.bodyEndOffset }
@@ -298,31 +315,50 @@ internal class Fabric262BuildScript(
                 if (token.text != "properties" || tokens.getOrNull(i - 1)?.text != "." ||
                     tokens.getOrNull(i - 2)?.text != "inputs" ||
                     tokens.getOrNull(i - 3)?.text !in setOf("expand", "(", ":", ",")) continue
-                for (offset in token.startOffset until token.endOffset) consumed.setCharAt(offset, ' ')
+                add(token.startOffset)
             }
         }
     }
 
     private fun verifyConsumers() {
-        consumeSafeMinecraftMetadata()
-        consumeTaskInputs()
+        val taskInputs = taskInputOffsets()
         val keys = owners.keys + info.properties.keys.filter { it == "minecraft_range" || it == "minecraft_dependency" }
         if (keys.isEmpty()) return
-        val usages = Regex("""(?<![\w])(?:${keys.joinToString("|") { Regex.escape(it) }})(?![\w])""")
-        fun verify(input: Fabric262GradleSource, text: StringBuilder = StringBuilder(input.checkedStatements())) {
-            // Only hide inert slashy bodies here. Keep member names and shorthand
-            // GString reads visible, and leave the coordinate checks untouched.
-            if (input.dialect == GradleDslDialect.GROOVY) {
-                for ((i, token) in input.code.withIndex()) {
-                    if (!input.isSlashy(token) || input.code.isMember(i) || input.hasSlashyInterpolation(token)) continue
-                    for (offset in token.startOffset + 1 until token.endOffset - 1) text.setCharAt(offset, ' ')
+        val reads = mutableListOf<Int>()
+        val message = "Unproven Gradle property consumer"
+        // Check structural access on the full token stream. Only proven reads of a
+        // specific key may subsequently be discharged by a binding or safe metadata.
+        fun inspect(input: Fabric262GradleSource, base: Int) {
+            val code = input.code
+            for ((i, token) in code.withIndex()) {
+                val name = input.memberName(code, i) ?: continue
+                val next = code.getOrNull(i + 1)
+                val offset = base + token.startOffset
+                if (name in keys) reads.add(offset)
+                when (name) {
+                    "properties" -> require(input === script && offset in taskInputs) { message }
+                    "getProperties" -> require(next?.text != "(") { message }
+                    "project" -> require(next?.text != "[") { message }
+                    "apply" -> require(code.getOrNull(i + if (next?.text == "(") 2 else 1)?.text != "from") { message }
+                    "findProperty", "property", "gradleProperty", "hasProperty" -> {
+                        val parens = next?.text == "("
+                        if (!parens && !input.isInvocation(code, i)) continue
+                        val arg = code.getOrNull(i + if (parens) 2 else 1)
+                        val key = requireNotNull(arg?.let { input.literalValue(it) }) { message }
+                        require(key.matches(Regex("""[\w.-]+""")) &&
+                            (!parens || code.getOrNull(i + 3)?.text == ")")) { message }
+                        if (key in keys) reads.add(offset)
+                    }
                 }
             }
-            require(!usages.containsMatchIn(text) &&
-                !Regex("""\b(?:findProperty|property|gradleProperty|hasProperty)\s*\((?!\s*(['"])[\w.-]+\1\s*\))|\b(?:project\.)?(?:properties\b|getProperties\s*\()|\bproject\s*\[|\bapply\s*(?:\(\s*)?from\b""")
-                    .containsMatchIn(text)) { "Unproven Gradle property consumer" }
+            for ((_, span, body) in input.expressions) {
+                val prefix = if (input.original.startsWith("\${", span.startOffset)) 2 else 1
+                inspect(body, base + span.startOffset + prefix)
+            }
         }
-        verify(script, consumed)
+        inspect(script, 0)
+        consumeSafeMinecraftMetadata()
+        require(reads.all { consumed[it] }) { message }
         fun visit(dir: Path) {
             Files.list(dir).use { paths ->
                 paths.forEach { path ->
@@ -332,11 +368,54 @@ internal class Fabric262BuildScript(
                     if (Files.isDirectory(path)) visit(path)
                     else if (path.toString().endsWith(".gradle") || path.toString().endsWith(".gradle.kts")) {
                         val otherDialect = GradleDslDialect.fromFileName(path.fileName.toString())
-                        verify(Fabric262GradleSource.scan(Files.readString(path), otherDialect))
+                        val other = Fabric262GradleSource.scan(Files.readString(path), otherDialect)
+                        verifyDispatch(other)
+                        reads.clear()
+                        inspect(other, 0)
+                        require(reads.isEmpty()) { message }
                     }
                 }
             }
         }
         visit(info.root)
+    }
+}
+
+// Groovy octal uses at most two digits unless the leading digit is 0..3.
+// Decode once so an escaped backslash cannot introduce another escape.
+internal fun decodeGroovy(raw: String): String = buildString {
+    var i = 0
+    while (i < raw.length) {
+        val ch = raw[i++]
+        if (ch != '\\') {
+            append(ch)
+            continue
+        }
+        require(i < raw.length) { "Incomplete Groovy escape" }
+        when (val escape = raw[i++]) {
+            in '0'..'7' -> {
+                val start = i - 1
+                val limit = start + if (escape <= '3') 3 else 2
+                while (i < raw.length && i < limit && raw[i] in '0'..'7') i++
+                append(raw.substring(start, i).toInt(8).toChar())
+            }
+            'u' -> {
+                require(i + 4 <= raw.length && raw.substring(i, i + 4).all { it in "0123456789abcdefABCDEF" }) {
+                    "Invalid Groovy Unicode escape"
+                }
+                append(raw.substring(i, i + 4).toInt(16).toChar())
+                i += 4
+            }
+            'b' -> append('\b')
+            't' -> append('\t')
+            'n' -> append('\n')
+            'f' -> append('\u000c')
+            'r' -> append('\r')
+            's' -> append(' ')
+            '\\', '\'', '"', '$' -> append(escape)
+            '\n' -> Unit
+            '\r' -> if (raw.getOrNull(i) == '\n') i++
+            else -> throw IllegalArgumentException("Invalid Groovy escape")
+        }
     }
 }

@@ -1816,6 +1816,98 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsExecutableGroovyMembersAndInterpolationsBeforeMetadataConsumption() {
+        val dispatch = "dependencies.('a' + 'dd')('minecraft', 'com.mojang:minecraft:1.21.1')"
+        val cases = buildList {
+            add("def suffix = 'dd'\ndependencies.$/a\$suffix/$('minecraft', 'com.mojang:minecraft:1.21.1')")
+            add("dependencies.'\\141dd'('minecraft', 'com.mojang:minecraft:1.21.1')")
+            add("def text = \"\${dependencies.('a' + 'dd')('minecraft', 'com.mojang:minecraft:1.21.1')}\"")
+            add("def text = \"\${\"\${$dispatch}\"}\"")
+            add("def text = \"\"\"\${ { -> /* } */ [x: '}']; \"\${$dispatch}\" }() }\"\"\"")
+            add("def text = \"\${/} \${$dispatch}/}\"")
+            add("def text = \"\${$/} \${$dispatch}/$}\"")
+            add("def text = $/prefix \${\"\"\"\${dependencies.add('minecraft', libs.game)}\"\"\"}/$")
+            add("def text = \"\$ok\$dependencies.metaClass\"")
+            add("def text = /prefix \$dependencies.getMetaMethod/")
+            add("def text = $/prefix \$dependencies.invokeMethod/$")
+            add("def text = \"\${dependencies['add']('minecraft', libs.game)}\"")
+            add("def text = \"\${dependencies.&add}\"")
+            add("def text = \"\${dependencies.invokeMethod('add', args)}\"")
+            for (operator in listOf(".", "?.", "*.", ".&")) {
+                for (member in listOf("$/title/$", "'\\u0074itle'", "\"\\164itle\"", "(name)", "\"a\$suffix\"")) {
+                    add("def value = obj$operator$member")
+                }
+            }
+        }
+        val consumers = listOf(
+            "version = minecraft_version + /\$project.properties/",
+            "version = minecraft_version + /\${project.properties}/",
+            "version = minecraft_version + $/\$project.properties/$",
+            "version = minecraft_version + \"\$project.properties\"",
+            "version = minecraft_version + \"\${\"\"\"\$project.properties\"\"\"}\"",
+            "version = minecraft_version + /\$project.loader_version/",
+            "def text = \"\${project.property('mine\\143raft_version')}\"",
+            "def text = \"\${project.property(key)}\"",
+        )
+        for ((i, snippet) in (cases + consumers).withIndex()) {
+            val case = tempDir.resolve("groovy-expression-$i")
+            val root = case.resolve("input")
+            writeProject(root)
+            val build = root.resolve("build.gradle")
+            build.writeText(build.readText() + snippet + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            val reason = if (i < cases.size) "addition" else "property consumer"
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && reason in it.reason
+            }, "$snippet $result")
+        }
+    }
+
+    @Test
+    fun preservesInertTextAndBalancedSafeGroovyInterpolations() {
+        val root = tempDir.resolve("balanced-interpolation")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val extra = listOf(
+            "def labels = [metaClass: 'ok']",
+            "def text = /project.properties/",
+            "def plain = 'project.properties'",
+            "def example = \"project.properties \\\$project.properties\"",
+            "def inert = $/don't /* } */ \$\$project.properties /$",
+            "def nested = \"\${[key: /}/, other: $/{/$, name: \"\$project.name\"]}\"",
+            "version = minecraft_version + /\$project.name/",
+            "dependencies.add('\\155ine\\u0063raft', 'com.mojang:minecraft:26.1.2')",
+        ).joinToString("\n", postfix = "\n")
+        build.writeText(build.readText() + extra)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(extra.replace("26.1.2", "26.2")))
+    }
+
+    @Test
+    fun separatesNestedExpressionSpansBeforeTokenizingDollarSlashyStrings() {
+        val nested = "[v: /} \$inside/, w: \"\${value}\"]"
+        val literal = "$/\$\$ignored \$first.name \${$nested} \$last/$"
+        val source = Fabric262GradleSource.scan("obj.$literal + other", GradleDslDialect.GROOVY)
+        assertEquals(listOf("obj", ".", literal, "+", "other"), source.code.map { it.span.slice(source.original) })
+        val expressions = source.expressionsIn(source.code[2])
+        assertEquals(listOf("first.name", nested, "last"), expressions.map { it.body.original })
+        assertEquals(listOf("\$first.name", "\${$nested}", "\$last"), expressions.map { it.span.slice(source.original) })
+        val child = expressions[1].body
+        assertEquals(listOf("inside", "value"), child.expressions.map { it.body.original })
+        assertEquals(listOf("\$inside", "\${value}"), child.expressions.map { it.span.slice(child.original) })
+    }
+
+    @Test
+    fun decodesGroovyEscapesOnceWithOctalDigitLimits() {
+        assertEquals("add", decodeGroovy("\\141\\u0064d"))
+        assertEquals("\u0000\u0007?7\u00ff 0", decodeGroovy("\\0\\7\\777\\377\\400"))
+        assertEquals("\\141", decodeGroovy("\\\\141"))
+        assertEquals((0..255).map { it.toChar() }.joinToString(""),
+            decodeGroovy((0..255).joinToString("") { "\\" + it.toString(8).padStart(3, '0') }))
+    }
+
+    @Test
     fun preservesGroovySubscriptsSlashyStringsAndOffsetsAcrossStagedEdits() {
         val root = tempDir.resolve("groovy-literals")
         writeProject(root)
