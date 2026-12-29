@@ -5,14 +5,23 @@ Forge 36.2.42. It covers Gradle configuration, mod metadata and bootstrap,
 typed Java API changes, resources and data packs. Select this single hop
 explicitly. Review and test the result before attempting another hop.
 
-## Toolchains
+## First run with the component ZIP
 
-Use Java 17 or newer for the CLI. The generated project runs Gradle 8.4
-with ForgeGradle 6 and a Java 8 toolchain for the mod. Keep a JDK 8 installation
-visible to Gradle. The shared 1.16.5 source profile also describes older
-projects consumed by the separate 1.16.5 to 1.18.2 pipeline.
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+, JDK 8 and JDK 17.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
 
-## Prepare a lock
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.12.2 --to forge@1.16.5 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.12.2 --to forge@1.16.5` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Use two named development SDKs and their ordered compile classpaths.
 The release fixture uses Forge 14.23.5.2860 with stable 39-1.12 mappings and
@@ -26,23 +35,6 @@ python -B scripts/prepare_forge1165_sdk.py \
   --source-classpath ./sdk/source-libs/library.jar \
   --target-classpath ./sdk/target-libs/library.jar --output ./sdk/sdk.json
 ~~~
-
-This route is **source only**. The published v0.5.8 ZIP does not include it.
-Build from the repository root with `./mod-build.ps1 build :componentZip`.
-Extract the local `build/distributions/modporter-0.5.9-components.zip` to a
-fresh `modporter-cli` directory. Use `.\modporter-cli\modporter.cmd` for PowerShell.
-
-~~~sh
-./modporter-cli/modporter port --experimental --offline \
-  --from forge@1.12.2 --to forge@1.16.5 --sdk-lock ./sdk/sdk.json \
-  --src ./original --out ./converted --rule-report ./rules.json
-~~~
-
-The public [smoke test](../backends/forge-1.12.2-to-forge-1.16.5/validation/smoke_runner.py)
-can resolve both SDKs from an empty cache and assemble a small migrated project.
-Set `MODPORTER_JAVA_8_HOME` and `MODPORTER_JAVA_17_HOME` to their JDK roots.
-The runner takes the standalone producer JAR, a working directory and an
-unused result path. Its first run needs network access.
 
 ## Verification scope
 

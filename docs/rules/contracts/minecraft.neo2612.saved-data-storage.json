@@ -1,0 +1,19 @@
+{
+  "id": "minecraft.neo2612.saved-data-storage",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "GUARDED",
+  "operation": "rename-type",
+  "from": "net.minecraft.world.level.storage.DimensionDataStorage",
+  "to": "net.minecraft.world.level.storage.SavedDataStorage",
+  "requires": [
+    "resolved-owner",
+    "target-sdk",
+    "type-reference-only"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}
