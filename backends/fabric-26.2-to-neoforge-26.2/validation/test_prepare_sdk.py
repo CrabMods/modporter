@@ -68,6 +68,31 @@ class SdkClasspathTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Foo.class"):
                 sdk._inspect_classpath([container, second])
 
+    def test_nested_jij_deduplicates_reordered_loom_manifest_but_rejects_changes(self):
+        mf_a = (
+            "Manifest-Version: 1.0\r\n"
+            "Fabric-Loom-Client-Only-Entries: a/ClientA.class;b/ClientB.class\r\n"
+            "Fabric-Loom-Split-Environment: true\r\n\r\n"
+        ).encode("utf-8")
+        mf_b = (
+            "Manifest-Version: 1.0\r\n"
+            "Fabric-Loom-Client-Only-Entries: b/ClientB.class;\r\n a/ClientA.class\r\n"
+            "Fabric-Loom-Split-Environment: true\r\n\r\n"
+        ).encode("utf-8")
+        mf_diff = (
+            "Manifest-Version: 1.0\r\n"
+            "Fabric-Loom-Client-Only-Entries: a/ClientA.class\r\n"
+            "Fabric-Loom-Split-Environment: true\r\n\r\n"
+        ).encode("utf-8")
+        direct = self.jar("mod-direct.jar", {"demo/Bar.class": b"same", "META-INF/MANIFEST.MF": mf_a})
+        nested_same = archive(**{"demo/Bar.class": b"same", "META-INF/MANIFEST.MF": mf_b})
+        nested_diff = archive(**{"demo/Bar.class": b"same", "META-INF/MANIFEST.MF": mf_diff})
+        umbrella_ok = self.jar("fabric-api.jar", {"META-INF/jars/mod-direct.jar": nested_same})
+        umbrella_bad = self.jar("fabric-api-bad.jar", {"META-INF/jars/mod-direct.jar": nested_diff})
+        self.assertEqual(2, len(sdk._inspect_classpath([umbrella_ok, direct])))
+        with self.assertRaisesRegex(ValueError, "Duplicate SDK class demo/Bar.class"):
+            sdk._inspect_classpath([umbrella_bad, direct])
+
     def test_resource_only_jars_are_valid_but_invalid_entries_are_fatal(self):
         valid = self.jar("resource.jar", {"metadata": b"test"})
         self.assertEqual(1, len(sdk._inspect_classpath([valid])))

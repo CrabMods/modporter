@@ -88,15 +88,35 @@ def _copy_wrapper(repo_root: Path, ws_dir: Path, dist_url: str, dist_sha256: str
     )
 
 
+def _canonical_manifest_bytes(raw: bytes) -> bytes:
+    """Normalize Fabric Loom's unordered Fabric-Loom-Client-Only-Entries manifest header only."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw
+    unfolded = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n ", "")
+    lines = []
+    for line in unfolded.split("\n"):
+        if line.startswith("Fabric-Loom-Client-Only-Entries: "):
+            tokens = sorted(line.split(": ", 1)[1].split(";"))
+            lines.append("Fabric-Loom-Client-Only-Entries: " + ";".join(tokens))
+        else:
+            lines.append(line)
+    return "\n".join(lines).encode("utf-8")
+
+
 def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
     """Retain the first Gradle occurrence of each archive and prove unique class ownership."""
     ordered: dict[str, tuple[Path, set[str]]] = {}
     owners: dict[str, str] = {}
     inspected: set[str] = set()
+    direct_canonical: set[str] = set()
+    pending_nested: list[tuple[str, bytes, str]] = []
 
-    def inspect(source: Path | io.BytesIO, label: str, digest: str) -> set[str]:
-        inspected.add(digest)
+    def scan_archive(source: Path | io.BytesIO, label: str) -> tuple[str, set[str], list[tuple[str, bytes, str]]]:
         classes: set[str] = set()
+        nested_blobs: list[tuple[str, bytes, str]] = []
+        entry_hashes: list[tuple[str, str]] = []
         try:
             with zipfile.ZipFile(source) as archive:
                 if not archive.infolist():
@@ -109,21 +129,32 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
                     with archive.open(entry) as stream:
                         if name.endswith(".jar") and name.startswith(("META-INF/jars/", "META-INF/jarjar/")):
                             data = stream.read()
-                            nested_sha = hashlib.sha256(data).hexdigest()
-                            if nested_sha not in inspected:
-                                inspect(io.BytesIO(data), f"{label}!/{name}", nested_sha)
+                            entry_sha = hashlib.sha256(data).hexdigest()
+                            nested_blobs.append((f"{label}!/{name}", data, entry_sha))
+                        elif name == "META-INF/MANIFEST.MF":
+                            raw_mf = stream.read()
+                            entry_sha = hashlib.sha256(_canonical_manifest_bytes(raw_mf)).hexdigest()
                         else:
-                            while stream.read(65536):
-                                pass
+                            h = hashlib.sha256()
+                            while chunk := stream.read(65536):
+                                h.update(chunk)
+                            entry_sha = h.hexdigest()
+                    entry_hashes.append((name, entry_sha))
                     if (name.endswith(".class") and not name.startswith("META-INF/")
                             and name != "module-info.class"):
-                        if name in owners:
-                            raise ValueError(f"Duplicate SDK class {name}: {owners[name]} and {label}")
-                        owners[name] = label
                         classes.add(name)
         except (OSError, zipfile.BadZipFile, RuntimeError, EOFError) as exc:
             raise ValueError(f"Unreadable SDK archive: {label}") from exc
-        return classes
+        canon = hashlib.sha256()
+        for name, entry_sha in sorted(entry_hashes):
+            canon.update(f"{name}\0{entry_sha}\n".encode("utf-8"))
+        return canon.hexdigest(), classes, nested_blobs
+
+    def register_classes(label: str, classes: set[str]) -> None:
+        for name in sorted(classes):
+            if name in owners:
+                raise ValueError(f"Duplicate SDK class {name}: {owners[name]} and {label}")
+            owners[name] = label
 
     for jar in cp_jars:
         if not jar.is_file() or jar.suffix != ".jar":
@@ -131,10 +162,26 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
         digest = _sha256(jar)
         if digest not in ordered:
             ordered[digest] = (jar, set())
-    # Explicit Gradle entries take precedence over byte-identical embedded copies.
+    # Explicit Gradle entries take precedence over embedded JiJ copies with identical content.
     inspected.update(ordered)
     for digest, (jar, classes) in ordered.items():
-        classes.update(inspect(jar, str(jar), digest))
+        canonical, direct_classes, nested_blobs = scan_archive(jar, str(jar))
+        direct_canonical.add(canonical)
+        register_classes(str(jar), direct_classes)
+        classes.update(direct_classes)
+        pending_nested.extend(nested_blobs)
+    idx = 0
+    while idx < len(pending_nested):
+        nested_label, data, nested_sha = pending_nested[idx]
+        idx += 1
+        if nested_sha in inspected:
+            continue
+        inspected.add(nested_sha)
+        canonical, nested_classes, deeper_blobs = scan_archive(io.BytesIO(data), nested_label)
+        if canonical in direct_canonical:
+            continue
+        register_classes(nested_label, nested_classes)
+        pending_nested.extend(deeper_blobs)
     return ordered
 
 

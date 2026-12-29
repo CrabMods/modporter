@@ -116,9 +116,17 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
         val archives = mutableListOf<Archive>()
         val owners = mutableMapOf<String, Archive>()
         private val seen = mutableSetOf<String>()
+        private val directCanonical = mutableSetOf<String>()
+
+        private data class NestedBlob(val label: String, val bytes: ByteArray, val sha256: String)
+        private data class ScanResult(
+            val canonicalDigest: String,
+            val classes: List<String>,
+            val nested: List<NestedBlob>,
+        )
 
         init {
-            // Keep explicit Gradle entries first, even when an earlier JAR embeds the same bytes.
+            // Keep explicit Gradle entries first, even when an earlier JAR embeds the same content.
             val direct = jars.filter { jar ->
                 val digest = MessageDigest.getInstance("SHA-256")
                 Files.newInputStream(jar).use { input ->
@@ -130,46 +138,85 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                 val archive = Archive(jar.fileName.toString(), jar) { Files.newInputStream(jar) }
                 archives.add(archive)
             }
-            direct.forEachIndexed { i, path -> inspect(path, archives[i]) }
+            val pending = ArrayDeque<NestedBlob>()
+            direct.forEachIndexed { i, path ->
+                val scan = scanArchive(path, archives[i].label)
+                directCanonical.add(scan.canonicalDigest)
+                registerClasses(archives[i], scan.classes)
+                pending.addAll(scan.nested)
+            }
+            while (pending.isNotEmpty()) {
+                val blob = pending.removeFirst()
+                if (!seen.add(blob.sha256)) continue
+                // ZipInputStream alone accepts arbitrary bytes or a missing central directory.
+                val temp = Files.createTempFile("modporter-sdk-", ".jar")
+                try {
+                    Files.write(temp, blob.bytes)
+                    val scan = scanArchive(temp, blob.label)
+                    if (scan.canonicalDigest in directCanonical) continue
+                    val child = Archive(blob.label) { blob.bytes.inputStream() }
+                    archives.add(child)
+                    registerClasses(child, scan.classes)
+                    pending.addAll(scan.nested)
+                } finally {
+                    Files.delete(temp)
+                }
+            }
         }
 
-        private fun inspect(path: Path, archive: Archive) {
+        private fun registerClasses(archive: Archive, classes: List<String>) {
+            for (name in classes) {
+                val previous = owners.putIfAbsent(name, archive)
+                require(previous == null) {
+                    "Duplicate SDK class $name: ${previous?.label} and ${archive.label}"
+                }
+            }
+        }
+
+        private fun scanArchive(path: Path, label: String): ScanResult {
+            val classes = mutableListOf<String>()
+            val nested = mutableListOf<NestedBlob>()
+            val entryHashes = mutableListOf<Pair<String, String>>()
+            val hex = HexFormat.of()
             JarFile(path.toFile()).use { file ->
-                require(file.size() > 0) { "Empty SDK archive: ${archive.label}" }
+                require(file.size() > 0) { "Empty SDK archive: $label" }
                 for (entry in file.entries()) {
                     if (entry.isDirectory) continue
                     val name = entry.name
-                    val nested = name.endsWith(".jar") &&
+                    val isNested = name.endsWith(".jar") &&
                         (name.startsWith("META-INF/jars/") || name.startsWith("META-INF/jarjar/"))
+                    val isManifest = name == "META-INF/MANIFEST.MF"
                     val crc = CRC32()
-                    val bytes = CheckedInputStream(file.getInputStream(entry), crc).use { input ->
-                        if (nested) input.readBytes() else {
+                    val entrySha: String
+                    if (isNested || isManifest) {
+                        val bytes = CheckedInputStream(file.getInputStream(entry), crc).use { it.readBytes() }
+                        require(crc.value == entry.crc) { "Bad SDK entry CRC: $label!/$name" }
+                        if (isNested) {
+                            entrySha = hex.formatHex(MessageDigest.getInstance("SHA-256").digest(bytes))
+                            nested.add(NestedBlob("$label!/$name", bytes, entrySha))
+                        } else {
+                            val canonMf = canonicalManifestBytes(bytes)
+                            entrySha = hex.formatHex(MessageDigest.getInstance("SHA-256").digest(canonMf))
+                        }
+                    } else {
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        CheckedInputStream(DigestInputStream(file.getInputStream(entry), digest), crc).use { input ->
                             input.transferTo(OutputStream.nullOutputStream())
-                            null
                         }
+                        require(crc.value == entry.crc) { "Bad SDK entry CRC: $label!/$name" }
+                        entrySha = hex.formatHex(digest.digest())
                     }
-                    require(crc.value == entry.crc) { "Bad SDK entry CRC: ${archive.label}!/$name" }
-                    if (bytes != null) {
-                        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-                        if (!seen.add(HexFormat.of().formatHex(digest))) continue
-                        val child = Archive("${archive.label}!/$name") { bytes.inputStream() }
-                        archives.add(child)
-                        // ZipInputStream alone accepts arbitrary bytes or a missing central directory.
-                        val temp = Files.createTempFile("modporter-sdk-", ".jar")
-                        try {
-                            Files.write(temp, bytes)
-                            inspect(temp, child)
-                        } finally {
-                            Files.delete(temp)
-                        }
-                    } else if (name.endsWith(".class") && name != "module-info.class" && !name.startsWith("META-INF/")) {
-                        val previous = owners.putIfAbsent(name, archive)
-                        require(previous == null) {
-                            "Duplicate SDK class $name: ${previous?.label} and ${archive.label}"
-                        }
+                    entryHashes.add(name to entrySha)
+                    if (name.endsWith(".class") && name != "module-info.class" && !name.startsWith("META-INF/")) {
+                        classes.add(name)
                     }
                 }
             }
+            val canon = MessageDigest.getInstance("SHA-256")
+            for ((name, sha) in entryHashes.sortedBy { it.first }) {
+                canon.update("$name\u0000$sha\n".toByteArray(UTF_8))
+            }
+            return ScanResult(hex.formatHex(canon.digest()), classes, nested)
         }
 
         fun find(entries: List<String>): ByteArray? {
@@ -190,6 +237,28 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
     }
 
     companion object {
+        private fun canonicalManifestBytes(raw: ByteArray): ByteArray {
+            val text = try {
+                UTF_8.newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(raw))
+                    .toString()
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                return raw
+            }
+            val unfolded = text.replace("\r\n", "\n").replace("\r", "\n").replace("\n ", "")
+            val normalized = unfolded.split("\n").joinToString("\n") { line ->
+                if (line.startsWith("Fabric-Loom-Client-Only-Entries: ")) {
+                    val entries = line.removePrefix("Fabric-Loom-Client-Only-Entries: ").split(";").sorted()
+                    "Fabric-Loom-Client-Only-Entries: ${entries.joinToString(";")}"
+                } else {
+                    line
+                }
+            }
+            return normalized.toByteArray(UTF_8)
+        }
+
         /** The v1 lock stores the primary JAR separately. Plain custom locks declare it first. */
         internal fun gradleOrder(primary: Path, libraries: List<Path>): List<Path> {
             val directory = primary.parent?.fileName.toString()

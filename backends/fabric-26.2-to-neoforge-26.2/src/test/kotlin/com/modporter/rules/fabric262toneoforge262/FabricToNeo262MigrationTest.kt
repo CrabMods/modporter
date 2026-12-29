@@ -2543,6 +2543,54 @@ class FabricToNeo262MigrationTest {
     }
 
     @Test
+    fun `sdk classpath deduplicates nested jij reordered loom manifest but rejects changed entries`() {
+        val marker = FabricToNeo262ContractsMarker::class.java
+        val owner = marker.name.replace('.', '/')
+        val classBytes = marker.getResourceAsStream("/$owner.class")!!.use { it.readBytes() }
+        fun jarBytes(entries: Map<String, ByteArray>): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            java.util.jar.JarOutputStream(out).use { jos ->
+                for ((name, data) in entries) {
+                    jos.putNextEntry(java.util.jar.JarEntry(name))
+                    jos.write(data)
+                    jos.closeEntry()
+                }
+            }
+            return out.toByteArray()
+        }
+        val mfA = (
+            "Manifest-Version: 1.0\r\n" +
+                "Fabric-Loom-Client-Only-Entries: a/ClientA.class;b/ClientB.class\r\n" +
+                "Fabric-Loom-Split-Environment: true\r\n\r\n"
+            ).toByteArray()
+        val mfB = (
+            "Manifest-Version: 1.0\r\n" +
+                "Fabric-Loom-Client-Only-Entries: b/ClientB.class;\r\n a/ClientA.class\r\n" +
+                "Fabric-Loom-Split-Environment: true\r\n\r\n"
+            ).toByteArray()
+        val mfDiff = (
+            "Manifest-Version: 1.0\r\n" +
+                "Fabric-Loom-Client-Only-Entries: a/ClientA.class\r\n" +
+                "Fabric-Loom-Split-Environment: true\r\n\r\n"
+            ).toByteArray()
+        val direct = tempDir.resolve("mod-direct.jar").apply {
+            Files.write(this, jarBytes(mapOf("$owner.class" to classBytes, "META-INF/MANIFEST.MF" to mfA)))
+        }
+        val umbrellaOk = tempDir.resolve("fabric-api.jar").apply {
+            Files.write(this, jarBytes(mapOf("META-INF/jars/mod-direct.jar" to jarBytes(mapOf("$owner.class" to classBytes, "META-INF/MANIFEST.MF" to mfB)))))
+        }
+        val umbrellaBad = tempDir.resolve("fabric-api-bad.jar").apply {
+            Files.write(this, jarBytes(mapOf("META-INF/jars/mod-direct.jar" to jarBytes(mapOf("$owner.class" to classBytes, "META-INF/MANIFEST.MF" to mfDiff)))))
+        }
+        val found = FabricToNeo262SdkContext.findClassBytesInJars(listOf(umbrellaOk, direct), listOf("$owner.class"))
+        assertTrue(found != null && found.contentEquals(classBytes))
+        val err = kotlin.test.assertFailsWith<IllegalArgumentException> {
+            FabricToNeo262SdkContext.findClassBytesInJars(listOf(umbrellaBad, direct), listOf("$owner.class"))
+        }
+        assertTrue("Duplicate SDK class $owner.class" in err.message.orEmpty())
+    }
+
+    @Test
     fun `jvm classfile parser reads fields and methods from compiled bytecode`() {
         val bytes = FabricToNeo262ContractsMarker::class.java.getResourceAsStream(
             "/com/modporter/rules/fabric262toneoforge262/FabricToNeo262MigrationTest\$FabricToNeo262ContractsMarker.class"
