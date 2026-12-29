@@ -2011,6 +2011,54 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsSubscriptsOnCastOrAssertedReceiversAndAfterLabeledJumps() {
+        val groovy = listOf(
+            "def v = ((org.gradle.api.Project) project)['minecraft_version']",
+            "def v = ((java.util.Map<String, Object>) (project))['minecraft_version']",
+            "def v = ((Object[]) project)['minecraft_version']",
+            "def v = (project as org.gradle.api.Project)['minecraft_version']",
+            "def v = (project as Map<String, List<Object>>)['minecraft_version']",
+        )
+        val kotlin = listOf(
+            """val v = (project as? org.gradle.api.Project)["loader_version"]""",
+            """val v = (project as Map<String, List<*>>?)!!["loader_version"]""",
+            """val v = (project!!)["loader_version"]""",
+            """val v = ((project))!!["loader_version"]""",
+            """val v = run { return@run (project)["loader_version"] }""",
+            """loop@ while (true) { break@loop (project)["loader_version"] }""",
+            """loop@ while (true) { continue@loop (project)["loader_version"] }""",
+        )
+        for ((i, snippet) in (groovy + kotlin).withIndex()) {
+            val case = tempDir.resolve("wrapped-receiver-$i")
+            val root = case.resolve("input")
+            val kotlinDsl = i >= groovy.size
+            writeProject(root, kotlinDsl = kotlinDsl)
+            val build = root.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
+            build.writeText(build.readText() + snippet + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+            }, "$snippet $result")
+        }
+    }
+
+    @Test
+    fun preservesIndexedCallResultsWithCastArgumentsAndLabeledReturns() {
+        for ((file, snippet) in listOf(
+            "build.gradle" to "def v = fn((org.gradle.api.Project) project)[0]",
+            "build.gradle.kts" to "val v = run { return@run fn(project)[0] }",
+        )) {
+            val root = tempDir.resolve("indexed-call-$file")
+            writeProject(root, kotlinDsl = file.endsWith(".kts"))
+            val build = root.resolve(file)
+            build.writeText(build.readText() + snippet + "\n")
+            val result = migrate(root)
+            assertEquals(0, result.totalErrors, result.toString())
+            assertTrue(build.readText().endsWith(snippet + "\n"))
+        }
+    }
+
+    @Test
     fun preservesInertTextAndBalancedSafeGroovyInterpolations() {
         val root = tempDir.resolve("balanced-interpolation")
         writeProject(root)

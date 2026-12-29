@@ -118,7 +118,11 @@ internal class Fabric262BuildScript(
             GradleDslDialect.KOTLIN -> KOTLIN_NON_CALLABLE_KEYWORDS
         }
         return when (this[i].kind) {
-            GradleDslTokenKind.IDENTIFIER -> this[i].text !in keywords || isMember(i)
+            GradleDslTokenKind.IDENTIFIER -> {
+                if (dialect == GradleDslDialect.KOTLIN && getOrNull(i - 1)?.text == "@" &&
+                    getOrNull(i - 2)?.text in setOf("return", "break", "continue") && !isMember(i - 2)) return false
+                this[i].text !in keywords || isMember(i)
+            }
             GradleDslTokenKind.STRING, GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> true
             else -> false
         }
@@ -142,10 +146,53 @@ internal class Fabric262BuildScript(
         return false
     }
 
+    // A cast can wrap the receiver at any grouping level. Only empty brackets belong to the type.
+    private fun List<GradleDslToken>.afterCastType(start: Int): Int? {
+        var at = start
+        while (true) {
+            if (getOrNull(at)?.kind != GradleDslTokenKind.IDENTIFIER) return null
+            at++
+            if (getOrNull(at)?.text == "<") {
+                var depth = 0
+                do {
+                    val token = getOrNull(at++) ?: return null
+                    if (token.text != "*") depth += token.typeArgumentDelta() ?: return null
+                } while (depth > 0)
+                if (depth != 0) return null
+            }
+            if (getOrNull(at)?.text != ".") break
+            at++
+        }
+        while (getOrNull(at)?.text == "[" && getOrNull(at + 1)?.text == "]") at += 2
+        if (getOrNull(at)?.text == "?") at++
+        return at
+    }
+
     private fun Fabric262GradleSource.afterReceiver(i: Int): Int {
         var left = i - 1
         var after = i + 1
-        while (code.getOrNull(left)?.text == "(" && code.getOrNull(after)?.text == ")") {
+        while (true) {
+            when (code.getOrNull(after)?.text) {
+                "!" -> if (code.getOrNull(after + 1)?.text == "!") {
+                    after += 2
+                    continue
+                }
+                "as" -> {
+                    val start = if (code.getOrNull(after + 1)?.text == "?") after + 2 else after + 1
+                    after = code.afterCastType(start) ?: break
+                    continue
+                }
+            }
+            if (code.getOrNull(after)?.text != ")") break
+            if (dialect == GradleDslDialect.GROOVY && code.getOrNull(left)?.text == ")") {
+                var open = left - 1
+                while (code.getOrNull(open)?.typeArgumentDelta() != null) open--
+                if (code.getOrNull(open)?.text != "(" || code.afterCastType(open + 1) != left ||
+                    isCallResultClose(left, dialect)) break
+                left = open - 1
+                continue
+            }
+            if (code.getOrNull(left)?.text != "(") break
             val target = callTargetBefore(left)
             if (target != null) {
                 if (code.isCallable(left - 1, dialect)) break
