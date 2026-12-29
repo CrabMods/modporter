@@ -130,6 +130,8 @@ def smoke_routes(catalog, affected, paths):
               "scripts/standalone_release_gate.py", "gradle/wrapper/")
     selected = {r for r, edge in catalog.routes.items() if list(key(edge)) in affected}
     for path in paths:
+        if path in {"scripts/cross_loader_sdk.py", "scripts/cross_loader_smoke.py"}:
+            selected.update(zip_sdk.CROSS_LOADER & catalog.smoke.keys())
         if path.startswith(shared) or path.endswith("/prepare_sdk.py"):
             selected = set(catalog.smoke)
             break

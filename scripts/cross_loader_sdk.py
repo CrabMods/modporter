@@ -1,9 +1,13 @@
 """Cross-loader JDK 17 recipes. Export actual remapped compile classpaths, in Gradle order."""
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
+import urllib.request
 import zipfile
 
 import prepare_forge1192_sdk as forge
@@ -20,6 +24,93 @@ PINS = {
     "yarn-1.19.2+build.28-v2.jar": "116df44bc49704d9e0ac8f4e99eb0f7ae5550c6041ff7f2915461e776283301f",
 }
 MARKERS = {"official": "net/minecraft/world/item/Item.class", "yarn": "net/minecraft/item/Item.class"}
+
+
+# Mojang version metadata, downloads.client_mappings. The public file is cached privately.
+OFFICIAL = {"1.18.2": "a661c6a55a0600bd391bdbbd6827654c05b2109c",
+            "1.19.2": "8e8c9be5dc27802caba47053d4fdea328f7f89bd"}
+
+
+def proof_pin(version, namespace):
+    if namespace == "official":
+        return "client.txt", "sha1", OFFICIAL[version]
+    if namespace == "intermediary":
+        name = f"intermediary-{version}-v2.jar"
+        return name, "sha256", PINS[name]
+    if namespace == "yarn":
+        name = f"yarn-{YARN[version]}-v2.jar"
+        return name, "sha256", PINS[name]
+    raise ValueError("Missing mapping namespace")
+
+
+def read_proof(base, version, namespace):
+    name, algorithm, expected = proof_pin(version, namespace)
+    path = base / name
+    if not path.is_file() or path.resolve() != path:
+        raise ValueError("Missing or indirect mapping namespace proof")
+    data = path.read_bytes()
+    if hashlib.new(algorithm, data).hexdigest() != expected:
+        raise ValueError("Changed mapping namespace proof")
+    return Path(name), hashlib.sha256(data).hexdigest(), data
+
+
+def tiny(data, namespaces):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        lines = archive.read("mappings/mappings.tiny").decode().splitlines()
+    if not lines or lines[0] != "tiny\t2\t0\t" + namespaces:
+        raise ValueError("Wrong Tiny mapping namespace")
+    return {line.split("\t")[1]: line.split("\t")[2] for line in lines if line.startswith("c\t")}
+
+
+def mapping_index(base, version, namespace, files):
+    name, files_hash, data = read_proof(base, version, namespace)
+    files[name] = files_hash
+    if namespace == "yarn":
+        mapped = tiny(data, "intermediary\tnamed")
+        path, checksum, raw = read_proof(base, version, "intermediary")
+        files[path] = checksum
+        intermediary = tiny(raw, "official\tintermediary")
+        names = set(mapped.values())
+        for owner in intermediary.values():
+            prefix = owner
+            while prefix not in mapped and "$" in prefix:
+                prefix = prefix.rsplit("$", 1)[0]
+            names.add(mapped[prefix] + owner[len(prefix):] if prefix in mapped else owner)
+    else:
+        names = {line.split(" -> ")[0].replace(".", "/") for line in data.decode().splitlines()
+                 if not line.startswith((" ", "#")) and line.endswith(":") and " -> " in line}
+    if MARKERS[namespace][:-6] not in names:
+        raise ValueError("Incomplete mapping namespace proof")
+    return names
+
+
+def verify_classes(archive, allowed, primary):
+    seen = set()
+    for entry in archive.namelist():
+        name = re.sub(r"^META-INF/versions/[0-9]+/", "", entry)
+        if not name.startswith("net/minecraft/") or not name.endswith(".class"):
+            continue
+        owner = name[:-6]
+        if not primary or owner in seen or owner not in allowed:
+            raise ValueError(f"Unverified mapping namespace class: {entry}")
+        seen.add(owner)
+
+
+def stage_mapping(output, home, version, mappings):
+    name, algorithm, expected = proof_pin(version, mappings)
+    if mappings in ("yarn", "intermediary"):
+        paths = sorted((home / "caches/modules-2/files-2.1").rglob(name))
+        if len(paths) != 1:
+            raise ValueError("Missing or ambiguous mapping input")
+        data = paths[0].read_bytes()
+    else:
+        url = f"https://piston-data.mojang.com/v1/objects/{expected}/client.txt"
+        with urllib.request.urlopen(url, timeout=120) as response:
+            data = response.read()
+    if hashlib.new(algorithm, data).hexdigest() != expected:
+        raise ValueError("Wrong mapping input")
+    with (output / name).open("xb") as stream:
+        stream.write(data)
 
 
 def verify_inputs(home, version, mappings):
@@ -119,6 +210,10 @@ def prepare(route, output, root, *, gradle_home, jdk17_home, mappings):
         "forge": (checked(pair[side]), [checked(e) for e in pair[side + "Classpath"]]),
         "fabric": loom(work, root, gradle_home, java, version, mappings),
     }
+
+    stage_mapping(output, gradle_home, version, mappings)
+    if mappings == "yarn":
+        stage_mapping(output, gradle_home, version, "intermediary")
 
     def stage(path, name):
         destination = output / name
