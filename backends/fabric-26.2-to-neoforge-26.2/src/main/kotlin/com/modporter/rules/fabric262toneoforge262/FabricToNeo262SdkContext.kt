@@ -9,6 +9,9 @@ import com.modporter.registry.SdkPair
 import java.io.DataInputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
@@ -19,6 +22,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.jar.JarFile
 import java.util.zip.CRC32
 import java.util.zip.CheckedInputStream
+import java.util.zip.DataFormatException
+import java.util.zip.Inflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import kotlin.io.path.isDirectory
@@ -183,8 +188,10 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                 require(file.size() > 0) { "Empty SDK archive: $label" }
                 // Reject ambiguous names before opening any stream by name.
                 val seenEntries = mutableSetOf<String>()
+                var hasDirectories = false
                 for (entry in file.entries()) {
                     require(seenEntries.add(entry.name)) { "Duplicate JAR entry: ${entry.name} in $label" }
+                    if (entry.isDirectory) hasDirectories = true
                 }
                 for (entry in file.entries()) {
                     val name = entry.name
@@ -227,6 +234,9 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                         classes.add(name)
                     }
                 }
+                if (hasDirectories) {
+                    FileChannel.open(path).use { DirectoryRecords(it, label).validate(file) }
+                }
             }
             val canon = MessageDigest.getInstance("SHA-256")
             for ((name, sha) in entryHashes.sortedBy { it.first }) {
@@ -248,6 +258,204 @@ internal class FabricToNeo262SdkContext(val sdkPair: SdkPair? = null) {
                 while (entry != null && entry.name != name) entry = zip.nextEntry
                 checkNotNull(entry) { "Missing indexed SDK class $name" }
                 zip.readBytes()
+            }
+        }
+    }
+
+    /** JarFile exposes logical entries, but does not prove where each physical record ends. */
+    private class DirectoryRecords(private val channel: FileChannel, private val label: String) {
+        private val sentinel = 0xffff_ffffL
+        private fun ByteBuffer.u16(at: Int) = getShort(at).toInt() and 0xffff
+        private fun ByteBuffer.u32(at: Int) = getInt(at).toLong() and sentinel
+
+        private fun read(at: Long, length: Int): ByteBuffer {
+            require(at >= 0 && length >= 0 && at <= channel.size() - length) { "Invalid ZIP extent: $label" }
+            val buffer = ByteBuffer.allocate(length).order(ByteOrder.LITTLE_ENDIAN)
+            while (buffer.hasRemaining()) {
+                require(channel.read(buffer, at + buffer.position()) > 0) { "Truncated ZIP record: $label" }
+            }
+            return buffer.flip()
+        }
+
+        private data class Central(val start: Long, val base: Long, val records: ByteBuffer)
+
+        private fun centralDirectory(count: Int): Central {
+            val length = channel.size()
+            val tailSize = minOf(length, 22L + 0xffff).toInt()
+            val tail = read(length - tailSize, tailSize)
+            val end = (tailSize - 22 downTo 0).firstOrNull {
+                tail.getInt(it) == 0x06054b50 && it + 22 + tail.u16(it + 20) == tailSize
+            } ?: throw IllegalArgumentException("Missing ZIP end record: $label")
+            var boundary = length - tailSize + end
+            var size = tail.u32(end + 12)
+            var offset = tail.u32(end + 16)
+            var entries = tail.u16(end + 10).toLong()
+            // The ZIP64 end record and locator, when present, precede the classic end record.
+            if (boundary >= 20) {
+                val locator = read(boundary - 20, 20)
+                if (locator.getInt(0) == 0x07064b50) {
+                    val position = locator.getLong(8)
+                    val zip64 = read(position, 56)
+                    require(zip64.getInt(0) == 0x06064b50 && zip64.getLong(4) == boundary - 32 - position) {
+                        "Invalid ZIP64 end record: $label"
+                    }
+                    boundary = position
+                    entries = zip64.getLong(32)
+                    size = zip64.getLong(40)
+                    offset = zip64.getLong(48)
+                }
+            }
+            require(entries == count.toLong() && size in 0L..minOf(boundary, Int.MAX_VALUE.toLong()) &&
+                offset in 0L..(boundary - size)) { "Invalid ZIP central directory: $label" }
+            val start = boundary - size
+            return Central(start, start - offset, read(start, size.toInt()))
+        }
+
+        private data class Fields(val size: Long, val compressed: Long, val offset: Long)
+
+        // ZIP64 values occur only for sentinel fields and always in this order, even though
+        // the fixed headers put compressed size first. Local headers have no offset field.
+        private fun resolve(
+            bytes: ByteBuffer, start: Int, length: Int, size: Long, compressed: Long, offset: Long = 0,
+        ): Fields {
+            var pos = start
+            val end = start + length
+            var field: ByteBuffer? = null
+            while (end - pos >= 4) {
+                val tag = bytes.u16(pos)
+                val len = bytes.u16(pos + 2)
+                pos += 4
+                require(len <= end - pos) { "Truncated ZIP extra field: $label" }
+                if (tag == 0x0001) {
+                    require(field == null) { "Duplicate ZIP64 field: $label" }
+                    field = bytes.slice(pos, len).order(ByteOrder.LITTLE_ENDIAN)
+                }
+                pos += len
+            }
+            fun expanded(value: Long): Long {
+                if (value != sentinel) return value
+                val data = field
+                require(data != null && data.remaining() >= 8) { "Missing ZIP64 value: $label" }
+                return data.getLong().also { require(it >= 0) { "Invalid ZIP64 value: $label" } }
+            }
+            return Fields(expanded(size), expanded(compressed), expanded(offset))
+        }
+
+        private data class Directory(val entry: ZipEntry, val offset: Long, val flags: Int)
+
+        fun validate(file: JarFile) {
+            val central = centralDirectory(file.size())
+            val bytes = central.records
+            val offsets = java.util.TreeSet<Long>()
+            val directories = mutableListOf<Directory>()
+            var pos = 0
+            for (entry in file.entries()) {
+                require(bytes.limit() - pos >= 46 && bytes.getInt(pos) == 0x02014b50) {
+                    "Invalid ZIP central record: $label"
+                }
+                val nameLength = bytes.u16(pos + 28)
+                val extraLength = bytes.u16(pos + 30)
+                val length = 46 + nameLength + extraLength + bytes.u16(pos + 32)
+                require(length <= bytes.limit() - pos) { "Truncated ZIP central record: $label" }
+                val local = bytes.u32(pos + 42)
+                val fields = if (entry.isDirectory || local == sentinel) {
+                    resolve(bytes, pos + 46 + nameLength, extraLength, bytes.u32(pos + 24), bytes.u32(pos + 20), local)
+                } else null
+                val relative = fields?.offset ?: local
+                require(relative < central.start - central.base && offsets.add(central.base + relative)) {
+                    "Invalid or repeated ZIP local offset: $label"
+                }
+                if (entry.isDirectory) {
+                    require(String(bytes.array(), pos + 46, nameLength, UTF_8) == entry.name &&
+                        bytes.u16(pos + 10) == entry.method && bytes.u32(pos + 16) == 0L &&
+                        fields != null && fields.size == 0L && fields.compressed == entry.compressedSize) {
+                        "Inconsistent JAR central directory: ${entry.name} in $label"
+                    }
+                    directories.add(Directory(entry, central.base + relative, bytes.u16(pos + 8)))
+                }
+                pos += length
+            }
+            require(pos == bytes.limit()) { "Unexpected ZIP central directory bytes: $label" }
+            for (directory in directories) {
+                validateLocal(directory, offsets.higher(directory.offset) ?: central.start)
+            }
+        }
+
+        private fun validateLocal(directory: Directory, end: Long) {
+            val (entry, offset, flags) = directory
+            val name = "${entry.name} in $label"
+            val header = read(offset, 30)
+            val descriptor = flags and 8 != 0
+            require(header.getInt(0) == 0x04034b50 && header.u16(8) == entry.method &&
+                (header.u16(6) and 8 != 0) == descriptor && header.u32(14) == 0L) {
+                "Inconsistent JAR directory header: $name"
+            }
+            val nameLength = header.u16(26)
+            val extraLength = header.u16(28)
+            val start = offset + 30 + nameLength + extraLength
+            require(start <= end && entry.compressedSize in 0L..(end - start)) {
+                "Invalid JAR directory data extent: $name"
+            }
+            val variable = read(offset + 30, nameLength + extraLength)
+            val local = resolve(variable, nameLength, extraLength, header.u32(22), header.u32(18))
+            require(String(variable.array(), 0, nameLength, UTF_8) == entry.name && local.size == 0L &&
+                (local.compressed == entry.compressedSize || (descriptor && local.compressed == 0L))) {
+                "Inconsistent JAR directory header: $name"
+            }
+            when (entry.method) {
+                ZipEntry.STORED -> require(!descriptor && local.compressed == 0L && start == end) {
+                    "Non-empty JAR directory: $name"
+                }
+                ZipEntry.DEFLATED -> {
+                    val dataEnd = start + entry.compressedSize
+                    if (descriptor) {
+                        validateDescriptor(dataEnd, end - dataEnd, entry.compressedSize, name)
+                    } else {
+                        require(dataEnd == end) { "Trailing JAR directory data: $name" }
+                    }
+                    validateDeflate(start, dataEnd, name)
+                }
+                else -> throw IllegalArgumentException("Unsupported JAR directory compression: $name")
+            }
+        }
+
+        private fun validateDescriptor(at: Long, length: Long, compressed: Long, name: String) {
+            require(length == 12L || length == 16L || length == 20L || length == 24L) {
+                "Invalid JAR directory descriptor length: $name"
+            }
+            val bytes = read(at, length.toInt())
+            val signed = length == 16L || length == 24L
+            val crc = if (signed) 4 else 0
+            val wide = length >= 20
+            require((!signed || bytes.getInt(0) == 0x08074b50) && bytes.u32(crc) == 0L &&
+                (if (wide) bytes.getLong(crc + 4) else bytes.u32(crc + 4)) == compressed &&
+                (if (wide) bytes.getLong(crc + 12) else bytes.u32(crc + 8)) == 0L) {
+                "Invalid JAR directory data descriptor: $name"
+            }
+        }
+
+        private fun validateDeflate(start: Long, end: Long, name: String) {
+            val inflater = Inflater(true)
+            try {
+                val output = ByteArray(1)
+                var pos = start
+                while (!inflater.finished() && pos < end) {
+                    val chunk = read(pos, minOf(end - pos, 4096L).toInt())
+                    pos += chunk.remaining()
+                    inflater.setInput(chunk)
+                    while (!inflater.needsInput() && !inflater.finished()) {
+                        val before = inflater.bytesRead
+                        require(inflater.inflate(output) == 0) { "Non-empty JAR directory: $name" }
+                        require(inflater.finished() || inflater.bytesRead > before) { "Invalid JAR directory stream: $name" }
+                    }
+                }
+                require(inflater.finished() && inflater.remaining == 0 && inflater.bytesWritten == 0L && pos == end) {
+                    "Incomplete or trailing JAR directory stream: $name"
+                }
+            } catch (e: DataFormatException) {
+                throw IllegalArgumentException("Invalid JAR directory stream: $name", e)
+            } finally {
+                inflater.end()
             }
         }
     }

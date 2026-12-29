@@ -160,6 +160,59 @@ class SdkClasspathTest(unittest.TestCase):
             with self.subTest(stream=invalid), self.assertRaisesRegex(ValueError, "Incomplete|Trailing"):
                 sdk._inspect_classpath([path])
 
+    def zip64_directory(self, method, *, central=False):
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", method) as jar:
+            with jar.open("demo/", "w", force_zip64=True):
+                pass
+        data = bytearray(out.getvalue())
+        self.assertEqual((0xFFFFFFFF, 0xFFFFFFFF), struct.unpack_from("<II", data, 18))
+        extra = 30 + len("demo/")
+        self.assertEqual((1, 16), struct.unpack_from("<HH", data, extra))
+        if central:
+            # force_zip64 writes small sizes normally in the central directory.
+            offset = struct.unpack_from("<I", data, len(data) - 6)[0]
+            struct.pack_into("<II", data, offset + 20, 0xFFFFFFFF, 0xFFFFFFFF)
+            struct.pack_into("<H", data, offset + 30, 20)
+            data[-22:-22] = data[extra:extra + 20]
+            struct.pack_into("<I", data, len(data) - 10, 46 + len("demo/") + 20)
+        return data
+
+    def test_force_zip64_empty_directories(self):
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for central in (False, True):
+                with self.subTest(method=method, central=central):
+                    data = self.zip64_directory(method, central=central)
+                    direct = self.root / "direct.jar"
+                    direct.write_bytes(data)
+                    nested = self.jar("umbrella.jar", {"META-INF/jars/lib.jar": data})
+                    self.assertEqual(2, len(sdk._inspect_classpath([direct, nested])))
+                    self.assertEqual(1, len(sdk._inspect_classpath([nested])))
+
+    def test_inconsistent_zip64_directory_sizes(self):
+        for method in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            for central in (False, True):
+                for field in (0, 8):
+                    with self.subTest(method=method, central=central, field=field):
+                        data = self.zip64_directory(method, central=central)
+                        data[30 + len("demo/") + 4 + field] ^= 1
+                        self.assert_rejected_direct_and_nested(data, "Inconsistent JAR directory header")
+
+    def test_zip64_directory_requires_one_complete_size_field(self):
+        extra = 30 + len("demo/")
+        for tag, length in ((0xCAFE, 16), (1, 8)):
+            with self.subTest(tag=tag, length=length):
+                data = self.zip64_directory(zipfile.ZIP_DEFLATED)
+                struct.pack_into("<HH", data, extra, tag, length)
+                self.assert_rejected_direct_and_nested(data, "Missing JAR directory ZIP64 sizes")
+
+        data = self.zip64_directory(zipfile.ZIP_STORED, central=True)
+        offset = struct.unpack_from("<I", data, len(data) - 6)[0]
+        data[-22:-22] = data[extra:extra + 20]
+        struct.pack_into("<H", data, offset + 30, 40)
+        struct.pack_into("<I", data, len(data) - 10, 46 + len("demo/") + 40)
+        self.assert_rejected_direct_and_nested(data, "Duplicate JAR directory ZIP64 field")
+
     def test_directory_data_descriptors(self):
         class StreamingOutput(io.BytesIO):
             def seek(self, *args):

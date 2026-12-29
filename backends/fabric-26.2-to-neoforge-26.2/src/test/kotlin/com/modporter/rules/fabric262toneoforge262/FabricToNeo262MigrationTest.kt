@@ -2719,6 +2719,105 @@ class FabricToNeo262MigrationTest {
     }
 
     @Test
+    fun sdkRejectsHiddenStoredBytesAndInconsistentDirectoryHeaders() {
+        val hidden = storedJar("demo/" to "abcdef".toByteArray(), "demo/Foo.class" to byteArrayOf(1))
+        val fields = ByteBuffer.wrap(hidden).order(ByteOrder.LITTLE_ENDIAN)
+        val central = fields.getInt(hidden.size - 6)
+        for (offset in listOf(14, 18, 22, central + 16, central + 20, central + 24)) {
+            fields.putInt(offset, 0)
+        }
+        assertRejectedDirectAndNested(hidden, "Non-empty JAR directory: demo/")
+
+        val mismatch = storedJar("demo/" to byteArrayOf())
+        ByteBuffer.wrap(mismatch).order(ByteOrder.LITTLE_ENDIAN).putShort(8, ZipEntry.DEFLATED.toShort())
+        assertRejectedDirectAndNested(mismatch, "Inconsistent JAR directory header: demo/")
+
+        val empty = storedJar("demo/" to byteArrayOf())
+        val start = ByteBuffer.wrap(empty).order(ByteOrder.LITTLE_ENDIAN).getInt(empty.size - 6)
+        val trailer = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putInt(0x08074b50).array()
+        val descriptor = empty.copyOfRange(0, start) + trailer + empty.copyOfRange(start, empty.size)
+        val header = ByteBuffer.wrap(descriptor).order(ByteOrder.LITTLE_ENDIAN)
+        val cen = start + trailer.size
+        header.putInt(descriptor.size - 6, cen)
+        for (at in listOf(6, cen + 8)) descriptor[at] = (descriptor[at].toInt() or 8).toByte()
+        assertRejectedDirectAndNested(descriptor, "Non-empty JAR directory: demo/")
+    }
+
+    @Test
+    fun sdkRejectsDeflateTrailingBytesAndMalformedDirectoryDescriptors() {
+        val original = sdkJar(ZipEntry.DEFLATED, "demo/" to byteArrayOf())
+        val header = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN)
+        val central = header.getInt(original.size - 6)
+        val compressed = header.getInt(central + 20)
+        val descriptor = central - 16
+        assertEquals(0x08074b50, header.getInt(descriptor))
+        for (field in listOf(0, 4, 8, 12)) {
+            val bad = original.clone()
+            bad[descriptor + field] = (bad[descriptor + field].toInt() xor 1).toByte()
+            assertRejectedDirectAndNested(bad, "Invalid JAR directory data descriptor: demo/")
+        }
+
+        // Extend both declarations and move the intact descriptor and central directory.
+        // Only the inflater can see that the stream ends before the declared boundary.
+        val junk = "abcdef".toByteArray()
+        val trailing = original.copyOfRange(0, descriptor) + junk + original.copyOfRange(descriptor, original.size)
+        val fields = ByteBuffer.wrap(trailing).order(ByteOrder.LITTLE_ENDIAN)
+        fields.putInt(descriptor + junk.size + 8, compressed + junk.size)
+        fields.putInt(central + junk.size + 20, compressed + junk.size)
+        fields.putInt(trailing.size - 6, central + junk.size)
+        assertRejectedDirectAndNested(trailing, "Incomplete or trailing JAR directory stream: demo/")
+    }
+
+    // As with force_zip64, the central header can still use ordinary 32-bit sizes.
+    private fun zip64Directory(method: Int, central64: Boolean): ByteArray {
+        val name = "demo/".toByteArray()
+        val stream = if (method == ZipEntry.DEFLATED) byteArrayOf(3, 0) else byteArrayOf()
+        val extra = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            .putShort(1).putShort(16).putLong(0).putLong(stream.size.toLong()).array()
+        val central = 30 + name.size + extra.size + stream.size
+        val centralExtra = if (central64) extra else byteArrayOf()
+        val centralLength = 46 + name.size + centralExtra.size
+        val bytes = ByteBuffer.allocate(central + centralLength + 22).order(ByteOrder.LITTLE_ENDIAN)
+        bytes.putInt(0x04034b50).putShort(45).putShort(0).putShort(method.toShort())
+            .putInt(0).putInt(0).putInt(-1).putInt(-1)
+            .putShort(name.size.toShort()).putShort(extra.size.toShort()).put(name).put(extra).put(stream)
+        bytes.putInt(0x02014b50).putShort(45).putShort(45).putShort(0).putShort(method.toShort())
+            .putInt(0).putInt(0).putInt(if (central64) -1 else stream.size).putInt(if (central64) -1 else 0)
+            .putShort(name.size.toShort()).putShort(centralExtra.size.toShort())
+            .putShort(0).putShort(0).putShort(0).putInt(0).putInt(0).put(name).put(centralExtra)
+        bytes.putInt(0x06054b50).putInt(0).putShort(1).putShort(1)
+            .putInt(centralLength).putInt(central).putShort(0)
+        return bytes.array()
+    }
+
+    @Test
+    fun sdkResolvesZip64DirectorySizesInBothHeaders() {
+        for (method in listOf(ZipEntry.STORED, ZipEntry.DEFLATED)) {
+            for (central64 in listOf(false, true)) {
+                val data = zip64Directory(method, central64)
+                val direct = Files.write(tempDir.resolve("zip64.jar"), data)
+                val nested = Files.write(tempDir.resolve("wrapper.jar"), storedJar("META-INF/jars/lib.jar" to data))
+                for (path in listOf(direct, nested)) {
+                    kotlin.test.assertNull(FabricToNeo262SdkContext.findClassBytesInJars(listOf(path), listOf("absent")))
+                }
+                val extra = 30 + "demo/".length
+                val missing = data.clone()
+                missing[extra] = 2
+                assertRejectedDirectAndNested(missing, "Missing ZIP64 value")
+                val truncated = data.clone()
+                truncated[extra + 2] = 8
+                assertRejectedDirectAndNested(truncated, "Missing ZIP64 value")
+                for (field in listOf(0, 8)) {
+                    val bad = data.clone()
+                    val at = extra + 4 + field
+                    bad[at] = (bad[at].toInt() xor 1).toByte()
+                    assertRejectedDirectAndNested(bad, "Inconsistent JAR directory header: demo/")
+                }
+            }
+        }
+    }
+
+    @Test
     fun sdkAcceptsEmptyDirectoriesAndIncludesTheirNamesInJijMembership() {
         val entry = "demo/Foo.class"
         val payload = "same".toByteArray()

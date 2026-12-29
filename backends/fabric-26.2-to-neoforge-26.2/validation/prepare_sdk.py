@@ -107,6 +107,51 @@ def _canonical_manifest_bytes(raw: bytes) -> bytes:
     return "\n".join(lines).encode("utf-8")
 
 
+def _directory_sizes(size: int, compressed: int, extra: bytes, name: str) -> tuple[int, int]:
+    """ZIP64 stores only sentinel fields, in uncompressed then compressed order."""
+    sentinel = 0xFFFFFFFF
+    field = None
+    pos = 0
+    while pos + 4 <= len(extra):
+        tag, length = struct.unpack_from("<HH", extra, pos)
+        pos += 4
+        if pos + length > len(extra):
+            raise ValueError(f"Truncated JAR directory extra field: {name}")
+        if tag == 0x0001:
+            if field is not None:
+                raise ValueError(f"Duplicate JAR directory ZIP64 field: {name}")
+            field = extra[pos:pos + length]
+        pos += length
+    if sentinel in (size, compressed):
+        required = 8 * ((size == sentinel) + (compressed == sentinel))
+        if field is None or len(field) < required:
+            raise ValueError(f"Missing JAR directory ZIP64 sizes: {name}")
+        if size == sentinel:
+            size, = struct.unpack_from("<Q", field)
+        if compressed == sentinel:
+            compressed, = struct.unpack_from("<Q", field, required - 8)
+    return size, compressed
+
+
+def _validate_central_sizes(archive: zipfile.ZipFile, label: str) -> None:
+    # ZipInfo expands central ZIP64 sizes. Check the raw sentinel layout independently
+    # for directories with extra fields, including duplicate tags.
+    if not any(e.is_dir() and e.extra for e in archive.infolist()):
+        return
+    raw = archive.fp
+    raw.seek(archive.start_dir)
+    for entry in archive.infolist():
+        header = raw.read(46)
+        if len(header) != 46 or header[:4] != b"PK\x01\x02":
+            raise ValueError(f"Invalid JAR central directory: {label}")
+        compressed, size, nlen, xlen, clen = struct.unpack_from("<IIHHH", header, 20)
+        if entry.is_dir():
+            sizes = _directory_sizes(size, compressed, entry.extra, f"{entry.filename} in {label}")
+            if sizes != (entry.file_size, entry.compress_size):
+                raise ValueError(f"Inconsistent JAR central directory: {label}")
+        raw.seek(nlen + xlen + clen, io.SEEK_CUR)
+
+
 def _validate_directory(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, end: int, label: str) -> None:
     """ZipExtFile clips output to file_size, so also verify the physical directory record."""
     name = f"{entry.filename} in {label}"
@@ -123,15 +168,19 @@ def _validate_directory(archive: zipfile.ZipFile, entry: zipfile.ZipInfo, end: i
     descriptor = bool(flags & 0x08)
     if method != entry.compress_type or descriptor != bool(entry.flag_bits & 0x08):
         raise ValueError(f"Inconsistent JAR directory header: {name}")
+    raw.seek(entry.header_offset + 30 + name_len)
+    extra = raw.read(extra_len)
+    if len(extra) != extra_len:
+        raise ValueError(f"Truncated JAR directory header: {name}")
+    size, compressed = _directory_sizes(size, compressed, extra, name)
+    # A streaming writer may defer the compressed size (including a ZIP64 zero) to the descriptor.
+    if crc or size or (compressed != entry.compress_size and not (descriptor and compressed == 0)):
+        raise ValueError(f"Inconsistent JAR directory header: {name}")
     if method == zipfile.ZIP_STORED:
-        if descriptor or crc or size or compressed or entry.compress_size or start != end:
+        if descriptor or entry.compress_size or start != end:
             raise ValueError(f"Non-empty JAR directory: {name}")
         return
-    # Size fields may be deferred to a data descriptor or represented by ZIP64 sentinels.
     remaining = entry.compress_size
-    if (crc or size not in (0, 0xFFFFFFFF)
-            or (compressed not in (remaining, 0xFFFFFFFF) and not (descriptor and compressed == 0))):
-        raise ValueError(f"Inconsistent JAR directory header: {name}")
     trailer_size = end - start - remaining
     if trailer_size < 0 or (not descriptor and trailer_size != 0):
         raise ValueError(f"Invalid JAR directory data extent: {name}")
@@ -204,7 +253,8 @@ def _inspect_classpath(cp_jars: list[Path]) -> dict[str, tuple[Path, set[str]]]:
                     if (name.endswith(".class") and not name.startswith("META-INF/")
                             and name != "module-info.class"):
                         classes.add(name)
-                # Inspect local records after CRC checks, before publishing any canonical digest.
+                # Inspect physical records after CRC checks, before publishing any canonical digest.
+                _validate_central_sizes(archive, label)
                 end = archive.start_dir
                 for entry in sorted(archive.infolist(), key=lambda item: item.header_offset, reverse=True):
                     if entry.is_dir():
