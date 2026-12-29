@@ -46,7 +46,7 @@ final class JavaMigration {
     record Result(Map<String, String> sources, List<String> main, List<String> client,
                   List<String> matches, List<SourceEdit> edits) {}
 
-    private final Map<String, Map<String, Integer>> reviewedMembers = new HashMap<>();
+    private final Map<String, List<MemberSite>> reviewedMembers = new HashMap<>();
     private final String id;
     private final List<String> main = new ArrayList<>(), client = new ArrayList<>();
     final List<String> matches = new ArrayList<>();
@@ -71,10 +71,22 @@ final class JavaMigration {
         return new Result(output, migration.main, migration.client, migration.matches, migration.edits);
     }
 
+    // Correspondence is by mapped-access traversal ordinal within each source unit.
+    // A permutation of two signatures is a mismatch even when their histograms agree.
+    record MemberSite(Tree.Kind kind, String signature) {}
+
+    static void verifySites(String path, List<MemberSite> expected, List<MemberSite> actual) {
+        if (expected == null || expected.size() != actual.size())
+            throw new Refusal(SCOPE, path, 1, "Mapped member site count changed");
+        for (int i = 0; i < actual.size(); i++) {
+            if (!expected.get(i).equals(actual.get(i)))
+                throw new Refusal(SCOPE, path, 1, "Mapped member signature changed at site " + (i + 1));
+        }
+    }
+
     private void compareMembers(Unit unit, boolean target) {
-        if (!target) reviewedMembers.put(unit.path, Map.copyOf(unit.memberUses));
-        else if (!unit.memberUses.equals(reviewedMembers.get(unit.path)))
-            throw new Refusal(SCOPE, unit.path, 1, "Mapped member signature or use count changed");
+        if (!target) reviewedMembers.put(unit.path, List.copyOf(unit.memberUses));
+        else verifySites(unit.path, reviewedMembers.get(unit.path), unit.memberUses);
     }
 
     private static final class Source extends SimpleJavaFileObject {
@@ -243,7 +255,7 @@ final class JavaMigration {
     );
 
     static final class Unit {
-        final Map<String, Integer> memberUses = new HashMap<>();
+        final List<MemberSite> memberUses = new ArrayList<>();
         final CompilationUnitTree tree;
         final Trees trees;
         final String path, text;
@@ -383,9 +395,18 @@ final class JavaMigration {
             if (!(member instanceof ExecutableElement || member instanceof VariableElement) ||
                     !(member.getEnclosingElement() instanceof TypeElement declaring)) return;
             String owner = declaring.getQualifiedName().toString();
-            if (target) {
-                if (!TYPES.containsValue(owner)) return;
-            } else if (!TYPES.containsKey(owner)) return;
+            if (!(target ? TYPES.containsValue(owner) : TYPES.containsKey(owner))) {
+                ExpressionTree receiver = node instanceof MemberSelectTree select ? select.getExpression()
+                        : node instanceof MemberReferenceTree ref ? ref.getQualifierExpression() : null;
+                if (receiver != null) {
+                    var mirror = trees.getTypeMirror(TreePath.getPath(tree, receiver));
+                    require(mirror != null, SCOPE, node, "Unresolved member receiver");
+                    String selected = task.getTypes().erasure(mirror).toString();
+                    require(!(target ? TYPES.containsValue(selected) : TYPES.containsKey(selected)),
+                            SCOPE, node, "Unreviewed inherited member on " + selected + " from " + owner);
+                }
+                return;
+            }
             java.util.function.Function<String, String> canonical = type -> target ? type : switch (type) {
                 case "net.minecraft.client.renderer.entity.EntityRendererProvider.Context" ->
                         "net.minecraft.client.render.entity.EntityRendererFactory.Context";
@@ -415,7 +436,7 @@ final class JavaMigration {
             }, SCOPE, node, "No reviewed member mapping for " + key);
             var value = member instanceof ExecutableElement method ? method.getReturnType() : member.asType();
             String valueType = canonical.apply(task.getTypes().erasure(value).toString());
-            memberUses.merge(key + ":" + valueType, 1, Integer::sum);
+            memberUses.add(new MemberSite(node.getKind(), key + ":" + valueType));
         }
 
         void checkOwners(JavacTask task, boolean target, List<String> clientEntries) {

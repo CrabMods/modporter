@@ -1,6 +1,7 @@
 package com.modporter.rules.forge1192tofabric1192
 
 import com.modporter.core.pipeline.ReportNote
+import com.modporter.registry.PhysicalIdentity
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
@@ -19,11 +20,11 @@ internal data class FileImage private constructor(val identity: Any, private val
         fun read(path: Path): FileImage {
             val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
             require(path.toRealPath() == path && (attrs.isRegularFile || attrs.isDirectory)) { "Indirect or special file" }
-            val identity = requireNotNull(attrs.fileKey()) { "Unavailable file identity" }
+            val identity = PhysicalIdentity.key(path)
             val bytes = if (attrs.isDirectory) null else Files.newInputStream(path, NOFOLLOW_LINKS).use {
                 ByteBuffer.wrap(it.readAllBytes()).asReadOnlyBuffer()
             }
-            require(Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS).fileKey() == identity) {
+            require(PhysicalIdentity.key(path) == identity) {
                 "Input replaced while reading"
             }
             return FileImage(identity, bytes)
@@ -56,53 +57,55 @@ internal class ProjectPublication(
         require(TOML in reviewed && TOML !in writes && JSON !in reviewed && JSON in writes &&
             writes.keys.all { it == JSON || it in reviewed }) { "Unreviewed publication" }
         guard = Journal(journal, (reviewed.keys + writes.keys).map { root.resolve(it) })
-        var failure: IOException? = null
-        try {
-            val staged = writes.mapValues { (key, text) ->
-                val temp = journal.resolve("new-${disposable.size}" + if (key == JSON) ".json" else ".tmp")
-                disposable.add(temp)
-                guard.stage(temp, text)
-                val image = FileImage.read(temp)
-                check(image.text() == text) { "Staged output changed" }
-                temp to image
-            }
-            val probe = guard.link(journal.resolve("link-probe"), staged.getValue(JSON).first)
-            disposable.add(probe)
-            guard.remove(probe)
-            disposable.remove(probe)
-            claim(TOML)
-            for ((key, output) in staged) {
-                val (temp, image) = output
-                if (key != JSON) claim(key)
-                val file = root.resolve(key)
-                beforeLink(file)
-                checkProjectPath(root, file)
-                guard.link(file, temp)
-                installed[key] = image
-            }
+        guard.use {
+            var failure: IOException? = null
+            try {
+                val staged = writes.mapValues { (key, text) ->
+                    val temp = journal.resolve("new-${disposable.size}" + if (key == JSON) ".json" else ".tmp")
+                    disposable.add(temp)
+                    guard.stage(temp, text)
+                    val image = FileImage.read(temp)
+                    check(image.text() == text) { "Staged output changed" }
+                    temp to image
+                }
+                val probe = guard.link(journal.resolve("link-probe"), staged.getValue(JSON).first)
+                disposable.add(probe)
+                guard.remove(probe)
+                disposable.remove(probe)
+                claim(TOML)
+                for ((key, output) in staged) {
+                    val (temp, image) = output
+                    if (key != JSON) claim(key)
+                    val file = root.resolve(key)
+                    beforeLink(file)
+                    checkProjectPath(root, file)
+                    guard.link(file, temp)
+                    installed[key] = image
+                }
 
-            // Keep the actual reviewed inode recoverable even across a successful retirement unlink.
-            originals[TOML] = guard.link(journal.resolve("original-toml"), retirement)
-            disposable.add(retirement)
-            guard.remove(retirement, unlink)
-            disposable.remove(retirement)
-            guard.verifyAll()
-            verifyCommit()
-            verifyLayout(journal)
-            guard.verifyAll()
-            disposable.addAll(originals.values)
-        } catch (cause: Exception) {
-            val error = IOException("Could not publish Forge to Fabric plan", cause)
-            rollback(error)
-            failure = error
+                // Keep the actual reviewed inode recoverable even across a successful retirement unlink.
+                originals[TOML] = guard.link(journal.resolve("original-toml"), retirement)
+                disposable.add(retirement)
+                guard.remove(retirement, unlink)
+                disposable.remove(retirement)
+                guard.verifyAll()
+                verifyCommit()
+                verifyLayout(journal)
+                guard.verifyAll()
+                disposable.addAll(originals.values)
+            } catch (cause: Exception) {
+                val error = IOException("Could not publish Forge to Fabric plan", cause)
+                rollback(error)
+                failure = error
+            }
+            val notes = cleanup(failure)
+            if (failure != null) {
+                val cause = failure.cause
+                if (cause is PublicationConflict && failure.suppressed.isEmpty()) throw cause
+                throw failure
+            }
+            return notes
         }
-        val notes = cleanup(failure)
-        if (failure != null) {
-            val cause = failure.cause
-            if (cause is PublicationConflict && failure.suppressed.isEmpty()) throw cause
-            throw failure
-        }
-        return notes
     }
 
     private fun claim(key: String) {

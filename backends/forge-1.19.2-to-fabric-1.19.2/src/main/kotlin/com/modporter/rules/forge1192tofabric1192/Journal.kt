@@ -1,5 +1,7 @@
 package com.modporter.rules.forge1192tofabric1192
 
+import com.modporter.registry.PhysicalIdentity
+import com.modporter.registry.PublicationLease
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.file.Files
@@ -13,10 +15,12 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 
 /** Pin the workspace and all live parents before the first publication callback. */
-internal class Journal(private val dir: Path, paths: Collection<Path>) {
+internal class Journal(private val dir: Path, paths: Collection<Path>) : AutoCloseable {
     private val root = dir.parent
     private val parents = linkedMapOf<Path, Any>()
     private val slots = linkedMapOf<Path, Any>()
+    private val windows = dir.fileSystem.separator == "\\"
+    private val lease: PublicationLease
     private var lost = false
 
     private fun key(attrs: BasicFileAttributes, directory: Boolean): Any {
@@ -28,27 +32,40 @@ internal class Journal(private val dir: Path, paths: Collection<Path>) {
 
     private fun identity(path: Path, directory: Boolean = false): Any {
         check(path.toRealPath() == path)
-        return key(Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS), directory)
+        val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
+        if (!windows) return key(attrs, directory)
+        check(if (directory) attrs.isDirectory else attrs.isRegularFile)
+        val fileId = PhysicalIdentity.key(path)
+        return if (directory) fileId else fileId to attrs.creationTime()
     }
 
     init {
         parents[root] = identity(root, true)
-        for (path in paths) {
-            checkProjectPath(root, path)
-            var parent = path.parent
-            while (parent != root) {
-                if (Files.exists(parent, NOFOLLOW_LINKS)) parents[parent] = identity(parent, true)
-                parent = parent.parent
+        lease = PublicationLease(root, parents.getValue(root))
+        try {
+            for (path in paths) {
+                checkProjectPath(root, path)
+                var parent = path.parent
+                while (parent != root) {
+                    if (Files.exists(parent, NOFOLLOW_LINKS)) parents[parent] = identity(parent, true)
+                    parent = parent.parent
+                }
             }
+            val created = if ("posix" in dir.fileSystem.supportedFileAttributeViews()) {
+                Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
+            } else Files.createDirectory(dir)
+            parents[dir] = identity(created, true)
+            verify()
+        } catch (failure: Throwable) {
+            lease.close()
+            throw failure
         }
-        val created = if ("posix" in dir.fileSystem.supportedFileAttributeViews()) {
-            Files.createDirectory(dir, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rwx------")))
-        } else Files.createDirectory(dir)
-        parents[dir] = identity(created, true)
-        verify()
     }
 
+    override fun close() = lease.close()
+
     fun verify() {
+        lease.requireHeld()
         check(!lost) { "Journal ownership lost" }
         try {
             for ((path, expected) in parents) check(identity(path, true) == expected)
@@ -81,20 +98,25 @@ internal class Journal(private val dir: Path, paths: Collection<Path>) {
 
     fun stage(path: Path, text: String) {
         check(path.parent == dir && path !in slots)
-        relative(dir) { handle ->
-            val options = setOf(CREATE_NEW, WRITE)
-            val channel = if (handle == null) Files.newByteChannel(path, options)
-                else handle.newByteChannel(path.fileName, options)
-            channel.use {
+        verify()
+        val bytes = text.toByteArray()
+        if (windows) {
+            // Deny delete sharing until the native ID is captured from the protected name.
+            Files.newByteChannel(path, CREATE_NEW, WRITE, com.sun.nio.file.ExtendedOpenOption.NOSHARE_DELETE).use {
+                val buffer = ByteBuffer.wrap(bytes)
+                while (buffer.hasRemaining()) it.write(buffer)
                 verify()
                 slots[path] = identity(path)
-                val bytes = ByteBuffer.wrap(text.toByteArray())
-                while (bytes.hasRemaining()) it.write(bytes)
             }
-            owned(path)
-            check(Files.readString(path) == text)
-            owned(path)
+        } else {
+            val id = lease.stage(path, parents.getValue(dir), bytes)
+            val observed = identity(path)
+            check((observed as Pair<*, *>).first == id) { "Staging name replaced" }
+            slots[path] = observed
         }
+        owned(path)
+        check(Files.readString(path) == text)
+        owned(path)
     }
 
     fun owned(path: Path) {
@@ -109,43 +131,29 @@ internal class Journal(private val dir: Path, paths: Collection<Path>) {
         verify()
     }
 
-    /** No move into an absent, predictable slot. On Unix reserve it exclusively,
-     * then verify both directory handles and the reservation before renameat. */
+    /** No reservation gap. A competing destination is never overwritten. */
     fun claim(path: Path, slot: Path, review: () -> Unit) {
         check(slot.parent == dir && slot !in slots)
-        relative(path.parent) { source ->
-            relative(dir) { target ->
-                val expected = identity(path)
-                review()
-                if (target != null) stage(slot, "")
-                verify()
-                check(identity(path) == expected)
-                if (target == null) {
-                    Files.move(path, slot)
-                } else {
-                    owned(slot)
-                    val reservation = target.getFileAttributeView(slot.fileName,
-                        BasicFileAttributeView::class.java, NOFOLLOW_LINKS).readAttributes()
-                    check(key(reservation, false) == slots.getValue(slot))
-                    requireNotNull(source).move(path.fileName, target, slot.fileName)
-                }
-                slots.remove(slot)
-                verify()
-                val actual = identity(slot)
-                if (actual != expected) {
-                    // Never install an unverified slot under a public name.
-                    lost = true
-                    throw IOException("Concurrent edit during withdrawal. Retain journal")
-                }
-                slots[slot] = expected
-            }
+        verify()
+        val expected = identity(path)
+        review()
+        verify()
+        check(identity(path) == expected)
+        lease.withdraw(path, parents.getValue(path.parent), slot, parents.getValue(dir))
+        verify()
+        if (identity(slot) != expected) {
+            lost = true
+            throw IOException("Concurrent edit during withdrawal. Retain journal")
         }
+        slots[slot] = expected
     }
 
     fun link(path: Path, slot: Path): Path {
         owned(slot)
         check(path.parent in parents)
-        Files.createLink(path, slot)
+        if (windows) Files.createLink(path, slot)
+        else lease.install(slot, parents.getValue(dir), requireNotNull((slots.getValue(slot) as Pair<*, *>).first),
+            path, parents.getValue(path.parent))
         verify()
         check(identity(path) == slots.getValue(slot))
         if (path.parent == dir) slots[path] = slots.getValue(slot)
@@ -173,7 +181,13 @@ internal class Journal(private val dir: Path, paths: Collection<Path>) {
         relative(path.parent) { parent ->
             verify()
             check(path in parents && path != root)
-            if (parent == null) Files.delete(path) else parent.deleteDirectory(path.fileName)
+            if (parent == null) Files.delete(path)
+            else {
+                val attrs = parent.getFileAttributeView(path.fileName,
+                    BasicFileAttributeView::class.java, NOFOLLOW_LINKS).readAttributes()
+                check(key(attrs, true) == parents.getValue(path))
+                parent.deleteDirectory(path.fileName)
+            }
             parents.remove(path)
         }
     }

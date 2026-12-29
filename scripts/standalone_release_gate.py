@@ -32,6 +32,11 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
+def runner_command(runner, archive, route, base, receipt):
+    return [sys.executable, "-B", runner, "--distribution", archive, "--route", route,
+            "--work", base, "--result", receipt]
+
+
 def component_runners():
     root = Path(__file__).resolve().parents[1]
     return components.load(root).custom_runners(root)
@@ -256,6 +261,8 @@ def main():
         inputs_root = args.inputs_dir or (work / "forge1122-inputs")
         results.append(forge1122.run_forge1122(work / "forge1122", work / "forge189-sdk-export",
                                                inputs_root, archive, hosts["8"], hosts["17"], env))
+    import zip_sdk
+    mapping_options = {}
     if runners:
         catalog = components.load(Path(__file__).resolve().parents[1])
         for pair, (route_id, runner) in runners.items():
@@ -264,15 +271,21 @@ def main():
             base = work / runner.parent.name / components.relative(route_id)
             base.mkdir(parents=True, exist_ok=False)
             receipt = base / "result.json"
-            args_for_runner = [sys.executable, "-B", runner, "--distribution", archive, "--route", route_id,
-                               "--work", base, "--result", receipt]
+            args_for_runner = runner_command(runner, archive, route_id, base, receipt)
             for prior in catalog.smoke[route_id].get("requires", []):
                 edge = catalog.routes[prior]
                 project = projects.get((edge["from"], edge["to"]))
                 require(project and project.is_dir(), f"Missing converted prerequisite {prior}")
                 args_for_runner.extend(["--source", project])
-            run(args_for_runner, cwd=consumer, env=env, log=base / "runner.log")
+            run(args_for_runner, cwd=consumer, env=env, log=base / "runner.log",
+                timeout=6000 if route_id in zip_sdk.CROSS_LOADER else 2100)
             proof = json.loads(receipt.read_bytes())
+            if route_id in zip_sdk.CROSS_LOADER:
+                mode = proof["mappings"]
+                require(mode in ("official", "yarn") and
+                        (route_id in zip_sdk.CROSS_LOADER_FABRIC_ROUTES or mode == "yarn"),
+                        f"Invalid smoke mapping for {route_id}")
+                mapping_options[route_id] = ["--mappings", mode]
             def artifact(name):
                 path = (base / components.relative(name)).resolve(strict=True)
                 require(path.is_relative_to(base.resolve()), "Component output escaped its workspace")
@@ -288,12 +301,12 @@ def main():
                             "reportSha256":sha256(report),
                             "built":[{"name":p.name, "sha256":sha256(p)} for p in binaries]})
     # Check that port created an offline-ready cache. Never pass an internal lock path.
-    import zip_sdk
     cold_routes = []
     for start, end in sorted(selected):
         rid = (start + "-to-" + end).replace("@", "-")
         if rid in zip_sdk.JDKS:
-            run([cli, "sdk", "--from", start, "--to", end, "--offline"],
+            options = mapping_options[rid] if rid in zip_sdk.CROSS_LOADER else []
+            run([cli, "sdk", "--from", start, "--to", end, "--offline", *options],
                 cwd=consumer, env=env, log=work/(rid+"-offline.log"))
             cold_routes.append(rid)
     require({(row["from"], row["to"]) for row in results} == selected and len(results) == len(selected),

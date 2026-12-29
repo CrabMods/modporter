@@ -155,7 +155,8 @@ def validate(lock, route, mappings=None):
             files[path] = digest(actual)
         require(files[path] == entry["sha256"], f"SDK checksum mismatch: {path}")
     if route in CROSS_LOADER:
-        from cross_loader_sdk import MARKERS
+        from cross_loader_sdk import MARKERS, mapping_index, verify_classes
+        allowed = mapping_index(base, route.split("-")[1], mappings, files)
         for key, endpoint in zip(("source", "target"), route.split("-to-")):
             namespace = mappings if endpoint.startswith("fabric-") else "official"
             require(namespace in MARKERS, "Explicit Fabric mappings required")
@@ -163,6 +164,8 @@ def validate(lock, route, mappings=None):
             require(Path(primary).name == primary, "Cross-loader primaries must be beside sdk.json")
             for artifact in [data[key], *data[key + "Classpath"]]:
                 with zipfile.ZipFile(base / artifact["path"]) as archive:
+                    if endpoint.startswith("fabric-"):
+                        verify_classes(archive, allowed, artifact is data[key])
                     actual = {n for n, marker in MARKERS.items() if marker in archive.namelist()}
                 require(actual == ({namespace} if artifact is data[key] else set()), "Wrong SDK namespace")
     for path, expected in mapping_files(route).items():
@@ -171,6 +174,12 @@ def validate(lock, route, mappings=None):
                 f"Missing or damaged SDK mapping for {route}: {path}")
         files[path] = expected
     return files
+
+
+def cold_options(route):
+    if route in CROSS_LOADER_FABRIC_ROUTES:
+        return (("--mappings", "official"), ("--mappings", "yarn"))
+    return ((),)
 
 
 def cache_root():
