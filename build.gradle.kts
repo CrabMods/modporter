@@ -11,7 +11,7 @@ plugins {
 }
 
 group = "com.modporter"
-version = "0.5.21"
+version = "0.5.22"
 
 repositories {
     mavenCentral()
