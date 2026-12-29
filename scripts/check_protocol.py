@@ -31,8 +31,12 @@ SCANNER = re.compile(r'\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\('
                      r'|\b(?:braceDepth|braceCount|blockDepth|inBlockComment|inLineComment)\b')
 REGEX_OPERAND = re.compile(r'\b(?:Regex|Pattern\s*\.\s*compile)\s*\(\s*(?:pattern\s*=\s*)?'
                            r'|(?P<receiver>@|\b\w+|\))\s*\.\s*toRegex\s*\(')
-STRING_CONSTANT = re.compile(r'\b(?:val\s+(\w+)\s*(?::\s*(?:kotlin\s*\.\s*)?String\s*)?'
-                             r'|(?:final\s+)?(?:java\.lang\.)?String\s+(\w+)\s*)=\s*')
+STRING_TYPE = r'(?:kotlin\s*\.\s*)?String\b'
+STRING_CONSTANT = re.compile(
+    rf'\b(?:val\s+(\w+)\s*(?::\s*{STRING_TYPE}\s*)?'
+    r'|(?:final\s+)?(?:java\.lang\.)?String\s+(\w+)\s*)=\s*'
+    rf'|\bval\s+(?P<pending>\w+)\s*:\s*{STRING_TYPE}(?=[ \t\r]*[;\n}}])'
+    r'|(?<=[;{}\n])[ \t]*(?P<assigned>\w+)\s*=(?!=)\s*')
 TEMPLATE = re.compile(r'\$(?:([^\W\d]\w*)|\{\s*(\w+(?:\s*\+\s*\w+)*)\s*})')
 STRING_TERM = re.compile(r'@|\w+|\(')
 PLUS = re.compile(r'\s*\+\s*')
@@ -78,9 +82,12 @@ def regex_literals(text, code):
     blocks = [(i, j) for i, j in pairs.items() if code[i] == "{"]
     constants = defaultdict(list)
 
+    def binding(name, pos):
+        return next(((stop, value) for start, stop, value in reversed(constants[name])
+                     if start < pos < stop), (None, ""))
+
     def lookup(name, pos):
-        return next((value for start, stop, value in reversed(constants[name])
-                     if start < pos < stop), "")
+        return binding(name, pos)[1] or ""
 
     def interpolate(literal, pos):
         raw = literal.startswith('"""')
@@ -116,8 +123,17 @@ def regex_literals(text, code):
         return "".join(parts)
 
     for decl in STRING_CONSTANT.finditer(code):
-        end = next((j for i, j in blocks if i < decl.start() < j), len(code))
-        constants[decl[1] or decl[2]].append((decl.start(), end, expression(decl.end())))
+        if name := decl["assigned"]:
+            # Only initialize a visible, still unassigned String. Named arguments
+            # and assignments to unrelated variables must not redefine constants.
+            end, current = binding(name, decl.start())
+            if current is not None or next((code[i] for i, j in pairs.items() if i < decl.start() < j), "") == "(":
+                continue
+        else:
+            name = decl[1] or decl[2] or decl["pending"]
+            end = next((j for i, j in blocks if i < decl.start() < j), len(code))
+        value = None if decl["pending"] else expression(decl.end())
+        constants[name].append((decl.start(), end, value))
     for match in REGEX_OPERAND.finditer(code):
         pos = match.start() if match["receiver"] else match.end()
         if match["receiver"] == ")":
@@ -369,7 +385,7 @@ PUBLISH = re.compile(
     r'\bFiles\s*\.\s*(?P<file>writeString|write|move|copy|newOutputStream|newBufferedWriter)\s*\('
     r'|\b(?P<extension>writeText|writeBytes|writeLines|appendText|appendBytes|copyTo|outputStream|bufferedWriter|'
     r'FileOutputStream|FileWriter)\s*\('
-    r'|\b(?P<stream>\w+)\s*\.\s*write\s*\(')
+    r'|\b(?P<stream>\w+)\s*\.\s*(?:write|append|appendLine)\s*\(')
 STREAM_NAME = re.compile(r'out|output|stream|writer|os|fos|\w*(?:OutputStream|Writer)')
 LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEachOrdered|(?:forEach|onEach|flatMap|map)'
                   r'(?:Indexed)?(?:NotNull)?)\s*(?:\{|\()')
@@ -450,17 +466,27 @@ def out_of_scope(code, pairs, declaration, pos):
 
 
 def journal_bindings(code, pairs, pos, journal):
-    """Follow visible local bindings in declaration order, including aliases of mutable views."""
-    aliases, values = {journal}, {}
+    """Direct aliases share identity in either direction. Views follow their source."""
+    links, values = defaultdict(set), {}
     for decl in LOCAL_VALUE.finditer(code, 0, pos):
         if out_of_scope(code, pairs, decl.start(), pos):
             continue
         start, end = statement(code, pairs, decl.end())
         value = code[start:end].strip()
+        while value.startswith("(") and pairs.get(start) == start + len(value) - 1:
+            start = re.compile(r'\s*').match(code, start + 1).end()
+            value = value[1:-1].strip()
         root = re.match(r'\(*\s*(\w+)\b', value)
-        if root and root[1] in aliases:
-            aliases.add(decl[1])
+        if root:
+            links[root[1]].add(decl[1])
+            if value == root[1]:
+                links[decl[1]].add(value)
         values[decl[1]] = values.get(value, value)
+    aliases, pending = {journal}, [journal]
+    while pending:
+        for name in links[pending.pop()] - aliases:
+            aliases.add(name)
+            pending.append(name)
     return aliases, values
 
 
@@ -578,6 +604,15 @@ def exclusive_arms(code, pairs, scope):
     """Keep both braced and single-statement alternatives disjoint."""
     attempts = [(m.end(), pairs[m.end() - 1]) for m in re.finditer(r'\btry\s*\{', code)
                 if m.end() - 1 in pairs]
+    catch = re.compile(r'\s*catch\s*\([^()]*\)\s*\{')
+    cleanup = []
+    for _, close in attempts:
+        first = close + 1
+        while (handler := catch.match(code, close + 1)) and handler.end() - 1 in pairs:
+            close = pairs[handler.end() - 1]
+        final = re.compile(r'\s*finally\s*\{').match(code, close + 1)
+        if final and final.end() - 1 in pairs:
+            cleanup.append((first, close, final.end(), pairs[final.end() - 1]))
     for guard in IF.finditer(code):
         close = pairs.get(guard.end() - 1)
         if close is None:
@@ -590,9 +625,15 @@ def exclusive_arms(code, pairs, scope):
                                                        code[start:end]):
             owner = scope(start)
             if owner:
-                # Exiting the try can transfer control to a catch or finally block.
+                # Exiting a try can transfer control to its handlers. Exiting a
+                # catch skips the remaining statements but still runs finally.
                 limit = min((j for i, j in attempts if owner[0] <= i <= start < j), default=owner[1])
-                yield start, end, end, limit
+                cursor = end
+                for i, j, begin, close in reversed(cleanup):
+                    if owner[0] <= i <= start < j and close < limit:
+                        yield start, end, cursor, begin
+                        cursor = close + 1
+                yield start, end, cursor, limit
     # A lone direct move can only enter catch on failure. Any subsequent
     # operation (including an enclosing call) could throw after a successful move.
     for begin, close in attempts:
@@ -600,7 +641,7 @@ def exclusive_arms(code, pairs, scope):
         if (not only or only.end() - 1 not in pairs
                 or code[pairs[only.end() - 1] + 1:close].strip(" \t\r\n;")):
             continue
-        handler = re.compile(r'\s*catch\s*\([^()]*\)\s*\{').match(code, close + 1)
+        handler = catch.match(code, close + 1)
         if handler and handler.end() - 1 in pairs:
             yield begin, close, handler.end(), pairs[handler.end() - 1]
 
@@ -622,11 +663,12 @@ def stream_write(code, pairs, pos, owner, name):
         use = STREAM_USE.match(code, close + 1, pos) if close is not None else None
         if use and (use[1] or "it") == name and pos < pairs.get(code.index("{", close, use.end()), 0):
             return True
-    if re.search(rf'\bval\s+{name}\s*=\s*(?:java\.io\.)?(?:ByteArrayOutputStream|StringWriter)\s*\(', prefix):
-        return False
-    return STREAM_NAME.fullmatch(name) or re.search(
-        rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
-        rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix)
+    if re.search(rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
+                 rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix):
+        return True
+    buffer = (rf'\b(?:val|var|StringBuilder|StringBuffer|StringWriter|ByteArrayOutputStream)\s+{name}\s*=\s*'
+              r'(?:new\s+)?(?:java\.(?:io|lang)\.)?(?:ByteArrayOutputStream|StringWriter|StringBuilder|StringBuffer)\s*\(')
+    return STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
 
 
 def private_destination(text, code, pairs, owner, pos, argument=None):
@@ -672,9 +714,11 @@ def private_path(text, code, pairs, owner, pos, dest):
         destructure = re.compile(rf'\b(?:val|var)\s*\([^()]*\b{name}\b[^()]*\)\s*=')
         if any(not out_of_scope(code, pairs, m.start(), pos) for m in destructure.finditer(code, end + 1, pos)):
             return False
+        params = re.compile(rf'\{{[\w,():.<>?\s]*\b{name}\b[\w,():.<>?\s]*->')
+        if any(pairs.get(m.start(), pos) >= pos for m in params.finditer(code, end + 1, pos)):
+            return False
         shadow = (rf'\b{name}\s*=(?!=)|\b(?:val|var|Path)\s+{name}\b|'
-                  rf'\bfor\s*\([^{{}};]*\b{name}\b[^{{}};]*\bin\b|'
-                  rf'\{{\s*[\w,()\s]*\b{name}\b[\w,():.<>?\s]*->')
+                  rf'\bfor\s*\([^{{}};]*\b{name}\b[^{{}};]*\bin\b')
         return not re.search(shadow, code[end + 1:pos])
     return False
 
@@ -825,11 +869,13 @@ TERM = re.compile(SET_CALL.pattern + r'[^()]*\)|@|' + REFERENCE)
 VALUE = re.compile(r'(?:' + TERM.pattern + r')(?:\s*\+\s*(?:' + TERM.pattern + r'))*(?=[ \t\r]*(?:[,;}\n]|$))')
 FIELD = re.compile(r'\b(?:const\s+)?val\s+(\w+)\s*(?::\s*(?:String|Set\s*<\s*String\s*>)\s*)?=\s*'
                    r'|\b(?:static\s+final|final\s+static)\s+(?:String|(?:java\.util\.)?Set\s*<\s*String\s*>)\s+(\w+)\s*=\s*')
-ID_INITIALIZER = r'\bregisteredRuleIds\b[^=\n{]*(?:\s*get\s*\(\s*\))?\s*=\s*'
+ID_INITIALIZER = (r'\bregisteredRuleIds\b(?:\s*:\s*' + REFERENCE + r'(?:\s*<\s*' + REFERENCE + r'\s*>)?)?'
+                  r'(?:\s*get\s*\(\s*\))?\s*=\s*')
 IDS = re.compile(r'\boverride\s+(?:val|var)\s+' + ID_INITIALIZER +
                  r'|\bgetRegisteredRuleIds\s*\(\s*\)\s*\{\s*return\s+')
 TYPE = re.compile(r'\b(?:class|object|interface)\s+(\w+)')
-CONSTRUCTOR = re.compile(r'\s*(?:(?:(?:@[\w.]+(?:\s*\(\s*\))?|private|protected|internal|public)\s+)*constructor\s*)?\(')
+CONSTRUCTOR_MODIFIER = re.compile(r'\s*(?:@[\w.]+(?:\s*\()?|(?:private|protected|internal|public)\b)')
+CONSTRUCTOR = re.compile(r'\s*(?:constructor\s*)?\(')
 TYPE_BODY = re.compile(r'\s*(?:(?::|implements\b|extends\b)[^{};]*)?\{')
 CHOICE = re.compile(r'if\s*\(\s*\w+\s*\)\s*(\w+)\s+else\s+(\w+)(?=[ \t\r]*(?:[;}\n]|$))')
 Expression = namedtuple("Expression", "text code pos package owners imports")
@@ -1037,7 +1083,14 @@ def skip_generics(code, pos):
 
 def after_constructor(code, pairs, pos):
     pos = skip_generics(code, pos)
-    constructor = CONSTRUCTOR.match(code, pos)
+    cursor = pos
+    while modifier := CONSTRUCTOR_MODIFIER.match(code, cursor):
+        cursor = modifier.end()
+        if code[cursor - 1] == "(":
+            if cursor - 1 not in pairs:
+                return pos
+            cursor = pairs[cursor - 1] + 1
+    constructor = CONSTRUCTOR.match(code, cursor)
     if constructor and constructor.end() - 1 in pairs:
         return pairs[constructor.end() - 1] + 1
     return pos
