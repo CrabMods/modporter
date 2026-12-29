@@ -199,27 +199,33 @@ class Kotlin:
 
     def parameters(self, i, terminator="->"):
         """Read names, including destructured parameters. Never interpret a type as a name."""
-        names = set()
+        return {self.word(j) for j in self.parameter_paths(i, terminator)}
+
+    def parameter_paths(self, i, terminator, prefix=()):
+        """Map each name token to its component indices, counting discarded slots too."""
+        paths, slot = {}, 0
         while self.word(i) and self.word(i) != terminator:
             i = self.annotations(i)
+            path = prefix + (slot,)
             if self.word(i) == "(" and i in self.close:
-                nested = self.parameters(i + 1, ")")
+                nested = self.parameter_paths(i + 1, ")", path)
                 if not nested:
-                    return set()
-                names.update(nested)
+                    return {}
+                paths.update(nested)
                 i = self.close[i] + 1
             elif self.word(i).isidentifier():
-                names.add(self.word(i))
+                paths[i] = path
                 i += 1
             else:
-                return set()
+                return {}
             if self.word(i) == ":":
                 i = self.type_end(i + 1)
             if self.word(i) == ",":
+                slot += 1
                 i += 1
             elif self.word(i) != terminator:
-                return set()
-        return names if self.word(i) == terminator else set()
+                return {}
+        return paths if self.word(i) == terminator else {}
 
     def line_break(self, i):
         return i > 0 and "\n" in self.code[self.starts[i - 1]:self.starts[i]]
@@ -303,7 +309,7 @@ class Kotlin:
         return [(start, i)] if start < i else [], i
 
     def bindings(self, limit=None):
-        """Yield declaration index, name, scope end and optional RHS for each binding event."""
+        """Yield declaration index, name, scope end, optional RHS and component path."""
         scopes, declared = [], defaultdict(list)
         for i in range(len(self.words) if limit is None else limit):
             word = self.word(i)
@@ -316,17 +322,27 @@ class Kotlin:
             if not word.isidentifier():
                 continue
             prev, j = self.word(i - 1), i + 1
+            if word in ("val", "var") and self.word(j) == "(" and j in self.close:
+                rhs = self.close[j] + 2
+                if self.word(rhs - 1) == "=":
+                    end = self.close[scopes[-1]] if scopes else len(self.words)
+                    for start, path in self.parameter_paths(j + 1, ")").items():
+                        name = self.word(start)
+                        if name != "_":
+                            declared[name].append((start, end))
+                            yield start, name, end, rhs, path
+                continue
             java_string = prev == "String" and self.word(j) == "=" and self.word(i - 2) != ":"
             if prev in ("val", "var") or java_string:
                 if self.word(j) == ":":
                     j = self.type_end(j + 1)
                 end = self.close[scopes[-1]] if scopes else len(self.words)
                 declared[word].append((i, end))
-                yield i, word, end, j + 1 if self.word(j) == "=" else None
+                yield i, word, end, j + 1 if self.word(j) == "=" else None, ()
             elif self.word(j) == "=" and prev != "." and word in declared:
                 for start, end in reversed(declared[word]):
                     if i < end:
-                        yield start, word, end, j + 1
+                        yield start, word, end, j + 1, ()
                         break
 
 
@@ -335,7 +351,9 @@ def regex_literals(text, code):
     tokens = Kotlin(code)
     bindings, assignments, values = defaultdict(list), defaultdict(list), {}
     active = set()
-    for start, name, end, rhs in tokens.bindings():
+    for start, name, end, rhs, path in tokens.bindings():
+        if path:
+            continue  # A tuple initializer is not a scalar string expression.
         if not bindings[name] or bindings[name][-1][0] != start:
             bindings[name].append((start, end))
         if rhs is not None:
@@ -663,7 +681,7 @@ PUBLISH = re.compile(
     r'FileOutputStream|FileWriter)\s*\(')
 STREAM_NAME = re.compile(r'out|output|stream|writer|os|fos|\w*(?:OutputStream|Writer)')
 LAMBDA_BRACE = r'(?:\(\s*\)\s*)?(?:(?:[^\W\d]\w*|`[^`\n]+`)\s*@\s*)?\{'
-USE_LAMBDA = re.compile(r'\.\s*use\b\s*' + LAMBDA_BRACE)
+USE_LAMBDA = re.compile(r'\.\s*use\b\s*(?:\(\s*)?' + LAMBDA_BRACE)
 LOOP = re.compile(r'\b(?:for|while)\s*\(|\bdo\b|\.\s*(?:forEachOrdered|(?:forEach|onEach|flatMap|map)'
                   r'(?:Indexed)?(?:NotNull)?)\b\s*(?:' + LAMBDA_BRACE + r'|\()')
 FAILURE = re.compile(r'\s*catch\s*\(\s*(?:(\w+)\s*:\s*(?:Throwable|Exception|IOException)'
@@ -756,13 +774,54 @@ def connected(links, name):
     return seen
 
 
+def tuple_components(tokens, first, end):
+    """Split a complete Pair, Triple or infix pair without splitting nested calls."""
+    head = first + 2 if tokens.words[first:first + 2] == ["kotlin", "."] else first
+    if tokens.word(head) in ("Pair", "Triple"):
+        args = tokens.generics(head + 1)
+        if tokens.word(args) == "(" and tokens.close.get(args) == end - 1:
+            parts, start = [], args + 1
+            i = start
+            while i < end - 1:
+                if tokens.word(i) == ",":
+                    parts.append((start, i))
+                    start = i + 1
+                i = max(tokens.generics(i), tokens.close.get(i, i) + 1)
+            if start < end - 1:
+                parts.append((start, end - 1))
+            return parts
+    i, split = first, None
+    while i < end:
+        if first < i < end - 1 and tokens.word(i) == "to" and tokens.word(i - 1) != ".":
+            split = i  # Infix calls associate to the left.
+        i = tokens.close.get(i, i) + 1
+    return [(first, split), (split + 1, end)] if split is not None else []
+
+
+def component_arms(tokens, arms, path):
+    """Resolve each selected component before any name in the pattern becomes visible."""
+    if not path:
+        yield from arms
+        return
+    for first, end in arms:
+        parts = tuple_components(tokens, first, end)
+        if path[0] < len(parts):
+            choices, _ = tokens.value_arms(*parts[path[0]])
+            yield from component_arms(tokens, choices, path[1:])
+        else:
+            # Unknown componentN implementation: any input binding could escape.
+            for i in range(first, end):
+                if tokens.word(i).isidentifier() and tokens.word(i - 1) != "." and tokens.word(i + 1) != "(":
+                    yield i, i + 1
+
+
 def journal_bindings(tokens, pos, journal):
     """Unify all possible assignments by declaration, including escaped local aliases."""
     limit = tokens.at(pos)
     links, views, initial = defaultdict(set), defaultdict(set), defaultdict(set)
     declarations = defaultdict(list)
     assignments = defaultdict(list)
-    for start, name, stop, rhs in tokens.bindings(limit):
+    for start, name, stop, rhs, path in tokens.bindings(limit):
         # A local shadows its enclosing binding only after its initializer.
         # Later assignments to the same declaration do not move that boundary.
         arms, visible = [], start + 1
@@ -770,7 +829,7 @@ def journal_bindings(tokens, pos, journal):
             arms, visible = tokens.value_arms(rhs, min(stop, limit))
         if start not in assignments:
             declarations[name].append((start, visible, stop))
-        assignments[start].extend(arms)
+        assignments[start].extend(component_arms(tokens, arms, path))
 
     def resolve(name, at):
         return next((start for start, visible, stop in reversed(declarations[name]) if visible <= at < stop), name)
@@ -1006,9 +1065,29 @@ def stream_calls(tokens):
             yield tokens.starts[start], tokens.starts[tokens.close[i + 1]] + 1, tokens.word(first)
 
 
+def writer_shadow(tokens, body, use, name):
+    """Find the innermost binding hiding this use parameter at the receiver."""
+    binding = body
+    for i in range(body + 1, use):
+        if tokens.word(i) == "{" and tokens.close.get(i, 0) > use and name in tokens.parameters(i + 1):
+            binding = i
+    for start, local, stop, rhs, path in tokens.bindings(use):
+        if local != name or not binding < start < use < stop:
+            continue
+        if rhs is not None:
+            arms, visible = tokens.value_arms(rhs, stop)
+            if use < visible:
+                continue  # The initializer still sees the enclosing writer.
+            if not path and any(end == first + 1 and tokens.word(first) == name for first, end in arms):
+                continue  # A local alias of the same writer still publishes.
+        binding = start
+    return binding if binding != body else None
+
+
 def stream_write(code, pairs, tokens, pos, owner, name):
     """Distinguish output handles from in-memory buffers and unrelated write methods."""
     prefix = code[owner[0] if owner else 0:pos]
+    writer = None
     for opener in PUBLISH.finditer(code, owner[0] if owner else 0, pos):
         if (opener["file"] not in {"newOutputStream", "newBufferedWriter"}
                 and opener["extension"] not in {"outputStream", "bufferedWriter", "FileOutputStream", "FileWriter"}):
@@ -1027,13 +1106,18 @@ def stream_write(code, pairs, tokens, pos, owner, name):
             body = tokens.at(use.end() - 1)
             params = tokens.parameters(body + 1) or {"it"}
             if name in params and body in tokens.close and pos < tokens.starts[tokens.close[body]]:
-                return True
+                writer = body
+    if writer is not None:
+        shadow = writer_shadow(tokens, writer, tokens.at(pos), name)
+        if shadow is None:
+            return True
+        prefix = code[tokens.starts[shadow]:pos]
     if re.search(rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
                  rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix):
         return True
     buffer = (rf'\b(?:val|var|StringBuilder|StringBuffer|StringWriter|ByteArrayOutputStream)\s+{name}\s*=\s*'
               r'(?:new\s+)?(?:java\.(?:io|lang)\.)?(?:ByteArrayOutputStream|StringWriter|StringBuilder|StringBuffer)\s*\(')
-    return STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
+    return writer is None and STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
 
 
 def private_destination(text, code, pairs, tokens, owner, pos, argument=None):
@@ -1494,23 +1578,29 @@ def class_headers(tokens):
 
 
 def getter_returns(tokens, body):
-    """Walk getter control flow, skipping nested function, class and lambda bodies."""
-    def block_head(brace):
-        # Skip the condition or catch parameter immediately before a block.
-        return tokens.word(tokens.open.get(brace - 1, brace) - 1)
-
+    """Unlabeled returns cross lambda boundaries, but never a nested function."""
     i = body + 1
     end = tokens.close.get(body, body)
+    nested_types = set()
+    if any(word in ("class", "object", "interface") for word in tokens.words[i:end]):
+        nested_types = {header.body for header in class_headers(tokens)}
     while i < end:
-        if tokens.word(i) == "return" and tokens.word(i + 1) != "@":
+        if tokens.starts[i] in nested_types:
+            i = tokens.close[i]
+        elif tokens.word(i) == "return" and tokens.word(i + 1) != "@":
             arms, _ = tokens.value_arms(i + 1, end)
             yield from arms
-        elif tokens.word(i) == "{" and i in tokens.close:
-            head = block_head(i)
-            if (head in ("if", "else", "when", "try", "catch", "finally", "for", "while", "do", "switch")
-                    or (head == "->" and block_head(body) in ("when", "switch"))):
-                yield from getter_returns(tokens, i)
-            i = tokens.close[i]
+        elif tokens.word(i) == "fun":
+            # Named and anonymous functions may have default arguments and
+            # either a block body or an expression containing inline calls.
+            j = i + 1
+            while j < end and tokens.word(j) not in ("{", "=", ";", "}"):
+                j = tokens.close.get(j, j) + 1
+            if tokens.word(j) == "{" and j in tokens.close:
+                i = tokens.close[j]
+            elif tokens.word(j) == "=":
+                _, after = tokens.value_arms(j + 1, end)
+                i = after - 1
         i += 1
 
 
