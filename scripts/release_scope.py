@@ -25,6 +25,7 @@ FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
 FABRIC_TO_NEO1211 = ("fabric@1.21.1", "neoforge@1.21.1")
+FABRIC1182 = ("fabric@1.18.2", "fabric@1.19.2")
 FABRIC1192 = ("fabric@1.19.2", "fabric@1.20.1")
 NEOFORGE_262_TO_2612 = ("neoforge@26.2", "neoforge@26.1.2")
 FORGE1122 = ("forge@1.8.9", "forge@1.12.2")
@@ -728,16 +729,31 @@ def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
                                "modporter.fabric-to-neoforge-1211-observations.v1", "21.1.230", 21)
 
 
+def verify_fabric1182_publication(suite, producer, tag):
+    verify_fabric_zip_publication(suite, producer, tag, FABRIC1182, "fabric1182", {
+        "grind-enchantments": "55ab540b0e6cfa950a452331e95a47db059c137a",
+        "custom-portal-api": "d8eb986528d59d58a599eb61df996d6fede0496c",
+        "bee-fix": "ed83b68a50121dc96038470f622d31a4a1fb5b6e",
+        "player-pressure-plates": "61260f4bead6adfa8d07b358d5428054ad17cd3a",
+    }, {"konkrete", "appleskin", "natures-compass", "simplechat", "dark-matter",
+        "synth-range-negative", "synth-malformed-gradle-dsl"})
+
+
 def verify_fabric1192_publication(suite, producer, tag):
-    verify_fabric_observations(suite, producer, tag, FABRIC1192,
-                               "modporter.fabric1192-observations.v1", "0.16.10", 17)
+    verify_fabric_zip_publication(suite, producer, tag, FABRIC1192, "fabric1192", {
+        "flint-tools": "44fcbac0cbd6a711db45957e6b81d12f24a7fb43",
+        "cactusnerf": "c6374839b6ee8615e479bd16881f05d97c099445",
+    }, {"negative-declaration", "skyblock-creator"})
+
+
+def verify_fabric_zip_publication(suite, producer, tag, pair, name, pinned, controls):
+    verify_fabric_observations(suite, producer, tag, pair,
+                               f"modporter.{name}-observations.v1", "0.16.10", 17)
     check(suite["componentsZipSha256"] == producer, "Fabric observations require the accepted ZIP")
     sources = {row["id"]: row["source"] for row in suite["cases"]}
-    check(sources.get("flint-tools") == "44fcbac0cbd6a711db45957e6b81d12f24a7fb43"
-          and sources.get("cactusnerf") == "c6374839b6ee8615e479bd16881f05d97c099445",
-          "Missing pinned Fabric 1.19.2 inputs")
+    check(pinned.items() <= sources.items(), f"Missing pinned inputs for {pair[0]}")
     refusals = {row["id"] for row in suite["refusals"]}
-    check({"negative-declaration", "skyblock-creator"} <= refusals and refusals.isdisjoint(sources),
+    check(controls <= refusals and refusals.isdisjoint(sources),
           "Missing or overlapping Fabric refusal controls")
     rows = suite["cases"] + suite["refusals"]
     for field in ("source", "reportSha256"):
@@ -1286,11 +1302,15 @@ def main():
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
         verify_neo2612_backport_publication(backport, digest, args.tag)
-    if list(FABRIC1192) in scope["affected"]:
-        check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
-        suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric1192.json").read_bytes(),
-                           object_pairs_hook=zip_consumer.unique)
-        verify_fabric1192_publication(suite, digest, args.tag)
+    for pair, suffix, verify in (
+        (FABRIC1182, "fabric1182", verify_fabric1182_publication),
+        (FABRIC1192, "fabric1192", verify_fabric1192_publication),
+    ):
+        if list(pair) in scope["affected"]:
+            check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
+            suite = json.loads(Path(f"docs/verification-{args.tag[1:]}-{suffix}.json").read_bytes(),
+                               object_pairs_hook=zip_consumer.unique)
+            verify(suite, digest, args.tag)
     if list(FABRIC_TO_NEO1211) in scope["affected"]:
         check(args.tag and re.fullmatch(r"v\d+\.\d+\.\d+", args.tag), "Missing version tag")
         f2n = json.loads(Path(f"docs/verification-{args.tag[1:]}-fabric-to-neoforge-1211.json").read_bytes())
