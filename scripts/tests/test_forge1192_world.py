@@ -1883,6 +1883,7 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
 
     def test_smoke_runner_cold_start_bootstraps_and_preserves_java_tool_options(self) -> None:
         import prepare_forge1192_sdk as sdk
+        import zip_consumer
 
         smoke = _load_smoke_runner_module()
         with tempfile.TemporaryDirectory() as td:
@@ -1891,22 +1892,34 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
             jdk21 = _make_fake_jdk(root / "jdk21", "21.0.9")
             gradle_home = root / "gradle-user"
             gradle_home.mkdir()
-            jar_path = _make_minimal_jar(root / "modporter.jar")
+            distribution = root / "modporter-components.zip"
+            (root / "cli/components").mkdir(parents=True)
+            component = _make_minimal_jar(root / "cli/components/forge1192.jar")
+            entry = {"jar": "components/forge1192.jar", "routes": [smoke.ROUTE_ID]}
+            record = json.dumps({"components": {"backend": entry}})
+            (root / "cli/components.lock.json").write_text(record, encoding="utf8")
+            with zipfile.ZipFile(distribution, "w") as zf:
+                zf.write(component, entry["jar"])
+                zf.writestr("components.lock.json", record)
             work = root / "work"
             result_path = work / "result.json"
             pins = sdk._load_component_pins(Path(__file__).resolve().parents[2])
             recorded: dict = {}
 
-            def _fake_bootstrap(*, work, output_lock, repository, java17, gradle_home):
-                recorded["bootstrap_gradle_home"] = gradle_home
-                recorded["bootstrap_java17"] = java17
-                output_lock.parent.mkdir(parents=True, exist_ok=True)
-                lock_path, _, _ = _make_sdk_bundle(output_lock.parent)
-                return lock_path
+            def _expected_location(archive, route):
+                self.assertEqual(archive, distribution.resolve())
+                self.assertEqual(route, smoke.ROUTE_ID)
+                return root / "auto" / "sdk.json"
 
             def _fake_run(cmd, cwd=None, env=None, check=False):
                 cmd_list = [str(c) for c in cmd]
                 if "port" in cmd_list:
+                    self.assertEqual(Path(cmd_list[0]), zip_consumer.launcher(distribution.resolve().parent / "cli"))
+                    self.assertNotIn("--sdk-lock", cmd_list)
+                    self.assertNotIn("--offline", cmd_list)
+                    self.assertFalse((root / "auto/sdk.json").exists())
+                    _make_sdk_bundle(root / "auto")
+                    recorded["bootstrap_gradle_home"] = Path(os.environ["GRADLE_USER_HOME"])
                     out_dir = Path(cmd_list[cmd_list.index("--out") + 1])
                     report_path = Path(cmd_list[cmd_list.index("--report") + 1])
                     (out_dir / "gradle" / "wrapper").mkdir(parents=True, exist_ok=True)
@@ -1943,31 +1956,33 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
                     },
                     clear=True,
                 ),
-                mock.patch.object(smoke, "bootstrap_sdks", side_effect=_fake_bootstrap),
+                mock.patch.object(zip_consumer, "prepared_lock", side_effect=_expected_location),
                 mock.patch.object(smoke.subprocess, "run", side_effect=_fake_run),
             ):
                 rc = smoke.main([
-                    "--jar", str(jar_path),
+                    "--distribution", str(distribution),
                     "--route", smoke.ROUTE_ID,
                     "--work", str(work),
                     "--result", str(result_path),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(recorded["bootstrap_gradle_home"], gradle_home.resolve())
+            # Windows runners may spell the same TEMP directory via its 8.3 alias.
+            self.assertTrue(recorded["bootstrap_gradle_home"].samefile(gradle_home))
             self.assertNotIn("--offline", recorded["build_cmd"])
-            self.assertEqual(recorded["build_env"]["GRADLE_USER_HOME"], str(gradle_home.resolve()))
+            self.assertTrue(Path(recorded["build_env"]["GRADLE_USER_HOME"]).samefile(gradle_home))
             self.assertIn("-Duser.home=", recorded["build_env"]["JAVA_TOOL_OPTIONS"])
             self.assertIn("-Duser.language=en", recorded["build_env"]["JAVA_TOOL_OPTIONS"])
             proof = json.loads(result_path.read_text(encoding="utf-8"))
             self.assertTrue(proof["passed"])
-            self.assertEqual(proof["sdkMode"], "bootstrapped")
-            self.assertEqual(proof["producer"], sdk.sha256_file(jar_path))
+            self.assertEqual(proof["sdkMode"], "zip-first-use")
+            self.assertEqual(proof["producer"], sdk.sha256_file(distribution))
             self.assertEqual(len(proof["sourceSdk"]), 64)
             self.assertEqual(len(proof["targetSdk"]), 64)
             self.assertEqual(proof["built"], ["ported/build/libs/smoke1182-1.0.0.jar"])
 
     def test_smoke_runner_explicit_lock_fails_closed_and_skips_bootstrap_when_valid(self) -> None:
         import prepare_forge1192_sdk as sdk
+        import zip_consumer
 
         smoke = _load_smoke_runner_module()
         with tempfile.TemporaryDirectory() as td:
@@ -1976,7 +1991,15 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
             jdk21 = _make_fake_jdk(root / "jdk21", "21.0.9")
             gradle_home = root / "gh"
             gradle_home.mkdir()
-            jar_path = _make_minimal_jar(root / "modporter.jar")
+            distribution = root / "modporter-components.zip"
+            (root / "cli/components").mkdir(parents=True)
+            component = _make_minimal_jar(root / "cli/components/forge1192.jar")
+            entry = {"jar": "components/forge1192.jar", "routes": [smoke.ROUTE_ID]}
+            record = json.dumps({"components": {"backend": entry}})
+            (root / "cli/components.lock.json").write_text(record, encoding="utf8")
+            with zipfile.ZipFile(distribution, "w") as zf:
+                zf.write(component, entry["jar"])
+                zf.writestr("components.lock.json", record)
             pins = sdk._load_component_pins(Path(__file__).resolve().parents[2])
 
             env = {
@@ -1987,11 +2010,11 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
             # Missing explicit lock must fail without calling bootstrap_sdks
             with (
                 mock.patch.dict(os.environ, env, clear=True),
-                mock.patch.object(smoke, "bootstrap_sdks") as mock_boot,
+                mock.patch.object(zip_consumer, "prepared_lock") as mock_boot,
             ):
                 with self.assertRaises(FileNotFoundError):
                     smoke.main([
-                        "--jar", str(jar_path),
+                        "--distribution", str(distribution),
                         "--route", smoke.ROUTE_ID,
                         "--work", str(root / "w-missing"),
                         "--result", str(root / "w-missing" / "result.json"),
@@ -2005,11 +2028,11 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
             dst_jar.write_bytes(b"corrupted")
             with (
                 mock.patch.dict(os.environ, {**env, "MODPORTER_FORGE1192_SDK_LOCK": str(lock_path)}, clear=True),
-                mock.patch.object(smoke, "bootstrap_sdks") as mock_boot,
+                mock.patch.object(zip_consumer, "prepared_lock") as mock_boot,
             ):
                 with self.assertRaises(ValueError):
                     smoke.main([
-                        "--jar", str(jar_path),
+                        "--distribution", str(distribution),
                         "--route", smoke.ROUTE_ID,
                         "--work", str(root / "w-tampered"),
                         "--result", str(root / "w-tampered" / "result.json"),
@@ -2023,6 +2046,9 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
             def _fake_run(cmd, cwd=None, env=None, check=False):
                 cmd_list = [str(c) for c in cmd]
                 if "port" in cmd_list:
+                    self.assertEqual(Path(cmd_list[0]), zip_consumer.launcher(distribution.resolve().parent / "cli"))
+                    self.assertEqual(cmd_list[cmd_list.index("--sdk-lock") + 1], str(good_lock.resolve()))
+                    self.assertIn("--offline", cmd_list)
                     out_dir = Path(cmd_list[cmd_list.index("--out") + 1])
                     report_path = Path(cmd_list[cmd_list.index("--report") + 1])
                     (out_dir / "gradle" / "wrapper").mkdir(parents=True, exist_ok=True)
@@ -2048,11 +2074,11 @@ class Forge1192ColdSmokeAndSdkLockTest(unittest.TestCase):
 
             with (
                 mock.patch.dict(os.environ, env, clear=True),
-                mock.patch.object(smoke, "bootstrap_sdks") as mock_boot,
+                mock.patch.object(zip_consumer, "prepared_lock") as mock_boot,
                 mock.patch.object(smoke.subprocess, "run", side_effect=_fake_run),
             ):
                 rc = smoke.main([
-                    "--jar", str(jar_path),
+                    "--distribution", str(distribution),
                     "--route", smoke.ROUTE_ID,
                     "--work", str(root / "w-good"),
                     "--result", str(root / "w-good" / "result.json"),

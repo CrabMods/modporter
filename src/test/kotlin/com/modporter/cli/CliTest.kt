@@ -2,6 +2,15 @@ package com.modporter.cli
 
 import com.github.ajalt.clikt.core.UsageError
 import com.modporter.AppInfo
+import com.modporter.registry.SdkPair
+import com.modporter.routes.MigrationRoutes
+import com.modporter.rules.RulePacks
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
+import java.security.MessageDigest
+import java.util.HexFormat
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -349,5 +358,121 @@ class CliTest {
         val cmd = Forge2Neo()
         cmd.parse(emptyList())
         // Parent command should just be a container
+    }
+
+    @Test
+    fun `routes command and generated migrations registry expose auto-SDK notes without mandatory sdk-lock prompts`() {
+        val sdkRoutes = MigrationRoutes.all.filter { route ->
+            route.rulePacks.any { RulePacks.descriptor(it).requiresSdkPair }
+        }
+        assertTrue(sdkRoutes.any { it.id == "fabric-1.19.2-to-fabric-1.20.1" }, "Missing Fabric 1.19.2 SDK route")
+        for (route in sdkRoutes) {
+            assertTrue(route.note.contains("--experimental"), "Route ${route.id} must retain --experimental: ${route.note}")
+            assertFalse(
+                route.note.contains("Use --experimental and --sdk-lock", ignoreCase = true),
+                "Route ${route.id} must not require manual --sdk-lock: ${route.note}"
+            )
+            assertTrue(
+                route.note.contains("optional", ignoreCase = true),
+                "Route ${route.id} should note optional custom --sdk-lock: ${route.note}"
+            )
+        }
+
+        val captured = ByteArrayOutputStream()
+        val previousOut = System.out
+        try {
+            System.setOut(PrintStream(captured, true, Charsets.UTF_8))
+            RoutesCommand().parse(emptyList())
+        } finally {
+            System.setOut(previousOut)
+        }
+        val rendered = captured.toString(Charsets.UTF_8)
+        assertFalse(rendered.contains("Use --experimental and --sdk-lock", ignoreCase = true), rendered)
+        for (route in sdkRoutes) {
+            assertTrue(rendered.contains("ID: ${route.id};"), "Missing route ${route.id} in CLI output")
+            assertTrue(rendered.contains("  ${route.note}"), "Missing updated note for ${route.id} in CLI output")
+        }
+    }
+
+    @Test
+    fun `optional custom sdk-lock flag still parses and reaches route SDK validation unchanged`() {
+        val sdkDir = tempDir.resolve("custom-sdk").createDirectories()
+        fun writeJar(name: String, entry: String): Pair<String, String> {
+            val jar = sdkDir.resolve(name)
+            JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                out.putNextEntry(JarEntry(entry))
+                out.write(name.toByteArray(Charsets.UTF_8))
+                out.closeEntry()
+            }
+            val sha = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(jar)))
+            return name to sha
+        }
+        val (srcName, srcSha) = writeJar("source-1165.jar", "marker/source.txt")
+        val (dstName, dstSha) = writeJar("target-1182.jar", "marker/target.txt")
+
+        fun writeLock(fileName: String, routeId: String): Path {
+            val lock = sdkDir.resolve(fileName)
+            lock.writeText(
+                """{
+                  "schema": "modporter.sdk-pair.v1",
+                  "route": "$routeId",
+                  "source": {"path": "$srcName", "sha256": "$srcSha"},
+                  "target": {"path": "$dstName", "sha256": "$dstSha"},
+                  "sourceClasspath": [],
+                  "targetClasspath": []
+                }""".trimIndent()
+            )
+            return lock
+        }
+
+        val validLock = writeLock("valid-lock.json", "forge-1.16.5-to-forge-1.18.2")
+        val wrongRouteLock = writeLock("wrong-route.json", "forge-1.18.2-to-forge-1.19.2")
+
+        // 1. Optional --sdk-lock still parses on CLI and resolves through SdkPair on an SDK-backed route.
+        val mod1165 = tempDir.resolve("mod1165").createDirectories()
+        mod1165.resolve("build.gradle").writeText(
+            "plugins { id 'net.minecraftforge.gradle' version '5.1.+' }\n" +
+                "dependencies { minecraft 'net.minecraftforge:forge:1.16.5-36.2.34' }\n"
+        )
+        val req = resolveMigrationRequest(mod1165, "forge@1.16.5", "forge@1.18.2", null, allowExperimental = true)
+        val resolved = SdkPair.resolve(validLock, req.context)
+        assertEquals(sdkDir.resolve(srcName).toRealPath(), resolved?.source)
+        assertEquals(sdkDir.resolve(dstName).toRealPath(), resolved?.target)
+
+        // 2. CLI AnalyzeCommand and PortCommand parse --sdk-lock and enforce exact SDK lock validation.
+        val mismatch = assertFailsWith<UsageError> {
+            AnalyzeCommand().parse(listOf(
+                "--src", mod1165.toString(),
+                "--from", "forge@1.16.5",
+                "--to", "forge@1.18.2",
+                "--experimental",
+                "--sdk-lock", wrongRouteLock.toString()
+            ))
+        }
+        assertTrue(mismatch.message?.contains("SDK lock schema or route mismatch") == true, mismatch.message)
+
+        val portMismatch = assertFailsWith<UsageError> {
+            PortCommand().parse(listOf(
+                "--src", mod1165.toString(),
+                "--from", "forge@1.16.5",
+                "--to", "forge@1.18.2",
+                "--experimental",
+                "--dry-run",
+                "--sdk-lock", wrongRouteLock.toString()
+            ))
+        }
+        assertTrue(portMismatch.message?.contains("SDK lock schema or route mismatch") == true, portMismatch.message)
+
+        // 3. Passing --sdk-lock to a non-SDK route still produces the exact existing refusal.
+        val miniMod = setupMiniMod()
+        val unusedLockErr = assertFailsWith<UsageError> {
+            AnalyzeCommand().parse(listOf(
+                "--src", miniMod.toString(),
+                "--from", "forge@1.20.1",
+                "--to", "neoforge@1.21.1",
+                "--sdk-lock", validLock.toString()
+            ))
+        }
+        assertTrue(unusedLockErr.message?.contains("does not consume --sdk-lock") == true, unusedLockErr.message)
     }
 }
