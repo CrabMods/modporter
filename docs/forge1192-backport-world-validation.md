@@ -4,7 +4,23 @@ This experimental route converts a Java source project from Forge 47.4.0
 to 43.5.0. It uses Mojang mappings, Java 17, Gradle 8.8 and ForgeGradle 6.0.54.
 Work on a copy. The route does not convert compiled mods or existing saves.
 
-## Prepare a lock
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+ and JDK 17.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.20.1 --to forge@1.19.2 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.20.1 --to forge@1.19.2` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 Use a checkout of the same ModPorter version as the component ZIP.
 From the checkout, run the following command with Python 3.12 and the
@@ -18,12 +34,6 @@ The first run downloads the two Forge development kits and resolves their
 libraries. Keep the generated SDK lock beside its bundle. Extract the component
 ZIP and run the launcher from that directory with Java 21 on PATH. On Windows
 use `.\modporter.cmd`.
-
-~~~sh
-./modporter port --from forge@1.20.1 --to forge@1.19.2 --experimental --offline \
-  --sdk-lock /path/to/work/sdk/sdk-lock.json --src /path/to/source-copy \
-  --out /path/to/converted --report /path/to/report.md
-~~~
 
 Review the report before building the converted project with its Gradle
 wrapper and JDK 17. Check each third-party dependency against the target
