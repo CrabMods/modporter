@@ -7,6 +7,9 @@ on:
     paths:
       - docs/tested-mods.json
       - docs/strict-*.json
+      - docs/verification-*.json
+      - scripts/release_coverage.py
+      - scripts/release_scope.py
       - backends/*/component.json
       - scripts/components.py
       - src/test/resources/benchmarks/real-mods.tsv
@@ -50,6 +53,14 @@ jobs:
           REQUESTED_TAG: ${{ github.event.release.tag_name || inputs.release-tag }}
         run: |
           set -euo pipefail
+          if [[ -z "$REQUESTED_TAG" ]]; then
+            packaged=$(python -c 'import json; print(json.load(open("docs/distribution.json"))["tag"])')
+            source_version=$(sed -n 's/^version = "\([0-9.]*\)"/v\1/p' build.gradle.kts)
+            if [[ "$packaged" != "$source_version" ]]; then
+              echo "Wait for public verification before advancing the current distribution"
+              exit 0
+            fi
+          fi
           synced_files=(
             README.md
             docs/distribution.json
@@ -77,6 +88,7 @@ jobs:
             else
               python -B scripts/update_release_readme.py
             fi
+            python -B scripts/update_release_readme.py --check
             if git diff --quiet -- "${synced_files[@]}"; then exit 0; fi
             author_name=$(git show -s --format=%an HEAD)
             author_email=$(git show -s --format=%ae HEAD)

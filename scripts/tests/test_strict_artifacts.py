@@ -308,17 +308,29 @@ class ArtifactReuseTest(unittest.TestCase):
                 zf.writestr("routes/migrations.json", json.dumps([
                     {"id": "forge-1.18.2-to-forge-1.19.2", "from": "forge@1.18.2", "to": "forge@1.19.2", "status": "EXPERIMENTAL"}
                 ]))
-            jar_sha = sha256(jar)
-            suite["producerSha256"] = jar_sha
+            import hashlib
+            cz = root / "components.zip"
+            files = {"core/engine.jar": jar.read_bytes(), "core/modporter.jar": b"", "modporter": b"start",
+                     "modporter.cmd": b"start", "sdk/scripts/zip_sdk.py": b"setup"}
+            with zipfile.ZipFile(jar, "w") as zf:
+                zf.writestr("modporter-version.properties", "version=1.0.0")
+            files["core/modporter.jar"] = jar.read_bytes()
+            def write_archive():
+                with zipfile.ZipFile(cz, "w") as zf:
+                    for name, value in files.items():
+                        zf.writestr(name, value)
+                    zf.writestr("components.lock.json", json.dumps({"api":1, "format":1, "version":"1.0.0",
+                        "components":{}, "files":{k:hashlib.sha256(v).hexdigest() for k,v in files.items()}}))
+            write_archive()
+            producer = sha256(cz)
+            suite["producerSha256"] = producer
             for c in suite["cases"][:3]:
-                c["testedProducerSha256"] = jar_sha
+                c["testedProducerSha256"] = producer
             sp = root / "suite.json"
             sp.write_text(json.dumps(suite), encoding="utf-8")
-            cz = root / "components.zip"
-            with zipfile.ZipFile(cz, "w") as zf:
-                zf.writestr("components.lock.json", json.dumps({"producerSha256": jar_sha}))
-            self.assertEqual(rs.verify_forge1192_package_binding(sp, jar, cz), jar_sha)
-            with zipfile.ZipFile(cz, "w") as zf:
-                zf.writestr("components.lock.json", json.dumps({"producerSha256": "0" * 64}))
+            self.assertEqual(rs.verify_forge1192_package_binding(sp, cz), producer)
+            # Changing only the launcher must invalidate the tested distribution.
+            files["modporter"] = b"changed"
+            write_archive()
             with self.assertRaises(ValueError):
-                rs.verify_forge1192_package_binding(sp, jar, cz)
+                rs.verify_forge1192_package_binding(sp, cz)

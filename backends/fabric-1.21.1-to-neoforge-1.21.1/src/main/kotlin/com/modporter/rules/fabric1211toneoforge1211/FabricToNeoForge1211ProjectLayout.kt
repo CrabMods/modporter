@@ -1,6 +1,6 @@
 package com.modporter.rules.fabric1211toneoforge1211
 
-import java.nio.file.Files
+import java.io.IOException
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -10,10 +10,6 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import kotlin.io.path.extension
-import kotlin.io.path.isDirectory
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
 
 /**
@@ -60,6 +56,7 @@ internal object FabricToNeoForge1211ProjectLayout {
         val languageAdapters: Map<String, String> = emptyMap(),
         val jars: List<String> = emptyList(),
         val nonDefaultEntrypointAdapters: List<String> = emptyList(),
+        val hasLoomInjectedInterfaces: Boolean = false,
     ) {
         /** NeoForge FML requires modId to match ^[a-z][a-z0-9_]{1,63}$ (hyphens are invalid). */
         val neoForgeId: String
@@ -76,6 +73,7 @@ internal object FabricToNeoForge1211ProjectLayout {
     data class ProjectInfo(
         val root: Path,
         val javaRoots: List<Path>,
+        val allJavaFiles: List<Path>,
         val resourceRoots: List<Path>,
         val hasSplitClientSources: Boolean,
         val fabricModJson: Path?,
@@ -92,15 +90,6 @@ internal object FabricToNeoForge1211ProjectLayout {
         val primaryResourceRoot: Path
             get() = resourceRoots.firstOrNull() ?: root.resolve("src/main/resources")
 
-        val allJavaFiles: List<Path>
-            get() = javaRoots.filter { it.isDirectory() }.flatMap { dir ->
-                Files.walk(dir).use { stream ->
-                    stream.filter { it.isRegularFile() && it.extension == "java" }
-                        .sorted()
-                        .toList()
-                }
-            }.distinct()
-
         fun relativeUnix(path: Path): String =
             path.toAbsolutePath().normalize().relativeTo(root.toAbsolutePath().normalize()).toString().replace('\\', '/')
     }
@@ -110,11 +99,11 @@ internal object FabricToNeoForge1211ProjectLayout {
     )
     private val QUOTED_LITERAL = Regex("""['"]([^'"]+)['"]""")
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
+    fun parseProperties(projectDir: Path, files: Fabric1211ProjectFiles = Fabric1211ProjectFiles(projectDir)): Map<String, String> {
         val propsFile = projectDir.resolve("gradle.properties")
-        if (!propsFile.isRegularFile()) return emptyMap()
+        if (!files.exists(propsFile)) return emptyMap()
         val result = linkedMapOf<String, String>()
-        for (raw in propsFile.readText().lineSequence()) {
+        for (raw in files.read(propsFile).lineSequence()) {
             val line = raw.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
             val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
@@ -139,12 +128,12 @@ internal object FabricToNeoForge1211ProjectLayout {
         }
     }
 
-    private fun extractEntrypointList(obj: JsonObject?, key: String): List<String> {
+    private fun extractEntrypointList(obj: JsonObject?, key: String, props: Map<String, String>): List<String> {
         val arr = obj?.get(key) as? JsonArray ?: return emptyList()
         return arr.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["value"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["value"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }
@@ -228,42 +217,45 @@ internal object FabricToNeoForge1211ProjectLayout {
             else -> null
         }
         val contact = obj["contact"] as? JsonObject
-        val homepage = contact?.get("homepage")?.jsonPrimitive?.content
-        val sources = contact?.get("sources")?.jsonPrimitive?.content
-        val issues = contact?.get("issues")?.jsonPrimitive?.content
-        val icon = (obj["icon"] as? JsonPrimitive)?.content
-        val environment = obj["environment"]?.jsonPrimitive?.content ?: "*"
+        val homepage = contact?.get("homepage")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val sources = contact?.get("sources")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val issues = contact?.get("issues")?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val icon = (obj["icon"] as? JsonPrimitive)?.content?.let { resolvePropertyTemplate(it, props) }
+        val environment = (obj["environment"] as? JsonPrimitive)?.content?.let { resolvePropertyTemplate(it, props) } ?: "*"
         val epObj = obj["entrypoints"] as? JsonObject
-        val mainEp = extractEntrypointList(epObj, "main")
-        val clientEp = extractEntrypointList(epObj, "client")
-        val serverEp = extractEntrypointList(epObj, "server")
+        val mainEp = extractEntrypointList(epObj, "main", props)
+        val clientEp = extractEntrypointList(epObj, "client", props)
+        val serverEp = extractEntrypointList(epObj, "server", props)
         val otherEp = linkedMapOf<String, List<String>>()
         if (epObj != null) {
             for (k in epObj.keys) {
                 if (k !in setOf("main", "client", "server")) {
-                    otherEp[k] = extractEntrypointList(epObj, k)
+                    otherEp[k] = extractEntrypointList(epObj, k, props)
                 }
             }
         }
-        val accessWidener = obj["accessWidener"]?.jsonPrimitive?.content
-        val depends = extractStringMap(obj, "depends")
-        val suggests = extractStringMap(obj, "suggests")
+        val accessWidener = obj["accessWidener"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
+        val depends = extractStringMap(obj, "depends").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
+        val suggests = extractStringMap(obj, "suggests").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
         val rawMixins = (obj["mixins"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["config"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["config"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }.orEmpty()
-        val languageAdapters = extractStringMap(obj, "languageAdapters")
+        val languageAdapters = extractStringMap(obj, "languageAdapters").mapValues { (_, v) -> resolvePropertyTemplate(v, props) }
         val jars = (obj["jars"] as? JsonArray)?.mapNotNull { el ->
             when (el) {
-                is JsonPrimitive -> el.content
-                is JsonObject -> el["file"]?.jsonPrimitive?.content
+                is JsonPrimitive -> resolvePropertyTemplate(el.content, props)
+                is JsonObject -> el["file"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) }
                 else -> null
             }
         }.orEmpty()
         val nonDefaultEntrypointAdapters = extractNonDefaultEntrypointAdapters(epObj)
+        val customObj = obj["custom"] as? JsonObject
+        val injectedIfaces = customObj?.get("loom:injected_interfaces") as? JsonObject
+        val hasLoomInjectedInterfaces = injectedIfaces != null && injectedIfaces.isNotEmpty()
         return FabricMetadata(
             id = id,
             version = version,
@@ -287,59 +279,61 @@ internal object FabricToNeoForge1211ProjectLayout {
             languageAdapters = languageAdapters,
             jars = jars,
             nonDefaultEntrypointAdapters = nonDefaultEntrypointAdapters,
+            hasLoomInjectedInterfaces = hasLoomInjectedInterfaces,
         )
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
-        val root = projectDir.toAbsolutePath().normalize()
+    fun inspect(
+        projectDir: Path,
+        files: Fabric1211ProjectFiles = Fabric1211ProjectFiles(projectDir.toAbsolutePath()),
+    ): ProjectInfo {
+        val root = files.root
+        owned(root == projectDir.toAbsolutePath(), "Project root changed during migration")
         val buildFile = root.resolve("build.gradle")
         val buildKts = root.resolve("build.gradle.kts")
-        val buildText = if (buildFile.isRegularFile()) buildFile.readText() else null
-        val props = parseProperties(root)
+        val buildText = if (files.exists(buildFile)) files.read(buildFile) else null
+        val props = parseProperties(root, files)
 
-        val javaRels = linkedSetOf("src/main/java")
-        val resRels = linkedSetOf("src/main/resources")
-
-        val hasSplitClient = (buildText?.contains("splitEnvironmentSourceSets") == true) ||
-            root.resolve("src/client/java").isDirectory() ||
-            root.resolve("src/client/resources").isDirectory()
-        if (hasSplitClient) {
-            if (root.resolve("src/client/java").isDirectory()) javaRels.add("src/client/java")
-            if (root.resolve("src/client/resources").isDirectory()) resRels.add("src/client/resources")
-        }
-
-        if (buildText != null) {
-            for (m in SRC_DIR_PLUS_EQ.findAll(buildText)) {
-                val target = if (m.groupValues[1] == "java") javaRels else resRels
-                for (lit in QUOTED_LITERAL.findAll(m.groupValues[2])) {
-                    val rel = lit.groupValues[1].trim()
-                    if (rel.isNotEmpty()) target.add(rel)
-                }
+        val javaRels = linkedSetOf("src/main/java", "src/client/java")
+        val resRels = linkedSetOf("src/main/resources", "src/client/resources")
+        for (m in SRC_DIR_PLUS_EQ.findAll(buildText.orEmpty())) {
+            val target = if (m.groupValues[1] == "java") javaRels else resRels
+            val values = m.groupValues[2].split(',')
+            for (value in values) {
+                val literal = value.trim()
+                val rel = QUOTED_LITERAL.matchEntire(literal)?.groupValues?.get(1)
+                owned(rel != null && literal.first() == literal.last() && '$' !in rel,
+                    "Source directory must be a single literal")
+                target.add(checkNotNull(rel))
             }
         }
-
-        val existingJava = javaRels.map { root.resolve(it) }.filter { it.isDirectory() }
-        val existingRes = resRels.map { root.resolve(it) }.filter { it.isDirectory() }
-        val javaRoots = existingJava.ifEmpty { listOf(root.resolve("src/main/java")) }
-        val resRoots = existingRes.ifEmpty { listOf(root.resolve("src/main/resources")) }
-
-        val fabricModJson = resRoots.map { it.resolve("fabric.mod.json") }.firstOrNull { it.isRegularFile() }
-        val metadata = fabricModJson?.let { parseMetadata(it.readText(), props) }
+        val javaDirs = javaRels.map { files.child(root, it) }
+        val resourceDirs = resRels.map { files.child(root, it) }
+        val dirs = javaDirs + resourceDirs
+        owned(dirs.none { path -> dirs.count { path.startsWith(it) } > 1 }, "Overlapping source roots")
+        val javaRoots = javaDirs.filter(files::directory).ifEmpty { listOf(javaDirs.first()) }
+        val resRoots = resourceDirs.filter(files::directory).ifEmpty { listOf(resourceDirs.first()) }
+        val hasSplitClient = buildText?.contains("splitEnvironmentSourceSets") == true ||
+            javaDirs[1] in javaRoots || resourceDirs[1] in resRoots
+        val fabricModJson = files.resource(resRoots, "fabric.mod.json")
+        val metadata = fabricModJson?.let { parseMetadata(files.read(it), props) }
         val mixins = mutableListOf<MixinDeclaration>()
 
         if (fabricModJson != null) {
-            val obj = runCatching { Json.parseToJsonElement(fabricModJson.readText()).jsonObject }.getOrNull()
+            val obj = runCatching { Json.parseToJsonElement(files.read(fabricModJson)).jsonObject }.getOrNull()
             val mixinArray = obj?.get("mixins") as? JsonArray
             if (mixinArray != null) {
                 for (el in mixinArray) {
                     val (cfgName, env) = when (el) {
-                        is JsonPrimitive -> el.content to "*"
-                        is JsonObject -> (el["config"]?.jsonPrimitive?.content ?: continue) to
-                            (el["environment"]?.jsonPrimitive?.content ?: "*")
+                        is JsonPrimitive -> resolvePropertyTemplate(el.content, props) to "*"
+                        is JsonObject -> (el["config"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) } ?: continue) to
+                            (el["environment"]?.jsonPrimitive?.content?.let { resolvePropertyTemplate(it, props) } ?: "*")
                         else -> continue
                     }
-                    val cfgPath = resRoots.map { it.resolve(cfgName) }.firstOrNull { it.isRegularFile() }
-                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(p.readText()).jsonObject }.getOrNull() }
+                    owned(cfgName != "fabric.mod.json" && cfgName.endsWith(".json") &&
+                        mixins.none { it.configName == cfgName }, "Invalid or duplicate Mixin configuration")
+                    val cfgPath = files.resource(resRoots, cfgName)
+                    val cfgObj = cfgPath?.let { p -> runCatching { Json.parseToJsonElement(files.read(p)).jsonObject }.getOrNull() }
                     val pkg = cfgObj?.get("package")?.jsonPrimitive?.content
                     val plugin = cfgObj?.get("plugin")?.jsonPrimitive?.content
                     val refmap = cfgObj?.get("refmap")?.jsonPrimitive?.content
@@ -355,6 +349,7 @@ internal object FabricToNeoForge1211ProjectLayout {
         return ProjectInfo(
             root = root,
             javaRoots = javaRoots,
+            allJavaFiles = javaRoots.flatMap(files::javaFiles),
             resourceRoots = resRoots,
             hasSplitClientSources = hasSplitClient,
             fabricModJson = fabricModJson,
@@ -363,15 +358,16 @@ internal object FabricToNeoForge1211ProjectLayout {
             mixinDeclarations = mixins,
             properties = props,
             buildGradleText = buildText,
-            hasBuildGradleKts = buildKts.isRegularFile(),
+            hasBuildGradleKts = files.exists(buildKts),
         )
     }
 
-    fun isFabricProject(projectDir: Path): Boolean {
-        val root = projectDir.toAbsolutePath().normalize()
-        val hasBuild = root.resolve("build.gradle").isRegularFile() || root.resolve("build.gradle.kts").isRegularFile()
-        if (!hasBuild) return false
-        val info = inspect(root)
-        return info.fabricModJson != null || (info.buildGradleText?.contains("fabric-loom") == true)
+    fun isFabricProject(projectDir: Path): Boolean = try {
+        val info = inspect(projectDir)
+        (info.buildGradleText != null || info.hasBuildGradleKts) &&
+            (info.fabricModJson != null || info.buildGradleText?.contains("fabric-loom") == true)
+    } catch (_: IOException) {
+        // A path violation must reach the pass and become a blocking rule outcome.
+        true
     }
 }
