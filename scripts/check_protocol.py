@@ -831,23 +831,41 @@ def binding_arms(tokens, limit=None):
         return next((start for start, visible, stop in reversed(declarations.get(name, ()))
                      if visible <= at < stop), name)
 
-    def expand(name, at):
-        start = resolve(name, at)
-        return start, [arm for rhs, arms in raw_arms.get(start, {}).items() if rhs < at for arm in arms]
-
+    # A branch can declare the tuple returned by an enclosing initializer.
+    # Index the entire scope before looking up any component source.
     for start, name, stop, rhs, path in tokens.bindings(limit):
         # A local shadows its enclosing binding only after its initializer.
         # Later assignments to the same declaration do not move that boundary.
-        if rhs is None or rhs >= limit:
+        if rhs is None:
             arms, visible = [], start + 1
         else:
-            arms, visible = tokens.value_arms(rhs, min(stop, limit))
+            # A write at the limit can itself be part of this initializer.
+            arms, visible = tokens.value_arms(rhs, stop)
         if start not in raw_arms:
             declarations[name].append((start, visible, stop))
             raw_arms[start] = {}
-        if arms:
-            raw_arms[start][rhs] = list(component_arms(tokens, arms, path, expand)) if path else arms
-    return raw_arms, resolve
+        if arms and visible <= limit:
+            raw_arms[start][rhs] = arms, path
+
+    projected, seen = {}, set()
+
+    def expand(name, at):
+        start = resolve(name, at)
+        return start, [arm for rhs in raw_arms.get(start, ()) if rhs < at for arm in project(start, rhs)]
+
+    def project(start, rhs):
+        key = start, rhs
+        if key in seen:
+            return []
+        if key not in projected:
+            arms, path = raw_arms[start][rhs]
+            seen.add(key)
+            projected[key] = list(component_arms(tokens, arms, path, expand)) if path else arms
+            seen.remove(key)
+        return projected[key]
+
+    return {start: {rhs: project(start, rhs) for rhs in sources}
+            for start, sources in raw_arms.items()}, resolve
 
 
 def journal_bindings(tokens, pos, journal):
@@ -1092,24 +1110,71 @@ def writer_shadow(tokens, body, use, name):
     for i in range(body + 1, use):
         if tokens.word(i) == "{" and tokens.close.get(i, 0) > use and name in tokens.parameters(i + 1):
             binding = i
-    for start, local, stop, rhs, path in tokens.bindings(use):
-        if local != name or not binding < start < use < stop:
-            continue
-        if rhs is not None:
-            arms, visible = tokens.value_arms(rhs, stop)
-            if use < visible:
-                continue  # The initializer still sees the enclosing writer.
-            if any(name in tokens.words[first:end] for first, end in component_arms(tokens, arms, path)):
-                continue  # A local alias of the same writer still publishes.
-        binding = start
-    return binding if binding != body else None
+    assignments, resolve = binding_arms(tokens, use)
+    word = tokens.word
+
+    def refers_to_writer(symbol, at, seen):
+        start = resolve(symbol, at)
+        parameter = binding if symbol == name and binding <= at else body
+        if not isinstance(start, int) or start < parameter:
+            return symbol == name and parameter == body
+        for rhs, arms in assignments[start].items():
+            key = start, rhs
+            if rhs < at and key not in seen and any(aliases(a, b, seen | {key}) for a, b in arms):
+                return True
+        return False
+
+    def aliases(first, end, seen, parameters=None):
+        def reference(i):
+            if parameters and word(i) in parameters:
+                return parameters[word(i)]
+            return refers_to_writer(word(i), i, seen)
+
+        first, end = tokens.unwrap(first, end)
+        if first + 1 == end:
+            return reference(first)
+
+        # also/apply return the receiver. let returns the lambda result.
+        brace = tokens.open.get(end - 1)
+        if brace is not None and word(brace) == "{" and word(brace - 2) == ".":
+            method = word(brace - 1)
+            if method in ("also", "apply"):
+                return aliases(first, brace - 2, seen, parameters)
+            if method == "let":
+                result = brace + 1
+                param = "it"
+                if word(result + 1) == "->":
+                    param, result = word(result), result + 2
+                receiver = aliases(first, brace - 2, seen, parameters)
+                return aliases(result, end - 1, seen, {**(parameters or {}), param: receiver})
+
+        # A buffer copies data even when its constructor reads the writer.
+        # A stream adapter instead forwards writes to its first argument.
+        head = first + (word(first) == "new")
+        while head + 2 < end and word(head + 1) == "." and word(head + 2).isidentifier():
+            head += 2
+        if word(head + 1) == "(" and tokens.close.get(head + 1) == end - 1:
+            if word(head) in ("StringBuilder", "StringBuffer", "StringWriter", "CharArrayWriter",
+                              "ByteArrayOutputStream"):
+                return False
+            if word(head) in ("BufferedWriter", "PrintWriter", "OutputStreamWriter"):
+                arms, _ = tokens.value_arms(head + 2, end - 1)
+                return any(aliases(a, b, seen, parameters) for a, b in arms)
+        # An unknown wrapper may still forward the writer.
+        return any(reference(i) for i in range(first, end)
+                   if word(i).isidentifier() and word(i - 1) != "." and word(i + 1) != "(")
+
+    if refers_to_writer(name, use, set()):
+        return None
+    start = resolve(name, use)
+    return max(binding, start) if isinstance(start, int) else binding
 
 
 def use_lambda(tokens, i):
     """Locate the lambda passed to .use, including a grouped or named block argument."""
     if tokens.words[i:i + 2] != [".", "use"]:
         return None
-    i += 2
+    i = tokens.generics(i + 2)
     end = None
     if tokens.words[i:i + 2] == ["(", ")"]:
         i += 2  # Empty argument list before a trailing lambda.

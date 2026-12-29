@@ -1410,6 +1410,41 @@ class ProtocolTest(unittest.TestCase):
             self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
                              "unjournaled_loop")
 
+    def test_fabric_generic_use_blocks(self):
+        for call in ["use<java.io.BufferedWriter, Unit>(block = ((publish@ BODY)))",
+                     "use<java.io.BufferedWriter, Unit> BODY",
+                     "use<java.io.BufferedWriter, Unit>() BODY",
+                     "use<Map<String, java.io.BufferedWriter>, Unit> publish@ BODY",
+                     "use<java.io.BufferedWriter, List<List<Unit>>>() publish@ BODY"]:
+            body = "{ sink -> chunks.forEach { sink.append(it) } }"
+            source = "fun flush() { Files.newBufferedWriter(file)." + call.replace("BODY", body) + " }"
+            self.fabric_pair(source, source.replace("Files.newBufferedWriter(file)", "StringWriter()"),
+                             "unjournaled_loop")
+
+    def test_fabric_recursive_writer_aliases(self):
+        for local in ["val both = Pair(A, B); val (sink, _) = both",
+                      "val both = Pair(A, B); val copy = both; val (sink, _) = copy",
+                      "val (sink, _) = if (ok) { val both = Pair(A, B); both } else Pair(StringBuilder(), 0)"]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      + local + "; sink.append(it) } } }")
+            self.fabric_pair(source.replace("A, B", "sink, 0"), source.replace("A, B", "StringBuilder(), sink"),
+                             "unjournaled_loop")
+
+    def test_fabric_writer_adapters_and_buffer_copies(self):
+        for alias, buffer in [
+            ("sink", "StringBuilder(sink.toString())"),
+            ("sink.also { it.flush() }", "java.lang.StringBuffer(sink.toString())"),
+            ("sink.apply { flush() }", "StringWriter(sink.toString().length)"),
+            ("sink.let { it }", "CharArrayWriter(sink.toString().length)"),
+            ("java.io.BufferedWriter(sink)", "ByteArrayOutputStream(sink.toString().length)"),
+            ("PrintWriter((sink))", "StringBuilder(sink.toString()).also { log(it) }"),
+            ("OutputStreamWriter(sink)", "sink.let { StringBuilder(it.toString()) }"),
+            ("sink.let { BufferedWriter(it) }", "sink.let { s -> StringBuilder(s.toString()) }"),
+        ]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val sink = EXPR; sink.append(it) } } }")
+            self.fabric_pair(source.replace("EXPR", alias), source.replace("EXPR", buffer), "unjournaled_loop")
+
     def test_fabric_writer_alias_initializers(self):
         for alias, buffer in [
             ("(sink, _) = Pair(sink, 0)", "(sink, _) = Pair(StringBuilder(), sink)"),
@@ -1496,6 +1531,14 @@ class ProtocolTest(unittest.TestCase):
                              self.fabric_journal(prefix.replace("A", "staged").replace("B", "live")),
                              "unjournaled_loop")
 
+    def test_fabric_branch_local_tuple_destinations(self):
+        for arm in ["val both = Pair(live, staged); both",
+                    "val (both, _) = Pair(Pair(live, staged), 0); both"]:
+            source = self.fabric_journal("val journal = alias; val again: Path; val (a, _) = if (ok) { "
+                                         + arm + " } else Pair(staged, live); again = a")
+            self.fabric_pair(source, source.replace("Pair(live, staged)", "Pair(staged, live)"),
+                             "unjournaled_loop")
+
     def test_fabric_branch_local_aliases_and_conditional_journals(self):
         local = "{ val branchAlias = live; again = branchAlias }"
         for branch in ["if (c) ARM else { again = other }", "if (c) again = other else ARM",
@@ -1560,6 +1603,14 @@ class ProtocolTest(unittest.TestCase):
         ]:
             source = 'fun probe() { ' + local + '; Regex("^$sig") }'
             self.fabric_pair(source.replace("BAD", '"//"'), source.replace("BAD", '"v"'),
+                             "adopted GradleDslParser regressed")
+
+    def test_fabric_branch_local_tuple_regex(self):
+        for arm in ['val both = Pair("//", 0); both',
+                    'val both = Pair("//", 0); val copy = both; copy']:
+            source = ('fun probe() { val (sig, _) = if (ok) { ' + arm
+                      + ' } else Pair("x", 0); Regex("^$sig") }')
+            self.fabric_pair(source, source.replace('Pair("//", 0)', 'Pair("v", "//")'),
                              "adopted GradleDslParser regressed")
 
     def test_fabric_delegated_parent_and_getter_bodies(self):
