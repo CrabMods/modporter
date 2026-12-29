@@ -25,6 +25,8 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
+import java.lang.reflect.InvocationTargetException
+import java.net.URLClassLoader
 import java.util.jar.JarFile
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -32,9 +34,11 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
+import javax.tools.ToolProvider
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -332,11 +336,16 @@ class FabricToForge1182Test {
         for (text in listOf(common, hooks)) assertFalse("net.fabricmc" in text)
         assertTrue("@net.minecraftforge.fml.common.Mod(\"route_fixture\")" in root.read(entry))
         assertFalse("@net.minecraftforge.fml.common.Mod" in common || "public Bootstrap()" in common)
-        assertTrue("RegistryEvent.Register<net.minecraft.world.item.Item>" in common && "mpItem.setRegistryName(mpKey)" in common && "new net.minecraft.world.item.Item(" in common)
+        val item = "net.minecraft.world.item.Item"
+        val listener = common.indexOf("getModEventBus().addGenericListener($item.class")
+        val body = common.indexOf("RegistryEvent.Register<$item> mpEvent) -> { final var mpItem = new $item(")
+        assertTrue(common.indexOf("final var mpKey =") in 0 until listener && listener < body, common)
+        assertTrue(common.indexOf("new $item(") > body, common)
+        assertTrue("mpEvent.getRegistry().register(mpItem.setRegistryName(mpKey))" in common)
         assertTrue("MinecraftForge.EVENT_BUS.addListener" in common && "ServerStartedEvent" in common)
         assertTrue("ServerTickEvent" in common && "Phase.END" in common && "mpEvent.getServer()" in common && "ServerLifecycleHooks.getCurrentServer()" in common)
         assertTrue("CreativeModeTab(\"route_fixture.gadgets\")" in common && "makeIcon()" in common && ".tab(GROUP)" in common && "Items.STICK" in common)
-        assertTrue("getModEventBus().addGenericListener" in common && "net.minecraft.client." !in common)
+        assertFalse("net.minecraft.client." in common)
         assertTrue("Unpooled.buffer()" in common && "mpPlayer.connection.send(new net.minecraft.network.protocol.game.ClientboundCustomPayloadPacket(mpChannel, mpData))" in common)
         assertTrue("Dist.CLIENT" in hooks && "EventBusSubscriber.Bus.MOD" in hooks && "FMLClientSetupEvent" in hooks)
         assertTrue("ClientRegistry.registerKeyBinding(new net.minecraft.client.KeyMapping" in hooks)
@@ -345,6 +354,48 @@ class FabricToForge1182Test {
         assertTrue("ServerboundCustomPayloadPacket(mpChannel, mpData)" in hooks)
         for (body in listOf("frames++", "ticks++", "Extra line", "getPort()")) {
             assertEquals(1, Regex(Regex.escape(body)).findAll(common + hooks).count())
+        }
+    }
+
+    @Test fun frozenRegistryDefersItemConstructionUntilItemDispatchInSourceOrder() {
+        val root = project()
+        // Exercise the mod bus independently of the game-bus callbacks.
+        val source = root.read(main).lines().filterNot {
+            "ServerLifecycleEvents.SERVER_STARTED" in it || "ServerTickEvents.END_SERVER_TICK" in it
+        }
+        val first = source.single { "Registry.register(" in it }
+        val second = first.replace("\"token\"", "\"alpha\"").replace(".tab(GROUP)", "")
+        root.put(main, source.joinToString("\n").replace(first, "$first\n$second"))
+        val result = pass().apply(root)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+
+        val classes = Files.createDirectory(temp.resolve("registry-classes"))
+        val compiler = requireNotNull(ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "-proc:none", "--release", "17",
+            "-classpath", sdk.target.toString(), "-d", classes.toString(),
+            root.resolve(main).toString(), root.resolve(entry).toString()))
+        val urls = arrayOf(classes.toUri().toURL(), sdk.target.toUri().toURL())
+        URLClassLoader(urls, ClassLoader.getPlatformClassLoader()).use { loader ->
+            val event = loader.loadClass("net.minecraftforge.event.RegistryEvent")
+            val trace = event.getField("trace").get(null) as List<*>
+            val item = loader.loadClass("net.minecraft.world.item.Item")
+            val properties = loader.loadClass("net.minecraft.world.item.Item\$Properties")
+            fun assertFrozen() {
+                val failure = assertFailsWith<InvocationTargetException> {
+                    item.getConstructor(properties).newInstance(properties.getConstructor().newInstance())
+                }
+                assertIs<IllegalStateException>(failure.cause)
+            }
+
+            assertFrozen()
+            loader.loadClass("org.example.BootstrapForgeEntry").getConstructor().newInstance()
+            assertTrue(trace.isEmpty(), "Installing listeners must not construct or register items")
+            event.getMethod("postItems").invoke(null)
+            assertEquals(listOf(
+                "construct:route_fixture.gadgets", "register:route_fixture:token",
+                "construct:plain", "register:route_fixture:alpha",
+            ), trace)
+            assertFrozen()
         }
     }
 

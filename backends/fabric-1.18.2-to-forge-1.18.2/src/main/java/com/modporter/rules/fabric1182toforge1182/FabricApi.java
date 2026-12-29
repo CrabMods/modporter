@@ -235,12 +235,11 @@ final class FabricApi {
             props = builder.getScope().orElseThrow();
         }
         creation(props, yarn ? "Item.Settings" : "Item.Properties", 0, rule);
-        // The receiver is the proven static Registry.ITEM. Evaluate the key and
-        // item once in source order before installing the typed mod-bus listener.
+        // Capture the key in source order. Forge unfreezes the item registry only at dispatch.
         String listener = "{ final var mpKey = new " + Networking.LOCATION + "(\"" + id + "\", \"" + path +
-                "\"); final var mpItem = new " + ITEM + "(new " + ITEM + ".Properties()" + tab + "); " +
-                MOD_BUS + ".addGenericListener(" + ITEM + ".class, (" + FORGE + "event.RegistryEvent.Register<" +
-                ITEM + "> mpEvent) -> { mpEvent.getRegistry().register(mpItem.setRegistryName(mpKey)); }); }";
+                "\"); " + MOD_BUS + ".addGenericListener(" + ITEM + ".class, (" + FORGE +
+                "event.RegistryEvent.Register<" + ITEM + "> mpEvent) -> { final var mpItem = new " + ITEM +
+                "(new " + ITEM + ".Properties()" + tab + "); mpEvent.getRegistry().register(mpItem.setRegistryName(mpKey)); }); }";
         edits.rewrite(statement, rule, listener);
     }
 

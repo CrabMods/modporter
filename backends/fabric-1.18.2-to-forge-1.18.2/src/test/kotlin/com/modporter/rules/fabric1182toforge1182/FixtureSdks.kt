@@ -35,7 +35,8 @@ internal object FixtureSdks {
         "net.minecraft.world.item.CreativeModeTab" to """
             public abstract class CreativeModeTab {
                 public static CreativeModeTab TAB_TOOLS;
-                public CreativeModeTab(String label) {}
+                public final String label;
+                public CreativeModeTab(String label) { this.label = label; }
                 public abstract ItemStack makeIcon();
             }
         """,
@@ -146,6 +147,21 @@ internal object FixtureSdks {
     )
 
     private val forge = game + mapOf(
+        "net.minecraft.world.item.Item" to """
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraftforge.event.RegistryEvent;
+            public class Item {
+                public ResourceLocation key;
+                public Item(Properties p) {
+                    RegistryEvent.constructItem(p.tab);
+                }
+                public static class Properties {
+                    private CreativeModeTab tab;
+                    public Properties tab(CreativeModeTab tab) { this.tab = tab; return this; }
+                }
+                public Item setRegistryName(ResourceLocation id) { key = id; return this; }
+            }
+        """,
         "net.minecraftforge.fml.common.Mod" to """
             public @interface Mod {
                 String value();
@@ -172,9 +188,22 @@ internal object FixtureSdks {
             public class MinecraftForge { public static net.minecraftforge.eventbus.api.IEventBus EVENT_BUS; }
         """,
         "net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext" to """
-            public class FMLJavaModLoadingContext {
-                public static FMLJavaModLoadingContext get() { return null; }
-                public net.minecraftforge.eventbus.api.IEventBus getModEventBus() { return null; }
+            import java.util.function.Consumer;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.event.RegistryEvent.Register;
+            import net.minecraftforge.eventbus.api.IEventBus;
+            public class FMLJavaModLoadingContext implements IEventBus {
+                private static final FMLJavaModLoadingContext INSTANCE = new FMLJavaModLoadingContext();
+                private final java.util.List<Consumer<Register<Item>>> listeners = new java.util.ArrayList<>();
+                public static FMLJavaModLoadingContext get() { return INSTANCE; }
+                public IEventBus getModEventBus() { return this; }
+                public <T> void addListener(Consumer<T> listener) { throw new UnsupportedOperationException(); }
+                @SuppressWarnings("unchecked")
+                public <T> void addGenericListener(Class<?> owner, Consumer<T> listener) {
+                    if (owner != Item.class) throw new IllegalArgumentException("Expected Item listener");
+                    listeners.add(event -> listener.accept((T) event));
+                }
+                public void post(Register<Item> event) { listeners.forEach(listener -> listener.accept(event)); }
             }
         """,
         "net.minecraftforge.event.TickEvent" to """
@@ -198,10 +227,31 @@ internal object FixtureSdks {
             public class ServerLifecycleHooks { public static net.minecraft.server.MinecraftServer getCurrentServer() { return null; } }
         """,
         "net.minecraftforge.event.RegistryEvent" to """
+            import net.minecraft.world.item.CreativeModeTab;
+            import net.minecraft.world.item.Item;
+            import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
             public class RegistryEvent {
+                public static final java.util.List<String> trace = new java.util.ArrayList<>();
+                private static boolean frozen = true;
+                public static void constructItem(CreativeModeTab tab) {
+                    if (frozen) throw new IllegalStateException("Item registry is frozen");
+                    trace.add("construct:" + (tab == null ? "plain" : tab.label));
+                }
+                public static void postItems() {
+                    frozen = false;
+                    try {
+                        FMLJavaModLoadingContext.get().post(new Register<Item>());
+                    } finally {
+                        frozen = true;
+                    }
+                }
                 public static class Register<T> {
                     public Register<T> getRegistry() { return this; }
-                    public void register(T item) {}
+                    public void register(T item) {
+                        if (frozen) throw new IllegalStateException("Item registry is frozen");
+                        var key = ((Item) item).key;
+                        trace.add("register:" + key.namespace() + ":" + key.path());
+                    }
                 }
             }
         """,
