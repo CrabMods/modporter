@@ -14,11 +14,7 @@ import kotlin.io.path.*
  * Note: NeoForge 26.1.2 already loads loot_modifiers JSON files natively without
  * a legacy global_loot_modifiers.json manifest.
  */
-class Neo262To2612ResourcesPass internal constructor(
-    private val context: MigrationContext,
-    private val staging: Neo262To2612StagingCoordinator? = null,
-) : ProjectScopedPass {
-    constructor(context: MigrationContext) : this(context, null)
+class Neo262To2612ResourcesPass(private val context: MigrationContext) : Pass {
     override val name = "NeoForge 26.2 -> 26.1.2 resources"
     override val order = 3
     override val registeredRuleIds = setOf(
@@ -44,13 +40,10 @@ class Neo262To2612ResourcesPass internal constructor(
         require(context.source.platform == Neo262To2612Rules.SOURCE_PLATFORM && context.target.platform == Neo262To2612Rules.TARGET_PLATFORM)
     }
 
-    override fun finishProject(projectDir: Path) {
-        staging?.flushIfReady()
-    }
-    override fun analyze(projectDir: Path) = process(projectDir, write = false)
-    override fun apply(projectDir: Path) = process(projectDir, write = true)
+    override fun analyze(projectDir: Path) = plan(projectDir).result
+    override fun apply(projectDir: Path) = plan(projectDir).apply(projectDir)
 
-    private fun process(project: Path, write: Boolean): PassResult {
+    internal fun plan(project: Path): Neo262Plan {
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val edits = linkedMapOf<Path, String>()
@@ -77,12 +70,19 @@ class Neo262To2612ResourcesPass internal constructor(
             val before = packMcmeta.readText()
             val cleaned = before.removePrefix("\uFEFF")
             val parsed = try {
-                Json.parseToJsonElement(cleaned).jsonObject
-            } catch (e: Exception) {
-                refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, 1, "[NON_LOSSLESS_FEATURE] Unparseable pack.mcmeta: ${e.message}")
+                Json.parseToJsonElement(cleaned) as? JsonObject ?: throw IllegalArgumentException()
+            } catch (_: IllegalArgumentException) {
+                refusals += RuleRefusal(
+                    RULE_PACK_MCMETA_REFUSED, packMcmeta, 1,
+                    "[NON_LOSSLESS_FEATURE] Invalid pack.mcmeta JSON or unresolved Gradle expansion.",
+                )
                 continue
             }
-            val packObj = parsed["pack"]?.jsonObject ?: continue
+            val packObj = parsed["pack"] ?: continue
+            if (packObj !is JsonObject) {
+                refusals += RuleRefusal(RULE_PACK_MCMETA_REFUSED, packMcmeta, 1, "Expected a pack object.")
+                continue
+            }
             val updatedPack = migratePackSection(packObj, packMcmeta, refusals) ?: continue
             if (updatedPack != packObj) {
                 val updatedDoc = JsonObject(parsed + ("pack" to updatedPack))
@@ -100,16 +100,7 @@ class Neo262To2612ResourcesPass internal constructor(
             }
         }
 
-        val hasBlocking = refusals.isNotEmpty()
-        if (staging != null) {
-            staging.recordPass(name, write, if (hasBlocking) emptyMap() else edits, hasBlocking)
-        } else if (write && !hasBlocking) {
-            for ((file, content) in edits) {
-                file.parent?.let { Files.createDirectories(it) }
-                file.writeText(content)
-            }
-        }
-        return PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds)
+        return Neo262Plan(PassResult(name, changes, refusals = refusals, registeredRuleIds = registeredRuleIds), edits)
     }
 
     private fun migratePackSection(
@@ -119,16 +110,27 @@ class Neo262To2612ResourcesPass internal constructor(
     ): JsonObject? {
         val entries = linkedMapOf<String, JsonElement>()
         var changed = false
+        // Some packs spell both data bounds as the same decimal token. Match the
+        // complete pair lexically. Numeric coercion would also accept 107.10.
+        val min = pack["min_format"] as? JsonPrimitive
+        val max = pack["max_format"] as? JsonPrimitive
+        val decimalBounds = min != null && !min.isString && min == max &&
+            min.content in setOf(SOURCE_DATA_VERSION, TARGET_DATA_VERSION) &&
+            "pack_format" !in pack && "supported_formats" !in pack
         for ((key, value) in pack) {
             when (key) {
                 "pack_format", "min_format", "max_format" -> {
-                    val mapped = mapFormatElement(value)
+                    val mapped = if (decimalBounds && key != "pack_format") {
+                        Json.parseToJsonElement(TARGET_DATA_VERSION)
+                    } else {
+                        mapFormatElement(value)
+                    }
                     if (mapped == null) {
                         refusals += RuleRefusal(
                             RULE_PACK_MCMETA_REFUSED,
                             file,
                             1,
-                            "[NON_LOSSLESS_FEATURE] Unsupported pack.$key value for 26.2 -> 26.1.2 backport: $value",
+                            "[NON_LOSSLESS_FEATURE] Unsupported pack.$key value for 26.2 -> 26.1.2 backport.",
                         )
                         return null
                     }
@@ -306,6 +308,11 @@ class Neo262To2612ResourcesPass internal constructor(
     }
 
     companion object {
+        private const val SOURCE_DATA_VERSION =
+            "${Neo262To2612Rules.SOURCE_DATA_FORMAT_MAJOR}.${Neo262To2612Rules.SOURCE_DATA_FORMAT_MINOR}"
+        private const val TARGET_DATA_VERSION =
+            "${Neo262To2612Rules.TARGET_DATA_FORMAT_MAJOR}.${Neo262To2612Rules.TARGET_DATA_FORMAT_MINOR}"
+
         const val RULE_PACK_MCMETA = "neoforge-26.2-to-neoforge-26.1.2.resources.pack-mcmeta"
         const val RULE_PACK_MCMETA_REFUSED = "neoforge-26.2-to-neoforge-26.1.2.refuse.pack-mcmeta-unsupported"
         const val RULE_ACCESS_TRANSFORMER = "neoforge-26.2-to-neoforge-26.1.2.resources.access-transformer-type-rename"
