@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslSpan
+import com.modporter.core.pipeline.GradleDslStatementKind
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
@@ -40,6 +41,7 @@ internal class Fabric262To2612GradleAndResourcePass(
     override val migratesBuildRoot = true
 
     override val registeredRuleIds = setOf(
+        Fabric262To2612ProjectLayout.SOURCE_ROOTS,
         RULE_GRADLE_WRAPPER,
         RULE_LOOM_PLUGIN,
         RULE_JAVA_VERSION,
@@ -124,7 +126,11 @@ internal class Fabric262To2612GradleAndResourcePass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val inputs = sdk.inputs(root)
-        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
+        val info = try {
+            Fabric262To2612ProjectLayout.inspect(root, inputs)
+        } catch (invalid: Fabric262To2612ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
         val stagedWrites = linkedMapOf<Path, String>()
@@ -187,7 +193,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         val dynamicDepModByProp = linkedMapOf<String, String>()
         dynamicDepModByProp.putAll(DEP_MOD_BY_PROP)
         if (maskedOrigBuild.isNotEmpty()) {
-            val dependencies = dependencyArguments(origBuildText, buildDialect)
+            val dependencies = dependencyDeclarations(origBuildText, buildDialect).coordinates
             for ((oldPrefix, modPair) in DEP_MOD_BY_COORD) {
                 val modId = modPair.first
                 val propRx = Regex("""['"]${Regex.escape(oldPrefix)}\$\{(?:project\.)?([A-Za-z0-9_.-]+)\}['"]""")
@@ -387,7 +393,16 @@ internal class Fabric262To2612GradleAndResourcePass(
                 }
             }
             // Literal Minecraft coordinate & known Fabric dependency Maven coordinates (comment-safe span edits via GradleDslParser)
-            val coordinates = dependencyArguments(updated, buildDialect)
+            val declarations = dependencyDeclarations(updated, buildDialect)
+            for (offset in declarations.unsupported) {
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNumberAt(updated, offset)).refuse(
+                    "[AMBIGUOUS_OWNERSHIP] Cannot prove the configuration and coordinate of this Gradle dependency."
+                )
+            }
+            val coordinates = declarations.coordinates
+            // Only Minecraft and SDK coordinates are rewritten below. Check third-party inputs
+            // against the effective properties before any edit changes their source offsets.
+            checkThirdParty262Dependencies(buildFile, updated, coordinates, effectiveProps, exec)
             val coordEdits = mutableListOf<GradleDslTextEdit>()
             val mcLitRx = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
             for (arg in coordinates) {
@@ -470,8 +485,6 @@ internal class Fabric262To2612GradleAndResourcePass(
             }
             // 3a. Lower explicit Java 26 build settings to target Java 25; fail closed on --enable-preview or Java 27+
             updated = migrateBuildJavaVersionSettings(buildFile, updated, buildDialect, exec, changes)
-            // 3b. Fail closed on third-party dependencies explicitly targeting 26.2 or transitively requiring 26.2 Fabric/MC in cached POM/module metadata
-            checkThirdParty262Dependencies(buildFile, updated, buildDialect, effectiveProps, exec)
             if (updated != origBuildText) stagedWrites[buildFile] = updated
         }
 
@@ -860,35 +873,89 @@ internal class Fabric262To2612GradleAndResourcePass(
         return request.isValidManagedDefault
     }
 
-    /** Only a direct single string argument in a project dependencies block owns a coordinate. */
-    private fun dependencyArguments(script: String, dialect: GradleDslDialect): List<GradleDslToken> {
-        val doc = GradleDslParser.parse(script, dialect)
-        require(doc.diagnostics.isEmpty()) { "Cannot establish Gradle dependency scope" }
+    /** The edit set is narrower than the set of declarations that must be accounted for. */
+    private data class DependencyDeclarations(
+        val coordinates: List<GradleDslToken>,
+        val unsupported: List<Int>,
+    )
+
+    private fun dependencyDeclarations(script: String, dialect: GradleDslDialect): DependencyDeclarations {
+        val doc = GradleDslParser.parse(script, dialect).requireBalanced()
         val configurations = setOf(
             "minecraft", "implementation", "api", "compileOnly", "compileOnlyApi", "runtimeOnly",
             "modImplementation", "modApi", "modCompileOnly", "modRuntimeOnly", "include", "shadow",
         )
+        val registrationMethods = configurations + "add"
+        val coordinate = Regex("""[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[^\s:]+""")
         val result = mutableListOf<GradleDslToken>()
-        for (block in doc.topLevelBlocks) {
-            if (block.qualifiedHeader != "dependencies" || block.closureParameters.isNotEmpty()) continue
+        val unsupported = mutableListOf<Int>()
+        for (statement in doc.allStatements) {
+            val block = statement.trailingBlock
+            if (statement.ownerChain.any { it.substringBefore('.') in setOf("tasks", "task", "buildscript") }) continue
+            val head = statement.headName.orEmpty().replace("`", "").removePrefix("project.")
+            if (head != "dependencies" && !head.startsWith("dependencies.")) {
+                // An expression can register a dependency while assigning the return value.
+                if (statement.tokens.windowed(3).any { (owner, dot, method) ->
+                        owner.text.trim('`') == "dependencies" && dot.text in setOf(".", "?.") &&
+                            method.text.trim('`') in registrationMethods
+                    }) unsupported.add(statement.startOffset)
+                continue
+            }
+            if (statement.depth != 0 || block == null ||
+                block.qualifiedHeader !in setOf("dependencies", "project.dependencies") ||
+                block.closureParameters.isNotEmpty()) {
+                unsupported.add(statement.startOffset)
+                continue
+            }
             for (call in block.statements) {
-                if (call.callTarget !in configurations) continue
                 val tokens = call.tokens
-                val arg = when {
-                    tokens.size == 2 && dialect == GradleDslDialect.GROOVY -> tokens[1]
-                    tokens.size == 4 && tokens[1].text == "(" && tokens[3].text == ")" -> tokens[2]
-                    else -> continue
+                val callee = call.callTarget
+                // A diagnostic or a literal local binding does not declare a module.
+                if (callee != null && callee in setOf("println", "print", "logger.info", "logger.debug", "logger.lifecycle") &&
+                    call.trailingBlock == null &&
+                    tokens.count { it.kind == GradleDslTokenKind.IDENTIFIER } == callee.count { it == '.' } + 1) continue
+                if (call.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION &&
+                    tokens.size == 4 && tokens[2].text == "=" && tokens[3].kind == GradleDslTokenKind.STRING &&
+                    call.trailingBlock == null) continue
+
+                // A trailing action may override the version or register another dependency.
+                // Only isolated metadata clauses are known not to do so.
+                val action = call.trailingBlock
+                if (action != null && (action.closureParameters.isNotEmpty() || action.statements.any {
+                        it.callTarget !in setOf("because", "exclude") || it.trailingBlock != null ||
+                            it.tokens.drop(1).any { token -> token.text in registrationMethods }
+                    })) {
+                    unsupported.add(call.startOffset)
+                    continue
                 }
-                if (arg.kind == GradleDslTokenKind.STRING) result.add(arg)
+                val args = when {
+                    tokens.getOrNull(1)?.text == "(" && tokens.last().text == ")" -> tokens.drop(2).dropLast(1)
+                    dialect == GradleDslDialect.GROOVY -> tokens.drop(1)
+                    else -> emptyList()
+                }
+                val arg = when {
+                    callee in configurations -> args.singleOrNull()
+                    callee == "add" && args.size == 3 && args[1].text == "," &&
+                        args[0].unquotedLiteralOrNull(dialect) in configurations -> args[2]
+                    else -> null
+                }
+                if (arg == null || arg.kind != GradleDslTokenKind.STRING ||
+                    arg.text.startsWith("\"\"\"") || arg.text.startsWith("'".repeat(3)) || '\\' in arg.text ||
+                    !coordinate.matches(arg.text.drop(1).dropLast(1))) {
+                    // Includes custom configurations, map notation, nested calls and computed arguments.
+                    unsupported.add(call.startOffset)
+                    continue
+                }
+                result.add(arg)
             }
         }
-        return result
+        return DependencyDeclarations(result, unsupported)
     }
 
     private fun checkThirdParty262Dependencies(
         buildFile: Path,
         buildText: String,
-        dialect: GradleDslDialect,
+        arguments: List<GradleDslToken>,
         effectiveProps: Map<String, String>,
         exec: RuleExecution,
     ) {
@@ -902,38 +969,48 @@ internal class Fabric262To2612GradleAndResourcePass(
         }
 
         val reported = mutableSetOf<String>()
-        for (arg in dependencyArguments(buildText, dialect)) {
+        for (arg in arguments) {
             val lineNo = lineNumberAt(buildText, arg.startOffset)
-            val m = coordRx.matchEntire(arg.text) ?: continue
+            val raw = arg.text.drop(1).dropLast(1)
+            if (knownSdkPrefixes.any { raw.startsWith(it) } || raw.startsWith("com.mojang:minecraft:")) continue
+            val m = coordRx.matchEntire(arg.text)
+            if (m == null) {
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[AMBIGUOUS_OWNERSHIP] Cannot resolve the Gradle dependency coordinate."
+                )
+                continue
+            }
             val group = m.groupValues[2]
             val artifact = m.groupValues[3]
             val rawVer = m.groupValues[4]
-            if (group in setOf("com.mojang", "net.fabricmc", "net.fabricmc.fabric-api")) continue
-            if ("$group:$artifact:" in knownSdkPrefixes) continue
             val resolvedVer = resolvePropPlaceholders(rawVer)
+            if ('$' in resolvedVer) {
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[AMBIGUOUS_OWNERSHIP] Cannot resolve the version of Gradle dependency '$group:$artifact'."
+                )
+                continue
+            }
             val coordKey = "$group:$artifact:$resolvedVer"
             if (coordKey in reported) continue
 
-            if (Fabric262To2612SdkContext.is262TargetVersion(resolvedVer)) {
+            if (resolvedVer == SOURCE_MC_VERSION || Fabric262To2612SdkContext.is262TargetVersion(resolvedVer)) {
                 reported.add(coordKey)
                 exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
                     "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' explicitly targets Minecraft 26.2 and has no verified 26.1.2 target SDK mapping."
                 )
                 continue
             }
-            if (!resolvedVer.contains('$')) {
-                val inspection = sdk.inspectCachedTransitive262Deps(group, artifact, resolvedVer)
-                if (inspection.incompatible262.isNotEmpty()) {
-                    reported.add(coordKey)
-                    exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                        "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${inspection.incompatible262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
-                    )
-                } else if (inspection.inspectionErrors.isNotEmpty()) {
-                    reported.add(coordKey)
-                    exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                        "[AMBIGUOUS_OWNERSHIP] Cannot prove 26.1.2 compatibility for cached dependency '$coordKey' due to unreadable/malformed metadata or unsupported version predicate(s): ${inspection.inspectionErrors.joinToString(", ")}."
-                    )
-                }
+            val inspection = sdk.inspectCachedTransitive262Deps(group, artifact, resolvedVer)
+            if (inspection.incompatible262.isNotEmpty()) {
+                reported.add(coordKey)
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[MISSING_TARGET_SDK] Third-party dependency '$coordKey' requires incompatible 26.2 dependency(ies) ${inspection.incompatible262.joinToString(", ")} in cached POM/Gradle/JAR metadata, which conflicts with target Fabric $TARGET_MC_VERSION SDK."
+                )
+            } else if (inspection.inspectionErrors.isNotEmpty()) {
+                reported.add(coordKey)
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[AMBIGUOUS_OWNERSHIP] Cannot prove 26.1.2 compatibility for cached dependency '$coordKey' due to unreadable/malformed metadata or unsupported version predicate(s): ${inspection.inspectionErrors.joinToString(", ")}."
+                )
             }
         }
     }

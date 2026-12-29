@@ -249,9 +249,18 @@ def verify_refusal_record(
             mismatches.append(f"report_refusal_lines_mismatch(report={len(rep['refusalLines'])},summary={len(norm_summary_lines)})")
 
     has_valid_tags = bool(matched_rules) and not invalid_lines
-    zero_write_ok = bool(tree_diff.get("identical"))
+    before = tree_diff.get("fileCountBefore")
+    after = tree_diff.get("fileCountAfter")
+    zero_write_ok = (
+        tree_diff.get("identical") is True
+        and type(before) is int and type(after) is int and before == after and before > 0
+        and all(tree_diff.get(key) == [] for key in ("added", "removed", "modified"))
+        and port_result.get("fullTreeZeroWrite", True) is True
+    )
+    if not zero_write_ok:
+        mismatches.append("missing_or_inconsistent_full_tree_comparison")
     refusal_passed = (
-        port_exit is not None
+        type(port_exit) is int
         and port_exit != 0
         and not bool(port_result.get("timedOut"))
         and errors > 0
@@ -1043,7 +1052,7 @@ def audit_summary_and_bundle_offline(
         exp = (pinned_refusal_expectations or {}).get(label, {})
         ver = verify_refusal_record(
             entry,
-            entry.get("treeDiff") or {"identical": bool(entry.get("fullTreeZeroWrite"))},
+            entry["treeDiff"] if isinstance(entry.get("treeDiff"), Mapping) else {},
             expected_error_count=exp.get("errors"),
             expected_rules=exp.get("rules"),
             expected_categories=exp.get("categories"),
@@ -1072,4 +1081,3 @@ def audit_summary_and_bundle_offline(
             failures.append(f"xvfb_mod_id_mismatch:{xlbl}")
 
     return len(failures) == 0, failures
-

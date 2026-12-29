@@ -64,6 +64,7 @@ internal class Fabric262To2612ApiPass(
     override val order = 20
 
     override val registeredRuleIds = setOf(
+        Fabric262To2612ProjectLayout.SOURCE_ROOTS,
         RULE_PARSE_CHECK,
         RULE_CLASS_RENAMES,
         RULE_BLEND_FUNCTION_UNWRAP,
@@ -246,7 +247,11 @@ internal class Fabric262To2612ApiPass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val inputs = sdk.inputs(root)
-        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
+        val info = try {
+            Fabric262To2612ProjectLayout.inspect(root, inputs)
+        } catch (invalid: Fabric262To2612ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val changes = mutableListOf<Change>()
         val exec = RuleExecution()
         val stagedWrites = linkedMapOf<Path, String>()

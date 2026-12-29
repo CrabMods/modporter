@@ -155,6 +155,13 @@ class VerifierGatesTest(unittest.TestCase):
             good_res = vg.verify_refusal_record(good_pr, same_diff)
             self.assertTrue(good_res["refusalPassed"], good_res)
 
+            for diff in ({"identical": True}, dict(same_diff, identical="true"),
+                         dict(same_diff, modified=["build.gradle"]), dict(same_diff, fileCountBefore=0)):
+                self.assertFalse(vg.verify_refusal_record(good_pr, diff)["refusalPassed"])
+            for invalid in (dict(good_pr, portExit=None), dict(good_pr, portExit="1"),
+                            dict(good_pr, fullTreeZeroWrite=False)):
+                self.assertFalse(vg.verify_refusal_record(invalid, same_diff)["refusalPassed"])
+
             # 2. Nonzero exit + errors WITHOUT structured refusal tags (e.g. JVM crash / generic exception) -> FAIL
             crash_pr = {
                 "portExit": 1,
@@ -397,6 +404,7 @@ class VerifierGatesTest(unittest.TestCase):
                 "categories": ["MISSING_TARGET_SDK"],
             },
         }
+        tree = {"build.gradle": ("file", "a" * 64)}
         summary = {
             "producerJarSha256": prod_sha,
             "checks": {"rules_check": {"passed": True}, "smoke_cold_gate": {"passed": True}},
@@ -433,11 +441,13 @@ class VerifierGatesTest(unittest.TestCase):
             "refusalControls": [
                 {
                     "label": "m10-tick", "sourceCommit": "3" * 40, "portExit": 1, "errors": 4,
-                    "refusals": tick_refusals, "fullTreeZeroWrite": True, "treeDiff": {"identical": True},
+                    "refusals": tick_refusals, "fullTreeZeroWrite": True,
+                    "treeDiff": vg.compare_tree_snapshots(tree, tree),
                 },
                 {
                     "label": "m10-bes", "sourceCommit": "4" * 40, "portExit": 1, "errors": 1,
-                    "refusals": bes_refusals, "fullTreeZeroWrite": True, "treeDiff": {"identical": True},
+                    "refusals": bes_refusals, "fullTreeZeroWrite": True,
+                    "treeDiff": vg.compare_tree_snapshots(tree, tree),
                 },
             ],
             "inputOrEnvBlocked": [
@@ -559,6 +569,17 @@ class VerifierGatesTest(unittest.TestCase):
             self.assertFalse(ok_jar)
             self.assertTrue(any("duplicate_built_jar_sha" in e for e in errs_jar), errs_jar)
             self.assertTrue(any("bundle_jar_sha_mismatch:m10-one" in e for e in errs_jar), errs_jar)
+
+            # An archive or a summary flag cannot replace the CLI tree comparison.
+            missing_diff = copy.deepcopy(base)
+            del missing_diff["refusalControls"][0]["treeDiff"]
+            ok, errors = vg.audit_summary_and_bundle_offline(
+                missing_diff, pinned_manifest=manifest, pinned_xvfb_targets=xvfb_targets,
+                pinned_refusal_expectations=ref_exp, bundle_tar_path=bundle,
+                min_server_verified=2, min_refusals=2,
+            )
+            self.assertFalse(ok)
+            self.assertTrue(any("refusal_verification_failed:m10-tick" in e for e in errors), errors)
 
             # 7a. Cross-case refusal reason/count swap: replacing m10-tick's 4 refusals with m10-bes's 1 refusal (keeping errors=4)
             s_ref_swap = copy.deepcopy(base)

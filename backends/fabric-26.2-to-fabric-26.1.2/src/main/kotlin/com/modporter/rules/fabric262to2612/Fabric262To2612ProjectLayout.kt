@@ -1,6 +1,9 @@
 package com.modporter.rules.fabric262to2612
 
+import com.modporter.core.pipeline.Pass
+import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.ProjectFileJournal
+import com.modporter.core.pipeline.RuleRefusal
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParseResult
 import com.github.javaparser.ast.CompilationUnit
@@ -64,15 +67,32 @@ internal object Fabric262To2612ProjectLayout {
             }.distinct()
     }
 
+    const val SOURCE_ROOTS = "fabric-26.2-to-fabric-26.1.2.build.source-roots"
+
+    class UnsupportedRoots(private val file: Path, cause: IllegalArgumentException) :
+        IllegalArgumentException("Unsupported Gradle source directories", cause) {
+        fun refuse(pass: Pass, sdk: Fabric262To2612SdkContext): PassResult {
+            sdk.hasPriorRefusal = true
+            sdk.discard()
+            val refusal = RuleRefusal(SOURCE_ROOTS, file.fileName, 1,
+                "[AMBIGUOUS_OWNERSHIP] Cannot prove Gradle source roots. Expected literal additions to main Java or resources.")
+            return PassResult(pass.name, emptyList(), refusals = listOf(refusal), registeredRuleIds = pass.registeredRuleIds)
+        }
+    }
+
     private fun sourceDirs(script: String, dialect: GradleDslDialect, java: MutableSet<String>, resources: MutableSet<String>) {
         val doc = GradleDslParser.parse(script, dialect)
+        // Account for every directory declaration, including nested closures and expressions
+        // that the parser cannot classify as standalone statements.
+        val approved = mutableSetOf<Int>()
         for (statement in doc.topLevelStatements) {
             val t = statement.tokens
-            val target = when (t.take(8).joinToString("") { it.text }) {
-                "sourceSets.main.java.srcDirs+=" -> java
-                "sourceSets.main.resources.srcDirs+=" -> resources
+            val target = when (t.take(8).map { it.text }) {
+                listOf("sourceSets", ".", "main", ".", "java", ".", "srcDirs", "+=") -> java
+                listOf("sourceSets", ".", "main", ".", "resources", ".", "srcDirs", "+=") -> resources
                 else -> continue
             }
+            approved.add(t[6].startOffset)
             require(doc.diagnostics.isEmpty() && statement.trailingBlock == null) { "Malformed source set" }
             val args = t.drop(8)
             val values = if (args.firstOrNull()?.text == "[" && args.lastOrNull()?.text == "]") {
@@ -87,6 +107,34 @@ internal object Fabric262To2612ProjectLayout {
                 else {
                     require('\\' !in token.text) { "Escaped source directory" }
                     target.add(requireNotNull(token.unquotedLiteralOrNull(dialect)) { "Computed source directory" })
+                }
+            }
+        }
+        val directoryMethods = setOf("srcDir", "srcDirs", "setSrcDirs", "setSrcDir")
+        val code = doc.tokens.filterNot { it.isTrivia || it.text.isBlank() }
+        for ((i, token) in code.withIndex()) {
+            if (token.startOffset in approved) continue
+            val name = token.text.trim('`')
+            val member = if (code.getOrNull(i - 1)?.text in setOf(".", "?.")) {
+                token.unquotedLiteralOrNull(dialect) ?: name
+            } else name
+            if (member !in directoryMethods) continue
+            // A local binding and a read of the existing directories do not add roots.
+            val previous = code.getOrNull(i - 1)?.text
+            val next = code.getOrNull(i + 1)?.text
+            if (previous in setOf("def", "val", "var") && next == "=") continue
+            if (next in setOf(null, ")", ",", ";", "}") && (member == "srcDirs" || previous != ".")) continue
+            throw IllegalArgumentException("Unsupported Gradle source directory declaration")
+        }
+        for (statement in doc.allStatements) {
+            val names = statement.tokens.map { it.text.trim('`') }
+            val inSourceSet = statement.ownerChain.any { it.substringBefore('.') == "sourceSets" }
+            val receiver = names.indexOf("sourceSets")
+            if (inSourceSet || receiver >= 0) {
+                val members = if (receiver >= 0) names.drop(receiver + 1) else names
+                require(members.none { it in setOf("setSource", "setFrom", "source", "from", "create", "register", "maybeCreate") } &&
+                    statement.assignmentTarget?.substringAfterLast('.') !in setOf("java", "resources", "sourceSets")) {
+                    "Unsupported Gradle source set mutation"
                 }
             }
         }
@@ -134,7 +182,11 @@ internal object Fabric262To2612ProjectLayout {
             if (ProjectFileJournal.child(root, cand).isDirectory()) resRels.add(cand)
         }
         if (buildFile != null && buildText != null) {
-            sourceDirs(buildText, GradleDslDialect.fromFileName(buildFile.fileName.toString()), javaRels, resRels)
+            try {
+                sourceDirs(buildText, GradleDslDialect.fromFileName(buildFile.fileName.toString()), javaRels, resRels)
+            } catch (invalid: IllegalArgumentException) {
+                throw UnsupportedRoots(buildFile, invalid)
+            }
         }
         val javaRoots = javaRels.map { ProjectFileJournal.child(root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/java")) }
@@ -197,7 +249,8 @@ internal object Fabric262To2612ProjectLayout {
         if (!ProjectFileJournal.child(root, "build.gradle").isRegularFile() && !ProjectFileJournal.child(root, "build.gradle.kts").isRegularFile()) {
             return false
         }
-        val info = inspect(root)
+        // Keep an unprovable layout visible to the passes so they can report a refusal.
+        val info = try { inspect(root) } catch (_: UnsupportedRoots) { return true }
         val maskedBuild = info.buildGradleText?.let {
             GradleDslParser.maskCode(it, if (info.isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY, maskStrings = false)
         }

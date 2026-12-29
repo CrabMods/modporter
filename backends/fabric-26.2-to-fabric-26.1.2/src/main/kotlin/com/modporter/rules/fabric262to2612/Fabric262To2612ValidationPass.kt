@@ -25,6 +25,7 @@ internal class Fabric262To2612ValidationPass(
     override val order = 40
 
     override val registeredRuleIds = setOf(
+        Fabric262To2612ProjectLayout.SOURCE_ROOTS,
         RULE_VALIDATE_NO_262_ONLY_APIS,
     )
 
@@ -84,7 +85,11 @@ internal class Fabric262To2612ValidationPass(
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
         val inputs = sdk.inputs(root)
-        val info = Fabric262To2612ProjectLayout.inspect(root, inputs)
+        val info = try {
+            Fabric262To2612ProjectLayout.inspect(root, inputs)
+        } catch (invalid: Fabric262To2612ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val exec = RuleExecution()
         val parser = JavaParser(
             ParserConfiguration()

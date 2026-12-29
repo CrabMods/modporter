@@ -140,6 +140,46 @@ class Fabric262To2612ManagedLoomTest {
     }
 
     @Test
+    fun `only proven literal main source additions reach the layout`() {
+        val project = Files.createDirectory(root.resolve("source-layout"))
+        val build = project.resolve("build.gradle")
+        val extra = Files.createDirectories(project.resolve("extra/java"))
+        val assets = Files.createDirectories(project.resolve("extra/resources"))
+        build.writeText("""
+            // sourceSets.main.java.srcDir '../comment'
+            def example = "resources.setSrcDirs(['../string'])"
+            def srcDir = "unrelated"
+            tasks.register("bundle") { from(sourceSets.main.output) }
+            sourceSets.main.java.srcDirs += ['extra/java']
+            sourceSets.main.resources.srcDirs += 'extra/resources'
+        """.trimIndent())
+        val info = Fabric262To2612ProjectLayout.inspect(project)
+        assertTrue(extra in info.javaRoots)
+        assertTrue(assets in info.resourceRoots)
+        for (script in listOf(
+            "sourceSets { main { java.srcDir 'other' } }",
+            "sourceSets.main.resources.srcDirs = ['other']",
+            "sourceSets.main.java.setSrcDirs(['other'])",
+            "sourceSets.main.java.srcDirs += computed",
+            "sourceSets.main.java.srcDirs += ['extra/java']; sourceSets.client.java.srcDirs += ['other']",
+            "sourceSets { main { resources { srcDirs 'other' } } }",
+            "sourceSets.main.java.source(other)",
+            "sourceSets.create('generated')",
+            "configure(project) { java.srcDirs += ['other'] }",
+        )) {
+            build.writeText(script)
+            val sdk = Fabric262To2612SdkContext()
+            val result = Fabric262To2612GradleAndResourcePass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric262To2612ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        kts.writeText("""sourceSets["main"].java.srcDir("other")""")
+        assertFailsWith<IllegalArgumentException> { Fabric262To2612ProjectLayout.inspect(project) }
+    }
+
+    @Test
     fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
         val project = Files.createDirectory(root.resolve("project"))
         val resources = Files.createDirectories(project.resolve("src/main/resources"))
@@ -165,6 +205,52 @@ class Fabric262To2612ManagedLoomTest {
         }
         build.writeText("// sourceSets.main.java.srcDirs += ['../outside']")
         Fabric262To2612ProjectLayout.inspect(project)
+    }
+
+    @Test
+    fun `add custom and unsupported declarations cannot hide incompatible dependencies`() {
+        val build = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val bad = "example:unmapped:2.0+26.2"
+        val original = "minecraft_version=26.2\n"
+        props.writeText(original)
+        for (declaration in listOf(
+            "dependencies { add('implementation', '$bad') }",
+            "dependencies { add 'implementation', '$bad' }",
+            "dependencies { customRuntime '$bad' }",
+            "dependencies { implementation platform('$bad') }",
+            "dependencies { implementation group: 'example', name: 'unmapped', version: '2.0+26.2' }",
+            "dependencies { implementation('example:ok:1', '$bad') }",
+            "dependencies { implementation libs.unverified }",
+            "dependencies { constraints { implementation '$bad' } }",
+            "dependencies { handler -> handler.add('implementation', '$bad') }",
+            "dependencies.add('implementation', '$bad')",
+            "afterEvaluate { dependencies { implementation '$bad' } }",
+            "def dep = dependencies.add('implementation', '$bad')",
+            "dependencies { implementation('example:ok:1') { version { strictly '2.0+26.2' } } }",
+        )) {
+            val script = "dependencies { minecraft 'com.mojang:minecraft:26.2' }\n$declaration"
+            build.writeText(script)
+            val result = pass.apply(root)
+            assertTrue(result.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY
+            }, declaration)
+            assertEquals(script, build.readText())
+            assertEquals(original, props.readText())
+        }
+    }
+
+    @Test
+    fun `Kotlin add retargets only proven coordinates and checks third party versions`() {
+        val build = root.resolve("build.gradle.kts")
+        val original = """dependencies { add("minecraft", "com.mojang:minecraft:26.2"); add("implementation", "example:ok:1.0") }"""
+        build.writeText(original)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals(original.replace("26.2", "26.1.2"), build.readText())
+        val bad = original.replace("example:ok:1.0", "example:bad:1.0+26.2")
+        build.writeText(bad)
+        assertTrue(pass.apply(root).refusals.any { "MISSING_TARGET_SDK" in it.reason })
+        assertEquals(bad, build.readText())
     }
 
     @Test
