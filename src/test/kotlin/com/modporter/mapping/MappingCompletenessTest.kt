@@ -1,6 +1,9 @@
 package com.modporter.mapping
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -11277,6 +11280,81 @@ class MappingCompletenessTest {
         )
     }
 
+    private val forbiddenSurfacePatterns = listOf(
+        "manual" to Regex("""\bmanual\b""", RegexOption.IGNORE_CASE),
+        "manual review" to Regex("""manual\s+review""", RegexOption.IGNORE_CASE),
+        "manual migration" to Regex("""manual\s+migration""", RegexOption.IGNORE_CASE),
+        "manual intervention" to Regex("""manual\s+intervention""", RegexOption.IGNORE_CASE),
+        "manual follow-up" to Regex("""manual\s+follow[- ]up""", RegexOption.IGNORE_CASE),
+        "follow-up" to Regex("""follow[- ]ups?""", RegexOption.IGNORE_CASE),
+        "by hand" to Regex("""\bby\s+hand\b""", RegexOption.IGNORE_CASE),
+        "hand edit" to Regex("""hand[- ]edit""", RegexOption.IGNORE_CASE),
+        "requires human" to Regex("""requires\s+human""", RegexOption.IGNORE_CASE),
+        "needs human" to Regex("""needs\s+human""", RegexOption.IGNORE_CASE),
+        "human verification" to Regex("""human\s+verification""", RegexOption.IGNORE_CASE),
+        "human review" to Regex("""human\s+review""", RegexOption.IGNORE_CASE),
+        "human-in-the-loop" to Regex("""human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
+        "comment out" to Regex("""comment\s+out""", RegexOption.IGNORE_CASE),
+        "commented out" to Regex("""commented\s+out""", RegexOption.IGNORE_CASE),
+        "placeholder" to Regex("""\bplaceholder\b""", RegexOption.IGNORE_CASE)
+    )
+    private val allowedHumanReviewContexts = mapOf(
+        "README.md" to listOf(
+            Regex(
+                """generated\s+projects\s+are\s+candidates\s+for\s+human\s+review\s+and\s+focused\s+gameplay\s+testing""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ),
+            Regex(
+                """human\s+review\s+remains\s+part\s+of\s+preparing\s+a\s+generated\s+project\s+for\s+wider\s+release""",
+                RegexOption.IGNORE_CASE
+            )
+        ),
+        "docs/releases/0.4.0.md" to listOf(
+            Regex(
+                """generated\s+code\s+available\s+for\s+human\s+review\s+and\s+focused\s+gameplay\s+testing""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            )
+        )
+    )
+
+    private val historicalMouseLimits = mapOf(
+        "docs/verification-0.5.21-fabric1192.json" to (0 to
+            "Crafting checks used a native 3 by 3 crafting inventory on the integrated server. Manual mouse interaction and creative tab navigation were outside the test."),
+        "docs/verification-0.5.22-fabric1182.json" to (2 to
+            "No audio playback or manual mouse timing checks.")
+    )
+
+    private fun findDefaultSurfaceManualRetreatOffenders(relativePath: String, text: String): List<String> {
+        val document = if (relativePath.startsWith("docs/verification-") && relativePath.endsWith(".json")) {
+            Json.parseToJsonElement(text)
+        } else null
+        val allowed = historicalMouseLimits[relativePath]?.let { (index, expected) ->
+            val limits = (document as? JsonObject)?.get("limits") as? JsonArray
+            JsonPrimitive(expected).takeIf { limits?.getOrNull(index) == it }
+        }
+
+        // Retain the raw scan and check escaped JSON strings in decoded form too.
+        val surfaces = if (document != null && '\\' in text) listOf(text, document.toString()) else listOf(text)
+        return forbiddenSurfacePatterns.filter { (label, pattern) ->
+            surfaces.any { surface ->
+                when (label) {
+                    "manual" -> {
+                        // Both literals contain one match. A second copy anywhere still fails.
+                        val literal = allowed?.toString()
+                        val scan = if (literal == null) surface else surface.replaceFirst(literal, "\"\"")
+                        pattern.containsMatchIn(scan)
+                    }
+                    "human review" -> pattern.findAll(surface).any { match ->
+                        allowedHumanReviewContexts[relativePath].orEmpty().none { context ->
+                            context.find(surface)?.range?.let { match.range.first in it } == true
+                        }
+                    }
+                    else -> pattern.containsMatchIn(surface)
+                }
+            }
+        }.map { (label, _) -> "$relativePath contains $label" }
+    }
+
     @Test
     fun `default migration surfaces do not retreat to manual handling`() {
         val projectRoot = Path.of("").toAbsolutePath()
@@ -11285,43 +11363,6 @@ class MappingCompletenessTest {
             projectRoot.resolve("docs"),
             projectRoot.resolve("$FORGE_ROUTE_MAIN/resources/mappings/forge2neo")
         )
-        val forbidden = listOf(
-            "manual" to Regex("""\bmanual\b""", RegexOption.IGNORE_CASE),
-            "manual review" to Regex("""manual\s+review""", RegexOption.IGNORE_CASE),
-            "manual migration" to Regex("""manual\s+migration""", RegexOption.IGNORE_CASE),
-            "manual intervention" to Regex("""manual\s+intervention""", RegexOption.IGNORE_CASE),
-            "manual follow-up" to Regex("""manual\s+follow[- ]up""", RegexOption.IGNORE_CASE),
-            "follow-up" to Regex("""follow[- ]ups?""", RegexOption.IGNORE_CASE),
-            "by hand" to Regex("""\bby\s+hand\b""", RegexOption.IGNORE_CASE),
-            "hand edit" to Regex("""hand[- ]edit""", RegexOption.IGNORE_CASE),
-            "requires human" to Regex("""requires\s+human""", RegexOption.IGNORE_CASE),
-            "needs human" to Regex("""needs\s+human""", RegexOption.IGNORE_CASE),
-            "human verification" to Regex("""human\s+verification""", RegexOption.IGNORE_CASE),
-            "human review" to Regex("""human\s+review""", RegexOption.IGNORE_CASE),
-            "human-in-the-loop" to Regex("""human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
-            "comment out" to Regex("""comment\s+out""", RegexOption.IGNORE_CASE),
-            "commented out" to Regex("""commented\s+out""", RegexOption.IGNORE_CASE),
-            "placeholder" to Regex("""\bplaceholder\b""", RegexOption.IGNORE_CASE)
-        )
-        val allowedHumanReviewContexts = mapOf(
-            "README.md" to listOf(
-                Regex(
-                    """generated\s+projects\s+are\s+candidates\s+for\s+human\s+review\s+and\s+focused\s+gameplay\s+testing""",
-                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-                ),
-                Regex(
-                    """human\s+review\s+remains\s+part\s+of\s+preparing\s+a\s+generated\s+project\s+for\s+wider\s+release""",
-                    RegexOption.IGNORE_CASE
-                )
-            ),
-            "docs/releases/0.4.0.md" to listOf(
-                Regex(
-                    """generated\s+code\s+available\s+for\s+human\s+review\s+and\s+focused\s+gameplay\s+testing""",
-                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-                )
-            )
-        )
-
         val files = scannedRoots.flatMap { root ->
             when {
                 Files.isRegularFile(root) -> listOf(root)
@@ -11337,28 +11378,51 @@ class MappingCompletenessTest {
 
         val offenders = files.flatMap { file ->
             val relative = projectRoot.relativize(file).invariantSeparatorsPathString
-            val text = file.readText()
-            forbidden
-                .filter { (label, pattern) ->
-                    if (label != "human review") {
-                        pattern.containsMatchIn(text)
-                    } else {
-                        val matches = pattern.findAll(text).toList()
-                        val allowed = allowedHumanReviewContexts[relative].orEmpty()
-                        matches.any { match ->
-                            allowed.none { context ->
-                                context.find(text)?.range?.let { match.range.first in it } == true
-                            }
-                        }
-                    }
-                }
-                .map { (label, _) -> "$relative contains $label" }
+            findDefaultSurfaceManualRetreatOffenders(relative, file.readText())
         }
 
         assertTrue(
             offenders.isEmpty(),
             "Default migration surfaces must fail through automated gates instead of retreating to manual handling: $offenders"
         )
+    }
+
+    @Test
+    fun `released mouse limits are accepted only at their exact root array positions`() {
+        for ((path, limit) in historicalMouseLimits) {
+            val (index, expected) = limit
+            val text = Path.of(path).readText()
+            val limits = Json.parseToJsonElement(text).jsonObject.getValue("limits").jsonArray
+            assertEquals(JsonPrimitive(expected), limits[index], path)
+            assertEquals(emptyList(), findDefaultSurfaceManualRetreatOffenders(path, text), path)
+        }
+    }
+
+    @Test
+    fun `mouse limits cannot excuse changed values other locations or migration instructions`() {
+        for ((path, limit) in historicalMouseLimits) {
+            val (index, expected) = limit
+            val text = Path.of(path).readText()
+            fun reject(candidate: String, file: String = path, label: String = "manual") {
+                val offenders = findDefaultSurfaceManualRetreatOffenders(file, candidate)
+                assertTrue("$file contains $label" in offenders, "$file expected $label, got $offenders")
+            }
+
+            reject(text.replace(expected, "$expected manual migration"), label = "manual migration")
+            reject(text.replace(expected, "manual intervention"), label = "manual intervention")
+            reject(text.replace(expected, "$expected extra"))
+            reject(text, "docs/verification-other.json")
+            val literal = JsonPrimitive(expected)
+            fun limitsAt(position: Int) = JsonArray(List(position) { JsonPrimitive("tested") } + literal)
+            val moved = limitsAt(if (index == 0) 1 else 0)
+            val original = limitsAt(index)
+            reject("""{"limits":$moved}""")
+            reject("""{"nested":{"limits":$original}}""")
+            reject("""{"limits":$original,"other":$literal}""")
+            reject("""{"limits":$original,"steps":["Perform manual migration"]}""", label = "manual migration")
+        }
+        val offenders = findDefaultSurfaceManualRetreatOffenders("README.md", "Perform manual migration")
+        assertTrue("README.md contains manual migration" in offenders)
     }
 
     @Test
