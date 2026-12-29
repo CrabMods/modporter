@@ -810,6 +810,127 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun writesReachBackingArraysThroughReferenceViewsInEitherDirection() {
+        checkVerticalFlows(
+            """
+                Integer[] a = {7};
+                var view = java.util.Arrays.asList(a);
+                view.set(0, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
+            """
+                Integer[] a = {7};
+                var list = java.util.Arrays.asList(a);
+                java.util.List<Integer> view;
+                view = java.util.Collections.synchronizedList(java.util.Objects.requireNonNull(list.subList(0, 1)));
+                view.set(0, world.floorOld());
+                return a[0] + 32L > 31L;
+            """,
+            """
+                Integer[] a = {7};
+                var view = java.util.Arrays.asList(a);
+                a[0] = world.floorOld();
+                return view.get(0) + 32L > 31L;
+            """,
+            """
+                class Box { Integer[] data; Box(Integer[] a) { data = a; } void put(int n) { data[0] = n; } }
+                Integer[] a = {7};
+                var view = new Box((Integer[]) (Object) a);
+                view.put(world.floorOld());
+                return a[0] + 32L > 31L;
+            """
+        )
+    }
+
+    @Test fun wrappedCallbacksReceiveVerticalParametersIncludingMethodReferences() {
+        val list = "var a = new java.util.ArrayList<Integer>(); a.add(world.floorOld());"
+        checkVerticalFlows(
+            """
+                $list
+                java.util.function.Predicate<Integer> p = v -> v + 32L > 31L;
+                return a.stream().anyMatch(java.util.Objects.requireNonNull(p));
+            """,
+            """
+                $list
+                java.util.function.Predicate<Integer> p = v -> v + 32L > 31L;
+                var q = java.util.Objects.requireNonNull(p);
+                return a.stream().filter((java.util.function.Predicate<Integer>) q).findFirst().isPresent();
+            """,
+            """
+                class Gate { boolean accepts(Integer v) { return v + 32L > 31L; } }
+                $list
+                java.util.function.Predicate<Integer> p = new Gate()::accepts;
+                return a.stream().allMatch(java.util.Objects.requireNonNull(p));
+            """,
+            """
+                class Wrapper {
+                    java.util.function.Consumer<Integer> wrap(java.util.function.Consumer<Integer> c) { return c; }
+                }
+                $list
+                long[] h = {32L};
+                java.util.function.Consumer<Integer> p = v -> h[0] += v;
+                a.forEach(new Wrapper().wrap(p));
+                return true;
+            """
+        )
+    }
+
+    @Test fun unresolvedCallbackOnVerticalDataBlocksFixedComparisonsInItsMethod() {
+        val original = javaFile.readText()
+        val predicate = "java.util.function.Predicate<Integer>"
+        val members = "$predicate field = v -> true; $predicate choose($predicate p) { return field; }"
+        for (callback in listOf("field", "choose(v -> true)", "world == null ? p : field")) {
+            val code = original.replace("int height(World world) { return world.floorOld(); }", """
+                $members
+                boolean height(World world) {
+                    var a = new java.util.ArrayList<Integer>();
+                    a.add(world.floorOld());
+                    $predicate p = v -> v + 32L > 31L;
+                    return a.stream().noneMatch($callback);
+                }
+            """.trimIndent())
+            javaFile.writeText(code)
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(code.replace("world.floorOld()", "7"))
+            assertEquals(0, run(preview = true).totalErrors, callback)
+        }
+        javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world) {
+                var a = new java.util.ArrayList<Integer>();
+                a.add(world.floorOld());
+                $predicate unused = v -> v + 32L > 31L;
+                $predicate p = v -> true;
+                return a.stream().noneMatch(java.util.Objects.requireNonNull(p));
+            }
+        """.trimIndent()))
+        assertEquals(0, run(preview = true).totalErrors)
+    }
+
+    @Test fun readOnlyQueriesLeaveIndependentContainersAndCallbacksClean() {
+        val original = javaFile.readText()
+        for (query in listOf("a.contains(world.floorOld());",
+            "a.indexOf(world.floorOld()); a.lastIndexOf(world.floorOld()); a.equals(world.floorOld());",
+            "a.get(world.floorOld());")) {
+            javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }", """
+                boolean height(World world) {
+                    var a = new java.util.ArrayList<Integer>();
+                    a.add(7);
+                    $query
+                    return a.stream().anyMatch(v -> v + 32L > 31L);
+                }
+            """.trimIndent()))
+            val result = run(preview = true)
+            assertEquals(0, result.totalErrors, "$query\n$result")
+        }
+        javaFile.writeText(original)
+        checkVerticalFlows("""
+            class Box { int n; void contains(int v) { n = v; } int read() { return n; } }
+            var a = new Box();
+            a.contains(world.floorOld());
+            return a.read() + 32L > 31L;
+        """)
+    }
+
     @Test fun fieldsAreTrackedAcrossMethodsAndSourceUnits() {
         val original = javaFile.readText()
         val box = javaFile.resolveSibling("Box.java")
@@ -836,6 +957,13 @@ class Fabric1171MigrationTest {
         refused("yarn", "Fixed vertical bound")
         body("int[] a = { 3 }; a[0] = input; for (int v : a) if (v > 0) return true; return false;")
         refused("yarn", "Fixed vertical bound")
+        val loop = "for (int i = 0; i < a.length; i++) if (a[i] > 0) return true; return false;"
+        body("int[] a = {3, 7}; a[0] = input; $loop")
+        refused("yarn", "Fixed vertical bound")
+        body("int[] a = {3, 7}; $loop")
+        assertEquals(0, run(preview = true).totalErrors)
+        body("int[] a = {3, 7}; return a.length > 0 && a[0] > 0;")
+        assertEquals(0, run(preview = true).totalErrors)
         body("int[] a = { 3, 7 }; for (int v : a) if (v > 0) return a[0] > 0; return false;")
         val result = run(preview = true)
         assertEquals(0, result.totalErrors, result.toString())
