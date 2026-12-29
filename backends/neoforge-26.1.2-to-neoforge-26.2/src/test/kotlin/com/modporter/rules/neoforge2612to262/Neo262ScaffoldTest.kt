@@ -109,6 +109,13 @@ class Neo262ScaffoldTest {
     @Test
     fun explicitStaticAnnotationImportsOverrideMixinWildcards(@TempDir dir: Path) {
         val file = dir.resolve("src/main/java/example").createDirectories().resolve("Audit.java")
+        dir.resolve("src/main/java/audit").createDirectories().resolve("Annotations.java").writeText("""
+            package audit;
+            public class Annotations {
+                public @interface At { String target(); }
+                public @interface Inject { String method(); }
+            }
+        """.trimIndent())
         val source = """
             package example;
             import static audit.Annotations.At;
@@ -127,6 +134,87 @@ class Neo262ScaffoldTest {
         assertEquals(source, file.readText())
         file.writeText(source.replace("@At(", "@org.spongepowered.asm.mixin.injection.At("))
         assertTrue(Neo262ApiPass(context()).apply(dir).refusals.any { "ordinary-label" in it.reason })
+    }
+
+    @Test
+    fun singleStaticValuesAndMethodsDoNotHideSpongeAt(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Hooks.java")
+        val constants = dir.resolve("src/main/java/audit").createDirectories().resolve("Constants.java")
+        val descriptor = "bindFrameBufferTextures(IIIII)V"
+        val source = """
+            package example;
+            import static audit.Constants.At;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.*;
+            @Mixin(targets = "example.Unchanged")
+            class Hooks {
+                @Inject(method = "run", at = @At(value = "INVOKE",
+                    target = "Lcom/mojang/blaze3d/opengl/DirectStateAccess${'$'}Core;$descriptor"))
+                void nested() {}
+            }
+        """.trimIndent()
+        file.writeText(source)
+        val pass = Neo262ApiPass(context())
+        assertTrue("ownership for @At" in pass.apply(dir).refusals.single().reason)
+        for (declaration in listOf(
+            "class Constants { public static final int At = 1; }",
+            "class Constants { public static int At() { return 1; } }",
+            "interface Constants { int At = 1; }",
+            "enum Constants { At }",
+        )) {
+            constants.writeText("package audit; public $declaration")
+            val refusal = pass.apply(dir).refusals.single()
+            assertEquals(Neo262ApiPass.RULE_REFUSE_MIXIN_MISSING_TARGET, refusal.ruleId)
+            assertTrue(descriptor in refusal.reason && "DirectStateAccess.Core" in refusal.reason, refusal.reason)
+            assertEquals(source, file.readText())
+        }
+        constants.writeText("package audit; public class Constants extends Unknown { public static int At; }")
+        assertTrue("ownership for @At" in pass.apply(dir).refusals.single().reason)
+    }
+
+    @Test
+    fun nonCompletingGuardsCannotExposeTheMinecraftField(@TempDir dir: Path) {
+        val file = dir.resolve("src/main/java/example").createDirectories().resolve("Loops.java")
+        file.writeText("""
+            package example;
+            import net.minecraft.client.Minecraft;
+            class Other { Object screen; }
+            class Loops {
+                Minecraft game;
+                static final boolean ALWAYS = true;
+                void spin(Object value) {
+                    if (!(value instanceof Other game)) { while (true) {} }
+                    Object afterWhile = game.screen;
+                }
+                void repeat(Object value) {
+                    if (value instanceof Other game) {} else do {} while (true);
+                    Object afterDo = game.screen;
+                }
+                void nested(Object value) {
+                    if (!(value instanceof Other game)) for (;;) { while (true) { break; } }
+                    Object afterFor = game.screen;
+                }
+                void constant(Object value) {
+                    if (!(value instanceof Other game)) while (ALWAYS) {}
+                    Object uncertain = game.screen;
+                }
+                void exits(Object value) {
+                    if (!(value instanceof Other game)) while (true) { break; }
+                    Object afterBreak = game.screen;
+                }
+                void labeled(Object value) {
+                    if (!(value instanceof Other game)) outer: do { break outer; } while (true);
+                    Object afterLabel = game.screen;
+                }
+            }
+        """.trimIndent())
+        val result = Neo262ApiPass(context()).apply(dir)
+        assertEquals(0, result.errorCount, result.refusals.toString())
+        val output = file.readText()
+        for (name in listOf("afterWhile", "afterDo", "afterFor", "uncertain"))
+            assertTrue("$name = game.screen;" in output, output)
+        for (name in listOf("afterBreak", "afterLabel"))
+            assertTrue("$name = game.gui.screen();" in output, output)
     }
 
     @Test

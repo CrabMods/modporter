@@ -178,6 +178,17 @@
     "note": "First-hop NeoForge backport. Native strict acceptance is in progress; --experimental is required."
   },
   {
+    "id": "neoforge-26.1.2-to-neoforge-26.2",
+    "from": "neoforge@26.1.2",
+    "to": "neoforge@26.2",
+    "rulePacks": [
+      "neoforge2612-neoforge262"
+    ],
+    "validationProfile": "neoforge-26.2",
+    "status": "EXPERIMENTAL",
+    "note": "Active implementation targeting NeoForge 26.2.0.95 (Java 25, unobfuscated, ModDevGradle 2.0.151). --experimental is required."
+  },
+  {
     "id": "neoforge-26.2-to-neoforge-26.1.2",
     "from": "neoforge@26.2",
     "to": "neoforge@26.1.2",

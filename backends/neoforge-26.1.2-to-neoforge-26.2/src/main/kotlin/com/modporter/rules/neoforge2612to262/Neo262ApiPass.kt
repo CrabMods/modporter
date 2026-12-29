@@ -5,9 +5,11 @@ import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.AnnotationDeclaration
 import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.EnumConstantDeclaration
+import com.github.javaparser.ast.body.EnumDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.Parameter
@@ -17,6 +19,7 @@ import com.github.javaparser.ast.expr.AnnotationExpr
 import com.github.javaparser.ast.expr.ArrayInitializerExpr
 import com.github.javaparser.ast.expr.AssignExpr
 import com.github.javaparser.ast.expr.BinaryExpr
+import com.github.javaparser.ast.expr.BooleanLiteralExpr
 import com.github.javaparser.ast.expr.ClassExpr
 import com.github.javaparser.ast.expr.ConditionalExpr
 import com.github.javaparser.ast.expr.EnclosedExpr
@@ -46,6 +49,7 @@ import com.github.javaparser.ast.stmt.ExpressionStmt
 import com.github.javaparser.ast.stmt.ForEachStmt
 import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.stmt.IfStmt
+import com.github.javaparser.ast.stmt.LabeledStmt
 import com.github.javaparser.ast.stmt.ReturnStmt
 import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.stmt.SwitchEntry
@@ -67,6 +71,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 private typealias FieldTypes = IdentityHashMap<Node, Map<String, String>>
+private typealias StaticOwners = Lazy<Map<String, List<TypeDeclaration<*>>>>
 
 @Serializable
 internal data class Neo262MixinTargetEntry(
@@ -262,10 +267,25 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         val parser = newParser()
         val hasCoreLib = Neo262Coordinates(context).hasPairedCoreLib(project, view)
 
-        for (javaRoot in javaRoots) {
-            val files = Files.walk(javaRoot).use { stream ->
+        val sources = javaRoots.map { javaRoot ->
+            Files.walk(javaRoot).use { stream ->
                 stream.filter { it.isRegularFile() && it.extension == "java" }.sorted().toList()
             }
+        }
+        // Only index original source when a single static import competes with
+        // an on-demand Mixin type. Resolution must not depend on file order.
+        val staticOwners: StaticOwners = lazy {
+            sources.flatten().flatMap { source ->
+                val parsed = parser.parse(view.read(source))
+                if (!parsed.isSuccessful) return@flatMap emptyList()
+                val unit = parsed.result.orElse(null) ?: return@flatMap emptyList()
+                unit.findAll(TypeDeclaration::class.java).mapNotNull { owner ->
+                    val fqn = owner.fullyQualifiedName.orElse(null) ?: return@mapNotNull null
+                    fqn to owner
+                }
+            }.groupBy({ it.first }, { it.second })
+        }
+        for (files in sources) {
             for (file in files) {
                 val before = view.read(file)
                 val parsed = parser.parse(before)
@@ -274,7 +294,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     continue
                 }
                 val cu = parsed.result.get()
-                val localChanged = transformUnit(file, cu, parser, changes, refusals, hasCoreLib)
+                val localChanged = transformUnit(file, cu, parser, changes, refusals, hasCoreLib, staticOwners)
                 if (localChanged) {
                     val after = cu.toString()
                     if (after != before) {
@@ -305,6 +325,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         changes: MutableList<Change>,
         refusals: MutableList<RuleRefusal>,
         hasCoreLib: Boolean,
+        staticOwners: StaticOwners,
     ): Boolean {
         val locallyDeclared = cu.findAll(TypeDeclaration::class.java).map { it.nameAsString }.toSet()
         val imports = cu.imports.filter { !it.isAsterisk && !it.isStatic }.associateBy { it.nameAsString.substringAfterLast('.') }
@@ -463,7 +484,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         }
 
         // 2d. Paired-SDK bytecode Mixin target verifier (@Mixin / @Shadow / injector targets)
-        verifyMixins(file, cu, imports, packageName, locallyDeclared, refusals)
+        verifyMixins(file, cu, imports, packageName, locallyDeclared, refusals, staticOwners)
 
         // Handle static imports of moved EntityType/BlockEntityType fields.
         for (imp in cu.findAll(ImportDeclaration::class.java)) {
@@ -1327,35 +1348,103 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         else -> emptyList()
     }
 
-    private fun exits(stmt: Statement): Boolean = when (stmt) {
-        is ReturnStmt, is ThrowStmt, is ContinueStmt, is BreakStmt, is YieldStmt -> true
-        is BlockStmt -> stmt.statements.lastOrNull()?.let(::exits) == true
-        is IfStmt -> exits(stmt.thenStmt) && stmt.elseStmt.orElse(null)?.let(::exits) == true
-        is SynchronizedStmt -> exits(stmt.body)
-        is TryStmt -> stmt.finallyBlock.orElse(null)?.let(::exits) == true ||
-            (exits(stmt.tryBlock) && stmt.catchClauses.all { exits(it.body) })
-        else -> false
+    // JLS 14.22. An unsupported statement or constant expression is not evidence
+    // of fall-through. A possible pattern then blocks both field and local rewrites.
+    private enum class Completion { NORMAL, ABRUPT, UNKNOWN }
+
+    private fun alternatives(paths: List<Completion>): Completion = when {
+        Completion.NORMAL in paths -> Completion.NORMAL
+        Completion.UNKNOWN in paths -> Completion.UNKNOWN
+        else -> Completion.ABRUPT
     }
 
-    private fun followingPatterns(stmt: Statement): List<TypePatternExpr> = when (stmt) {
-        is IfStmt -> when {
-            exits(stmt.thenStmt) -> flowPatterns(stmt.condition, false)
-            stmt.elseStmt.orElse(null)?.let(::exits) == true -> flowPatterns(stmt.condition, true)
-            else -> emptyList()
-        }
-        is WhileStmt, is DoStmt, is ForStmt -> {
-            val condition = when (stmt) {
-                is WhileStmt -> stmt.condition
-                is DoStmt -> stmt.condition
-                else -> (stmt as ForStmt).compare.orElse(null)
+    // A break in a nested loop/switch does not exit this loop. A finally
+    // between the jump and its target may prevent the transfer altogether.
+    private fun breakExit(stmt: Statement): Completion {
+        var result = Completion.ABRUPT
+        for (jump in stmt.findAll(BreakStmt::class.java)) {
+            val label = jump.label.orElse(null)?.asString()
+            var intercepted = false
+            for (parent in generateSequence(jump.parentNode.orElse(null)) { it.parentNode.orElse(null) }) {
+                if (parent is TryStmt && parent.finallyBlock.isPresent) intercepted = true
+                val target = if (label != null) parent is LabeledStmt && parent.label.asString() == label
+                    else parent is WhileStmt || parent is DoStmt || parent is ForStmt ||
+                        parent is ForEachStmt || parent is SwitchStmt
+                if (target) {
+                    if (parent === stmt) {
+                        if (!intercepted) return Completion.NORMAL
+                        result = Completion.UNKNOWN
+                    }
+                    break
+                }
+                if (parent === stmt || parent is LambdaExpr || parent is TypeDeclaration<*>) break
             }
-            if (condition == null || stmt.findAll(BreakStmt::class.java).any { jump ->
-                    !jump.label.isPresent && generateSequence(jump.parentNode.orElse(null)) { it.parentNode.orElse(null) }
-                        .firstOrNull { it is WhileStmt || it is DoStmt || it is ForStmt ||
-                            it is ForEachStmt || it is SwitchStmt } === stmt
-                }) emptyList() else flowPatterns(condition, false)
         }
-        else -> emptyList()
+        return result
+    }
+
+    private fun loopCompletion(stmt: Statement, condition: Expression?): Completion {
+        val viaBreak = breakExit(stmt)
+        if (viaBreak == Completion.NORMAL) return viaBreak
+        var test = condition
+        while (test is EnclosedExpr) test = test.inner
+        if (test == null || test is BooleanLiteralExpr && test.value) return viaBreak
+        if (stmt is DoStmt && completion(stmt.body) != Completion.NORMAL) return Completion.UNKNOWN
+        return if (test is BooleanLiteralExpr || test is MethodCallExpr || test is InstanceOfExpr)
+            Completion.NORMAL else Completion.UNKNOWN
+    }
+
+    private fun completion(stmt: Statement?): Completion = when (stmt) {
+        null, is ExpressionStmt, is ForEachStmt -> Completion.NORMAL
+        is ReturnStmt, is ThrowStmt, is ContinueStmt, is BreakStmt, is YieldStmt -> Completion.ABRUPT
+        is BlockStmt -> completion(stmt.statements.lastOrNull())
+        is IfStmt -> alternatives(listOf(completion(stmt.thenStmt), completion(stmt.elseStmt.orElse(null))))
+        is SynchronizedStmt -> completion(stmt.body)
+        is WhileStmt -> loopCompletion(stmt, stmt.condition)
+        is DoStmt -> loopCompletion(stmt, stmt.condition)
+        is ForStmt -> loopCompletion(stmt, stmt.compare.orElse(null))
+        is LabeledStmt -> alternatives(listOf(breakExit(stmt), completion(stmt.statement)))
+        is TryStmt -> {
+            val body = alternatives(listOf(completion(stmt.tryBlock)) + stmt.catchClauses.map { completion(it.body) })
+            val cleanup = completion(stmt.finallyBlock.orElse(null))
+            when {
+                body == Completion.ABRUPT || cleanup == Completion.ABRUPT -> Completion.ABRUPT
+                body == Completion.NORMAL && cleanup == Completion.NORMAL -> Completion.NORMAL
+                else -> Completion.UNKNOWN
+            }
+        }
+        else -> if (stmt.isEmptyStmt || stmt.isAssertStmt || stmt.isLocalClassDeclarationStmt)
+            Completion.NORMAL else Completion.UNKNOWN
+    }
+
+    private fun followingPatterns(stmt: Statement, bind: (List<TypePatternExpr>, Boolean) -> Unit) {
+        fun after(condition: Expression, truth: Boolean, other: Statement) {
+            val patterns = flowPatterns(condition, truth)
+            if (patterns.isEmpty()) return
+            val edge = completion(other)
+            if (edge != Completion.NORMAL) bind(patterns, edge == Completion.ABRUPT)
+        }
+        when (stmt) {
+            is IfStmt -> {
+                after(stmt.condition, false, stmt.thenStmt)
+                stmt.elseStmt.ifPresent { after(stmt.condition, true, it) }
+            }
+            is LabeledStmt -> followingPatterns(stmt.statement) { patterns, certain ->
+                val edge = breakExit(stmt)
+                if (edge != Completion.NORMAL) bind(patterns, certain && edge == Completion.ABRUPT)
+            }
+            is WhileStmt, is DoStmt, is ForStmt -> {
+                val condition = when (stmt) {
+                    is WhileStmt -> stmt.condition
+                    is DoStmt -> stmt.condition
+                    else -> (stmt as ForStmt).compare.orElse(null) ?: return
+                }
+                val patterns = flowPatterns(condition, false)
+                if (patterns.isEmpty()) return
+                val edge = breakExit(stmt)
+                if (edge != Completion.NORMAL) bind(patterns, edge == Completion.ABRUPT)
+            }
+        }
     }
 
     // A newly generated use can turn an ordinary local into a capture. Check
@@ -1395,8 +1484,9 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                 bind(v.nameAsString, Binding(v.type.asString(), readable = assigned || v.initializer.isPresent, declaration = v))
             }
         }
-        fun patterns(found: List<TypePatternExpr>) {
-            for (p in found) bind(p.nameAsString, Binding(p.type.asString(), proven = false, declaration = p))
+        fun patterns(found: List<TypePatternExpr>, certain: Boolean = true) {
+            for (p in found) bind(p.nameAsString, Binding(if (certain) p.type.asString() else "",
+                proven = false, readable = certain, declaration = p))
         }
         var child = site
         while (true) {
@@ -1443,7 +1533,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
                     }
                     for (stmt in statements.takeWhile { it !== child }.asReversed()) {
                         if (stmt is ExpressionStmt) declare(stmt.expression)
-                        patterns(followingPatterns(stmt))
+                        followingPatterns(stmt, ::patterns)
                     }
                 }
                 is SwitchStmt, is SwitchExpr -> {
@@ -1810,6 +1900,39 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         return false
     }
 
+    private enum class StaticMember { ANNOTATION, VALUE_OR_METHOD, UNKNOWN }
+
+    private fun staticMember(owner: TypeDeclaration<*>?, name: String, pkg: String): StaticMember {
+        if (owner == null) return StaticMember.UNKNOWN
+        val samePackage = owner.findCompilationUnit().flatMap { it.packageDeclaration }
+            .map { it.nameAsString }.orElse("") == pkg
+        val implicit = owner is AnnotationDeclaration || owner is ClassOrInterfaceDeclaration && owner.isInterface
+        fun accessible(isPublic: Boolean, isPrivate: Boolean) =
+            !isPrivate && (isPublic || samePackage || implicit)
+        val types = owner.members.filterIsInstance<TypeDeclaration<*>>().filter { it.nameAsString == name }
+        if (types.isNotEmpty()) {
+            val annotation = types.singleOrNull() as? AnnotationDeclaration ?: return StaticMember.UNKNOWN
+            return if (accessible(annotation.isPublic, annotation.isPrivate)) StaticMember.ANNOTATION
+                else StaticMember.UNKNOWN
+        }
+        // An inherited member type can coexist with a declared field or method.
+        val inherited = when (owner) {
+            is ClassOrInterfaceDeclaration -> owner.extendedTypes.isNotEmpty() || owner.implementedTypes.isNotEmpty()
+            is EnumDeclaration -> owner.implementedTypes.isNotEmpty()
+            is RecordDeclaration -> owner.implementedTypes.isNotEmpty()
+            is AnnotationDeclaration -> false
+            else -> true
+        }
+        if (inherited) return StaticMember.UNKNOWN
+        if (owner is EnumDeclaration && owner.entries.any { it.nameAsString == name }) return StaticMember.VALUE_OR_METHOD
+        val field = owner.fields.any { f ->
+            (implicit || f.isStatic) && accessible(f.isPublic, f.isPrivate) &&
+                f.variables.any { it.nameAsString == name }
+        }
+        val method = owner.methods.any { it.nameAsString == name && it.isStatic && accessible(it.isPublic, it.isPrivate) }
+        return if (field || method) StaticMember.VALUE_OR_METHOD else StaticMember.UNKNOWN
+    }
+
     private fun verifyMixins(
         file: Path,
         cu: CompilationUnit,
@@ -1817,6 +1940,7 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
         packageName: String,
         locallyDeclared: Set<String>,
         refusals: MutableList<RuleRefusal>,
+        staticOwners: StaticOwners,
     ) {
         val mixinIndex = cachedMixinIndex
         fun owns(ann: AnnotationExpr, fqn: String): Boolean {
@@ -1824,13 +1948,20 @@ class Neo262ApiPass(private val context: MigrationContext) : ProjectScopedPass {
             if (name == fqn) return true
             if (name != fqn.substringAfterLast('.') || name in locallyDeclared) return false
             imports[name]?.let { return it.nameAsString == fqn }
-            // A single static import can name a member annotation type. It
-            // takes precedence over an on-demand package import (JLS 7.5.3).
-            if (cu.imports.any { it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name }) {
+            val pkg = fqn.substringBeforeLast('.')
+            if (packageName != pkg && cu.imports.none { it.isAsterisk && !it.isStatic && it.nameAsString == pkg })
+                return false
+            val owners = cu.imports.filter { it.isStatic && !it.isAsterisk && it.nameAsString.substringAfterLast('.') == name }
+                .map { it.nameAsString.substringBeforeLast('.') }.distinct()
+            val members = owners.map { staticMember(staticOwners.value[it]?.singleOrNull(), name, packageName) }
+            if (StaticMember.UNKNOWN in members || members.count { it == StaticMember.ANNOTATION } > 1) {
+                refusals += RuleRefusal(
+                    RULE_REFUSE_MIXIN_MISSING_TARGET, file, ann.begin.map { it.line }.orElse(1),
+                    "[MISSING_TARGET_SDK] Cannot establish annotation ownership for @$name with competing static imports.",
+                )
                 return false
             }
-            val pkg = fqn.substringBeforeLast('.')
-            return packageName == pkg || cu.imports.any { it.isAsterisk && !it.isStatic && it.nameAsString == pkg }
+            return StaticMember.ANNOTATION !in members
         }
         fun targetOwner(raw: String): String {
             val key = ownerKey(raw)

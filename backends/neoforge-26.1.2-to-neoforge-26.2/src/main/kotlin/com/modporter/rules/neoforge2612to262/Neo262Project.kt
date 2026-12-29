@@ -18,7 +18,7 @@ internal class Neo262Project(
     private val root: Path,
     private val checkpoint: (Step, Path) -> Unit = { _, _ -> },
 ) {
-    enum class Step { PREPARE, INSTALL, INSTALLED, RESTORE, WITHDRAW }
+    enum class Step { PREPARE, INSTALL, INSTALLED, RESTORE, WITHDRAW, BEFORE_DELETE }
 
     private val original = linkedMapOf<Path, Snapshot>()
     private val pending = linkedMapOf<Path, String?>()
@@ -45,6 +45,7 @@ internal class Neo262Project(
         if (!path.startsWith(root.toAbsolutePath().normalize()) || path.toRealPath() != path || !attrs.isRegularFile) {
             throw IOException("Unsafe NeoForge 26.2 input")
         }
+        // P1-W1: Windows support is pending the shared PhysicalFileIdentity implementation.
         return attrs.fileKey() ?: throw IOException("Cannot verify NeoForge 26.2 file identity")
     }
 
@@ -68,10 +69,9 @@ internal class Neo262Project(
     }
 
     /** Prepare and verify every sibling first. Keep the backup if restoring it fails. */
-    private fun publish(): List<ReportNote> {
+    private fun publish(notes: MutableList<ReportNote>) {
         val temporary = linkedMapOf<Path, Snapshot>()
         val installed = mutableListOf<Entry>()
-        var cleanupFailed = false
         fun sibling(file: Path, suffix: String): Path {
             val tmp = file.resolveSibling(".neo262-${UUID.randomUUID()}$suffix")
             Files.copy(file, tmp, COPY_ATTRIBUTES, NOFOLLOW_LINKS)
@@ -130,19 +130,28 @@ internal class Neo262Project(
         } catch (failure: Exception) {
             throw rollback(installed, temporary, failure)
         } finally {
+            var uncertain = 0
             for ((tmp, snapshot) in temporary) {
                 try {
                     verify(tmp, snapshot)
-                    val retired = tmp.resolveSibling(".neo262-${UUID.randomUUID()}.retired")
+                    // Keep retired data out of source and resource trees.
+                    val retired = root.resolve(".neo262-${UUID.randomUUID()}.retired")
                     ExclusiveMove.move(tmp, retired)
                     verify(retired, snapshot)
-                    Files.delete(retired)
+                    checkpoint(Step.BEFORE_DELETE, retired)
+                    // A fresh name is still writable by a competing process.
+                    // NIO has no unlink-if-identity-matches. Never unlink by name.
                 } catch (_: IOException) {
-                    cleanupFailed = true
+                    uncertain++
                 }
             }
+            if (temporary.isNotEmpty()) {
+                val warning = if (uncertain == 0) "" else
+                    " Could not verify or move $uncertain of them. Inspect .neo262-* siblings too."
+                notes += ReportNote("Cleanup", "Cleanup incomplete. Retained temporary files for review. " +
+                    "Check .neo262-*.retired at the project root.$warning")
+            }
         }
-        return if (cleanupFailed) listOf(ReportNote("Cleanup", "A temporary NeoForge 26.2 sibling remains.")) else emptyList()
     }
 
     private fun rollback(installed: List<Entry>, temporary: MutableMap<Path, Snapshot>, failure: Exception): IOException {
@@ -163,7 +172,9 @@ internal class Neo262Project(
                     temporary[slot] = entry.output
                 }
                 verify(entry.backup, originalCopy)
-                Files.createLink(entry.file, entry.backup)
+                // Do not leave a retained hard link to a restored live input.
+                ExclusiveMove.move(entry.backup, entry.file)
+                temporary.remove(entry.backup)
                 verify(entry.file, originalCopy)
             } catch (restore: Exception) {
                 incomplete = true
@@ -181,9 +192,10 @@ internal class Neo262Project(
         val cleared = results.map { it.copy(changes = emptyList(), hiddenRuleChanges = emptyMap()) }
         if (results.any { it.errorCount != 0 || it.skipped.isNotEmpty() }) return cleared
         if (pending.isEmpty()) return results
-        return try {
-            val notes = publish()
-            results.dropLast(1) + results.last().let { it.copy(notes = it.notes + notes) }
+        val notes = mutableListOf<ReportNote>()
+        val outcome = try {
+            publish(notes)
+            results
         } catch (failure: IOException) {
             val error = if (failure is RecoveryFailure) {
                 "NeoForge 26.2 rollback incomplete. Inspect retained .neo262-*.bak, .original and .withdrawn siblings before retrying."
@@ -192,6 +204,7 @@ internal class Neo262Project(
             }
             cleared.dropLast(1) + cleared.last().copy(errors = listOf(error))
         }
+        return outcome.dropLast(1) + outcome.last().let { it.copy(notes = it.notes + notes) }
     }
 
     fun single(write: Boolean, plan: (Path, Neo262Project) -> PassResult): PassResult =

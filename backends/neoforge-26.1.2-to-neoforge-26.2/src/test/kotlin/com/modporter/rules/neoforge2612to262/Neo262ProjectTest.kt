@@ -78,6 +78,8 @@ class Neo262ProjectTest {
         fixture(root)
         val result = migrate(root)
         assertEquals(0, result.totalErrors, result.summary())
+        assertTrue(result.passResults.flatMap { it.notes }.any { it.section == "Cleanup" && "retained" in it.text.lowercase() })
+        assertEquals(10, root.listDirectoryEntries(".neo262-*.retired").size)
         assertTrue(result.passResults.all { it.changes.isNotEmpty() })
         assertTrue(result.passResults.all { p -> p.changes.all { it.ruleId in p.registeredRuleIds && !it.file.isAbsolute } })
         assertTrue("jei_version=30.7.0.41" in root.resolve("gradle.properties").readText())
@@ -94,6 +96,7 @@ class Neo262ProjectTest {
     fun rollbackAtEveryBoundaryIncludesDeletionAndRestoresInReverse(@TempDir root: Path) {
         fixture(root)
         val before = tree(root)
+        val retained = mutableMapOf<Path, List<Byte>>()
         val steps = listOf(Neo262Project.Step.PREPARE, Neo262Project.Step.INSTALL, Neo262Project.Step.INSTALLED)
         for (step in steps) for (index in 1..5) {
             val installed = mutableListOf<Path>()
@@ -102,13 +105,53 @@ class Neo262ProjectTest {
             val passes = Neo262Rules.coordinated(context) { event, file ->
                 if (event == Neo262Project.Step.INSTALLED) installed.add(file)
                 if (event == Neo262Project.Step.RESTORE) restored.add(file)
+                if (event == Neo262Project.Step.BEFORE_DELETE) {
+                    assertEquals(root, file.parent)
+                    assertTrue(file.name.endsWith(".retired"))
+                    assertNull(retained.put(root.relativize(file), file.readBytes().toList()))
+                }
                 if (step == event && ++seen == index) throw IOException("Injected $event")
             }
             val result = Pipeline(passes).run(root)
             assertEquals(1, result.totalErrors, "$step $index")
             assertEquals(0, result.totalChanges)
             assertEquals(installed.reversed(), restored)
-            assertEquals(before, tree(root))
+            assertEquals(before + retained, tree(root))
+        }
+    }
+
+    @Test
+    fun replacementAfterFinalRetirementVerificationSurvivesCommitAndRollback(@TempDir dir: Path) {
+        for (rollback in listOf(false, true)) for (sameBytes in listOf(false, true)) {
+            val root = dir.resolve("case-$rollback-$sameBytes").createDirectories()
+            fixture(root)
+            val live = root.resolve("gradle.properties")
+            val original = live.readBytes()
+            val witness = root.resolve("witness")
+            var replaced: Path? = null
+            val result = Pipeline(Neo262Rules.coordinated(context) { step, path ->
+                if (rollback && step == Neo262Project.Step.INSTALLED) throw IOException("force rollback")
+                if (step == Neo262Project.Step.BEFORE_DELETE && replaced == null) {
+                    val foreign = root.resolve("foreign")
+                    if (sameBytes) Files.copy(path, foreign) else foreign.writeText("other writer")
+                    Files.createLink(witness, foreign)
+                    Files.move(foreign, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                    replaced = path
+                }
+            }).run(root)
+            assertTrue(Files.isSameFile(witness, requireNotNull(replaced)))
+            if (!sameBytes) assertEquals("other writer", witness.readText())
+            assertTrue(result.passResults.flatMap { it.notes }.any { it.section == "Cleanup" && "incomplete" in it.text })
+            if (rollback) {
+                assertEquals(1, result.totalErrors)
+                assertEquals(0, result.totalChanges)
+                assertContentEquals(original, live.readBytes())
+                assertTrue(root.listDirectoryEntries(".neo262-*.retired").none { Files.isSameFile(it, live) })
+            } else {
+                assertEquals(0, result.totalErrors)
+                assertTrue(result.totalChanges > 0)
+                assertTrue("mc_version=26.2" in live.readText())
+            }
         }
     }
 
