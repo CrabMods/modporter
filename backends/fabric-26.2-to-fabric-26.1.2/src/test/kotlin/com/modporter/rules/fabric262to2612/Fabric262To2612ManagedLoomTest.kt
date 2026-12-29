@@ -209,6 +209,65 @@ class Fabric262To2612ManagedLoomTest {
     }
 
     @Test
+    fun `source container lookups require a proven unrelated key even through aliases`() {
+        val project = Files.createDirectory(root.resolve("source-lookups"))
+        val build = project.resolve("build.gradle")
+        val lookups = listOf("findByName", "getByName", "getAt", "property", "getProperty", "findProperty")
+        val scripts = lookups.flatMap { method ->
+            listOf(
+                "def sets = project.extensions.$method('sourceSets')",
+                "def e = project.convention; def sets = e?.'$method'(/sourceSets/)",
+                "def sets = container.$method(key)",
+                "def sets = extensions.$method('source' + suffix)",
+            )
+        } + listOf(
+            "def sets = project.extensions.findByName('sourceSets'); def j = sets.main.java; afterEvaluate { j.source(sets.test.java) }",
+            "def sets = extensions.findByName 'sourceSets'",
+            "def sets = project.getExtensions()['sourceSets']",
+            "def sets = project.'extensions'[key]",
+            "def sets = extensions.getByName('\\163ourceSets')",
+            "def label = /\$sourceSets/",
+            "def sets = project.convention[/sourceSets/]",
+            "def e = extensions; def sets = e[key]",
+            "def sets = extensions[\"\$prefix\$suffix\"]",
+            "def sets = extensions.\"\$key\"",
+            "def sets = project.extensions.findByType(org.gradle.api.tasks.SourceSetContainer.class)",
+            "def sets = convention.getByType(SourceSetContainer)",
+            "def sets = extensions.findByType(typeKey)",
+            "def sets = container.getByType('org.gradle.api.tasks.SourceSetContainer')",
+            "def sets = extensions.invokeMethod('getByName', ['sourceSets'])",
+            "def sets = project.invokeMethod('getSourceSets', null)",
+            "def sets = project.invokeMethod(method, args)",
+            "def sets = project.'sourceSets'",
+            "def sets = project./sourceSets/",
+            "def sets = project.extensions.getByName($/sourceSets/$)",
+            "def sets = \"\${project.extensions.findByName('sourceSets')}\"",
+        )
+        for (script in scripts) {
+            build.writeText(script)
+            val sdk = Fabric262To2612SdkContext()
+            val result = Fabric262To2612GradleAndResourcePass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric262To2612ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        build.writeText("""
+            // extensions.findByName('sourceSets')
+            def label = 'sourceSets'
+            def other = extensions.findByName('other')
+            def version = project.property('minecraft_version')
+            def value = container['other']
+            def first = values[0]
+        """.trimIndent())
+        Fabric262To2612ProjectLayout.inspect(project)
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        for (expr in listOf("extensions.getByType<SourceSetContainer>()", "extensions[key]", "extensions.findByName(\"sourceSets\")")) {
+            kts.writeText("val sets = $expr")
+            assertFailsWith<Fabric262To2612ProjectLayout.UnsupportedRoots>(expr) { Fabric262To2612ProjectLayout.inspect(project) }
+        }
+    }
+
+    @Test
     fun `source and mixin paths reject traversal absolute names file links and linked ancestors`() {
         val project = Files.createDirectory(root.resolve("project"))
         val resources = Files.createDirectories(project.resolve("src/main/resources"))
@@ -298,6 +357,106 @@ class Fabric262To2612ManagedLoomTest {
     }
 
     @Test
+    fun `only direct dependency blocks and verified add calls may own the handler`() {
+        val build = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val original = "minecraft_version=26.2\n"
+        props.writeText(original)
+        for (declaration in listOf(
+            "def deps = project.dependencies; deps.add('minecraft', \"com.mojang:minecraft:\${project.missing}\")",
+            "def deps = dependencies",
+            "def deps = project?.'dependencies'",
+            "def deps = project['dependencies']",
+            "def deps = project.getProperty(/dependencies/)",
+            "def deps = project.invokeMethod('getProperty', ['dependencies'])",
+            "def getter = project.&getDependencies",
+            "def ref = { project.dependencies }",
+            "def deps = [handler: dependencies]",
+            "capture(project.dependencies)",
+            "def label = \"\${capture(project.dependencies)}\"",
+            "def label = \"\$project.dependencies\"",
+            "org.gradle.api.artifacts.dsl.DependencyHandler handler",
+            "def run = { DependencyHandler handler -> handler.add('minecraft', value) }",
+            "tasks.register('other') { dependencies { minecraft 'com.mojang:minecraft:26.2' } }",
+            "project.dependencies.add('minecraft', \"com.mojang:minecraft:\${project.missing}\")",
+            "dependencies.add('minecraft', computed)",
+            "dependencies.add('minecraft', 'com.mojang:minecraft:latest.release')",
+            "def dep = dependencies.add('implementation', 'example:ok:1')",
+        )) {
+            val script = "dependencies { minecraft 'com.mojang:minecraft:26.2' }\n$declaration"
+            build.writeText(script)
+            val sdk = Fabric262To2612SdkContext()
+            val result = Fabric262To2612GradleAndResourcePass(sdk).apply(root)
+            assertTrue(result.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY && it.line == 2
+            }, declaration)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+            assertEquals(original, props.readText())
+        }
+        val allowed = """
+            // def deps = project.dependencies
+            def label = 'dependencies'
+            project.dependencies { implementation 'sample:lib:1' }
+            dependencies.add('minecraft', 'com.mojang:minecraft:26.2')
+            project.dependencies.add('implementation', 'sample:other:1')
+        """.trimIndent()
+        build.writeText(allowed)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals(allowed.replace("26.2", "26.1.2"), build.readText())
+        val kts = Files.move(build, root.resolve("build.gradle.kts"))
+        for (declaration in listOf("val deps = project.dependencies", "val ref = project::getDependencies", "val deps: DependencyHandler = handler")) {
+            kts.writeText(declaration)
+            assertTrue(pass.apply(root).refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY
+            }, declaration)
+            assertEquals(declaration, kts.readText())
+        }
+    }
+
+    @Test
+    fun `destructuring and local bindings cannot prove dependency versions`() {
+        val build = root.resolve("build.gradle")
+        val props = root.resolve("gradle.properties")
+        val original = "minecraft_version=26.2\ncustom=26.1.2\nloader_version=0.20.1\n"
+        props.writeText(original)
+        val mc = "dependencies { minecraft \"com.mojang:minecraft:\$minecraft_version\" }"
+        for (script in listOf(
+            "def (minecraft_version, unused) = ['26.2', 0]\n$mc",
+            "(unused, minecraft_version) = [0, '26.2']\n$mc",
+            "def (String unused,\n String minecraft_version, int n) = ['x', '26.2', 0]\n$mc",
+            "(a, b) = pair\n$mc",
+            "def unused, minecraft_version\n$mc",
+            "String minecraft_version\n$mc",
+            "final String minecraft_version = '26.2'\n$mc",
+            "def read = { minecraft_version, unused -> unused }\n$mc",
+            "def read = { minecraft_version, unused = fallback() -> unused }\n$mc",
+            "def read = { String unused,\n String minecraft_version, int n -> n }\n$mc",
+            "def read(minecraft_version, other) { other }\n$mc",
+            "for (minecraft_version in versions) { println 1 }\n$mc",
+            "def read = { project, unused -> unused }\n" + mc.replace("\$minecraft_version", "\${project.minecraft_version}"),
+            "def read = { custom, other -> other }\n" + mc.replace("minecraft_version", "custom"),
+            "def custom = '26.2'\ndependencies { implementation \"example:other:\$custom\" }",
+            "def read = { loader_version, other -> other }\ndependencies { implementation \"net.fabricmc:fabric-loader:\$loader_version\" }",
+        )) {
+            build.writeText(script)
+            val sdk = Fabric262To2612SdkContext()
+            val result = Fabric262To2612GradleAndResourcePass(sdk).apply(root)
+            assertTrue(result.refusals.any {
+                it.ruleId == Fabric262To2612GradleAndResourcePass.RULE_TRANSITIVE_262_DEPENDENCY
+            }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+            assertEquals(original, props.readText())
+        }
+        val allowed = "// (minecraft_version, b) = pair\ndef read = { a, b = project.minecraft_version -> a }\nprintln project.minecraft_version\n$mc"
+        build.writeText(allowed)
+        assertTrue(pass.apply(root).refusals.isEmpty())
+        assertEquals(allowed, build.readText())
+        assertEquals(original.replace("minecraft_version=26.2", "minecraft_version=26.1.2"), props.readText())
+    }
+
+    @Test
     fun `interpolated Minecraft must prove the exact effective target before any writes`() {
         val build = root.resolve("build.gradle")
         val props = root.resolve("gradle.properties")
@@ -356,7 +515,7 @@ class Fabric262To2612ManagedLoomTest {
                 minecraft '$mc'
                 implementation('com.example:stable:1.0') { because '$mc' }
             }
-            tasks.register('other') { dependencies { minecraft '$mc' } }
+            tasks.register('other') { println '$mc' }
         """.trimIndent()
         file.writeText(script)
         val result = pass.apply(root)

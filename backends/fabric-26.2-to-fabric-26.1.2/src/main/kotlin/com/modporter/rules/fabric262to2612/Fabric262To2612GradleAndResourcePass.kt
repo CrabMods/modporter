@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslSpan
+import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslStatementKind
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.GradleDslToken
@@ -81,6 +82,7 @@ internal class Fabric262To2612GradleAndResourcePass(
         const val TARGET_DATA_MAJOR = 101
         const val TARGET_DATA_MINOR = 1
 
+        private val SOURCE_MC_COORD = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
         private val REMAP_LOOM_RX = Regex("""net\.fabricmc\.fabric-loom-remap""")
 
         private val DEP_MOD_BY_PROP = mapOf(
@@ -393,7 +395,10 @@ internal class Fabric262To2612GradleAndResourcePass(
                 }
             }
             // Literal Minecraft coordinate & known Fabric dependency Maven coordinates (comment-safe span edits via GradleDslParser)
-            val declarations = dependencyDeclarations(updated, buildDialect)
+            val trackedVersions = setOf("minecraft_version", "minecraft_version_name", "loom_version", "fabric_loom_version") +
+                dynamicDepModByProp.keys + dynamicMcRangeProps + dynamicLoaderRangeProps + dynamicFapiRangeProps +
+                dynamicJavaVersionProps
+            val declarations = dependencyDeclarations(updated, buildDialect, trackedVersions)
             for (offset in declarations.unsupported) {
                 exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNumberAt(updated, offset)).refuse(
                     "[AMBIGUOUS_OWNERSHIP] Cannot prove the configuration and coordinate of this Gradle dependency."
@@ -403,9 +408,8 @@ internal class Fabric262To2612GradleAndResourcePass(
             // Verify property-backed coordinates before any edit changes their source offsets.
             checkDependencyVersions(buildFile, updated, buildDialect, declarations, effectiveProps, exec)
             val coordEdits = mutableListOf<GradleDslTextEdit>()
-            val mcLitRx = Regex("""(['"])com\.mojang:minecraft:26\.2(?:\.[0-9]+)?\1""")
             for (arg in coordinates) {
-                val m = mcLitRx.matchEntire(arg.text) ?: continue
+                val m = SOURCE_MC_COORD.matchEntire(arg.text) ?: continue
                 val lineNo = lineNumberAt(updated, arg.startOffset)
                 val match = exec.match(RULE_DEPENDENCY_COORD, buildFile, lineNo)
                 val rep = "${m.groupValues[1]}com.mojang:minecraft:$TARGET_MC_VERSION${m.groupValues[1]}"
@@ -879,7 +883,9 @@ internal class Fabric262To2612GradleAndResourcePass(
         val possibleOverrides: Set<String>,
     )
 
-    private fun dependencyDeclarations(script: String, dialect: GradleDslDialect): DependencyDeclarations {
+    private fun dependencyDeclarations(
+        script: String, dialect: GradleDslDialect, trackedVersions: Set<String> = emptySet(),
+    ): DependencyDeclarations {
         val doc = GradleDslParser.parse(script, dialect).requireBalanced()
         val configurations = setOf(
             "minecraft", "implementation", "api", "compileOnly", "compileOnlyApi", "runtimeOnly",
@@ -888,25 +894,153 @@ internal class Fabric262To2612GradleAndResourcePass(
         val registrationMethods = configurations + "add"
         val coordinate = Regex("""[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+:[^\s:]+""")
         val result = mutableListOf<GradleDslToken>()
-        val unsupported = mutableListOf<Int>()
+        val unsupported = linkedSetOf<Int>()
         val possibleOverrides = mutableSetOf<String>()
+        val approvedHandlers = mutableSetOf<Int>()
+        val handlers = setOf("dependencies", "getDependencies", "DependencyHandler")
+
+        fun recordCall(call: GradleDslStatement, tokens: List<GradleDslToken>, callee: String?) {
+            // A diagnostic or a literal local binding does not declare a module.
+            if (callee != null && callee in setOf("println", "print", "logger.info", "logger.debug", "logger.lifecycle") &&
+                call.trailingBlock == null &&
+                tokens.count { it.kind == GradleDslTokenKind.IDENTIFIER } == callee.count { it == '.' } + 1) return
+            if (call.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION &&
+                tokens.size == 4 && tokens[2].text == "=" && tokens[3].kind == GradleDslTokenKind.STRING &&
+                call.trailingBlock == null) return
+
+            // A trailing action may override the version or register another dependency.
+            // Only isolated metadata clauses are known not to do so.
+            val action = call.trailingBlock
+            if (action != null && (action.closureParameters.isNotEmpty() || action.statements.any {
+                    it.callTarget !in setOf("because", "exclude") || it.trailingBlock != null ||
+                        it.tokens.drop(1).any { token -> token.text in registrationMethods }
+                })) {
+                unsupported.add(call.startOffset)
+                return
+            }
+            val args = when {
+                tokens.getOrNull(1)?.text == "(" && tokens.last().text == ")" -> tokens.drop(2).dropLast(1)
+                dialect == GradleDslDialect.GROOVY -> tokens.drop(1)
+                else -> emptyList()
+            }
+            val arg = when {
+                callee in configurations -> args.singleOrNull()
+                callee == "add" && args.size == 3 && args[1].text == "," &&
+                    args[0].unquotedLiteralOrNull(dialect) in configurations -> args[2]
+                else -> null
+            }
+            if (arg == null || arg.kind != GradleDslTokenKind.STRING ||
+                arg.text.startsWith("\"\"\"") || arg.text.startsWith("'".repeat(3)) || '\\' in arg.text ||
+                !coordinate.matches(arg.text.drop(1).dropLast(1))) {
+                // Includes custom configurations, map notation, nested calls and computed arguments.
+                unsupported.add(call.startOffset)
+                return
+            }
+            result.add(arg)
+        }
+
+        // Approve exact receiver offsets, never whole statements or entire task scopes.
+        for (statement in doc.topLevelStatements) {
+            val tokens = statement.tokens
+            val start = if (tokens.take(2).map { it.text } == listOf("project", ".")) 2 else 0
+            val owner = tokens.getOrNull(start) ?: continue
+            if (owner.text != "dependencies") continue
+            val block = statement.trailingBlock
+            if (tokens.size == start + 1 && block != null && block.closureParameters.isEmpty()) {
+                approvedHandlers.add(owner.startOffset)
+                for (call in block.statements) recordCall(call, call.tokens, call.callTarget)
+            } else if (block == null && tokens.drop(start + 1).take(3).map { it.text } == listOf(".", "add", "(") &&
+                tokens.last().text == ")") {
+                approvedHandlers.add(owner.startOffset)
+                recordCall(statement, tokens.drop(start + 2), "add")
+            }
+        }
+
+        fun bind(token: GradleDslToken, base: Int) {
+            val key = token.unquotedLiteralOrNull(dialect) ?: token.text.trim('`')
+            if (possibleOverrides.add(key) && key in trackedVersions) unsupported.add(base + token.startOffset)
+        }
+
+        // A declaration can have several uninitialized names. Do not interpret commas
+        // in a call or list initializer as new declarations.
+        for (statement in doc.allStatements) {
+            val tokens = statement.tokens
+            val first = tokens.firstOrNull()?.text ?: continue
+            if (first !in setOf("def", "final", "var", "val", "int", "long", "boolean", "float", "double", "char", "byte", "short") &&
+                first.firstOrNull()?.isUpperCase() != true) continue
+            var depth = 0
+            for ((i, token) in tokens.withIndex()) {
+                when (token.text) {
+                    "(", "[", "{" -> depth++
+                    ")", "]", "}" -> depth--
+                    "," -> if (depth == 0) tokens.getOrNull(i + 1)?.let { bind(it, 0) }
+                }
+            }
+        }
+
         fun scanExpressions(tokens: List<GradleDslToken>, source: String, base: Int) {
             val code = tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+            val parens = ArrayDeque<Int>()
+            val braces = ArrayDeque<Int>()
+            fun bindParameters(start: Int, end: Int) {
+                var depth = 0
+                var inDefault = false
+                for (index in start until end) {
+                    val parameter = code[index]
+                    when (parameter.text) {
+                        "(", "[", "{" -> depth++
+                        ")", "]", "}" -> depth--
+                        "=" -> if (depth == 0) inDefault = true
+                        "," -> if (depth == 0) inDefault = false
+                        else -> if (!inDefault && parameter.kind == GradleDslTokenKind.IDENTIFIER &&
+                            (index + 1 == end || code[index + 1].text in setOf(",", "=", ":", ")"))) {
+                            bind(parameter, base)
+                        }
+                    }
+                }
+            }
             for ((i, token) in code.withIndex()) {
                 val previous = code.getOrNull(i - 1)?.text
                 val next = code.getOrNull(i + 1)
-                val name = if (previous in setOf(".", "?.")) {
-                    token.unquotedLiteralOrNull(dialect) ?: token.text.trim('`')
-                } else token.text.trim('`')
-                // A getter can leak the handler even if add() is in another statement.
-                if (name == "getDependencies" && next?.text == "(") {
+                if (base + token.startOffset !in approvedHandlers &&
+                    Fabric262To2612ProjectLayout.referencesGradleObject(code, i, dialect, handlers)) {
                     unsupported.add(base + token.startOffset)
                 }
-                if (next?.kind in setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN, GradleDslTokenKind.ARROW) ||
-                    previous in setOf("def", "val", "var") ||
+                // Closure headers can span lines and contain typed/defaulted parameters.
+                // Keep the opening delimiters so earlier names cannot hide behind a comma.
+                when (token.text) {
+                    "{" -> braces.addLast(i)
+                    "}" -> braces.removeLastOrNull()
+                    "(" -> parens.addLast(i)
+                    ")" -> {
+                        val open = parens.removeLastOrNull()
+                        if (open != null) {
+                            val before = code.getOrNull(open - 1)?.text
+                            if (next?.text == "=" && code.subList(open + 1, i).any { it.text == "," }) {
+                                bindParameters(open + 1, i)
+                                if (dialect == GradleDslDialect.GROOVY) unsupported.add(base + code[open].startOffset)
+                            } else if (next?.text == "->" || before == "catch" ||
+                                (next?.text == "{" && code.getOrNull(open - 2)?.kind == GradleDslTokenKind.IDENTIFIER &&
+                                    before !in setOf("if", "while", "for", "when"))) {
+                                bindParameters(open + 1, i)
+                            }
+                        }
+                    }
+                    "->" -> {
+                        val open = braces.lastOrNull()
+                        if (open != null) bindParameters(open + 1, i)
+                        else if (previous != ")") code.getOrNull(i - 1)?.let { bind(it, base) }
+                    }
+                }
+                val typed = token.kind == GradleDslTokenKind.IDENTIFIER &&
+                    (previous?.firstOrNull()?.isUpperCase() == true ||
+                        previous in setOf("boolean", "byte", "char", "short", "int", "long", "float", "double", ">", "]"))
+                if (next?.kind in setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
+                    previous in setOf("def", "val", "var", "final", "++", "--") || typed ||
+                    next?.text in setOf("in", "++", "--") ||
                     (previous == "[" && next?.text == "]" && code.getOrNull(i + 2)?.text == "=") ||
                     (previous == "(" && code.getOrNull(i - 2)?.text in setOf("set", "setProperty", "put"))) {
-                    possibleOverrides.add(token.unquotedLiteralOrNull(dialect) ?: name)
+                    bind(token, base)
                 }
                 for (span in token.interpolations) {
                     val expression = span.slice(source).drop(1)
@@ -915,67 +1049,7 @@ internal class Fabric262To2612GradleAndResourcePass(
             }
         }
         scanExpressions(doc.tokens, script, 0)
-        for (statement in doc.allStatements) {
-            val block = statement.trailingBlock
-            if (statement.ownerChain.any { it.substringBefore('.') in setOf("tasks", "task", "buildscript") }) continue
-            val head = statement.headName.orEmpty().replace("`", "").removePrefix("project.")
-            if (head != "dependencies" && !head.startsWith("dependencies.")) {
-                // An expression can register a dependency while assigning the return value.
-                if (statement.tokens.windowed(3).any { (owner, dot, method) ->
-                        owner.text.trim('`') == "dependencies" && dot.text in setOf(".", "?.") &&
-                            method.text.trim('`') in registrationMethods
-                    }) unsupported.add(statement.startOffset)
-                continue
-            }
-            if (statement.depth != 0 || block == null ||
-                block.qualifiedHeader !in setOf("dependencies", "project.dependencies") ||
-                block.closureParameters.isNotEmpty()) {
-                unsupported.add(statement.startOffset)
-                continue
-            }
-            for (call in block.statements) {
-                val tokens = call.tokens
-                val callee = call.callTarget
-                // A diagnostic or a literal local binding does not declare a module.
-                if (callee != null && callee in setOf("println", "print", "logger.info", "logger.debug", "logger.lifecycle") &&
-                    call.trailingBlock == null &&
-                    tokens.count { it.kind == GradleDslTokenKind.IDENTIFIER } == callee.count { it == '.' } + 1) continue
-                if (call.statementKind == GradleDslStatementKind.VARIABLE_DECLARATION &&
-                    tokens.size == 4 && tokens[2].text == "=" && tokens[3].kind == GradleDslTokenKind.STRING &&
-                    call.trailingBlock == null) continue
-
-                // A trailing action may override the version or register another dependency.
-                // Only isolated metadata clauses are known not to do so.
-                val action = call.trailingBlock
-                if (action != null && (action.closureParameters.isNotEmpty() || action.statements.any {
-                        it.callTarget !in setOf("because", "exclude") || it.trailingBlock != null ||
-                            it.tokens.drop(1).any { token -> token.text in registrationMethods }
-                    })) {
-                    unsupported.add(call.startOffset)
-                    continue
-                }
-                val args = when {
-                    tokens.getOrNull(1)?.text == "(" && tokens.last().text == ")" -> tokens.drop(2).dropLast(1)
-                    dialect == GradleDslDialect.GROOVY -> tokens.drop(1)
-                    else -> emptyList()
-                }
-                val arg = when {
-                    callee in configurations -> args.singleOrNull()
-                    callee == "add" && args.size == 3 && args[1].text == "," &&
-                        args[0].unquotedLiteralOrNull(dialect) in configurations -> args[2]
-                    else -> null
-                }
-                if (arg == null || arg.kind != GradleDslTokenKind.STRING ||
-                    arg.text.startsWith("\"\"\"") || arg.text.startsWith("'".repeat(3)) || '\\' in arg.text ||
-                    !coordinate.matches(arg.text.drop(1).dropLast(1))) {
-                    // Includes custom configurations, map notation, nested calls and computed arguments.
-                    unsupported.add(call.startOffset)
-                    continue
-                }
-                result.add(arg)
-            }
-        }
-        return DependencyDeclarations(result, unsupported, possibleOverrides)
+        return DependencyDeclarations(result, unsupported.toList(), possibleOverrides)
     }
 
     private fun checkDependencyVersions(
@@ -1020,11 +1094,26 @@ internal class Fabric262To2612GradleAndResourcePass(
             val raw = arg.text.drop(1).dropLast(1)
             if (raw.startsWith("com.mojang:minecraft:")) {
                 val version = raw.substringAfter("com.mojang:minecraft:")
-                if ('$' in version && !verifiedMinecraftVersion(arg, version)) {
+                if (version != TARGET_MC_VERSION && !SOURCE_MC_COORD.matches(arg.text) &&
+                    !verifiedMinecraftVersion(arg, version)) {
                     exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
-                        "[AMBIGUOUS_OWNERSHIP] Cannot verify the interpolated Minecraft version as $TARGET_MC_VERSION."
+                        "[AMBIGUOUS_OWNERSHIP] Cannot verify the Minecraft version as $TARGET_MC_VERSION."
                     )
                 }
+                continue
+            }
+            // SDK-managed versions and arbitrary third-party property names must have
+            // the same binding proof as Minecraft, before any SDK exemption applies.
+            if (arg.interpolations.any { span ->
+                    val ref = span.slice(buildText)
+                    val match = propRefRx.matchEntire(ref) ?: return@any false
+                    val key = match.groupValues.drop(1).first { it.isNotEmpty() }.removePrefix("project.")
+                    val receiver = ref.drop(1).removePrefix("{").substringBefore('.').substringBefore('(')
+                    key in declarations.possibleOverrides || receiver in declarations.possibleOverrides
+                }) {
+                exec.match(RULE_TRANSITIVE_262_DEPENDENCY, buildFile, lineNo).refuse(
+                    "[AMBIGUOUS_OWNERSHIP] A local binding may override the Gradle dependency version."
+                )
                 continue
             }
             if (knownSdkPrefixes.any { raw.startsWith(it) }) continue
