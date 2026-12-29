@@ -2,12 +2,14 @@ package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.StagedPass
 import com.modporter.core.pipeline.StagedProject
 import com.modporter.core.pipeline.PassResult
 import com.modporter.core.pipeline.RuleExecution
 import com.modporter.routes.MigrationContext
-import com.modporter.platforms.SourceMask
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -121,9 +123,10 @@ internal class Fabric262GradleAndResourcePass(
 
         val buildFile = info.buildGradleFile
         val origBuildText = info.buildGradleText.orEmpty()
+        val buildDialect = GradleDslDialect.fromFileName(buildFile?.fileName?.toString() ?: "build.gradle")
 
         // 0. Fail closed on remapped Loom / Yarn builds (route requires unobfuscated official Mojang names)
-        if (buildFile != null && REMAP_LOOM_RX.containsMatchIn(SourceMask.mask(origBuildText, literals = false))) {
+        if (buildFile != null && REMAP_LOOM_RX.containsMatchIn(GradleDslParser.maskCode(origBuildText, buildDialect, maskStrings = false))) {
             val line = origBuildText.lineSequence().indexOfFirst { REMAP_LOOM_RX.containsMatchIn(it) }.let { if (it >= 0) it + 1 else 1 }
             exec.match(RULE_REMAP_REFUSAL, buildFile, line).refuse(
                 "[UNSUPPORTED_LOADER_API] Project uses 'net.fabricmc.fabric-loom-remap' (remapped/Yarn mode); " +
@@ -244,9 +247,9 @@ internal class Fabric262GradleAndResourcePass(
 
         // 3. build.gradle or build.gradle.kts -> Loom 1.20.2 + retargeted Maven coordinates
         if (buildFile != null && buildFile.isRegularFile()) {
-            var updated = origBuildText
+            val buildEdits = mutableListOf<GradleDslTextEdit>()
             // Offset ranges refer to the original build. Never replace equal text in a task or example.
-            for (binding in script.bindings.sortedByDescending { it.range.first }) {
+            for (binding in script.bindings) {
                 val lineNo = lineNumberAt(origBuildText, binding.range.first)
                 val rule = if (binding.artifact == null) RULE_LOOM_PLUGIN else RULE_DEPENDENCY_COORD
                 val version = when {
@@ -268,12 +271,18 @@ internal class Fabric262GradleAndResourcePass(
                 val before = origBuildText.substring(binding.range)
                 val after = if (binding.artifact == null) version else "${binding.artifact}:$version"
                 if (before == after) continue
-                updated = updated.replaceRange(binding.range, after)
+                buildEdits.add(GradleDslTextEdit(binding.range.first, binding.range.last + 1, after))
                 changes.add(Change(buildFile, lineNo, "Update ${binding.owner} for Fabric $TARGET_MC_VERSION",
                     before, after, Confidence.HIGH, rule))
                 exec.match(rule, buildFile, lineNo).accept()
             }
-            if (updated != origBuildText) project.replace(buildFile, updated)
+            if (buildEdits.isNotEmpty()) {
+                val updated = GradleDslParser.applyEdits(origBuildText, buildEdits)
+                require(GradleDslParser.parse(updated, buildDialect).isBalanced) {
+                    "Gradle DSL edits produced unbalanced build script"
+                }
+                project.replace(buildFile, updated)
+            }
         }
 
         // 4. fabric.mod.json -> update depends.minecraft (26.1.x / ~26.1.2 -> 26.2) & depends.java

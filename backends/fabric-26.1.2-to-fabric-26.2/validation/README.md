@@ -1,9 +1,8 @@
 # Fabric 26.1.2 to 26.2 validation boundaries
 
-The shared `GradleDslParser` was absent from `src/main` at both
-`e98de8eb9` and `392529424`. This backend uses `SourceMask` and accepts a
-restricted set of direct Gradle statements. The shared-parser gate remains
-open. Recheck the integration tree before claiming protocol compliance.
+This backend parses Groovy and Kotlin Gradle scripts through the shared
+`GradleDslParser`, applies span-safe `GradleDslTextEdit` replacements, and
+accepts only direct, proven dependency and Loom declarations.
 
 ## Refusal evidence
 

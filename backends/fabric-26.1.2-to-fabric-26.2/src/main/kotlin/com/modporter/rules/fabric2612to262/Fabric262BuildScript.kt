@@ -1,11 +1,12 @@
 package com.modporter.rules.fabric2612to262
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.StagedProject
-import com.modporter.platforms.SourceMask
 import java.nio.file.Files
 import java.nio.file.Path
 
-/** A deliberately small set of direct, literal declarations. Never evaluate a build. */
+/** A deliberately small set of direct, literal declarations parsed via [GradleDslParser]. Never evaluate a build. */
 internal class Fabric262BuildScript(
     private val info: Fabric262ProjectLayout.ProjectInfo,
     private val coordinates: Map<String, Pair<String, String>>,
@@ -14,8 +15,9 @@ internal class Fabric262BuildScript(
                        val key: String?, val range: IntRange)
 
     private val source = info.buildGradleText.orEmpty()
-    private val code = SourceMask.mask(source)
-    private val statements = SourceMask.mask(source, literals = false)
+    private val dialect = GradleDslDialect.fromFileName(info.buildGradleFile?.fileName?.toString() ?: "build.gradle")
+    private val document = GradleDslParser.parse(source, dialect)
+    private val statements = GradleDslParser.maskCode(source, dialect, maskStrings = false)
     private val consumed = StringBuilder(statements)
     val bindings = mutableListOf<Binding>()
     val owners = mutableMapOf<String, String>()
@@ -31,21 +33,22 @@ internal class Fabric262BuildScript(
     )
 
     init {
-        val stack = mutableListOf<String>()
-        var start = 0
-        for (i in 0..code.length) {
-            val ch = code.getOrNull(i) ?: '\n'
-            if (ch !in "{};\r\n") continue
-            val raw = statements.substring(start, i)
+        require(document.isBalanced) { "Unbalanced Gradle build" }
+        for (parsedStmt in document.allStatements) {
+            val headerEnd = parsedStmt.trailingBlock?.openBraceOffset ?: parsedStmt.endOffset
+            val raw = statements.substring(parsedStmt.startOffset, headerEnd)
             val stmt = raw.trim()
-            val offset = start + raw.takeWhile { it.isWhitespace() }.length
-            // A line inside a multiline string cannot open a block or a statement.
-            val active = stmt.isNotEmpty() && !code[offset].isWhitespace()
-            if ("dependencies" in stack && coordinates.keys.any { it in stmt }) {
-                require(active && stack.size == 1) { "Nested or split Gradle dependency statement" }
+            if (stmt.isEmpty()) continue
+            val offset = parsedStmt.startOffset + raw.takeWhile { it.isWhitespace() }.length
+            val chain = parsedStmt.ownerChain
+            if ("dependencies" in chain && coordinates.keys.any { it in stmt }) {
+                require(chain == listOf("dependencies")) { "Nested or split Gradle dependency statement" }
             }
-            if (active && stack.size == 1) {
-                when (stack.single()) {
+            if ("plugins" in chain && "net.fabricmc.fabric-loom" in stmt) {
+                require(chain == listOf("plugins")) { "Opaque Loom plugin declaration" }
+            }
+            if (chain.size == 1) {
+                when (chain.single()) {
                     "plugins" -> {
                         val plugin = loom.matchEntire(stmt)
                         if (plugin != null) {
@@ -74,16 +77,7 @@ internal class Fabric262BuildScript(
                     }
                 }
             }
-            when (ch) {
-                '{' -> stack.add(if (active) stmt else "")
-                '}' -> {
-                    require(stack.isNotEmpty()) { "Unbalanced Gradle build" }
-                    stack.removeAt(stack.lastIndex)
-                }
-            }
-            start = i + 1
         }
-        require(stack.isEmpty()) { "Unbalanced Gradle build" }
         // No first-owner decision. Each property must have one proven producer and no other uses.
         for ((key, uses) in bindings.filter { it.key != null }.groupBy { it.key!! }) {
             val owner = uses.map { it.owner }.distinct().singleOrNull()
@@ -128,7 +122,8 @@ internal class Fabric262BuildScript(
                     StagedProject.checkEntry(path)
                     if (Files.isDirectory(path)) visit(path)
                     else if (path.toString().endsWith(".gradle") || path.toString().endsWith(".gradle.kts")) {
-                        verify(SourceMask.mask(Files.readString(path), literals = false))
+                        val otherDialect = GradleDslDialect.fromFileName(path.fileName.toString())
+                        verify(GradleDslParser.maskCode(Files.readString(path), otherDialect, maskStrings = false))
                     }
                 }
             }

@@ -1,7 +1,8 @@
 package com.modporter.rules.fabric2612to262
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.StagedProject
-import com.modporter.platforms.SourceMask
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlinx.serialization.json.Json
@@ -75,9 +76,9 @@ internal object Fabric262ProjectLayout {
         return StagedProject.owned(root, target)
     }
 
-    private fun sourceRoots(text: String, java: MutableSet<String>, resources: MutableSet<String>) {
-        val code = SourceMask.mask(text)
-        val statements = SourceMask.mask(text, literals = false)
+    private fun sourceRoots(text: String, dialect: GradleDslDialect, java: MutableSet<String>, resources: MutableSet<String>) {
+        val code = GradleDslParser.maskCode(text, dialect, maskStrings = true)
+        val statements = GradleDslParser.maskCode(text, dialect, maskStrings = false)
         val declarations = SOURCE_PATH.findAll(statements).filter { code.startsWith("sourceSets", it.range.first) }.toList()
         for (use in Regex("""\bsrcDirs?\b""").findAll(code)) {
             require(declarations.any { use.range.first in it.range }) { "Opaque Gradle source root declaration" }
@@ -121,7 +122,10 @@ internal object Fabric262ProjectLayout {
 
         val javaRels = linkedSetOf("src/main/java", "src/client/java")
         val resRels = linkedSetOf("src/main/resources", "src/client/resources")
-        if (buildText != null) sourceRoots(buildText, javaRels, resRels)
+        if (buildText != null) {
+            val dialect = GradleDslDialect.fromFileName(buildFile.fileName.toString())
+            sourceRoots(buildText, dialect, javaRels, resRels)
+        }
         val javaRoots = javaRels.map { child(root, root, it) }.filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = resRels.map { child(root, root, it) }.filter { it.isDirectory() }
