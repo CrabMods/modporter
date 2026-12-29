@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import urllib.request
@@ -95,6 +96,59 @@ def _has_entries(jar_path: Path, required: tuple[str, ...]) -> bool:
         return False
 
 
+def _has_class_entries(jar_path: Path) -> bool:
+    try:
+        with zipfile.ZipFile(jar_path) as zf:
+            return any(
+                n.endswith(".class") and not n.endswith("module-info.class") and not n.startswith("META-INF/")
+                for n in zf.namelist()
+            )
+    except zipfile.BadZipFile:
+        return False
+
+
+def _nested_jar_digests(jar_paths: list[Path]) -> set[str]:
+    digests: set[str] = set()
+    for jar_path in jar_paths:
+        try:
+            with zipfile.ZipFile(jar_path) as zf:
+                for name in zf.namelist():
+                    if name.endswith(".jar") and name.startswith(("META-INF/jars/", "META-INF/jarjar/")):
+                        digests.add(hashlib.sha256(zf.read(name)).hexdigest())
+        except zipfile.BadZipFile:
+            continue
+    return digests
+
+
+def _safe_jar_stem(name: str) -> str:
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-.")
+    if not stem.endswith(".jar"):
+        stem = stem + ".jar"
+    return stem[:80] if len(stem) > 80 else stem
+
+
+def _collect_classpath_libs(
+    cp_jars: list[Path],
+    libs_dir: Path,
+    excluded_shas: set[str],
+) -> list[Path]:
+    libs_dir.mkdir(parents=True, exist_ok=True)
+    collected: list[Path] = []
+    seen_shas = set(excluded_shas)
+    for jar in sorted(cp_jars, key=lambda p: p.name):
+        if not jar.is_file() or jar.suffix != ".jar" or not _has_class_entries(jar):
+            continue
+        digest = _sha256(jar)
+        if digest in seen_shas:
+            continue
+        seen_shas.add(digest)
+        dest = libs_dir / f"{digest[:12]}-{_safe_jar_stem(jar.name)}"
+        if not (dest.is_file() and _sha256(dest) == digest):
+            shutil.copy2(jar, dest)
+        collected.append(dest)
+    return collected
+
+
 def _run_gradle(ws_dir: Path, jdk_home: Path, gradle_home: Path, task: str) -> None:
     resolved_jdk = jdk_home.resolve(strict=True)
     java_exe = resolved_jdk / "bin" / ("java.exe" if os.name == "nt" else "java")
@@ -132,10 +186,10 @@ def _export_fabric_262_jar(
     jdk25_home: Path,
     gradle_home: Path,
     out_jar: Path,
-) -> Path:
+    libs_dir: Path,
+    pinned_source_jars: list[Path],
+) -> tuple[Path, list[Path]]:
     markers = ("net/minecraft/resources/Identifier.class", "net/minecraft/world/item/Item.class")
-    if out_jar.is_file() and _has_entries(out_jar, markers):
-        return out_jar
     if ws_dir.exists():
         shutil.rmtree(ws_dir)
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -211,14 +265,19 @@ tasks.register('exportClasspathSpec') {
     (src_pkg / "Placeholder.java").write_text("package modporter.sdk; class Placeholder {}\n", encoding="utf-8")
     _run_gradle(ws_dir, jdk25_home, gradle_home, "exportClasspathSpec")
     spec = json.loads((ws_dir / "classpath-spec.json").read_text(encoding="utf-8"))
-    for raw in spec["compileClasspath"]:
-        p = Path(raw)
-        if p.is_file() and p.suffix == ".jar" and not p.name.startswith(("fabric-api", "fabric-loader")):
-            if _has_entries(p, markers):
-                out_jar.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(p, out_jar)
-                return out_jar
-    raise RuntimeError(f"Could not locate Fabric 26.2 unobfuscated JAR with markers {markers}")
+    cp_jars = [Path(raw) for raw in spec["compileClasspath"] if Path(raw).is_file() and Path(raw).suffix == ".jar"]
+    chosen_main: Path | None = None
+    for p in cp_jars:
+        if not p.name.startswith(("fabric-api", "fabric-loader")) and _has_entries(p, markers):
+            chosen_main = p
+            break
+    if chosen_main is None:
+        raise RuntimeError(f"Could not locate Fabric 26.2 unobfuscated JAR with markers {markers}")
+    out_jar.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(chosen_main, out_jar)
+    excluded = {_sha256(out_jar)} | {_sha256(p) for p in pinned_source_jars} | _nested_jar_digests(pinned_source_jars)
+    extra_libs = _collect_classpath_libs(cp_jars, libs_dir, excluded)
+    return out_jar, extra_libs
 
 
 def _export_neoforge_262_jar(
@@ -228,6 +287,7 @@ def _export_neoforge_262_jar(
     gradle_home: Path,
     out_jar: Path,
     jars_dir: Path,
+    libs_dir: Path,
 ) -> tuple[Path, list[Path]]:
     markers = ("net/minecraft/resources/Identifier.class", "net/neoforged/fml/common/Mod.class")
     mc_markers = ("net/minecraft/resources/Identifier.class", "net/minecraft/world/item/Item.class")
@@ -238,9 +298,6 @@ def _export_neoforge_262_jar(
         ("neoforge-bus.jar", ("net/neoforged/bus/api/IEventBus.class",)),
         ("neoforge-api.jar", ("net/neoforged/neoforge/common/NeoForge.class",)),
     )
-    if out_jar.is_file() and (_has_entries(out_jar, markers) or _has_entries(out_jar, mc_markers)):
-        existing_extras = [jars_dir / fname for fname, _ in neo_extra_markers if (jars_dir / fname).is_file()]
-        return out_jar, existing_extras
     if ws_dir.exists():
         shutil.rmtree(ws_dir)
     ws_dir.mkdir(parents=True, exist_ok=True)
@@ -322,27 +379,37 @@ tasks.register('exportClasspathSpec') {
                 extra_paths.append(dest)
                 seen_sources.add(resolved)
                 break
+    excluded = {_sha256(out_jar)} | {_sha256(p) for p in extra_paths} | _nested_jar_digests([out_jar, *extra_paths])
+    extra_paths.extend(_collect_classpath_libs(cp_jars, libs_dir, excluded))
     return out_jar, extra_paths
 
 
 def prepare_sdks(sdk_root: Path, repo_root: Path, jdk25_home: Path, gradle_home: Path) -> dict:
     sdk_root = sdk_root.resolve()
     jars_dir = sdk_root / "jars"
+    libs_dir = jars_dir / "libs"
     jars_dir.mkdir(parents=True, exist_ok=True)
     gradle_home.mkdir(parents=True, exist_ok=True)
 
     source_cp: list[dict[str, str]] = []
+    pinned_source_jars: list[Path] = []
     for fname, url, sha in PINNED_SOURCE_MAVEN:
         dest = _download_verified(url, jars_dir / fname, sha)
+        pinned_source_jars.append(dest)
         source_cp.append({"path": dest.relative_to(sdk_root).as_posix(), "sha256": sha})
 
-    src_mc_jar = _export_fabric_262_jar(
+    src_mc_jar, src_extra_libs = _export_fabric_262_jar(
         sdk_root / "ws-fabric-262",
         repo_root,
         jdk25_home,
         gradle_home,
         jars_dir / "minecraft-26.2-fabric.jar",
+        libs_dir,
+        pinned_source_jars,
     )
+    for lib in src_extra_libs:
+        source_cp.append({"path": lib.relative_to(sdk_root).as_posix(), "sha256": _sha256(lib)})
+
     dst_mc_jar, dst_extra_jars = _export_neoforge_262_jar(
         sdk_root / "ws-neoforge-262",
         repo_root,
@@ -350,6 +417,7 @@ def prepare_sdks(sdk_root: Path, repo_root: Path, jdk25_home: Path, gradle_home:
         gradle_home,
         jars_dir / "minecraft-26.2-neoforge.jar",
         jars_dir,
+        libs_dir,
     )
 
     src_sha = _sha256(src_mc_jar)
