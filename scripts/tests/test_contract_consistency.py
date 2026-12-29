@@ -298,6 +298,45 @@ class ContractConsistencyTest(unittest.TestCase):
         prefix = 'val text = "escaped \\" /* //" // """\n' + history + "\n" + raw + "\n"
         self.assertEqual(read(prefix + active), [(str(prefix.count("\n") + 2), "type-pairs", ["a.Old", "b.New"])])
 
+    def test_kotlin_map_rejects_computed_continuations(self):
+        active = 'val names = mapOf(\n    "a.Old" to "b.New",\n)'
+        for suffix in (
+                "\n    .filterValues { false }", " /* comment */ .filterKeys { false }",
+                "\n/* outer /* nested */\n */ .filterKeys { false }",
+                " // end?\r\n    ?.let { emptyMap() }", "?.let { emptyMap() }",
+                " .filterValues { false }", ".toMutableMap()", '.plus("x" to "y")',
+                ' + ("x" to "y")', '\n+ ("x" to "y")', '\n- "a.Old"',
+                " as Map<String, String>", "\nas Map<String, String>",
+                "\nlet { emptyMap() }", "\napply { clear() }", "\nalso { clear() }",
+                "\nrun { emptyMap() }", "\ncustomInfix other", "\n{ false }", "\nvalLike other"):
+            with self.subTest(suffix=suffix), self.assertRaisesRegex(ValueError, "Computed type map"):
+                next(inventory.kotlin_type_pairs("Pass.kt", active + suffix, "names"))
+
+    def test_kotlin_map_accepts_only_complete_literal_initializers(self):
+        active = 'val names = linkedMapOf(\n    "a.Old" to "b.New",\n)'
+        for suffix in ("", " // done", " /* outer /* nested */ */", "; val next = 1", "\n}",
+                       "\nval next = 1", " // done\r\n    private const val NEXT = 1",
+                       "\n/* outer /* nested */ */\nprivate fun next() = 1"):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(list(inventory.kotlin_type_pairs("Pass.kt", active + suffix, "names")),
+                                 [("2", "type-pairs", ["a.Old", "b.New"])])
+
+    def test_forge1201_backend_rejects_filtered_type_renames(self):
+        route = "forge-1.20.1-to-forge-1.19.2"
+        original = rules.backend_files
+
+        def filtered(root, folder):
+            for path, data in original(root, folder):
+                if Path(path).name == "Forge1201TypeAndMemberRewriters.kt":
+                    start = data.index(b"private val TYPE_RENAMES = mapOf(")
+                    end = data.index(b")", start) + 1
+                    data = data[:end] + b"\n        .filterValues { false }" + data[end:]
+                yield path, data
+
+        with patch.object(rules, "backend_files", filtered):
+            with self.assertRaisesRegex(ValueError, r"Computed type map .*Forge1201TypeAndMemberRewriters\.kt/TYPE_RENAMES"):
+                rules.check_backend(ROOT, self.catalog, self.live[route])
+
     def test_reverse_tsv_cannot_replace_commented_kotlin_pair(self):
         rev = self.specs["minecraft.atlas-set"]["reverse"]
         pair = rev["evidence"][0].encode()

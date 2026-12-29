@@ -388,6 +388,14 @@ def json_records(name, value):
 FML_OWNERS = "fml-public-owners-1710-to-189.txt"
 KOTLIN_MAP = "kotlin-type-map:"
 KOTLIN_FQN = r"[A-Za-z_]\w*(?:(?:[.]|\\\$)[A-Za-z_]\w*)+"
+# A newline alone cannot end a Kotlin call. Require a known declaration
+# after it, or an explicit boundary, in the comment-stripped source.
+KOTLIN_MAP_END = re.compile(
+    r"\s*(?:\Z|[;}])|[ \t]*\n\s*"
+    r"(?:(?:private|public|internal|protected|const|override|lateinit|open|final|abstract|"
+    r"inline|suspend|operator|infix|tailrec|external|data|sealed|enum|annotation|inner|companion)\s+)*"
+    r"(?:val|var|fun|class|interface|object|typealias)\b"
+)
 
 
 def _kotlin_map_code(path, text):
@@ -466,18 +474,23 @@ def kotlin_type_pairs(path, text, variable):
     require(len(declarations) == len(starts) == 1, f"Missing or ambiguous type map {path}/{variable}")
     pair = re.compile(rf'\s*"({KOTLIN_FQN})" to "({KOTLIN_FQN})",\s*')
     seen = set()
+    rows = []
     for i in range(starts[0] + 1, len(lines)):
-        if not lines[i].strip():
+        line = lines[i].strip()
+        if not line:
             continue
-        if lines[i].strip() == ")":
+        if line.startswith(")"):
             require(seen, f"Empty type map {path}/{variable}")
+            suffix = "\n".join(lines[i:]).lstrip()[1:]
+            require(KOTLIN_MAP_END.match(suffix), f"Computed type map {path}/{variable} at line {i + 1}")
+            yield from rows
             return
         match = pair.fullmatch(lines[i])
         require(match, f"Unsupported type map row at {path}:{i + 1}")
         src, dst = (v.replace("\\$", "$") for v in match.groups())
         require(src not in seen, f"Duplicate type map key {src} at {path}:{i + 1}")
         seen.add(src)
-        yield str(i + 1), "type-pairs", [src, dst]
+        rows.append((str(i + 1), "type-pairs", [src, dst]))
     raise ValueError(f"Unterminated type map {path}/{variable}")
 
 
