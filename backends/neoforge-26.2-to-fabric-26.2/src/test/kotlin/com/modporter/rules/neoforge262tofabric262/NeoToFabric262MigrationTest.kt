@@ -123,7 +123,7 @@ class NeoToFabric262MigrationTest {
             source(owner)
             require(name != missing && descriptor.startsWith("()L"))
         }
-        override fun target(owner: String, member: String, descriptor: String, static: Boolean) {
+        override fun target(owner: String, member: String, descriptor: String, static: Boolean, signature: String?) {
             require((owner.startsWith("net.fabricmc.") || owner.startsWith("net.minecraft.")) &&
                 member != missing && owner != missing) { "Missing target $owner.$member" }
         }
@@ -718,11 +718,115 @@ class NeoToFabric262MigrationTest {
         refuse(other, Rule.SCOPE)
     }
 
+    @Test fun methodReferenceScopesRespectLexicalShadowingAndUnknownOwners() {
+        val root = project()
+        write(root, client, clientHook)
+        write(root, "${JAVA}demo/Clock.java", "package demo; class Clock { void tick() {} }")
+        write(root, "${JAVA}demo/Use.java", """
+            package demo;
+            class Use {
+                void run(Clock Client) { Runnable first = Client::tick; }
+                void again() { Clock clock = new Clock(); Runnable second = clock::tick; }
+            }
+        """.trimIndent())
+        accept(root)
+        for (body in listOf("void run() { Object r = unknown::tick; }",
+            "void run(Client Clock) { Object r = Clock::tick; }",
+            "void run() { Object r = Client::tick; }",
+            "void run(Clock clock) { { Clock clock2 = clock; } Object r = clock2::tick; }")) {
+            val other = project()
+            write(other, client, clientHook)
+            write(other, "${JAVA}demo/Clock.java", "package demo; class Clock { void tick() {} }")
+            write(other, "${JAVA}demo/Use.java", "package demo; class Use { $body }")
+            refuse(other, Rule.SCOPE)
+        }
+    }
+
+    @Test fun deferredReadsMustRemainValueExpressions() {
+        for (statement in listOf("Runnable probe = () -> FIRST.get();", "FIRST.get();",
+            "Runnable probe = () -> { FIRST.get(); };", "for (FIRST.get(); ; ) break;",
+            "for (int n = 0; n++ < 1; FIRST.get()) {}")) {
+            val root = project()
+            write(root, main, items.replace("public Item item()", "public void inspect() { $statement } public Item item()"))
+            refuse(root, Rule.REGISTRY)
+        }
+    }
+
     @Test fun bothRegistryFieldsAreMandatory() {
         for (field in listOf("Registries", "BuiltInRegistries")) {
             val root = project()
             write(root, main, items)
             refuse(root, Rule.SDK, FixtureSymbols("net.minecraft.core.registries.$field"))
+        }
+    }
+
+    private fun compileSymbols(dir: Path, vararg sources: Path): SdkSymbols {
+        val compiler = requireNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+        assertEquals(0, compiler.run(null, null, null, "--release", "17", "-proc:none",
+            "-d", dir.toString(), *sources.map { it.toString() }.toTypedArray()))
+        val jar = dir.resolve("fixture.jar")
+        java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+            Files.walk(dir).use { paths ->
+                paths.filter { it.toString().endsWith(".class") }.forEach {
+                    out.putNextEntry(java.util.jar.JarEntry(dir.relativize(it).joinToString("/")))
+                    Files.copy(it, out)
+                    out.closeEntry()
+                }
+            }
+        }
+        return SdkSymbols(emptyList(), listOf(jar))
+    }
+
+    @Test fun itemRegistrationRequiresMatchingClassFileSignatures() {
+        fun registrySymbols(wrong: String): Symbols {
+            val dir = Files.createTempDirectory(temp, "registries")
+            fun source(pkg: String, name: String, body: String) =
+                Files.writeString(dir.resolve("$name.java"), """
+                    package net.minecraft.$pkg;
+                    import net.minecraft.core.*;
+                    import net.minecraft.resources.*;
+                    import net.minecraft.world.item.*;
+                    public $body
+                """.trimIndent())
+            fun type(position: String) = if (position == wrong) "Block" else "Item"
+            val sdk = compileSymbols(dir,
+                source("world.item", "Block", "class Block {}"),
+                source("resources", "Identifier", "class Identifier {}"),
+                source("core", "DefaultedRegistry", "interface DefaultedRegistry<T> extends Registry<T> {}"),
+                source("core", "Registry", """
+                    interface Registry<V> {
+                        static <V, T extends V> T register(Registry<V> r, ResourceKey<${if (wrong == "register") "Block" else "V"}> k, T v) { return v; }
+                    }"""),
+                source("resources", "ResourceKey", """
+                    class ResourceKey<T> {
+                        public static <T> ResourceKey<${if (wrong == "create") "Block" else "T"}> create(
+                            ResourceKey<? extends Registry<T>> r, Identifier id) { return null; }
+                    }"""),
+                source("world.item", "Item", """
+                    class Item {
+                        public static class Properties {
+                            public Properties setId(ResourceKey<${type("setId")}> key) { return this; }
+                        }
+                    }"""),
+                source("core.registries", "Registries",
+                    "class Registries { public static ResourceKey<Registry<${type("key")}>> ITEM; }"),
+                source("core.registries", "BuiltInRegistries",
+                    "class BuiltInRegistries { public static DefaultedRegistry${if (wrong == "raw") "" else "<${type("registry")}>"} ITEM; }"))
+            return object : Symbols by FixtureSymbols() {
+                override fun target(owner: String, member: String, descriptor: String, static: Boolean, signature: String?) {
+                    if (member in setOf("ITEM", "create", "register", "setId")) {
+                        requireNotNull(signature)
+                        sdk.target(owner, member, descriptor, static, signature)
+                    }
+                }
+            }
+        }
+        val root = project()
+        write(root, main, items)
+        val valid = AtomicMigration(registrySymbols("")).analyze(root)
+        assertEquals(0, valid.errorCount, valid.refusals.toString())
+        for (wrong in listOf("registry", "key", "raw", "setId", "create", "register")) {
+            refuse(root, Rule.SDK, registrySymbols(wrong))
         }
     }
 
@@ -741,20 +845,7 @@ class NeoToFabric262MigrationTest {
                     public interface Start { $body }
                 }
             """.trimIndent())
-            val compiler = requireNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
-            assertEquals(0, compiler.run(null, null, null, "--release", "17", "-proc:none",
-                "-d", dir.toString(), base.toString(), api.toString()))
-            val jar = dir.resolve("fixture.jar")
-            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
-                Files.walk(dir).use { paths ->
-                    paths.filter { it.toString().endsWith(".class") }.forEach {
-                        out.putNextEntry(java.util.jar.JarEntry(dir.relativize(it).joinToString("/")))
-                        Files.copy(it, out)
-                        out.closeEntry()
-                    }
-                }
-            }
-            return SdkSymbols(emptyList(), listOf(jar))
+            return compileSymbols(dir, base, api)
         }
         fun verify(sdk: Symbols) = sdk.callback("sample.Events", "START", "sample.Events\$Start",
             "run", "(Ljava/util/List;)V", "(Ljava/util/List<Ljava/lang/String;>;)V")

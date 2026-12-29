@@ -1,13 +1,14 @@
 package com.modporter.rules.neoforge262tofabric262
 
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.body.CallableDeclaration
 import com.github.javaparser.ast.body.ConstructorDeclaration
+import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.*
-import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.stmt.ExpressionStmt
-import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
@@ -165,13 +166,7 @@ internal class EventPass {
             val call = receiver.parentNode.orElse(null) as? MethodCallExpr
             require(call != null && call.scope.orElse(null) === receiver && call.arguments.isEmpty() &&
                 !call.typeArguments.isPresent && call.nameAsString in getters) { "Event escapes its proven getter at $use" }
-            var value: Node = call
-            while (value.parentNode.orElse(null) is EnclosedExpr) value = value.parentNode.get()
-            val parent = value.parentNode.orElse(null)
-            require(parent !is ExpressionStmt && !(parent is ForStmt &&
-                (parent.initialization.any { it === value } || parent.update.any { it === value }))) {
-                "Getter cannot become a bare statement or expression lambda"
-            }
+            call.requireValueContext()
             val descriptor = when (call.nameAsString) {
                 "getServer" -> "()Lnet/minecraft/server/MinecraftServer;"
                 "getDispatcher" -> "()Lcom/mojang/brigadier/CommandDispatcher;"
@@ -188,59 +183,79 @@ internal class EventPass {
     }
 
     fun checkReferences(file: JavaSource, sources: List<JavaSource>) {
-        // Only a proven, unrelated project class can disambiguate a same-arity
-        // call or method reference. No guessing through inheritance or imports.
-        fun unrelated(scope: Expression?, name: String, candidates: List<Callback>): Boolean {
-            if (scope == null || file.unit.imports.any { it.isAsterisk || it.isStatic }) return false
-            if (file.unit.findAll(TypeDeclaration::class.java).size != 1 ||
-                file.unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
-            val receiver = scope.unwrap()
-            val type = when (receiver) {
-                is NameExpr -> {
-                    val id = receiver.nameAsString
-                    val variables = file.unit.findAll(VariableDeclarator::class.java).filter { it.nameAsString == id }
-                    val params = file.unit.findAll(Parameter::class.java).filter { it.nameAsString == id }
-                    if (variables.size + params.size != 1 ||
-                        file.unit.findAll(TypePatternExpr::class.java).any { it.nameAsString == id }) return false
-                    val declaration: Node = variables.singleOrNull() ?: params.single()
-                    val callable = declaration.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java)
-                    if (callable.isPresent && !callable.get().isAncestorOf(receiver)) return false
-                    if (declaration is Parameter && declaration.parentNode.orElse(null) !is MethodDeclaration) return false
-                    if (declaration is VariableDeclarator) {
-                        val parent = declaration.parentNode.orElse(null)
-                        if (parent !is com.github.javaparser.ast.body.FieldDeclaration &&
-                            (parent !is VariableDeclarationExpr || parent.parentNode.orElse(null) !is ExpressionStmt ||
-                             parent.parentNode.get().parentNode.orElse(null)?.isAncestorOf(receiver) != true ||
-                             !declaration.range.get().end.isBefore(receiver.range.get().begin))) return false
-                    }
-                    variables.singleOrNull()?.typeAsString ?: params.single().typeAsString
-                }
-                is ObjectCreationExpr -> if (receiver.scope.isPresent) return false else receiver.type.nameWithScope
+        // JavaParser can parse a value such as clock in clock::tick as a TypeExpr.
+        // A shadowing declaration with uncertain scope must never become a type lookup.
+        fun receiverType(receiver: Expression): String? {
+            val id = when (receiver) {
+                is NameExpr -> receiver.nameAsString
                 is TypeExpr -> receiver.type.asString()
-                else -> return false
+                is ObjectCreationExpr -> return if (receiver.scope.isPresent) null else receiver.type.nameWithScope
+                else -> return null
             }
+            if ('.' in id || file.unit.findAll(TypePatternExpr::class.java).any { it.nameAsString == id }) return null
+            val variables = file.unit.findAll(VariableDeclarator::class.java).filter { it.nameAsString == id }
+            val params = file.unit.findAll(Parameter::class.java).filter { it.nameAsString == id }
+            if (variables.isEmpty() && params.isEmpty()) {
+                val enclosing = file.unit.types.singleOrNull() as? ClassOrInterfaceDeclaration ?: return null
+                if (enclosing.extendedTypes.isNotEmpty() || enclosing.implementedTypes.isNotEmpty()) return null
+                return id
+            }
+            if (variables.size + params.size != 1) return null
+            val declaration: Node = variables.singleOrNull() ?: params.single()
+            val callable = declaration.findAncestor(CallableDeclaration::class.java)
+            if (callable.isPresent && !callable.get().isAncestorOf(receiver)) return null
+            if (declaration is Parameter && declaration.parentNode.orElse(null) !is MethodDeclaration) return null
+            if (declaration is VariableDeclarator) {
+                val parent = declaration.parentNode.orElse(null)
+                if (parent !is FieldDeclaration &&
+                    (parent !is VariableDeclarationExpr || parent.parentNode.orElse(null) !is ExpressionStmt ||
+                     parent.parentNode.get().parentNode.orElse(null)?.isAncestorOf(receiver) != true ||
+                     !declaration.range.get().end.isBefore(receiver.range.get().begin))) return null
+            }
+            return variables.singleOrNull()?.typeAsString ?: params.single().typeAsString
+        }
+
+        fun candidates(scope: Expression?, name: String, arity: Int?): List<Callback> {
+            val named = rewritten.filter { it.name == name && (arity == null || arity == 1) }
+            if (named.isEmpty() || scope == null || file.unit.imports.any { it.isAsterisk || it.isStatic }) return named
+            if (file.unit.findAll(TypeDeclaration::class.java).size != 1 ||
+                file.unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return named
+            val type = receiverType(scope.unwrap()) ?: return named
             if ('.' in type || file.unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java)
-                    .any { it.nameAsString == type }) return false
+                    .any { it.nameAsString == type }) return named
             val imports = file.imports[type].orEmpty()
-            if (imports.size > 1) return false
+            if (imports.size > 1) return named
             val owner = if (imports.isEmpty()) "${file.pkg}.$type" else imports.single().nameAsString
-            if (candidates.any { it.owner == owner }) return false
-            val declared = sources.flatMap { source ->
-                source.unit.types.filter { "${source.pkg}.${it.nameAsString}" == owner }
-            }.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
-            return declared.extendedTypes.isEmpty() && declared.implementedTypes.isEmpty() &&
-                declared.methods.any { it.nameAsString == name }
+            val source = sources.singleOrNull { src ->
+                src.unit.types.any { "${src.pkg}.${it.nameAsString}" == owner }
+            } ?: return named
+            val declared = source.unit.types.singleOrNull { "${source.pkg}.${it.nameAsString}" == owner }
+                as? ClassOrInterfaceDeclaration ?: return named
+            if (declared.extendedTypes.isNotEmpty() || declared.implementedTypes.isNotEmpty()) return named
+            val methods = declared.methods.filter { it.nameAsString == name && (arity == null || it.parameters.size == arity) }
+            if (methods.isEmpty()) return named
+            // Match the original declaration, including the binary nested event type.
+            // For method references keep every possible arity until the owner is proven.
+            return named.filter { callback ->
+                callback.owner == owner && methods.any { method ->
+                    val param = method.parameters.singleOrNull() ?: return@any false
+                    val simple = param.typeAsString.substringBefore('.')
+                    val imported = source.imports[simple]?.singleOrNull() ?: return@any true
+                    val nested = param.typeAsString.removePrefix(simple).replace('.', '$')
+                    callback.parameter == imported.nameAsString + nested
+                }
+            }
         }
         for (call in file.unit.findAll(MethodCallExpr::class.java)) {
-            val candidates = rewritten.filter { it.name == call.nameAsString && call.arguments.size == 1 }
-            require(candidates.isEmpty() || unrelated(call.scope.orElse(null), call.nameAsString, candidates)) {
+            val candidates = candidates(call.scope.orElse(null), call.nameAsString, call.arguments.size)
+            require(candidates.isEmpty()) {
                 "External or ambiguous call to rewritten callback $candidates"
             }
         }
         for (ref in file.unit.findAll(MethodReferenceExpr::class.java)) {
             if (listenerRefs.any { it === ref }) continue
-            val candidates = rewritten.filter { it.name == ref.identifier }
-            require(candidates.isEmpty() || unrelated(ref.scope, ref.identifier, candidates)) {
+            val candidates = candidates(ref.scope, ref.identifier, null)
+            require(candidates.isEmpty()) {
                 "External or ambiguous reference to rewritten callback $candidates"
             }
         }

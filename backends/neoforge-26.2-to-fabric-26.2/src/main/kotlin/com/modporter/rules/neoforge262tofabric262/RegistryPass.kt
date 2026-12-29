@@ -83,6 +83,7 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
                     method != null && !method.isStatic && method.parentNode.orElse(null) === file.owner) {
                     "Deferred holder read requires a direct instance method"
                 }
+                get.requireValueContext()
                 readsHolder = true
                 file.edit(get, name, Rule.REGISTRY)
             }
@@ -112,14 +113,23 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
         file.locate(Rule.SDK, group)
         val sdk = file.plan.sdk
         sdk.source("$REGISTRIES.DeferredRegister\$Items")
-        sdk.target("net.minecraft.core.registries.Registries", "ITEM", "Lnet/minecraft/resources/ResourceKey;", true)
-        sdk.target("net.minecraft.core.registries.BuiltInRegistries", "ITEM", "Lnet/minecraft/core/DefaultedRegistry;", true)
+        val item = "Lnet/minecraft/world/item/Item;"
+        val registry = "Lnet/minecraft/core/Registry"
+        val key = "Lnet/minecraft/resources/ResourceKey"
+        val identifier = "Lnet/minecraft/resources/Identifier;"
+        val properties = "Lnet/minecraft/world/item/Item\$Properties;"
+        sdk.target("net.minecraft.core.registries.Registries", "ITEM", "$key;", true,
+            "$key<$registry<$item>;>;")
+        sdk.target("net.minecraft.core.registries.BuiltInRegistries", "ITEM", "Lnet/minecraft/core/DefaultedRegistry;", true,
+            "Lnet/minecraft/core/DefaultedRegistry<$item>;")
         sdk.target("$ITEM\$Properties", "<init>", "()V")
-        sdk.target(IDENTIFIER, "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", true)
-        sdk.target(KEY, "create", "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;", true)
+        sdk.target(IDENTIFIER, "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)$identifier", true)
+        sdk.target(KEY, "create", "($key;$identifier)$key;", true,
+            "<T:Ljava/lang/Object;>($key<+$registry<TT;>;>;$identifier)$key<TT;>;")
         sdk.target("net.minecraft.core.Registry", "register",
-            "(Lnet/minecraft/core/Registry;Lnet/minecraft/resources/ResourceKey;Ljava/lang/Object;)Ljava/lang/Object;", true)
-        sdk.target("$ITEM\$Properties", "setId", "(Lnet/minecraft/resources/ResourceKey;)Lnet/minecraft/world/item/Item\$Properties;")
+            "($registry;$key;Ljava/lang/Object;)Ljava/lang/Object;", true,
+            "<V:Ljava/lang/Object;T:TV;>($registry<TV;>;$key<TV;>;TT;)TT;")
+        sdk.target("$ITEM\$Properties", "setId", "($key;)$properties", signature = "($key<$item>;)$properties")
         sdk.target(ITEM, "<init>", "(Lnet/minecraft/world/item/Item\$Properties;)V")
         file.edit(registerStmt, registrations.joinToString("\n"), Rule.REGISTRY)
     }

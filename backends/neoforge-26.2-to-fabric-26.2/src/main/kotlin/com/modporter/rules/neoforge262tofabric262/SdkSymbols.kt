@@ -12,7 +12,8 @@ internal interface Symbols {
     fun source(owner: String)
     fun callback(api: String, field: String, listener: String, method: String, descriptor: String, signature: String?)
     fun getter(owner: String, name: String, descriptor: String)
-    fun target(owner: String, member: String = "", descriptor: String = "", static: Boolean = false)
+    fun target(owner: String, member: String = "", descriptor: String = "", static: Boolean = false,
+               signature: String? = null)
 }
 
 internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symbols {
@@ -33,10 +34,17 @@ internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symb
         error("Missing public event getter")
     }
 
-    override fun target(owner: String, member: String, descriptor: String, static: Boolean) {
+    override fun target(owner: String, member: String, descriptor: String, static: Boolean, signature: String?) {
         val members = target.lookup(owner).members
-        require(member.isEmpty() || Member(member, descriptor, static) in members) {
+        if (member.isEmpty()) {
+            require(signature == null)
+            return
+        }
+        val attributes = requireNotNull(members[Member(member, descriptor, static)]) {
             "Missing public target SDK member $owner.$member $descriptor (static=$static)"
+        }
+        require(signature == null || attributes.signature == signature) {
+            "Unexpected generic signature for $owner.$member $descriptor"
         }
     }
 

@@ -10,6 +10,8 @@ import com.github.javaparser.ast.body.Parameter
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
 import com.github.javaparser.ast.expr.*
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForStmt
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.ast.type.TypeParameter
 
@@ -19,6 +21,16 @@ internal const val SUBSCRIBE = "net.neoforged.bus.api.SubscribeEvent"
 internal const val DIST = "net.neoforged.api.distmarker.Dist"
 
 internal tailrec fun Expression.unwrap(): Expression = if (this is EnclosedExpr) inner.unwrap() else this
+
+internal fun MethodCallExpr.requireValueContext() {
+    var value: Node = this
+    while (value.parentNode.orElse(null) is EnclosedExpr) value = value.parentNode.get()
+    val parent = value.parentNode.orElse(null)
+    require(parent !is ExpressionStmt && !(parent is ForStmt &&
+        (parent.initialization.any { it === value } || parent.update.any { it === value }))) {
+        "Getter cannot become a bare statement or expression lambda"
+    }
+}
 
 private fun parse(text: String): CompilationUnit {
     require(!Regex("""\\u+[0-9a-fA-F]{4}""").containsMatchIn(text) && '\r' !in text.replace("\r\n", "")) {
