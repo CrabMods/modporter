@@ -2059,6 +2059,68 @@ class Fabric262MigrationTest {
     }
 
     @Test
+    fun rejectsLookupsThroughQualifiedProjectsGettersAndParenthesizedTypes() {
+        val groovy = listOf(
+            "def v = (project.project as Project)['minecraft_version']",
+            "def v = (this.project)['minecraft_version']",
+            "def v = (rootProject?.project).getAt('minecraft_version')",
+            "def v = (project.rootProject)['minecraft_version']",
+            "def v = (project.getProject())['minecraft_version']",
+            "def v = (getProject().project)['minecraft_version']",
+            "def v = rootProject['minecraft_version']",
+            "def v = (rootProject as Project)['minecraft_version']",
+            "def v = rootProject.getAt('minecraft_version')",
+            "def v = (rootProject.getProject())['minecraft_version']",
+            "def v = getProject()['minecraft_version']",
+            "def v = getRootProject().getAt('minecraft_version')",
+            "def v = ((this.rootProject).getRootProject())['minecraft_version']",
+        )
+        val kotlin = listOf(
+            """val v = (project as (org.gradle.api.Project))["loader_version"]""",
+            """val v = (project as? ((Project)?))!!["loader_version"]""",
+            """val v = (rootProject as (Map<String, List<(Project)?>>))["loader_version"]""",
+        )
+        for ((i, snippet) in (groovy + kotlin).withIndex()) {
+            val case = tempDir.resolve("project-lookup-$i")
+            val root = case.resolve("input")
+            val kotlinDsl = i >= groovy.size
+            writeProject(root, kotlinDsl = kotlinDsl)
+            val build = root.resolve(if (kotlinDsl) "build.gradle.kts" else "build.gradle")
+            build.writeText(build.readText() + snippet + "\n")
+            val result = refused(case, root, case.resolve("output"), false)
+            assertTrue(result.passResults.flatMap { it.refusals }.any {
+                it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "property consumer" in it.reason
+            }, "$snippet $result")
+        }
+    }
+
+    @Test
+    fun preservesIndexedCallsWithQualifiedProjectsGettersAndParenthesizedCasts() {
+        val groovy = listOf(
+            "def first = fn(project.project)[0]",
+            "def grouped = fn((project.project))[0]",
+            "def second = fn(rootProject)[0]",
+            "def getter = fn((rootProject.getProject()))[0]",
+            "def member = fn(getRootProject()).getAt(0)",
+            "def unrelated = helper.getProject('label')[0]",
+        )
+        val kotlin = listOf(
+            "val first = fn(project as (org.gradle.api.Project))[0]",
+            "val second = fn((project as? ((Project)?))!!)[0]",
+        )
+        for ((file, calls) in listOf("build.gradle" to groovy, "build.gradle.kts" to kotlin)) {
+            val root = tempDir.resolve("project-arguments-$file")
+            writeProject(root, kotlinDsl = file.endsWith(".kts"))
+            val build = root.resolve(file)
+            val extra = calls.joinToString("\n", postfix = "\n")
+            build.writeText(build.readText() + extra)
+            val result = migrate(root)
+            assertEquals(0, result.totalErrors, result.toString())
+            assertTrue(build.readText().endsWith(extra))
+        }
+    }
+
+    @Test
     fun preservesInertTextAndBalancedSafeGroovyInterpolations() {
         val root = tempDir.resolve("balanced-interpolation")
         writeProject(root)

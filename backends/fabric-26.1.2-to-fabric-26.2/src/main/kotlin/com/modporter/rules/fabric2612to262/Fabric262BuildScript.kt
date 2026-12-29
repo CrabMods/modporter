@@ -149,28 +149,73 @@ internal class Fabric262BuildScript(
     // A cast can wrap the receiver at any grouping level. Only empty brackets belong to the type.
     private fun List<GradleDslToken>.afterCastType(start: Int): Int? {
         var at = start
+        var groups = 0
+        while (getOrNull(at)?.text == "(") {
+            groups++
+            at++
+        }
         while (true) {
             if (getOrNull(at)?.kind != GradleDslTokenKind.IDENTIFIER) return null
             at++
             if (getOrNull(at)?.text == "<") {
                 var depth = 0
+                var parens = 0
                 do {
                     val token = getOrNull(at++) ?: return null
-                    if (token.text != "*") depth += token.typeArgumentDelta() ?: return null
+                    when (token.text) {
+                        "(" -> parens++
+                        ")" -> if (--parens < 0) return null
+                        "*" -> Unit
+                        else -> depth += token.typeArgumentDelta() ?: return null
+                    }
                 } while (depth > 0)
-                if (depth != 0) return null
+                if (depth != 0 || parens != 0) return null
             }
             if (getOrNull(at)?.text != ".") break
             at++
         }
-        while (getOrNull(at)?.text == "[" && getOrNull(at + 1)?.text == "]") at += 2
-        if (getOrNull(at)?.text == "?") at++
-        return at
+        // Consume only parentheses opened by the type, leaving the receiver's grouping intact.
+        while (true) {
+            while (getOrNull(at)?.text == "[" && getOrNull(at + 1)?.text == "]") at += 2
+            if (getOrNull(at)?.text == "?") at++
+            if (groups == 0) return at
+            if (getOrNull(at)?.text != ")") return null
+            groups--
+            at++
+        }
     }
 
-    private fun Fabric262GradleSource.afterReceiver(i: Int): Int {
+    // Move over the primary to the left of a selector, including calls and indexed qualifiers.
+    // Leave any enclosing argument list for the usual call-target check.
+    private fun Fabric262GradleSource.beforeQualifier(dot: Int): Int? {
+        var at = dot - 1
+        while (true) {
+            val token = code.getOrNull(at) ?: return null
+            val close = token.text
+            val open = when (close) {
+                ")" -> "("
+                "]" -> "["
+                else -> return when (token.kind) {
+                    GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> at - 1
+                    else -> null
+                }
+            }
+            var depth = 1
+            while (depth > 0) {
+                when (code.getOrNull(--at)?.text ?: return null) {
+                    close -> depth++
+                    open -> depth--
+                }
+            }
+            val target = callTargetBefore(at) ?: return at - 1
+            at--
+            if (target.kind != GradleDslTokenKind.RPAREN && !code.isCallable(at, dialect)) return at
+        }
+    }
+
+    private fun Fabric262GradleSource.afterReceiver(i: Int, end: Int = i + 1): Int {
         var left = i - 1
-        var after = i + 1
+        var after = end
         while (true) {
             when (code.getOrNull(after)?.text) {
                 "!" -> if (code.getOrNull(after + 1)?.text == "!") {
@@ -184,6 +229,9 @@ internal class Fabric262BuildScript(
                 }
             }
             if (code.getOrNull(after)?.text != ")") break
+            while (code.getOrNull(left)?.text in setOf(".", "?.")) {
+                left = beforeQualifier(left) ?: break
+            }
             if (dialect == GradleDslDialect.GROOVY && code.getOrNull(left)?.text == ")") {
                 var open = left - 1
                 while (code.getOrNull(open)?.typeArgumentDelta() != null) open--
@@ -532,8 +580,11 @@ internal class Fabric262BuildScript(
                 when (name) {
                     "properties" -> require(input === script && offset in taskInputs) { message }
                     "getProperties" -> require(next?.text != "(") { message }
-                    "project" -> {
-                        val after = input.afterReceiver(i)
+                    "project", "rootProject", "getProject", "getRootProject" -> {
+                        val getter = name == "getProject" || name == "getRootProject"
+                        if (getter && (next?.text != "(" || code.getOrNull(i + 2)?.text != ")" ||
+                                input.callTargetBefore(i + 1) == null)) continue
+                        val after = input.afterReceiver(i, if (getter) i + 3 else i + 1)
                         val memberIndex = code.memberAfterDot(after)
                         val getAt = memberIndex != null && input.memberName(code, memberIndex) == "getAt"
                         require(!code.isSubscript(after) && !getAt) { message }
