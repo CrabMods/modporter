@@ -5328,13 +5328,19 @@ class NeoForgeToFabric1211Test {
             val sdk = testSdk(deferFlushToFinalPass = true)
             assertTrue(NeoForgeToFabricGradleBuildPass(sdk).apply(project).refusals.isEmpty())
             val api = NeoForgeToFabricApiPass(sdk).apply(project)
+            if (i == 0) {
+                assertTrue(api.refusals.isEmpty(), api.refusals.toString())
+                assertEquals(setOf("demo.Events::modPorterRegisterEvents"), sdk.mainEntrypoints(project))
+            }
             val res = NeoForgeToFabricResourcePass(sdk).apply(project)
             if (i == 0) {
-                assertTrue(api.refusals.isEmpty() && res.refusals.isEmpty(), "${api.refusals} ${res.refusals}")
+                assertTrue(res.refusals.isEmpty(), res.refusals.toString())
                 val out = project.resolve("src/main/java/demo/Events.java").readText()
                 assertTrue("public static void modPorterRegisterEvents()" in out, out)
                 assertTrue("ModPorterConfigSpec.addLoadingListener(Events::load);" in out, out)
-                assertEquals(setOf("demo.Events::modPorterRegisterEvents"), sdk.mainEntrypoints(project))
+                val fmj = project.resolve("src/main/resources/fabric.mod.json").readText()
+                assertTrue("\"demo.Events::modPorterRegisterEvents\"" in fmj, fmj)
+                assertTrue(sdk.mainEntrypoints(project).isEmpty())
             } else {
                 assertTrue(api.refusals.any { it.ruleId == "neo2fabric.api.refuse-unmapped-event" }, input)
                 assertEquals(before, snapshotProjectTree(project))
