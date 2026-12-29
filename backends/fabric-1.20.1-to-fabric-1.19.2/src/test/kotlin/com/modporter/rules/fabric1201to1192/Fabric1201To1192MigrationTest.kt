@@ -28,6 +28,30 @@ class Fabric1201To1192MigrationTest {
         "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", tempDir.resolve("api.jar")),
     )
 
+    private fun yarnArchive(
+        name: String,
+        tiny: String = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1\tnet/minecraft/Example\n",
+    ): Path {
+        val jar = Files.createTempDirectory(tempDir, "mappings").resolve(name)
+        java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+            out.putNextEntry(java.util.jar.JarEntry("mappings/mappings.tiny"))
+            out.write(tiny.toByteArray())
+            out.closeEntry()
+        }
+        return jar
+    }
+
+    private fun fixtureSdk(
+        targetModsOverride: Map<String, Fabric1201To1192SdkContext.ModInfo> = fixtureMods(),
+        mappingTableOverride: Fabric1201To1192MappingTable? = null,
+        publication: Fabric1201To1192Publication = Fabric1201To1192Publication(),
+    ) = Fabric1201To1192SdkContext(
+        targetModsOverride = targetModsOverride,
+        mappingTableOverride = mappingTableOverride,
+        publication = publication,
+        yarnClasspathOverride = listOf(yarnArchive("yarn-1.19.2+build.28-v2.jar")),
+    )
+
     private fun writeProject(dir: Path, javaSources: Map<String, String>) {
         Files.createDirectories(dir.resolve("gradle/wrapper"))
         Files.createDirectories(dir.resolve("src/main/resources"))
@@ -90,7 +114,7 @@ class Fabric1201To1192MigrationTest {
         build.writeText(build.readText() + "// mixin { defaultRefmapName = 'ignored' }\ndef note = 'sourceSets'\n")
         val config = dir.resolve("src/main/resources/demo.mixins.json")
         val original = config.readText()
-        val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx = fixtureSdk()
         val pass = Fabric1201To1192GradleBuildPass(ctx).apply(dir)
         assertTrue(pass.refusals.isEmpty(), "${pass.refusals}")
         assertTrue(Fabric1201To1192ValidationPass(ctx).apply(dir).refusals.isEmpty())
@@ -120,7 +144,7 @@ class Fabric1201To1192MigrationTest {
                 }
             }
             val prior = build.readText()
-            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+            val ctx = fixtureSdk()
             val pass = Fabric1201To1192GradleBuildPass(ctx).apply(dir)
             assertTrue(pass.refusals.any { it.ruleId == "fabric.b1201.loom-refmap" }, mode)
             assertTrue(ctx.stagedWrites.isEmpty())
@@ -200,7 +224,7 @@ class Fabric1201To1192MigrationTest {
         val transaction = Fabric1201To1192Publication { step, _ ->
             if (step == Step.CLEANUP) throw IOException("intentional cleanup failure")
         }
-        val result = pipeline(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), publication = transaction)).run(root)
+        val result = pipeline(fixtureSdk(publication = transaction)).run(root)
         assertEquals(0, result.totalErrors)
         assertTrue(result.totalChanges > 0 && result.passResults.last().notes.any { it.section == "Cleanup warning" })
         assertTrue("minecraft_version=1.19.2" in root.resolve("gradle.properties").readText())
@@ -223,7 +247,7 @@ class Fabric1201To1192MigrationTest {
             }
             val original = snapshot(root)
             var attempts = 0
-            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), publication = Fabric1201To1192Publication { step, _ ->
+            val ctx = fixtureSdk(publication = Fabric1201To1192Publication { step, _ ->
                 if (mode == "install" && step == Step.INSTALL && ++attempts == 2) throw IOException(canary)
             })
             val result = pipeline(ctx, dryRun = mode == "dry").run(root)
@@ -303,7 +327,7 @@ class Fabric1201To1192MigrationTest {
         fun yarn(version: String, extra: String): Path {
             val data = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_1\t$events\n" +
                 "\tf\tLnet/minecraft/class_2;\tfield_1\tCLICK\n\tf\tLnet/minecraft/class_2;\tfield_2\tOTHER\n$extra"
-            return archive("yarn-$version-v2.jar", mapOf("mappings/mappings.tiny" to data.toByteArray()))
+            return archive("yarn-$version+build.1-v2.jar", mapOf("mappings/mappings.tiny" to data.toByteArray()))
         }
         return Fabric1201To1192MappingTable.load(
             minecraft(true), minecraft(false), listOf(yarn("1.20.1", "")),
@@ -360,7 +384,7 @@ class Fabric1201To1192MigrationTest {
             val file = dir.resolve("src/main/java/demo/Demo.java")
             val props = dir.resolve("gradle.properties")
             val original = props.readText()
-            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = evidence)
+            val ctx = fixtureSdk(mappingTableOverride = evidence)
             Fabric1201To1192GradleBuildPass(ctx).apply(dir)
             val result = Fabric1201To1192TypedApiPass(ctx).apply(dir)
             val expected = if (expr.startsWith("SoundEvents")) "fabric.b1201.sound-entry-value" else "fabric.b1201.identifier-prefix"
@@ -431,7 +455,7 @@ class Fabric1201To1192MigrationTest {
         fun yarn(version: String, method: String, extra: String): Path {
             val data = "tiny\t2\t0\tintermediary\tnamed\nc\tnet/minecraft/class_42\tnet/minecraft/entity/Example\n" +
                 "\tm\t()V\tmethod_101\t$method\n$extra"
-            return archive("yarn-$version-v2.jar", "mappings/mappings.tiny", data.toByteArray())
+            return archive("yarn-$version+build.1-v2.jar", "mappings/mappings.tiny", data.toByteArray())
         }
         return Fabric1201To1192MappingTable.load(
             minecraft("from.jar", "update", "()V", 0),
@@ -472,7 +496,7 @@ class Fabric1201To1192MigrationTest {
             val dir = tempDir.resolve("point-$i")
             writeProject(dir, mapOf("demo/Hook.java" to injectionSource().replace("""@At("HEAD")""", at)))
             val before = snapshot(dir)
-            val result = pipeline(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = table)).run(dir)
+            val result = pipeline(fixtureSdk(mappingTableOverride = table)).run(dir)
             assertTrue(result.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.b1201.mixin-intermediary-inject" }, at)
             assertEquals(0, result.totalChanges)
             assertEquals(before, snapshot(dir))
@@ -490,7 +514,7 @@ class Fabric1201To1192MigrationTest {
             hook.writeText(if (explicit) injectionSource().replace("""@At("HEAD")""",
                 """@At(value = "HEAD"), require = 1, allow = 1""") else injectionSource())
             val original = snapshot(dir)
-            val result = pipeline(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = table)).run(dir)
+            val result = pipeline(fixtureSdk(mappingTableOverride = table)).run(dir)
             if (explicit) {
                 assertEquals(0, result.totalErrors, result.toString())
                 assertTrue("defaultRefmapName.set('demo.refmap.json')" in dir.resolve("build.gradle").readText())
@@ -550,7 +574,7 @@ class Fabric1201To1192MigrationTest {
         for ((i, case) in cases.withIndex()) {
             val dir = tempDir.resolve("refusal-$i")
             writeProject(dir, mapOf("demo/Hook.java" to case.first))
-            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = case.second())
+            val ctx = fixtureSdk(mappingTableOverride = case.second())
             val original = dir.resolve("gradle.properties").readText()
             Fabric1201To1192GradleBuildPass(ctx).apply(dir)
             assertTrue(ctx.stagedWrites.isNotEmpty())
@@ -609,7 +633,7 @@ class Fabric1201To1192MigrationTest {
         Files.createDirectories(loot.parent)
         loot.writeText("""{"pools":[{"conditions":[{"condition":"minecraft:any_of","terms":[]}]}]}""")
 
-        val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(ctx).apply(proj).errorCount)
         assertEquals(0, Fabric1201To1192TypedApiPass(ctx).apply(proj).errorCount)
         assertEquals(0, Fabric1201To1192ValidationPass(ctx).apply(proj).errorCount)
@@ -666,7 +690,7 @@ class Fabric1201To1192MigrationTest {
 
     @Test
     fun `explicitly refuses non-lossless 1_20_1 APIs block settings create smithing templates missing SDK deps and Kotlin`() {
-        val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx = fixtureSdk()
 
         // 1. DrawContext, ItemGroupEvents, DamageTypes, AbstractBlock.Settings.create(), SoundEvent.of(id, range), JOML
         val badApi = tempDir.resolve("bad-api-1201")
@@ -732,8 +756,7 @@ class Fabric1201To1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val sdkCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val sdkCtx = fixtureSdk(
             targetModsOverride = mapOf("fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", badDeps.resolve("loader.jar"))),
         )
         val depRes = Fabric1201To1192GradleBuildPass(sdkCtx).apply(badDeps)
@@ -873,8 +896,7 @@ class Fabric1201To1192MigrationTest {
         fn.writeText("weather rain 120s\n")
 
         // modmenu_version is NOT referenced in build.gradle -> should NOT cause false refusal!
-        val sdkCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val sdkCtx = fixtureSdk(
             targetModsOverride = mapOf(
                 "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", proj.resolve("loader.jar")),
                 "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", proj.resolve("fapi.jar")),
@@ -961,7 +983,7 @@ class Fabric1201To1192MigrationTest {
         // 1. Missing settings.gradle -> generated with maven.fabricmc.net for fabric-loom 1.8.13 (flushed via ValidationPass)
         val noSettings = tempDir.resolve("no-settings-1201")
         writeProject(noSettings, emptyMap())
-        val noSetCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val noSetCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(noSetCtx).apply(noSettings).errorCount)
         assertEquals(0, Fabric1201To1192ValidationPass(noSetCtx).apply(noSettings).errorCount)
         val genSettings = noSettings.resolve("settings.gradle")
@@ -1018,7 +1040,7 @@ class Fabric1201To1192MigrationTest {
                 ),
             ),
         )
-        val mRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = mixinTable)).apply(mixinProj)
+        val mRes = Fabric1201To1192ValidationPass(fixtureSdk(mappingTableOverride = mixinTable)).apply(mixinProj)
         assertEquals(2, mRes.refusals.count { it.ruleId == "fabric.b1201.validate-mixin-targets" }, "${mRes.refusals}")
         assertTrue(mRes.refusals.any { it.reason.contains("breed(Lnet/minecraft/server/world/ServerWorld;") }, "${mRes.refusals}")
         assertTrue(mRes.refusals.any { it.reason.contains("expects 3 target parameter(s)") }, "${mRes.refusals}")
@@ -1103,7 +1125,7 @@ class Fabric1201To1192MigrationTest {
             ),
             targetFields = setOf("net.fabricmc.fabric.api.loot.v2.LootTableEvents" to "MODIFY"),
         )
-        val lootCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = lootTable)
+        val lootCtx = fixtureSdk(mappingTableOverride = lootTable)
         val lootApiRes = Fabric1201To1192TypedApiPass(lootCtx).apply(badLoot)
         assertEquals(2, lootApiRes.refusals.count { it.reason.contains("LootContext.Builder.build(") }, "${lootApiRes.refusals}")
         assertTrue(lootApiRes.refusals.any { it.reason.contains("LootContext.Builder.build(net.minecraft.util.Identifier)") }, "${lootApiRes.refusals}")
@@ -1141,7 +1163,7 @@ class Fabric1201To1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val badEvRes = Fabric1201To1192TypedApiPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = lootTable)).apply(badEvProj)
+        val badEvRes = Fabric1201To1192TypedApiPass(fixtureSdk(mappingTableOverride = lootTable)).apply(badEvProj)
         assertTrue(badEvRes.refusals.any { it.reason.contains("LootContext.Builder.build(net.minecraft.util.Identifier)") }, "${badEvRes.refusals}")
 
         val okEvProj = tempDir.resolve("mod-local-event-ok-1201")
@@ -1169,7 +1191,7 @@ class Fabric1201To1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val okEvCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val okEvCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192TypedApiPass(okEvCtx).apply(okEvProj).errorCount)
         assertEquals(0, Fabric1201To1192ValidationPass(okEvCtx).apply(okEvProj).errorCount)
         val playerListenerOut = okEvProj.resolve("src/main/java/com/synth/demo1201/CustomPlayerListener.java").readText()
@@ -1181,7 +1203,7 @@ class Fabric1201To1192MigrationTest {
         badMcFmj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21","java":">=17"}}"""
         )
-        val badFmjRes = Fabric1201To1192GradleBuildPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())).apply(badMcFmj)
+        val badFmjRes = Fabric1201To1192GradleBuildPass(fixtureSdk()).apply(badMcFmj)
         assertTrue(badFmjRes.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && it.reason.contains("~1.21") }, "${badFmjRes.refusals}")
 
         val okRangeFmj = tempDir.resolve("ok-range-fmj")
@@ -1189,7 +1211,7 @@ class Fabric1201To1192MigrationTest {
         okRangeFmj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":">=1.19.2","java":">=17"}}"""
         )
-        val okFmjCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val okFmjCtx = fixtureSdk()
         val okFmjRes = Fabric1201To1192GradleBuildPass(okFmjCtx).apply(okRangeFmj)
         assertEquals(0, okFmjRes.refusals.size, "${okFmjRes.refusals}")
         assertEquals(0, Fabric1201To1192ValidationPass(okFmjCtx).apply(okRangeFmj).refusals.size)
@@ -1205,7 +1227,7 @@ class Fabric1201To1192MigrationTest {
         withinGradle.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.15","minecraft":"~1.21","java":">=17"}}"""
         )
-        val ctx1 = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx1 = fixtureSdk()
         assertTrue(Fabric1201To1192GradleBuildPass(ctx1).apply(withinGradle).refusals.isNotEmpty())
         assertTrue(ctx1.hasPriorRefusal)
         Fabric1201To1192ValidationPass(ctx1).apply(withinGradle)
@@ -1230,7 +1252,7 @@ class Fabric1201To1192MigrationTest {
         )
         val origCrossProps = crossTyped.resolve("gradle.properties").readText()
         val origCleanJava = crossTyped.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
-        val ctx2 = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx2 = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(ctx2).apply(crossTyped).refusals.size)
         assertTrue(Fabric1201To1192TypedApiPass(ctx2).apply(crossTyped).refusals.isNotEmpty())
         Fabric1201To1192ValidationPass(ctx2).apply(crossTyped)
@@ -1271,7 +1293,7 @@ class Fabric1201To1192MigrationTest {
         )
         val origValProps = crossVal.resolve("gradle.properties").readText()
         val origValClean = crossVal.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
-        val ctx3 = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = valTable)
+        val ctx3 = fixtureSdk(mappingTableOverride = valTable)
         assertEquals(0, Fabric1201To1192GradleBuildPass(ctx3).apply(crossVal).refusals.size)
         assertEquals(0, Fabric1201To1192TypedApiPass(ctx3).apply(crossVal).refusals.size)
         val v3Res = Fabric1201To1192ValidationPass(ctx3).apply(crossVal)
@@ -1293,7 +1315,7 @@ class Fabric1201To1192MigrationTest {
         )
         val origDryProps = dryProj.resolve("gradle.properties").readText()
         val origDryJava = dryProj.resolve("src/main/java/com/synth/demo1201/CleanMod.java").readText()
-        val ctx4 = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ctx4 = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(ctx4).analyze(dryProj).errorCount)
         assertEquals(0, Fabric1201To1192TypedApiPass(ctx4).analyze(dryProj).errorCount)
         assertEquals(0, Fabric1201To1192ValidationPass(ctx4).analyze(dryProj).errorCount)
@@ -1378,7 +1400,7 @@ class Fabric1201To1192MigrationTest {
                 ("net.minecraft.entity.passive.AnimalEntity" to "loveTicks") to "I",
             ),
         )
-        val soundRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = soundTable)).apply(mixinSound)
+        val soundRes = Fabric1201To1192ValidationPass(fixtureSdk(mappingTableOverride = soundTable)).apply(mixinSound)
         val reasons = soundRes.refusals.map { it.reason }
         assertTrue(reasons.any { it.contains("@Shadow field") && it.contains("missingShadowField") }, "$reasons")
         assertTrue(reasons.any { it.contains("@Shadow method") && it.contains("missingShadowMethod") }, "$reasons")
@@ -1428,7 +1450,7 @@ class Fabric1201To1192MigrationTest {
             ),
             targetClasses = setOf("net.minecraft.server.world.ServerWorld"),
         )
-        val wildRes = Fabric1201To1192ValidationPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), mappingTableOverride = wildTable)).apply(wildProj)
+        val wildRes = Fabric1201To1192ValidationPass(fixtureSdk(mappingTableOverride = wildTable)).apply(wildProj)
         assertTrue(wildRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("ChunkLevelType") }, "${wildRes.refusals}")
         assertTrue(wildRes.refusals.any { it.ruleId == "fabric.b1201.validate-target-sdk-types" && it.reason.contains("ChunkLevels") }, "${wildRes.refusals}")
         assertFalse(wildRes.refusals.any { it.reason.contains("ServerWorld") }, "${wildRes.refusals}")
@@ -1451,8 +1473,7 @@ class Fabric1201To1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val extCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val extCtx = fixtureSdk(
             targetModsOverride = mapOf(
                 "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", extDeps.resolve("fabric-loader-0.16.10.jar")),
                 "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", extDeps.resolve("fabric-api-0.77.0+1.19.2.jar")),
@@ -1515,7 +1536,7 @@ class Fabric1201To1192MigrationTest {
                 """.trimIndent(),
             ),
         )
-        val okCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val okCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(okCtx).apply(mixinPlayer).refusals.size)
         assertEquals(0, Fabric1201To1192TypedApiPass(okCtx).apply(mixinPlayer).refusals.size)
         assertEquals(0, Fabric1201To1192ValidationPass(okCtx).apply(mixinPlayer).refusals.size)
@@ -1542,7 +1563,7 @@ class Fabric1201To1192MigrationTest {
             ),
         )
         val origProps = livePlayer.resolve("gradle.properties").readText()
-        val badCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val badCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(badCtx).apply(livePlayer).refusals.size)
         val badRes = Fabric1201To1192TypedApiPass(badCtx).apply(livePlayer)
         assertTrue(badRes.refusals.any { it.reason.contains("Non-Mixin PlayerEntity subclass") }, "${badRes.refusals}")
@@ -1565,7 +1586,7 @@ class Fabric1201To1192MigrationTest {
             prepareRemapJar { dependsOn(shadowJar) }
             """.trimIndent() + "\n"
         )
-        val legacyRes = Fabric1201To1192GradleBuildPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())).apply(legacyGradle)
+        val legacyRes = Fabric1201To1192GradleBuildPass(fixtureSdk()).apply(legacyGradle)
         assertTrue(legacyRes.refusals.any { it.ruleId == "fabric.b1201.loom-plugin" && it.reason.contains("Shadow plugin '7.1.2'") }, "${legacyRes.refusals}")
         assertTrue(legacyRes.refusals.any { it.ruleId == "fabric.b1201.loom-plugin" && it.reason.contains("prepareRemapJar") }, "${legacyRes.refusals}")
     }
@@ -1642,8 +1663,7 @@ class Fabric1201To1192MigrationTest {
             rootProject.name = 'dsl-scope'
             """.trimIndent() + "\n"
         )
-        val groovyCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val groovyCtx = fixtureSdk(
             targetModsOverride = mapOf(
                 "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", groovyProj.resolve("loader.jar")),
                 "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", groovyProj.resolve("fapi.jar")),
@@ -1708,7 +1728,7 @@ class Fabric1201To1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val ktsCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val ktsCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(ktsCtx).apply(ktsProj).refusals.size)
         assertEquals(0, Fabric1201To1192ValidationPass(ktsCtx).apply(ktsProj).refusals.size)
         val outKts = ktsProj.resolve("build.gradle.kts").readText()
@@ -1732,7 +1752,7 @@ class Fabric1201To1192MigrationTest {
             }
         """.trimIndent() + "\n"
         noPluginsProj.resolve("build.gradle").writeText(noPluginsBuild)
-        val npCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val npCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(npCtx).apply(noPluginsProj).refusals.size)
         assertEquals(0, Fabric1201To1192ValidationPass(npCtx).apply(noPluginsProj).refusals.size)
         assertEquals(noPluginsBuild, noPluginsProj.resolve("build.gradle").readText())
@@ -1799,7 +1819,7 @@ class Fabric1201To1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val okCtx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+        val okCtx = fixtureSdk()
         assertEquals(0, Fabric1201To1192GradleBuildPass(okCtx).apply(okProj).refusals.size)
         assertEquals(0, Fabric1201To1192TypedApiPass(okCtx).apply(okProj).refusals.size)
         assertEquals(0, Fabric1201To1192ValidationPass(okCtx).apply(okProj).refusals.size)
@@ -1853,8 +1873,7 @@ class Fabric1201To1192MigrationTest {
         badProj.resolve("src/main/resources/fabric.mod.json").writeText(
             """{"schemaVersion":1,"id":"demo","version":"1.0.0","depends":{"fabricloader":">=0.16.10","minecraft":"~1.20.1","origins":">=1.6"}}"""
         )
-        val badSdkCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val badSdkCtx = fixtureSdk(
             targetModsOverride = mapOf(
                 "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", badProj.resolve("loader.jar")),
                 "fabric-api" to Fabric1201To1192SdkContext.ModInfo("fabric-api", "0.77.0+1.19.2", badProj.resolve("fapi.jar")),
@@ -1863,7 +1882,7 @@ class Fabric1201To1192MigrationTest {
         val gBad = Fabric1201To1192GradleBuildPass(badSdkCtx).apply(badProj)
         assertTrue(gBad.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && it.reason.contains("origins") }, "${gBad.refusals}")
 
-        val apiBad = Fabric1201To1192TypedApiPass(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())).apply(badProj)
+        val apiBad = Fabric1201To1192TypedApiPass(fixtureSdk()).apply(badProj)
         val apiReasons = apiBad.refusals.map { it.reason }
         assertTrue(apiReasons.any { it.contains("AbstractBlock.Settings.create()") }, "$apiReasons")
         assertTrue(apiReasons.any { it.contains("DamageSource.getType()") }, "$apiReasons")
@@ -1889,7 +1908,7 @@ class Fabric1201To1192MigrationTest {
             """.trimIndent() + "\n"
         )
         val beforeUnbalanced = snapshot(unbalanced)
-        val unbRes = pipeline(Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())).run(unbalanced)
+        val unbRes = pipeline(fixtureSdk()).run(unbalanced)
         assertTrue(unbRes.passResults.flatMap { it.refusals }.any { it.ruleId == "fabric.b1201.loom-plugin" && "UNCLOSED_BLOCK" in it.reason }, "$unbRes")
         assertEquals(0, unbRes.totalChanges)
         assertEquals(beforeUnbalanced, snapshot(unbalanced))
@@ -1920,8 +1939,7 @@ class Fabric1201To1192MigrationTest {
             }
             """.trimIndent() + "\n"
         )
-        val scopedCtx = Fabric1201To1192SdkContext(
-            sdkPair = null,
+        val scopedCtx = fixtureSdk(
             targetModsOverride = mapOf(
                 "fabricloader" to Fabric1201To1192SdkContext.ModInfo("fabricloader", "0.16.10", scopedKts.resolve("loader.jar")),
             ),
@@ -1932,6 +1950,46 @@ class Fabric1201To1192MigrationTest {
         assertTrue("""id("fabric-loom") version "1.8.13"""" in outScoped || """`id`("fabric-loom") version "1.8.13"""" in outScoped, outScoped)
         assertTrue("configureDataGeneration()" in outScoped, outScoped)
         assertTrue("""classpath("maven.modrinth:buildscript-only:1.0.0")""" in outScoped, outScoped)
+    }
+
+    @Test
+    fun `only proven literal main source additions reach the layout`() {
+        val project = Files.createDirectory(tempDir.resolve("source-layout"))
+        val build = project.resolve("build.gradle")
+        val extra = Files.createDirectories(project.resolve("extra/java"))
+        val assets = Files.createDirectories(project.resolve("extra/resources"))
+        build.writeText("""
+            // sourceSets.main.java.srcDir '../comment'
+            def example = "resources.setSrcDirs(['../string'])"
+            def srcDir = "unrelated"
+            tasks.register("bundle") { from(sourceSets.main.output) }
+            sourceSets.main.java.srcDirs += ['extra/java']
+            sourceSets.main.resources.srcDirs += 'extra/resources'
+        """.trimIndent())
+        val info = Fabric1201To1192ProjectLayout.inspect(project)
+        assertTrue(extra in info.javaRoots)
+        assertTrue(assets in info.resourceRoots)
+        for (script in listOf(
+            "sourceSets { main { java.srcDir 'other' } }",
+            "sourceSets.main.resources.srcDirs = ['other']",
+            "sourceSets.main.java.setSrcDirs(['other'])",
+            "sourceSets.main.java.srcDirs += computed",
+            "sourceSets.main.java.srcDirs += ['extra/java']; sourceSets.client.java.srcDirs += ['other']",
+            "sourceSets { main { resources { srcDirs 'other' } } }",
+            "sourceSets.main.java.source(other)",
+            "sourceSets.create('generated')",
+            "configure(project) { java.srcDirs += ['other'] }",
+        )) {
+            build.writeText(script)
+            val sdk = Fabric1201To1192SdkContext()
+            val result = Fabric1201To1192GradleBuildPass(sdk).apply(project)
+            assertTrue(result.refusals.any { it.ruleId == Fabric1201To1192ProjectLayout.SOURCE_ROOTS }, script)
+            assertTrue(sdk.stagedWrites.isEmpty())
+            assertEquals(script, build.readText())
+        }
+        val kts = Files.move(build, project.resolve("build.gradle.kts"))
+        kts.writeText("""sourceSets["main"].java.srcDir("other")""")
+        assertFailsWith<IllegalArgumentException> { Fabric1201To1192ProjectLayout.inspect(project) }
     }
 
     @Test
@@ -1963,11 +2021,50 @@ class Fabric1201To1192MigrationTest {
     }
 
     @Test
+    fun `missing ambiguous and malformed Yarn archives veto all staged edits`() {
+        val project = tempDir.resolve("unproven-yarn")
+        writeProject(project, emptyMap())
+        val before = snapshot(project)
+        val name = "yarn-1.19.2+build.28-v2.jar"
+        val good = yarnArchive(name)
+        val other = yarnArchive("yarn-1.19.2+build.27-v2.jar")
+        for (cp in listOf(
+            emptyList(), listOf(good, good), listOf(good, other), listOf(other, good),
+            listOf(good, yarnArchive(name)), listOf(yarnArchive("yarn-1.19.20+build.28-v2.jar")),
+            listOf(yarnArchive("yarn-1.19.2+build.28.jar")), listOf(yarnArchive(name, "invalid")),
+            listOf(yarnArchive(name, "tiny\t2\t0\tintermediary\tnamed\n")),
+            listOf(yarnArchive(name, "tiny\t2\t0\tnamed\tintermediary\nc\tx\ty\n")),
+        )) {
+            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods(), yarnClasspathOverride = cp)
+            val result = Fabric1201To1192GradleBuildPass(ctx).apply(project)
+            assertTrue(result.refusals.any { "MISSING_TARGET_SDK" in it.reason && "Yarn" in it.reason }, cp.toString())
+            assertTrue(ctx.stagedWrites.isEmpty())
+            assertEquals(before, snapshot(project))
+        }
+    }
+
+    @Test
+    fun `the same unique SDK build supplies property and literal Yarn coordinates`() {
+        val project = tempDir.resolve("custom-yarn")
+        writeProject(project, emptyMap())
+        val build = project.resolve("build.gradle")
+        build.writeText(build.readText().replace("${'$'}{project.yarn_mappings}", "1.20.1+build.10"))
+        val ctx = Fabric1201To1192SdkContext(
+            targetModsOverride = fixtureMods(),
+            yarnClasspathOverride = listOf(yarnArchive("yarn-1.19.2+build.27-v2.jar")),
+        )
+        val result = Fabric1201To1192GradleBuildPass(ctx).apply(project)
+        assertTrue(result.refusals.isEmpty(), result.toString())
+        assertTrue("yarn_mappings=1.19.2+build.27" in ctx.readEffectiveText(project.resolve("gradle.properties")))
+        assertTrue("net.fabricmc:yarn:1.19.2+build.27:v2" in ctx.readEffectiveText(build))
+    }
+
+    @Test
     fun `loader evidence must be present and target mod IDs unique`() {
         val project = tempDir.resolve("missing-loader")
         writeProject(project, emptyMap())
         val before = snapshot(project)
-        val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods() - "fabricloader")
+        val ctx = fixtureSdk(targetModsOverride = fixtureMods() - "fabricloader")
         val result = Fabric1201To1192GradleBuildPass(ctx).apply(project)
         assertTrue(result.refusals.any { it.ruleId == "fabric.b1201.fabric-mod-json" && "fabricloader" in it.reason })
         assertTrue(ctx.stagedWrites.isEmpty())
@@ -1994,7 +2091,7 @@ class Fabric1201To1192MigrationTest {
         for (mode in listOf("edit", "replace", "create")) {
             val project = tempDir.resolve(mode)
             writeProject(project, emptyMap())
-            val ctx = Fabric1201To1192SdkContext(targetModsOverride = fixtureMods())
+            val ctx = fixtureSdk()
             assertEquals(0, Fabric1201To1192GradleBuildPass(ctx).apply(project).errorCount)
             val properties = project.resolve("gradle.properties")
             when (mode) {

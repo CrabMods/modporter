@@ -77,3 +77,23 @@ including new files and directories. If recovery fails, consult the private
 process log for the retained backup. A cleanup failure after commit produces
 a warning. This protects against I/O failures during the run, without
 claiming crash recovery or synchronization with concurrent project writers.
+
+## Target Yarn evidence
+
+The SDK lock must bind exactly one target Yarn archive named
+`yarn-1.19.2+build.<number>-v2.jar`. Its Tiny v2 map must contain class mappings
+from intermediary to named. The same build supplies Gradle properties and
+literal coordinates. Missing, ambiguous or malformed evidence blocks conversion.
+
+## Source roots and pending publication checks
+
+Additional Java and resource roots must be literal top-level additions to
+`sourceSets.main.java.srcDirs` or `sourceSets.main.resources.srcDirs` using
+`+=`. Unproven directory declarations block conversion before publication.
+
+Shared journal adoption is **pending** until `shared-journal-v1` passes Linux
+JVM tests. Open issues cover parent directory identity (J-01), publication
+and recovery collisions (J-02), Windows file identity (J-03), rollback
+diagnostic isolation (J-04) and final input freshness (J-05). Use an isolated
+project copy with no concurrent writers. Route checks do not certify those
+guarantees or Windows compatibility.

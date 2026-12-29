@@ -60,6 +60,7 @@ internal class Fabric1201To1192SdkContext(
     private val targetModsOverride: Map<String, ModInfo>? = null,
     private val mappingTableOverride: Fabric1201To1192MappingTable? = null,
     private val publication: Fabric1201To1192Publication = Fabric1201To1192Publication(),
+    private val yarnClasspathOverride: List<Path> = emptyList(),
 ) {
     data class ModInfo(val id: String, val version: String, val jar: Path)
 
@@ -168,15 +169,8 @@ internal class Fabric1201To1192SdkContext(
     }
 
     val targetYarnVersion: String? by lazy {
-        val pair = sdkPair ?: return@lazy null
-        val yarnJar = pair.targetClasspath.firstOrNull {
-            it.fileName.toString().startsWith("yarn-1.19.2")
-        } ?: return@lazy null
-        val raw = yarnJar.fileName.toString()
-            .removePrefix("yarn-")
-            .removeSuffix(".jar")
-            .removeSuffix("-v2")
-        raw.takeIf { it.startsWith("1.19.2+") }
+        // SdkPair has already authenticated the lock paths and archive digests.
+        Fabric1201To1192MappingTable.targetYarnVersion(sdkPair?.targetClasspath ?: yarnClasspathOverride)
     }
 
     fun createSourceSolver(info: Fabric1201To1192ProjectLayout.ProjectInfo): CombinedTypeSolver? {

@@ -40,6 +40,7 @@ internal class Fabric1201To1192GradleBuildPass(
     override val migratesBuildRoot = true
 
     override val registeredRuleIds = setOf(
+        Fabric1201To1192ProjectLayout.SOURCE_ROOTS,
         "fabric.b1201.gradle-wrapper",
         "fabric.b1201.loom-plugin",
         "fabric.b1201.java-release",
@@ -63,7 +64,6 @@ internal class Fabric1201To1192GradleBuildPass(
         const val TARGET_LOOM_PLUGIN = "fabric-loom"
         const val TARGET_LOOM_VERSION = "1.8.13"
         const val TARGET_JAVA = 17
-        const val DEFAULT_YARN_VERSION = "1.19.2+build.28"
 
         private val DEP_MOD_BY_PROP = mapOf(
             "fabric_version" to "fabric-api",
@@ -172,16 +172,31 @@ internal class Fabric1201To1192GradleBuildPass(
 
     private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        val info = try {
+            Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        } catch (invalid: Fabric1201To1192ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val pendingWrites = linkedMapOf<Path, String>()
-        val targetYarn = sdk.targetYarnVersion ?: DEFAULT_YARN_VERSION
 
         if (info.mappingMode != Fabric1201To1192ProjectLayout.MappingMode.YARN) {
             val bf = info.buildGradlePath ?: root.resolve("build.gradle")
             execution.match("fabric.b1201.loom-plugin", bf, 1).refuse(
                 "[UNSUPPORTED_LOADER_API] This Yarn 1.20.1 -> 1.19.2 backport does not accept officialMojangMappings inputs."
+            )
+            return sdk.stage(
+                execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).relativeLocations(root),
+                emptyMap(),
+                analyze,
+            )
+        }
+
+        val targetYarn = sdk.targetYarnVersion
+        if (targetYarn == null) {
+            execution.match("fabric.b1201.dependency-coord", info.buildGradlePath ?: root.resolve("build.gradle"), 1).refuse(
+                "[MISSING_TARGET_SDK] Expected one verified Yarn 1.19.2 build with intermediary to named Tiny v2 mappings."
             )
             return sdk.stage(
                 execution.recordIn(PassResult(name, changes, registeredRuleIds = registeredRuleIds)).relativeLocations(root),

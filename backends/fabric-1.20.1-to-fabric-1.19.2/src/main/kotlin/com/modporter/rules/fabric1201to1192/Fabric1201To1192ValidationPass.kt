@@ -30,6 +30,7 @@ internal class Fabric1201To1192ValidationPass(
     override val order = 30
 
     override val registeredRuleIds = setOf(
+        Fabric1201To1192ProjectLayout.SOURCE_ROOTS,
         "fabric.b1201.validate-no-1201-only-apis",
         "fabric.b1201.validate-target-sdk-types",
         "fabric.b1201.validate-mixin-targets",
@@ -72,7 +73,11 @@ internal class Fabric1201To1192ValidationPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        val info = try {
+            Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        } catch (invalid: Fabric1201To1192ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val execution = RuleExecution()
 
         val srcDir = root.resolve("src")

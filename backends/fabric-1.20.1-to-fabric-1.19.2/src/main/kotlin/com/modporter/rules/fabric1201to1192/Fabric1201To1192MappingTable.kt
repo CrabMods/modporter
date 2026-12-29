@@ -282,6 +282,24 @@ internal class Fabric1201To1192MappingTable(
             val validHeader: Boolean,
         )
 
+        private fun uniqueYarn(classpath: List<Path>, minecraft: String): Path? {
+            val jar = classpath.singleOrNull { it.fileName.toString().startsWith("yarn-", ignoreCase = true) }
+                ?: return null
+            val filename = Regex("""yarn-${Regex.escape(minecraft)}\+build\.[1-9][0-9]*-v2\.jar""")
+            return jar.takeIf { filename.matches(it.fileName.toString()) }
+        }
+
+        internal fun targetYarnVersion(classpath: List<Path>): String? {
+            val jar = uniqueYarn(classpath, "1.19.2") ?: return null
+            val version = jar.fileName.toString().removePrefix("yarn-").removeSuffix("-v2.jar")
+            val mapping = try {
+                parseTinyYarn(jar)
+            } catch (_: java.io.IOException) {
+                null
+            } ?: return null
+            return version.takeIf { mapping.validHeader && mapping.interToNamedClass.isNotEmpty() }
+        }
+
         private fun parseTinyYarn(jar: Path): TinyYarn? {
             if (!jar.isRegularFile()) return null
             val classes = HashMap<String, String>(16384)
@@ -293,13 +311,14 @@ internal class Fabric1201To1192MappingTable(
             val seen = mutableSetOf<Pair<String, String>>()
             var validForSelectors = true
             JarFile(jar.toFile()).use { jf ->
-                val entry = jf.getJarEntry("mappings/mappings.tiny") ?: return null
+                val entry = jf.entries().asSequence().singleOrNull { it.name == "mappings/mappings.tiny" } ?: return null
                 jf.getInputStream(entry).bufferedReader(UTF_8).useLines { lines ->
                     var curInter = ""
                     for ((index, line) in lines.withIndex()) {
                         if (index == 0 && line != "tiny\t2\t0\tintermediary\tnamed") validForSelectors = false
                         if (line.startsWith("c\t")) {
                             val parts = line.split('\t')
+                            if (parts.size != 3 || parts[1].isBlank() || parts[2].isBlank()) validForSelectors = false
                             if (parts.size >= 3) {
                                 curInter = parts[1]
                                 if (curInter in classes) validForSelectors = false
@@ -420,8 +439,8 @@ internal class Fabric1201To1192MappingTable(
                 indexTargetBytecodeJar(cp, tgtClasses, tgtMethodDescs, tgtMethodArities, tgtFields, tgtFieldDescs, tgtHierarchy)
             }
 
-            val srcYarnJar = sourceClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.20.1") }
-            val tgtYarnJar = targetClasspath.firstOrNull { it.fileName.toString().startsWith("yarn-1.19.2") }
+            val srcYarnJar = uniqueYarn(sourceClasspath, "1.20.1")
+            val tgtYarnJar = uniqueYarn(targetClasspath, "1.19.2")
             val srcTiny = srcYarnJar?.let { parseTinyYarn(it) }
             val tgtTiny = tgtYarnJar?.let { parseTinyYarn(it) }
             if (srcTiny == null || tgtTiny == null) {
@@ -514,9 +533,6 @@ internal class Fabric1201To1192MappingTable(
             }
             ambiguous.forEach(injectionNames::remove)
 
-            val uniqueMaps = sourceClasspath.count { it.fileName.toString().startsWith("yarn-1.20.1") } == 1 &&
-                targetClasspath.count { it.fileName.toString().startsWith("yarn-1.19.2") } == 1
-
             return Fabric1201To1192MappingTable(
                 yarn1201To1192Class = clsMap,
                 ambiguousClasses = ambigCls,
@@ -537,8 +553,8 @@ internal class Fabric1201To1192MappingTable(
                 targetFields = tgtFields,
                 targetHierarchy = tgtHierarchy,
                 targetFieldDescriptors = tgtFieldDescs,
-                injectionTargets = if (uniqueMaps) InjectionTargets(source, target, injectionNames) else null,
-                directSoundEvents = if (uniqueMaps) directSounds(source, target, srcTiny, tgtTiny) else emptySet(),
+                injectionTargets = InjectionTargets(source, target, injectionNames),
+                directSoundEvents = directSounds(source, target, srcTiny, tgtTiny),
                 canPrefixIdentifier = supportsPrefix(source, target),
             )
         }

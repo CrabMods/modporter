@@ -60,6 +60,7 @@ internal class Fabric1201To1192TypedApiPass(
     override val order = 20
 
     override val registeredRuleIds = setOf(
+        Fabric1201To1192ProjectLayout.SOURCE_ROOTS,
         "fabric.b1201.class-renames",
         "fabric.b1201.registries-to-registry",
         "fabric.b1201.registry-keys-to-registry",
@@ -259,7 +260,11 @@ internal class Fabric1201To1192TypedApiPass(
 
     private fun execute(projectDir: Path, analyze: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        val info = try {
+            Fabric1201To1192ProjectLayout.inspect(root, sdk.inputs(root))
+        } catch (invalid: Fabric1201To1192ProjectLayout.UnsupportedRoots) {
+            return invalid.refuse(this, sdk)
+        }
         val changes = mutableListOf<Change>()
         val execution = RuleExecution()
         val refusedFiles = mutableSetOf<Path>()
