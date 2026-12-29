@@ -255,35 +255,30 @@ apply plugin: 'net.minecraftforge.gradle'
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--java-17", type=Path, default=None)
     parser.add_argument("--gradle-home", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    distribution = args.distribution.resolve(strict=True)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    component = zip_consumer.backend(cli_root, args.route)
 
     if args.route != ROUTE_ID:
         raise RuntimeError(f"Unsupported route {args.route!r}; expected {ROUTE_ID!r}")
 
-    jar_path = args.jar.resolve(strict=True)
-    producer_sha = _sha256(jar_path)
+    producer_sha = _sha256(distribution)
 
-    sdk_lock_raw = args.sdk_lock or (
-        Path(os.environ["MODPORTER_FORGE1182_SDK_LOCK"])
-        if os.environ.get("MODPORTER_FORGE1182_SDK_LOCK", "").strip()
-        else None
-    )
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
     repo_root = Path(__file__).resolve().parents[3]
-    if sdk_lock_raw is None:
-        java17 = Path(_resolve_java(args.java_17, "MODPORTER_JAVA_17_HOME", "MODPORTER_GATE_JAVA_17_HOME"))
-        sdk_lock = _bootstrap_sdks(work, repo_root, java17)
-    else:
-        sdk_lock = sdk_lock_raw.resolve(strict=True)
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
     input_dir = work / "input-smoke"
     ported_dir = work / "ported"
     report_path = work / "report.md"
@@ -292,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
 
     _write_smoke_fixture(input_dir, repo_root)
 
-    cli_java = _resolve_java(
+    _resolve_java(
         None,
         "MODPORTER_JAVA_21_HOME",
         "MODPORTER_GATE_JAVA_21_HOME",
@@ -301,10 +296,7 @@ def main(argv: list[str] | None = None) -> int:
         "MODPORTER_GATE_JAVA_17_HOME",
     )
     port_cmd = [
-        cli_java,
-        "-jar",
-        str(jar_path),
-        "port",
+        cli, "port",
         "--src",
         str(input_dir),
         "--out",
@@ -314,9 +306,6 @@ def main(argv: list[str] | None = None) -> int:
         "--to",
         "forge@1.18.2",
         "--experimental",
-        "--offline",
-        "--sdk-lock",
-        str(sdk_lock),
         "--report",
         str(report_path),
     ]
@@ -335,7 +324,7 @@ def main(argv: list[str] | None = None) -> int:
                 "--repo",
                 str(repo_root),
                 "--jar",
-                str(jar_path),
+                str(component),
                 "--upstream",
                 str(input_dir),
                 "--converted",
