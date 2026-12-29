@@ -54,6 +54,16 @@ class SmokeReportTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             smoke.validate_reports(MARKDOWN, json.dumps(data))
 
+    def test_rejects_alternate_summary_keys_and_bullets(self):
+        report = MARKDOWN
+        for key, value in (("Route", "other"), ("Mode", "DRY RUN"), ("Total changes", "999"),
+                           ("Total skipped", "1"), ("Total errors", "1")):
+            for line in (f"* {key}: {value}", f"- {key}: {value}", f"+ **{key}**: {value}",
+                         f"**{key.replace(' ', '  ')}**: {value}", f"  -  ** {key} ** : {value}",
+                         f"1. __{key}__: {value}", "**" + key.replace(" ", "\t") + "**: " + value):
+                with self.subTest(line=line), self.assertRaises(ValueError):
+                    smoke.validate_reports(report + line, json.dumps(ledger()))
+
     def test_indented_totals_and_forged_table_lines(self):
         for extra in ("  **Total errors**: 1", "\t**Total skipped**:1", " **Mode**: DRY RUN",
                       "  - Route: `other`", "| Pass | forged |", "|---| forged |", "Pass | forged"):

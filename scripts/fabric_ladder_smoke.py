@@ -45,10 +45,13 @@ def validate_markdown(markdown, ledger):
                     "## Changes Requiring Automated Validation"]:
         raise ValueError("Missing, repeated or contradictory migration section")
     total = sum(rule["changes"] for row in ledger["passes"] for rule in row["rules"])
-    for label, value in (("**Mode**", "APPLIED"), ("- Route", f"`{ledger['route']}`"),
-                         ("**Total changes**", str(total)), ("**Total errors**", "0"), ("**Total skipped**", "0")):
-        if [line for line in lines if line.startswith(label)] != [f"{label}: {value}"]:
-            raise ValueError("Missing or inconsistent smoke report field " + label)
+    # Detect alternate spellings before comparing the original lines exactly.
+    field = re.compile(r"^\s*(?:[-+*]\s*|\d+[.)]\s+)?(?:(?:\*\*|__)\s*)?(?:Mode|Route|Total)(?:\b|__)", re.I)
+    fields = [line for line in lines if field.match(line)]
+    expected = ["**Mode**: APPLIED", f"**Total changes**: {total}", "**Total skipped**: 0",
+                "**Total errors**: 0", f"- Route: `{ledger['route']}`"]
+    if sorted(fields) != sorted(expected):
+        raise ValueError("Missing or inconsistent smoke report fields")
 
     summary = ["| Pass | Changes | High | Medium | Low | Skipped | Errors |",
                "|------|---------|------|--------|-----|---------|--------|"]
