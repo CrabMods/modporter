@@ -469,11 +469,11 @@ internal class NeoForgeToFabricMappingsPass(
             }
             else -> error("Unverified lambda target $owner.$name")
         }
-        val functional = receiver.useThisTypeParametersOnTheGivenType(method.getParam(0).type).asReferenceType()
+        val functional = specializeType(receiver, method.getParam(0).type).asReferenceType()
         val sam = FunctionalInterfaceLogic.getFunctionalMethod(functional).orElseThrow().declaration
         require(sam.isAbstract && !sam.isStatic && sam.numberOfParams == 1 &&
             sam.declaringType().qualifiedName == functional.qualifiedName)
-        val input = functional.useThisTypeParametersOnTheGivenType(sam.getParam(0).type)
+        val input = specializeType(functional, sam.getParam(0).type)
         if (primitive != null) {
             require(input.isPrimitive && input.describe() == primitive)
             return input
@@ -536,7 +536,7 @@ internal class NeoForgeToFabricMappingsPass(
                     if (comp != null && decl.wrappedNode.methods.none { it.nameAsString == unwrapped.nameAsString && it.parameters.isEmpty() }) {
                         require(!reference.isRawType)
                         val type = JavaParserFacade.get(activeSolver).convert(comp.type, comp)
-                        return reference.useThisTypeParametersOnTheGivenType(type)
+                        return specializeType(reference, type)
                     }
                 }
             }
@@ -544,9 +544,10 @@ internal class NeoForgeToFabricMappingsPass(
         return calculated()
     }
 
-    // JavaParser's receiver substitution does not descend into array components.
+    // JavaParser skips array components even inside generic arguments. Only variables
+    // on the current substitution path can form a cycle, never sibling arguments.
     private fun specializeType(
-        receiver: ResolvedReferenceType, type: ResolvedType, seen: MutableSet<String> = hashSetOf(),
+        receiver: ResolvedReferenceType, type: ResolvedType, seen: Set<String> = emptySet(),
     ): ResolvedType = when {
         type.isArray -> ResolvedArrayType(specializeType(receiver, type.asArrayType().componentType, seen))
         type.isWildcard -> {
@@ -558,11 +559,16 @@ internal class NeoForgeToFabricMappingsPass(
         }
         type.isTypeVariable -> {
             val variable = type.asTypeVariable().asTypeParameter().qualifiedName
-            check(seen.add(variable)) { "Cyclic substitution of $variable" }
+            check(variable !in seen) { "Cyclic substitution of $variable" }
             val sub = receiver.useThisTypeParametersOnTheGivenType(type)
-            if (sub != type) specializeType(receiver, sub, seen) else type
+            if (sub != type) specializeType(receiver, sub, seen + variable) else type
         }
-        else -> receiver.useThisTypeParametersOnTheGivenType(type)
+        type.isReferenceType -> {
+            val ref = type.asReferenceType()
+            if (ref.isRawType || ref.typeParametersValues().isEmpty()) ref
+            else ref.transformTypeParameters { specializeType(receiver, it, seen) }
+        }
+        else -> type
     }
 
     // For <U extends T>, erasing U exposes T, which can still be bound by the receiver.
@@ -1488,9 +1494,9 @@ internal class NeoForgeToFabricMappingsPass(
                 val sam = functional.typeDeclaration.orElseThrow().allMethods.map { it.declaration }
                     .single { it.isAbstract && !it.isStatic }
                 val parameters = (0 until sam.numberOfParams).map {
-                    functional.useThisTypeParametersOnTheGivenType(sam.getParam(it).type).erasure().describe()
+                    specializeType(functional, sam.getParam(it).type).erasure().describe()
                 }
-                val result = functional.useThisTypeParametersOnTheGivenType(sam.returnType).erasure().describe()
+                val result = specializeType(functional, sam.returnType).erasure().describe()
                 return declared.single { method ->
                     val inputs = buildList {
                         if (unbound && !method.isStatic) add(receiver.qualifiedName)

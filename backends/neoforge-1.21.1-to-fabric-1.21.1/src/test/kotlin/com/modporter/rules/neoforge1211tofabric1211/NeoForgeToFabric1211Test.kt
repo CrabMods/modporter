@@ -2729,6 +2729,70 @@ class NeoForgeToFabric1211Test {
         assertTrue("alpha(xs);" in text && "probe(objects);" in text, text)
     }
 
+    @Test
+    fun concreteSuperclassCannotMaskAnArrayInsideAList() {
+        assertSpecializedProbeConflict(
+            "Number probe(java.util.List<T[]> s);", "Ljava/util/List;", "java.util.List<String[]>",
+        )
+    }
+
+    @Test
+    fun concreteSuperclassCannotMaskAnArrayInsideAWildcardBound() {
+        assertSpecializedProbeConflict(
+            "Number probe(java.util.List<? extends T[]> s);", "Ljava/util/List;", "java.util.List<? extends String[]>",
+        )
+    }
+
+    @Test
+    fun concreteSuperclassCannotMaskRepeatedVariablesInsideNestedArrayArguments() {
+        assertSpecializedProbeConflict(
+            "Number probe(java.util.Map<T, java.util.List<T[][]>> s);", "Ljava/util/Map;",
+            "java.util.Map<String, java.util.List<String[][]>>",
+        )
+    }
+
+    @Test
+    fun repeatedVariablesInSiblingArgumentsAreNotSubstitutionCycles() {
+        val root = tempDir.resolve("repeated-type-arguments")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import net.minecraft.test.Left;
+            abstract class Both implements Left<String> {
+                void run(java.util.Map<String, java.util.List<String[][]>> xs) { probe(xs); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk("(Ljava/util/Map;)V", "class External {}") {
+            "interface $it<T> { void probe(java.util.Map<T, java.util.List<T[][]>> s); }"
+        }
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Both.java").readText()
+        assertTrue("alpha(xs);" in text, text)
+    }
+
+    @Test
+    fun distinctInheritedListOverloadsRenameOnlyTheMappedStringArrayCall() {
+        val root = tempDir.resolve("distinct-inherited-list-overloads")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            import java.util.List;
+            abstract class Both extends External implements Left<String> {
+                void run(List<String[]> xs, List<Integer[]> integers) { probe(xs); probe(integers); }
+            }
+        """.trimIndent()))
+        // Both accept a single list. The empty varargs tail keeps their JVM erasures distinct.
+        val sdk = inheritedProbeSdk(
+            "(Ljava/util/List;)V",
+            "class External { public void probe(java.util.List<Integer[]> s, Object... rest) {} }",
+        ) { "interface $it<T> { void probe(java.util.List<T[]> s); }" }
+        val result = NeoForgeToFabricMappingsPass(sdk).apply(root)
+        assertTrue(result.refusals.isEmpty(), result.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Both.java").readText()
+        assertTrue("alpha(xs);" in text && "probe(integers);" in text, text)
+    }
+
     // Keep these declarations on the solver's fixture path, outside projectOwners.
     private fun externalProbeSdk(covariant: Boolean = false): NeoForgeToFabricSdkContext {
         val left = "net.minecraft.test.Left"
