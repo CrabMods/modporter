@@ -3,7 +3,9 @@ package com.modporter.rules.neoforge2612to1211
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslDocument
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
 import com.modporter.dependencies.PortCandidateCatalog
@@ -80,6 +82,7 @@ internal class Neo2612To1211BuildPass(
             }
         }
 
+        lateinit var gameKey: String
         lateinit var loaderKey: String
         var propertyPlugin = false
         var sqlJetVersion: String? = null
@@ -113,6 +116,7 @@ internal class Neo2612To1211BuildPass(
                 }
                 val withMc = replaceExactPin(before, mcKeys, sourceGame, context.target.coordinate.minecraft)
                 val withNeo = replaceExactPin(withMc, neoKeys, sourceLoader, loaderVersion)
+                gameKey = mcKeys.single { uniqueProperty(before, listOf(it)) != null }
                 loaderKey = neoKeys.single { uniqueProperty(before, listOf(it)) != null }
                 // Update optional range pins only when exact canonical literals match.
                 var next = withNeo
@@ -255,7 +259,7 @@ internal class Neo2612To1211BuildPass(
 
                             val isSettings = script.fileName.toString().startsWith("settings.gradle")
                             if (!isSettings && script.parent == project) {
-                                verifyLoaderBinding(original, script.fileName.toString(), loaderKey)
+                                verifyLoaderBinding(original, script.fileName.toString(), loaderKey, gameKey)
                             } else {
                                 require(!Regex("""\bneoForge\b""").containsMatchIn(syntax)) {
                                     "Additional NeoForge configuration in ${project.relativize(script)}"
@@ -357,7 +361,7 @@ internal class Neo2612To1211BuildPass(
         )
     }
 
-    private fun verifyLoaderBinding(source: String, fileName: String, key: String) {
+    private fun verifyLoaderBinding(source: String, fileName: String, key: String, gameKey: String) {
         val dialect = GradleDslDialect.fromFileName(fileName)
         val doc = GradleDslParser.parse(source, dialect).requireBalanced()
         val applied = SourceMask.appliedBuildCode(source)
@@ -376,9 +380,8 @@ internal class Neo2612To1211BuildPass(
             "Expected one direct neoForge version assignment"
         }
         val syntax = SourceMask.mask(source)
-        val shadow = Regex("""\b(?:$key|project)\s*(?:[+*/?-]?=(?!=)|\bby\b)|\b(?:def|val|var)\s+(?:$key|project|version)\b""")
-        val propertyWrite = Regex("""\b(?:set|setProperty)\s*\(?\s*['"]$key['"]|\[\s*['"]$key['"]\s*]\s*=""")
-        require(!shadow.containsMatchIn(syntax) && !propertyWrite.containsMatchIn(applied)) {
+        val shadow = Regex("""\b(?:$key|$gameKey|project)\s*(?:[+*/?-]?=(?!=)|\bby\b)|\b(?:def|val|var)\s+(?:$key|$gameKey|project|version)\b""")
+        require(!shadow.containsMatchIn(syntax) && !hasVersionWrite(doc, setOf(key, gameKey))) {
             "Shadowed NeoForge version binding"
         }
         val rhs = assignment.assignmentValueSpan?.slice(source)
@@ -387,6 +390,62 @@ internal class Neo2612To1211BuildPass(
             GradleDslDialect.KOTLIN -> rhs == "project.property(\"$key\") as String"
         }
         require(bound) { "Unproved neoForge version binding to $key" }
+    }
+
+    private fun hasVersionWrite(doc: GradleDslDocument, pins: Set<String>): Boolean {
+        val dialect = doc.dialect
+        val tokens = doc.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
+        fun text(i: Int) = tokens.getOrNull(i)?.text
+        fun writes(i: Int) = tokens.getOrNull(i)?.kind in
+            setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
+            (text(i) == "?" && text(i + 1) == "=")
+
+        // Only a single plain literal can prove a computed ext key is unrelated.
+        // Interpolation, escapes and expressions must not hide a version write.
+        fun unsafeKey(i: Int): Boolean {
+            val token = tokens.getOrNull(i) ?: return true
+            val literal = token.unquotedLiteralOrNull(dialect)
+            return literal == null || '\\' in token.text || literal in pins
+        }
+        val owners = setOf("ext", "project")
+        val setters = setOf("set", "setProperty", "putAt")
+        val extBlocks = doc.allBlocks.filter { it.qualifiedHeader.substringAfterLast('.') == "ext" }
+        val brackets = ArrayDeque<Int>()
+        val parens = ArrayDeque<Int>()
+        for (i in tokens.indices) {
+            val token = tokens[i]
+            val receiver = (text(i - 1) == "." || text(i - 1) == "?.") && text(i - 2) in owners
+            when (token.text) {
+                "[" -> brackets.addLast(i)
+                "]" -> {
+                    val open = requireNotNull(brackets.removeLastOrNull()) { "Unmatched Gradle subscript" }
+                    if (!writes(i + 1)) continue
+                    if (text(open - 1) in owners) {
+                        if (i != open + 2 || unsafeKey(open + 1)) return true
+                    } else if (i == open + 2 && tokens[open + 1].unquotedLiteralOrNull(dialect) in pins) return true
+                }
+                "(" -> parens.addLast(i)
+                ")" -> {
+                    val open = requireNotNull(parens.removeLastOrNull()) { "Unmatched Gradle parenthesis" }
+                    if (writes(i + 1) && text(open - 1) == "." && text(open - 2) in owners) return true
+                }
+                else -> {
+                    if (receiver && (token.text == "\\" || text(i + 1) == "\\")) return true
+                    if (receiver && writes(i + 1)) {
+                        if (token.kind == GradleDslTokenKind.IDENTIFIER) {
+                            if (token.text.removeSurrounding("`") in pins) return true
+                        } else if (unsafeKey(i)) return true
+                    }
+                    val name = token.unquotedLiteralOrNull(dialect) ?: token.text
+                    if (name !in setters || (token.kind == GradleDslTokenKind.STRING && !receiver)) continue
+                    val arg = if (text(i + 1) == "(") i + 2 else i + 1
+                    if (tokens.getOrNull(arg)?.unquotedLiteralOrNull(dialect) in pins) return true
+                    val inExt = extBlocks.any { token.startOffset in it.bodyStartOffset until it.bodyEndOffset }
+                    if ((receiver || inExt) && (unsafeKey(arg) || text(arg + 1) != ",")) return true
+                }
+            }
+        }
+        return false
     }
 
     // Both reviewed source plugins require a Java 25 Gradle daemon. The 1.1.28
