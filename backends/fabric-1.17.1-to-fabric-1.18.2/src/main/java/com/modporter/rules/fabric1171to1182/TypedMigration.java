@@ -1517,6 +1517,60 @@ final class TypedMigration {
                 });
             }
 
+            private List<TreePath> lambdaReturnedValues(TreePath lambdaPath) {
+                Tree body = ((LambdaExpressionTree) lambdaPath.getLeaf()).getBody();
+                TreePath path = new TreePath(lambdaPath, body);
+                return body instanceof ExpressionTree ? List.of(path) : returnedValues(path);
+            }
+
+            // A factory can have both a default body and functional implementations.
+            // Follow reference cycles here and leave cycles in returned expressions to the caller.
+            private void followFactoryContract(ExecutableElement rootMethod, boolean exact, Consumer<TreePath> follow,
+                                               Consumer<TypeElement> onConstructorOwner, Runnable markOpaque) {
+                Consumer<List<TreePath>> emit = values -> {
+                    if (values.isEmpty()) markOpaque.run();
+                    else values.forEach(follow);
+                };
+                Consumer<TreePath> followBody = body -> emit.accept(returnedValues(body));
+                if (exact) {
+                    var targets = dispatchTargets(rootMethod, true);
+                    if (targets.isEmpty()) markOpaque.run();
+                    targets.forEach(followBody);
+                    return;
+                }
+                var work = new ArrayDeque<ExecutableElement>();
+                var seen = new HashSet<ExecutableElement>();
+                work.add(rootMethod);
+                while (!work.isEmpty()) {
+                    ExecutableElement current = work.removeFirst();
+                    if (!seen.add(current)) continue;
+                    if (openDispatch(current)) markOpaque.run();
+                    var targets = dispatchTargets(current, false);
+                    var lambdas = samLambdas.getOrDefault(current, List.of());
+                    var refs = samReferences.getOrDefault(current, List.of());
+                    if (targets.isEmpty() && lambdas.isEmpty() && refs.isEmpty()) markOpaque.run();
+                    targets.forEach(followBody);
+                    for (TreePath lambda : lambdas) emit.accept(lambdaReturnedValues(lambda));
+                    for (TreePath refPath : refs) {
+                        if (!(trees.getElement(refPath) instanceof ExecutableElement refMethod)) {
+                            markOpaque.run();
+                            continue;
+                        }
+                        boolean refExact = isSuperDispatch((MemberReferenceTree) refPath.getLeaf());
+                        if (refMethod.getKind() == ElementKind.CONSTRUCTOR) {
+                            if (refMethod.getEnclosingElement() instanceof TypeElement owner) onConstructorOwner.accept(owner);
+                            else markOpaque.run();
+                        } else if (shouldExpandContract(refMethod, refExact)) {
+                            work.add(refMethod);
+                        } else {
+                            var refTargets = dispatchTargets(refMethod, refExact);
+                            if (refTargets.isEmpty() || (!refExact && openDispatch(refMethod))) markOpaque.run();
+                            refTargets.forEach(followBody);
+                        }
+                    }
+                }
+            }
+
             private boolean hasSamCallbacks(ExecutableElement method) {
                 return !samLambdas.getOrDefault(method, List.of()).isEmpty() ||
                     !samReferences.getOrDefault(method, List.of()).isEmpty();
@@ -1606,6 +1660,10 @@ final class TypedMigration {
                     if (node instanceof NewClassTree || isThis(node)) {
                         if (types.asElement(trees.getTypeMirror(path)) instanceof TypeElement owner) {
                             if (isThis(node) && openHierarchy(owner)) markOpaque.run();
+                            if (isThis(node) && owner.getKind() == ElementKind.INTERFACE &&
+                                    shouldExpandContract(step.method(), false)) {
+                                expandContract(result, step.method(), step.index());
+                            }
                             for (TypeElement actual : isThis(node) ? thisOwners(owner) : List.of(owner)) {
                                 var bodies = samBodies(actual, step.method());
                                 if (bodies.isEmpty() && !actual.getModifiers().contains(Modifier.ABSTRACT)) markOpaque.run();
@@ -1617,14 +1675,11 @@ final class TypedMigration {
                             markOpaque.run();
                             continue;
                         }
-                        boolean exact = isSuperDispatch(call);
-                        var targets = dispatchTargets(method, exact);
-                        if (targets.isEmpty() || (!exact && openDispatch(method))) markOpaque.run();
-                        for (TreePath body : targets) {
-                            var values = returnedValues(body);
-                            if (values.isEmpty()) markOpaque.run();
-                            values.forEach(follow);
-                        }
+                        followFactoryContract(method, isSuperDispatch(call), follow, owner -> {
+                            var bodies = samBodies(owner, step.method());
+                            if (bodies.isEmpty() || openHierarchy(owner)) markOpaque.run();
+                            for (TreePath body : bodies) addFormal(result, body, step.index());
+                        }, markOpaque);
                     } else if (node instanceof LambdaExpressionTree) {
                         addLambdaFormal(result, path, step.index(), step.method().isVarArgs());
                     } else if (node instanceof MemberReferenceTree ref &&
@@ -1793,11 +1848,8 @@ final class TypedMigration {
                 for (Binding location : locations(root)) work.add(new Mutation(location, origin));
                 // A write through a formal changes the caller's storage, which
                 // another helper may read through an entirely different formal.
-                Consumer<TreePath> enqueueActuals = path -> {
-                    for (Element actual : new References(path).symbols) {
-                        for (Binding location : locations(actual)) work.add(new Mutation(location, INDEPENDENT));
-                    }
-                };
+                var values = new ArrayDeque<TreePath>();
+                Set<Tree> seenValues = Collections.newSetFromMap(new IdentityHashMap<>());
                 while (!work.isEmpty()) {
                     Mutation next = work.removeFirst();
                     Binding binding = next.binding();
@@ -1810,13 +1862,19 @@ final class TypedMigration {
                             !functional(binding.symbol().asType()) && !valueType(binding.symbol().asType(), false)) {
                         var actuals = new LinkedHashSet<>(paramBindings.getOrDefault(binding.symbol(), Set.of()));
                         actuals.addAll(opaqueArguments.getOrDefault(binding.symbol(), Set.of()));
-                        for (CallArg arg : actuals) {
-                            enqueueActuals.accept(arg.path());
-                            if (arg.path().getLeaf() instanceof MethodInvocationTree call &&
-                                    trees.getElement(arg.path()) instanceof ExecutableElement factory) {
-                                for (TreePath body : dispatchTargets(factory, isSuperDispatch(call))) {
-                                    returnedValues(body).forEach(enqueueActuals);
-                                }
+                        for (CallArg arg : actuals) values.add(arg.path());
+                        while (!values.isEmpty()) {
+                            TreePath path = values.removeFirst();
+                            if (!seenValues.add(path.getLeaf())) continue;
+                            for (Element actual : new References(path).symbols) {
+                                for (Binding location : locations(actual)) work.add(new Mutation(location, INDEPENDENT));
+                            }
+                            if (unwrapCallback(path, values::add)) continue;
+                            if (path.getLeaf() instanceof MethodInvocationTree call &&
+                                    trees.getElement(path) instanceof ExecutableElement factory) {
+                                // A constructor reference creates fresh storage, with no caller alias to follow.
+                                followFactoryContract(factory, isSuperDispatch(call), values::add,
+                                    owner -> {}, () -> opaqueScopes.add(scope(path)));
                             }
                         }
                     }

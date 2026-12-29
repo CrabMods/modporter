@@ -2175,6 +2175,94 @@ class Fabric1171MigrationTest {
         )
     }
 
+    @Test fun explicitInterfaceThisReachesFunctionalWritersInDefaultMethods() {
+        fun forward(receiver: String, factory: String) = adaptedSinkWrite("""
+            interface Base { default void send(int[] d) {} }
+            interface Sink extends Base {
+                @Override void send(int[] d);
+                default void forward(int[] d) { $receiver.send(d); }
+            }
+        """, factory, "s.forward(box);")
+        checkVerticalFlows(
+            forward("this", writerFactory),
+            forward("Sink.this", writerFactory),
+            forward("((Sink) this)", "return dest -> dest[0] = world.floorOld();")
+        )
+    }
+
+    private val sinkFactories = """
+        interface Sink { void send(int[] d); }
+        interface Base { default Sink get() { return d -> {}; } }
+        interface Maker extends Base { @Override Sink get(); }
+    """
+
+    @Test fun reabstractedFactoryReturnsWritersThroughLambdasAndReferences() {
+        fun invoke(setup: String) = adaptedSinkWrite(sinkFactories, writerFactory, """
+            $setup
+            m.get().send(box);
+        """)
+        checkVerticalFlows(
+            invoke("Base m = (Maker) () -> s;"),
+            invoke("Base m = (Maker) () -> { return s; };"),
+            invoke("""
+                class Factory {
+                    static Sink value;
+                    static Sink make() { return value; }
+                }
+                Factory.value = s;
+                Base m = (Maker) Factory::make;
+            """),
+            invoke("""
+                interface Supplier { Sink get(); }
+                Supplier supplier = () -> s;
+                Maker first = supplier::get;
+                Supplier again = first::get;
+                Base m = (Maker) again::get;
+            """)
+        )
+    }
+
+    @Test fun constructorReferenceFactoryBindsTheConstructedWriter() {
+        checkVerticalFlows("""
+            $sinkFactories
+            class Writer implements Sink {
+                public void send(int[] d) { d[0] = world.floorOld(); }
+            }
+            Base m = (Maker) Writer::new;
+            int[] box = {7};
+            m.get().send(box);
+            long n = 32L;
+            n += box[0];
+            return true;
+        """)
+    }
+
+    @Test fun reabstractedStorageFactoriesPropagateWritesThroughReturnedCalls() {
+        fun write(setup: String) = """
+            interface BoxBase { default int[] get() { return new int[1]; } }
+            interface BoxMaker extends BoxBase { @Override int[] get(); }
+            class Writer {
+                void write(int[] dest) { dest[0] = world.floorOld(); }
+                void run() {
+                    int[] box = {7};
+                    $setup
+                    write(m.get());
+                    long n = 32L;
+                    n += box[0];
+                }
+            }
+            new Writer().run();
+            return true;
+        """
+        checkVerticalFlows(
+            write("BoxBase m = (BoxMaker) () -> box;"),
+            write("""
+                BoxMaker first = () -> box;
+                BoxBase m = (BoxMaker) () -> { return first.get(); };
+            """)
+        )
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
