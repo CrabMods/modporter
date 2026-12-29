@@ -1507,16 +1507,48 @@ final class TypedMigration {
                 });
             }
 
-            // Binding an argument is not an invocation of the callback. Follow only
-            // receiver origins, never other implementations or helpers inside a body.
+            // A functional subtype can implement a non-functional base's abstract
+            // method with a lambda or another reference. Each unbound hop consumes a receiver.
+            private void expandContract(Set<VariableElement> out, ExecutableElement rootMethod, int rootIndex) {
+                if (rootIndex < 0) return;
+                var work = new ArrayDeque<OpaqueSam>();
+                var seen = new HashSet<OpaqueSam>();
+                work.add(new OpaqueSam(rootMethod, rootIndex));
+                while (!work.isEmpty()) {
+                    OpaqueSam target = work.removeFirst();
+                    if (!seen.add(target)) continue;
+                    for (TreePath body : dispatchTargets(target.method(), false)) addFormal(out, body, target.index());
+                    for (TreePath lambda : samLambdas.getOrDefault(target.method(), List.of())) {
+                        addLambdaFormal(out, lambda, target.index(), target.method().isVarArgs());
+                    }
+                    for (TreePath path : samReferences.getOrDefault(target.method(), List.of())) {
+                        if (!(trees.getElement(path) instanceof ExecutableElement refMethod)) continue;
+                        var ref = (MemberReferenceTree) path.getLeaf();
+                        boolean exact = isSuperDispatch(ref);
+                        TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
+                        boolean unbound = refMethod.getKind() == ElementKind.METHOD &&
+                            !refMethod.getModifiers().contains(Modifier.STATIC) &&
+                            trees.getElement(qualifier) instanceof TypeElement;
+                        int nextIndex = target.index() - (unbound ? 1 : 0);
+                        if (nextIndex < 0) continue;
+                        if (!exact && refMethod.getModifiers().contains(Modifier.ABSTRACT) && !objectMethod(refMethod)) {
+                            work.add(new OpaqueSam(refMethod, nextIndex));
+                        } else {
+                            for (TreePath body : dispatchTargets(refMethod, exact)) addFormal(out, body, nextIndex);
+                        }
+                    }
+                }
+            }
+
+            // For a known SAM receiver, follow its origins before expanding any contract.
             private Set<VariableElement> formals(CallArg arg) {
                 var result = new LinkedHashSet<VariableElement>();
                 TreePath receiver = samReceivers.get(arg.site());
                 if (receiver == null) {
-                    for (TreePath body : dispatchTargets(arg.method(), arg.exact())) addFormal(result, body, arg.index());
-                    // A non-functional base can declare the method implemented by a subtype's lambda.
-                    for (TreePath lambda : samLambdas.getOrDefault(arg.method(), List.of())) {
-                        addLambdaFormal(result, lambda, arg.index(), arg.method().isVarArgs());
+                    if (arg.exact()) {
+                        for (TreePath body : dispatchTargets(arg.method(), true)) addFormal(result, body, arg.index());
+                    } else {
+                        expandContract(result, arg.method(), arg.index());
                     }
                     return result;
                 }
@@ -1588,8 +1620,17 @@ final class TypedMigration {
                             }
                         }
                         var targets = dispatchTargets(method, exact);
-                        if (targets.isEmpty() || (!exact && openDispatch(method))) markOpaque.run();
-                        for (TreePath body : targets) addFormal(result, body, step.index() - (unbound ? 1 : 0));
+                        boolean contract = !exact && method.getModifiers().contains(Modifier.ABSTRACT) &&
+                            !objectMethod(method);
+                        boolean hasCallback = contract && (!samLambdas.getOrDefault(method, List.of()).isEmpty() ||
+                            !samReferences.getOrDefault(method, List.of()).isEmpty());
+                        if ((targets.isEmpty() && !hasCallback) || (!exact && openDispatch(method))) markOpaque.run();
+                        int index = step.index() - (unbound ? 1 : 0);
+                        if (contract) {
+                            expandContract(result, method, index);
+                        } else {
+                            for (TreePath body : targets) addFormal(result, body, index);
+                        }
                     } else if (variable(path) instanceof VariableElement symbol) {
                         var values = bindings.getOrDefault(symbol, List.of());
                         for (Binding binding : values) follow.accept(binding.value());
@@ -1636,31 +1677,8 @@ final class TypedMigration {
                 for (CallArg arg : indirect) {
                     Tree receiver = samReceivers.get(arg.site()).getLeaf();
                     var possible = new LinkedHashSet<VariableElement>();
-                    var work = new ArrayDeque<>(opaqueSamTargets.getOrDefault(receiver, Set.of()));
-                    var seen = new HashSet<OpaqueSam>();
-                    while (!work.isEmpty()) {
-                        OpaqueSam target = work.removeFirst();
-                        if (!seen.add(target)) continue;
-                        for (TreePath body : dispatchTargets(target.method(), false)) addFormal(possible, body, target.index());
-                        for (TreePath lambda : samLambdas.getOrDefault(target.method(), List.of())) {
-                            addLambdaFormal(possible, lambda, target.index(), target.method().isVarArgs());
-                        }
-                        for (TreePath path : samReferences.getOrDefault(target.method(), List.of())) {
-                            if (!(trees.getElement(path) instanceof ExecutableElement method)) continue;
-                            var ref = (MemberReferenceTree) path.getLeaf();
-                            boolean exact = isSuperDispatch(ref);
-                            TreePath qualifier = new TreePath(path, ref.getQualifierExpression());
-                            boolean unbound = method.getKind() == ElementKind.METHOD &&
-                                !method.getModifiers().contains(Modifier.STATIC) &&
-                                trees.getElement(qualifier) instanceof TypeElement;
-                            if (!exact && abstractSam(trees.getTypeMirror(qualifier), method)) {
-                                if (!unbound) work.add(new OpaqueSam(method, target.index()));
-                                else if (target.index() > 0) work.add(new OpaqueSam(method, target.index() - 1));
-                            } else {
-                                int index = target.index() - (unbound ? 1 : 0);
-                                for (TreePath body : dispatchTargets(method, exact)) addFormal(possible, body, index);
-                            }
-                        }
+                    for (OpaqueSam target : opaqueSamTargets.getOrDefault(receiver, Set.of())) {
+                        expandContract(possible, target.method(), target.index());
                     }
                     for (var param : possible) {
                         changed |= opaqueArguments.computeIfAbsent(param, ignored -> new LinkedHashSet<>()).add(arg);

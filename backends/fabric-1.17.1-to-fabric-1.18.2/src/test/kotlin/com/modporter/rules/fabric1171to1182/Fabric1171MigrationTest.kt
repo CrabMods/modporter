@@ -2057,6 +2057,51 @@ class Fabric1171MigrationTest {
         )
     }
 
+    private fun baseSinkWrite(call: String, factory: String) = """
+        interface Base { void send(int[] dest); void reset(); }
+        interface Sink extends Base { default void reset() {} }
+        class Relay {
+            static Sink make(World world) {
+                $factory
+            }
+            static void start(Sink s) {
+                int[] box = {7};
+                $call
+                long n = 32L;
+                n += box[0];
+            }
+        }
+        Relay.start(Relay.make(world));
+        return true;
+    """
+
+    private val writerFactory = """
+        class Writer {
+            void write(int[] dest) { dest[0] = world.floorOld(); }
+        }
+        return new Writer()::write;
+    """
+
+    @Test fun opaqueBaseReferenceReachesInheritedLambdaAndMethodReference() {
+        val call = """
+            java.util.List.of((java.util.function.BiConsumer<Base, int[]>) Base::send).get(0).accept(s, box);
+        """
+        checkVerticalFlows(
+            baseSinkWrite(call, "return dest -> dest[0] = world.floorOld();"),
+            baseSinkWrite(call, writerFactory)
+        )
+    }
+
+    @Test fun baseDispatchAndDirectBaseReferenceReachInheritedMethodReference() {
+        checkVerticalFlows(
+            baseSinkWrite("Base b = s; b.send(box);", writerFactory),
+            baseSinkWrite("""
+                java.util.function.BiConsumer<Base, int[]> send = Base::send;
+                send.accept(s, box);
+            """, writerFactory)
+        )
+    }
+
     @Test fun aKnownCallDoesNotCloseAnExternallyCallableParameter() {
         val code = javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
             public void relay(java.util.function.IntConsumer action, World world) {
