@@ -171,11 +171,13 @@ def verify(archive, java, version):
             isolated = dict(os.environ, MODPORTER_SDK_CACHE=str(Path(folder).parent / "empty cache"))
             for route in zip_sdk.JDKS:
                 item = catalog.routes[route]
-                outcome = subprocess.run([launch, "sdk", "--from", item["from"], "--to", item["to"], "--offline"],
-                                         cwd=folder, env=isolated, capture_output=True, text=True)
-                require(outcome.returncode != 0 and "No prepared SDK" in outcome.stderr
-                        and not Path(isolated["MODPORTER_SDK_CACHE"]).exists(),
-                        f"Cold offline SDK check failed for {route}: {outcome.stderr}")
+                for options in zip_sdk.cold_options(route):
+                    outcome = subprocess.run([launch, "sdk", "--from", item["from"], "--to", item["to"],
+                                              "--offline", *options],
+                                             cwd=folder, env=isolated, capture_output=True, text=True)
+                    require(outcome.returncode != 0 and "No prepared SDK" in outcome.stderr
+                            and not Path(isolated["MODPORTER_SDK_CACHE"]).exists(),
+                            f"Cold offline SDK check failed for {route} {options}: {outcome.stderr}")
             from check_components import SCANS
             for route, scan in SCANS.items():
                 path = zip_consumer.backend(folder, route)

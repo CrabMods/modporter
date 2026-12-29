@@ -18,6 +18,21 @@ class Pipeline(
     private val pipelineName: String = "ModPorter",
     private val migrationContext: com.modporter.routes.MigrationContext? = null
 ) {
+    companion object {
+        /** Check the caller's spelling before normalization, layout discovery or preview copying. */
+        fun requireProjectRoot(path: Path) {
+            require(path.none { it.toString() == ".." }) { "Project root contains traversal" }
+            val absolute = path.toAbsolutePath().normalize()
+            var current = requireNotNull(absolute.root)
+            for (part in absolute) {
+                current = current.resolve(part)
+                require(!Files.isSymbolicLink(current) && current.toRealPath() == current) {
+                    "Indirect project root"
+                }
+            }
+        }
+    }
+
     /**
      * Run all applicable passes on the project.
      */
@@ -34,6 +49,7 @@ class Pipeline(
         upstreamResults: List<PassResult> = emptyList(),
     ): PipelineResult {
         require(dryRun) { "Graph scope analysis must not apply changes" }
+        requireProjectRoot(buildRoot)
         val root = buildRoot.toRealPath()
         val moduleDir = root.resolve(scope.module.relativeDirectory).normalize()
         require(Files.isDirectory(moduleDir) && moduleDir.toRealPath() == moduleDir &&
@@ -49,6 +65,7 @@ class Pipeline(
         observedPhase: ObservedPhase? = null,
         upstreamResults: List<PassResult> = emptyList(),
     ): PipelineResult {
+        requireProjectRoot(projectDir)
         val project = projectDir.toAbsolutePath().normalize()
         logger.info { "Starting $pipelineName pipeline on: $project" }
         logger.info { "Mode: ${if (dryRun) "DRY RUN" else "APPLY"}, Min confidence: $minConfidence" }

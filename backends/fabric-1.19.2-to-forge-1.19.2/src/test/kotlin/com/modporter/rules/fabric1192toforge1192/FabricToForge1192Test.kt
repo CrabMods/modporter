@@ -6,6 +6,9 @@ import com.modporter.core.pipeline.PipelineResult
 import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
+import com.modporter.registry.PhysicalIdentity
+import java.security.MessageDigest
+import java.util.HexFormat
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.TestInstance
 import com.modporter.report.ReportGenerator
@@ -21,7 +24,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
-import java.nio.file.attribute.BasicFileAttributes
 import java.util.jar.JarFile
 import java.util.jar.JarEntry
 import java.util.jar.JarOutputStream
@@ -865,6 +867,131 @@ class FabricToForge1192Test {
         assertEquals(originals, (tree(root) - late).mapValues { it.value.first })
     }
 
+    @Test fun engineRejectsTraversalAndLinkedAncestorsBeforePreviewOrApply(@TempDir sandbox: Path) {
+        val root = project()
+        val alias = Files.createSymbolicLink(sandbox.resolve("alias"), root.parent)
+        val original = Files.readString(root.resolve("build.gradle"))
+        for (spelling in listOf(root.resolve("src/.."), alias.resolve(root.fileName))) {
+            for (preview in listOf(true, false)) {
+                assertFailsWith<IllegalArgumentException> {
+                    MigrationEngine.run(spelling, context, PipelineOptions(sdkPair = sdk), dryRun = preview)
+                }
+            }
+        }
+        assertEquals(original, Files.readString(root.resolve("build.gradle")))
+    }
+
+    @Test fun physicalIdentitySurvivesHardLinksButRejectsSameByteReplacement(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val source = Files.writeString(root.resolve("input"), "abc")
+        val alias = Files.createLink(root.resolve("alias"), source)
+        val key = PhysicalIdentity.key(source)
+        assertEquals(key, PhysicalIdentity.key(alias))
+        Files.move(Files.writeString(root.resolve("other"), "abc"), source, REPLACE_EXISTING)
+        assertTrue(key != PhysicalIdentity.key(source))
+        assertEquals(key, PhysicalIdentity.key(alias))
+    }
+
+    @Test fun leaseExcludesDifferentJournalsAcrossPublicationAndCleanup(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val dir = root.resolve("transaction")
+        val rival = root.resolve("rival")
+        val live = Files.writeString(root.resolve("live"), "reviewed")
+        val id = PhysicalIdentity.key(live)
+        fun contend() {
+            assertFailsWith<IOException> { Journal(rival, listOf(live)).use { it.verify() } }
+            assertTrue(Files.notExists(rival))
+        }
+        Journal(dir, listOf(live)).use { journal ->
+            val backup = dir.resolve("saved")
+            journal.claim(live, backup) { contend() }
+            journal.link(live, backup)
+            assertEquals(id, PhysicalIdentity.key(live))
+            journal.remove(backup) { contend() }
+            journal.removeDirectory()
+            contend()
+        }
+        Journal(rival, listOf(live)).use { it.removeDirectory() }
+    }
+
+    @Test fun collisionInsideFinalReviewDoesNotReplaceEitherName(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val dir = root.resolve("transaction")
+        val live = Files.writeString(root.resolve("live"), "original")
+        Journal(dir, listOf(live)).use { journal ->
+            val backup = dir.resolve("saved")
+            assertFailsWith<IOException> {
+                journal.claim(live, backup) { Files.writeString(backup, "late") }
+            }
+            assertEquals("late", Files.readString(backup))
+            assertEquals("original", Files.readString(live))
+            val staged = dir.resolve("candidate")
+            journal.stage(staged, "candidate")
+            assertFailsWith<IOException> { journal.link(live, staged) }
+            assertEquals("original", Files.readString(live))
+            val other = Files.writeString(root.resolve("editor"), "candidate")
+            val key = PhysicalIdentity.key(other)
+            assertFailsWith<IllegalStateException> {
+                journal.remove(staged) { Files.move(other, it, REPLACE_EXISTING) }
+            }
+            assertEquals(key, PhysicalIdentity.key(staged))
+        }
+    }
+
+    @Test fun explicitLockCannotBeReboundToSiblingOrReplacement(@TempDir sandbox: Path) {
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context)
+        val named = Files.copy(pair.lockPath, pair.lockPath.resolveSibling("reviewed.json"))
+        val resolved = requireNotNull(SdkPair.resolve(named, context))
+        Files.writeString(pair.lockPath, "{}")
+        LockedSdk(resolved, route.id)
+        val replacement = Files.copy(named, named.resolveSibling("replacement.json"))
+        Files.move(replacement, named, REPLACE_EXISTING)
+        assertFailsWith<IOException> { LockedSdk(resolved, route.id) }
+    }
+
+    @Test fun pairedValidArchiveAndLockSwapCannotChangeResolverDecision(@TempDir sandbox: Path) {
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context)
+        val replacement = sandbox.resolve("replacement.jar")
+        JarFile(pair.source.toFile()).use { archive ->
+            JarOutputStream(Files.newOutputStream(replacement)).use { out ->
+                for (entry in archive.entries().asSequence()) {
+                    out.putNextEntry(JarEntry(entry.name))
+                    archive.getInputStream(entry).use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+                out.putNextEntry(JarEntry("additional-entry"))
+                out.closeEntry()
+            }
+        }
+        val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(replacement)))
+        val document = pair.lockDocument.replace(pair.verifiedDigests.getValue(pair.source), hash)
+        Files.move(replacement, pair.source, REPLACE_EXISTING)
+        Files.move(Files.writeString(sandbox.resolve("new.json"), document), pair.lockPath, REPLACE_EXISTING)
+        val fresh = requireNotNull(SdkPair.resolve(pair.lockPath, context))
+        LockedSdk(fresh, route.id)
+        assertFailsWith<IOException> { LockedSdk(pair, route.id) }
+    }
+
+    @Test fun mappingProofRejectsUnlistedClassesAndChangedTable(@TempDir sandbox: Path) {
+        val mixed = sandbox.resolve("mixed.jar")
+        JarOutputStream(Files.newOutputStream(mixed)).use { out ->
+            out.putNextEntry(JarEntry("net/minecraft/world/item/CreativeModeTab.class"))
+            out.closeEntry()
+        }
+        JarFile(mixed.toFile()).use { jar ->
+            assertFailsWith<IOException> { LockedSdk.verifyClasses(jar, setOf("net/minecraft/item/Item"), true) }
+            assertFailsWith<IOException> {
+                LockedSdk.verifyClasses(jar, setOf("net/minecraft/world/item/CreativeModeTab"), false)
+            }
+        }
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context, yarn = true)
+        val binding = LockedSdk(pair, route.id)
+        val snapshot = binding.Snapshot(true)
+        snapshot.use { assertTrue(it.classpath(true).isNotEmpty()) }
+        Files.writeString(pair.lockPath.resolveSibling("yarn-1.19.2+build.28-v2.jar"), "wrong build")
+        assertFailsWith<IOException> { binding.Snapshot(true).use { it.classpath(true) } }
+    }
+
     @Test fun linkedRootAndIntermediateDirectoryAreRejected(@TempDir sandbox: Path) {
         val root = project()
         val alias = Files.createSymbolicLink(sandbox.resolve("root-link"), root)
@@ -902,18 +1029,19 @@ class FabricToForge1192Test {
         val root = sandbox.toRealPath()
         val live = Files.writeString(root.resolve("live"), "original")
         val dir = root.resolve("private")
-        val guard = Journal(dir, listOf(live))
-        val slot = Files.writeString(dir.resolve("backup"), "foreign")
-        assertFailsWith<IOException> { guard.claim(live, slot) {} }
-        assertEquals("foreign", Files.readString(slot))
-        assertEquals("original", Files.readString(live))
-        val staged = dir.resolve("staged")
-        guard.stage(staged, "same")
-        val other = Files.writeString(root.resolve("other"), "same")
-        val identity = Files.readAttributes(other, BasicFileAttributes::class.java).fileKey()
-        Files.move(other, staged, REPLACE_EXISTING)
-        assertFailsWith<IllegalStateException> { guard.remove(staged) }
-        assertEquals(identity, Files.readAttributes(staged, BasicFileAttributes::class.java).fileKey())
+        Journal(dir, listOf(live)).use { guard ->
+            val slot = Files.writeString(dir.resolve("backup"), "foreign")
+            assertFailsWith<IOException> { guard.claim(live, slot) {} }
+            assertEquals("foreign", Files.readString(slot))
+            assertEquals("original", Files.readString(live))
+            val staged = dir.resolve("staged")
+            guard.stage(staged, "same")
+            val other = Files.writeString(root.resolve("other"), "same")
+            val identity = PhysicalIdentity.key(other)
+            Files.move(other, staged, REPLACE_EXISTING)
+            assertFailsWith<IllegalStateException> { guard.remove(staged) }
+            assertEquals(identity, PhysicalIdentity.key(staged))
+        }
     }
 
     @Test fun validJarReplacementsRefuseBeforePublication(@TempDir sandbox: Path) {

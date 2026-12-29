@@ -2,7 +2,7 @@
 
 import argparse
 import hashlib
-import importlib.util
+import sys
 from io import BytesIO
 import json
 import os
@@ -203,38 +203,33 @@ def check_entrypoints(built, fabric, mod_id):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    sys.path.insert(0, str(BACKEND.parents[1] / "scripts"))
+    from cross_loader_smoke import cold_launcher, offline_lock
+
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", choices=[ROUTE], required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=os.environ.get("FABRIC1192_FORGE1192_SDK_LOCK"))
     args = parser.parse_args()
     work = args.work.resolve(strict=True)
     result = args.result.resolve()
-    jar = args.jar.resolve(strict=True)
-    producer = digest(jar)
-    cli, target = jdk("21"), jdk("17")
+    archive = args.distribution.resolve(strict=True)
+    producer = digest(archive)
+    target = jdk("17")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
     rules = work / "rules.json"
     if result.parent != work or any(path.exists() for path in (source, project, report, rules, result)):
         raise ValueError("Expected a fresh component work directory and receipt")
-    if args.sdk_lock is not None:
-        lock = args.sdk_lock.resolve(strict=True)
-    else:
-        spec = importlib.util.spec_from_file_location("route_sdk", BACKEND / "validation/prepare_sdk.py")
-        recipe = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(recipe)
-        lock = Path(recipe.prepare_sdks(work / "sdk", BACKEND.parents[1], gradle_home=home,
-                                        jdk17_home=target.parents[1], mappings="official")["sdkLock"])
-    lock_hash = digest(lock)
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
-    subprocess.run([cli, "-jar", jar, "port", "--src", source, "--out", project,
-                    "--from", "fabric@1.19.2", "--to", "forge@1.19.2", "--experimental",
-                    "--sdk-lock", lock, "--report", report, "--rule-report", rules], check=True, cwd=work, timeout=900)
+    cli, endpoints, mode = cold_launcher(archive, producer, ROUTE, work, source)
+    subprocess.run([cli, "port", "--src", source, "--out", project, "--experimental", *endpoints,
+                    "--report", report, "--rule-report", rules], cwd=work, check=True, timeout=3600)
+    lock = offline_lock(cli, endpoints, ROUTE, work, mode)
+    lock_hash = digest(lock)
     check_rules(rules)
     summary = report.read_text(encoding="utf-8").splitlines()
     if any(f"**Total {field}**: 0" not in [s.removeprefix("- ").strip() for s in summary]
@@ -247,7 +242,7 @@ def main():
     artifacts = list((project / "build/libs").glob("*.jar"))
     if digest(lock) != lock_hash:
         raise ValueError("SDK lock changed during smoke")
-    if len(artifacts) != 1 or digest(jar) != producer:
+    if len(artifacts) != 1 or digest(archive) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
         names = built.namelist()
@@ -268,7 +263,7 @@ def main():
             if name.endswith(".class") and b"net/fabricmc/" in built.read(name):
                 raise ValueError(f"Residual Fabric reference in {name}")
     with result.open("x", encoding="utf-8") as stream:
-        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, sdkLock=lock_hash, report=report.name, project=project.name,
+        json.dump(dict(smoke=ROUTE, passed=True, producer=producer, sdkLock=lock_hash, mappings=mode, report=report.name, project=project.name,
                        built=[artifacts[0].relative_to(work).as_posix()]), stream, indent=2)
 
 

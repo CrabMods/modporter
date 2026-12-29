@@ -41,8 +41,9 @@ The [JUnit suite](../../../backends/fabric-1.19.2-to-forge-1.19.2/src/test/kotli
 **PENDING Linux JVM.** Run the component JUnit suite on a full JDK with
 symlink, hard-link and atomic-move support. The synthetic SDKs exercise
 source and target attribution. They provide no real-game compatibility evidence.
-Smoke prepares the pair unless a custom lock is supplied via `FABRIC1192_FORGE1192_SDK_LOCK`
-or `--sdk-lock`. Both ordered classpaths must be complete. Manifest
+The release runner accepts a distribution ZIP, invokes its extracted launcher
+with automatic SDK preparation, then verifies offline cache reuse. The receipt
+identifies the original ZIP digest and mapping choice. Both ordered classpaths must be complete. Manifest
 `Class-Path` entries, undeclared libraries, missing symbols and ambiguous
 calls veto the project before publication. Use the mapping namespace selected
 by the source build and the destination namespace emitted by the route.
@@ -64,16 +65,27 @@ receipt before qualifying this route.
 The route binds the transaction directory, live parents and journal entries to
 physical identities. On directory replacement, stop recovery and preserve both
 trees for inspection. A cleanup warning after commit does not undo publication.
-The ZIP prepares JDK 17 SDKs. An explicit pair uses the route's `sdk.json` beside
-both primary JARs, with ordered relative classpaths. Each attribution checks
-the lock, file identities, SHA-256 and namespace before compiling from copies.
+The ZIP prepares JDK 17 SDKs. The resolver retains the supplied lock path,
+document, physical IDs and SHA-256 values. An explicitly named lock is
+authoritative even when there is a sibling sdk.json. Each attribution checks
+these bindings and the ordered classpath before compiling from verified copies.
 The source Loom declaration and pinned properties select official or Yarn
 mappings. For standalone ZIP cache preparation specify `--mappings official`
 or `--mappings yarn`. Each namespace has its own cache.
 
-### Open shared-core follow-up P1-01
+Use a private, local workspace with all editors, watchers that write files
+and other external writers stopped until cleanup finishes. The four publishers
+take one nonblocking lease per physical root through rollback and cleanup.
+Linux requires flock, procfs, renameat2 with RENAME_NOREPLACE, linkat and
+secure directory streams. Windows uses a named semaphore and native file IDs.
+Neither platform locks out arbitrary programs that ignore the lease. Directory
+replacement stops recovery. Inspect retained journals before another run.
 
-The provider rejects literal parent traversal. The public engine still normalizes
-the root in `Pipeline.runPasses` before the provider sees it. Validate original
-root spelling before normalization and add preview and apply regression tests
-through `MigrationEngine.run`. Direct pass tests do not cover that boundary.
+The CLI, engine and pipeline reject parent traversal and linked ancestors before
+project discovery or preview copying. A custom lock needs the same mapping
+files beside it as the ZIP cache. For Yarn supply the exact Yarn v2 and
+intermediary v2 archives listed in mapping-pins.properties. For official
+mappings supply Mojang's client.txt for the route version. The checks bind
+the table bytes and Fabric game class names. Only the primary archive may
+supply Minecraft classes. Test resources use synthetic pins on the JUnit
+classpath only. Real archive verification and Windows qualification are pending.

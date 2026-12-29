@@ -247,6 +247,11 @@ internal object FixtureSdks {
              "source":${jar("fabric", if (yarn) yarnFabric else fabric)},"target":${jar("forge", forge.filterKeys { it != omit })},
              "sourceClasspath":[],"targetClasspath":[]}
         """.trimIndent())
+        val tables = java.util.Properties()
+        requireNotNull(FixtureSdks::class.java.getResourceAsStream("fixture-tables.properties")).use { tables.load(it) }
+        for (name in tables.stringPropertyNames()) {
+            Files.write(root.resolve(name), java.util.Base64.getDecoder().decode(tables.getProperty(name)))
+        }
         return requireNotNull(SdkPair.resolve(lock, context))
     }
 }

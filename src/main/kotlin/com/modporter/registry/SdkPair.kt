@@ -16,7 +16,12 @@ class SdkPair private constructor(
     val source: Path,
     val target: Path,
     val sourceClasspath: List<Path>,
-    val targetClasspath: List<Path>
+    val targetClasspath: List<Path>,
+    val lockPath: Path,
+    val lockIdentity: Any,
+    val lockDocument: String,
+    val verifiedDigests: Map<Path, String>,
+    val verifiedIdentities: Map<Path, Any>
 ) {
     @Serializable private data class Artifact(val path: String, val sha256: String)
     @Serializable private data class Lock(
@@ -35,11 +40,16 @@ class SdkPair private constructor(
                 "Route $route requires --sdk-lock. See README.md for the route's SDK preparation guide."
             }
             try {
-                val lock = Json.decodeFromString<Lock>(Files.readString(file))
+                val path = file.toAbsolutePath().normalize()
+                require(path == file.toRealPath()) { "Indirect SDK lock" }
+                val identity = PhysicalIdentity.key(path)
+                val document = Files.readString(path)
+                val lock = Json.decodeFromString<Lock>(document)
                 require(lock.schema == "modporter.sdk-pair.v1" && lock.route == route) {
                     "SDK lock schema or route mismatch"
                 }
-                val base = file.toRealPath().parent
+                val base = path.parent
+                val identities = mutableMapOf<Path, Any>()
                 val verified = mutableMapOf<Path, String>()
                 fun verify(entry: Artifact): Path {
                     val name = entry.path
@@ -51,9 +61,12 @@ class SdkPair private constructor(
                     val jar = base.resolve(relative).toRealPath()
                     require(jar.startsWith(base) && Files.isRegularFile(jar)) { "SDK artifact outside the lock directory" }
                     val actual = verified.getOrPut(jar) {
+                        val before = PhysicalIdentity.key(jar)
                         val digest = MessageDigest.getInstance("SHA-256")
                         DigestInputStream(Files.newInputStream(jar), digest).use { it.transferTo(java.io.OutputStream.nullOutputStream()) }
                         JarFile(jar.toFile()).use { require(it.size() > 0) { "Empty SDK archive: $name" } }
+                        require(PhysicalIdentity.key(jar) == before) { "SDK changed during resolution" }
+                        identities[jar] = before
                         HexFormat.of().formatHex(digest.digest())
                     }
                     require(actual == entry.sha256) { "SDK SHA-256 mismatch for $name" }
@@ -67,7 +80,11 @@ class SdkPair private constructor(
                 require(listOf(old, new).all { it.distinct().size == it.size && source !in it && target !in it }) {
                     "SDK classpath contains duplicate libraries or an SDK"
                 }
-                return SdkPair(source, target, old, new)
+                require(PhysicalIdentity.key(path) == identity && Files.readString(path) == document) {
+                    "SDK lock changed during resolution"
+                }
+                return SdkPair(source, target, java.util.List.copyOf(old), java.util.List.copyOf(new),
+                    path, identity, document, java.util.Map.copyOf(verified), java.util.Map.copyOf(identities))
             } catch (e: java.io.IOException) {
                 throw IllegalArgumentException("Cannot verify SDK lock: " + e.message, e)
             }

@@ -27,6 +27,7 @@ object MigrationEngine {
 
     fun run(project: Path, context: MigrationContext, options: PipelineOptions,
             dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+        Pipeline.requireProjectRoot(project)
         requireRegisteredRoute(context)
         options.portCandidates.verifyFor(context.target.coordinate)
         val rulePacks = context.route.rulePacks
@@ -96,6 +97,7 @@ object MigrationEngine {
 
     fun runOptInStage(project: Path, context: MigrationContext, request: OptInPortStage,
                       dryRun: Boolean = false, confidence: Confidence = Confidence.LOW): PipelineResult {
+        Pipeline.requireProjectRoot(project)
         requireRegisteredRoute(context)
         val capability=OptInPortStages.provider(context,request.id)
         if (capability.acceptsHomogeneousSourceRoot(request.id)) inspectHomogeneousRoot(project,context.source.coordinate)
