@@ -28,7 +28,7 @@ CHANGES = {"fabric1171." + name: count for name, count in {
 def unique_object(pairs):
     result = dict(pairs)
     if len(result) != len(pairs):
-        raise ValueError("Duplicate rule report field")
+        raise ValueError("Duplicate JSON field")
     return result
 
 
@@ -62,14 +62,18 @@ def validate_reports(markdown, raw_ledger):
                     or any(rule[key] != 0 for key in counters - {"changes"})):
                 raise ValueError("Unexpected rule activity, refusal or fallback")
 
-    # Match whole, unique headings. A second conflicting total is not evidence of success.
-    lines = markdown.splitlines()
-    for prefix, expected in (("**Mode**: ", "APPLIED"), ("- Route: ", f"`{ROUTE}`"),
-                             ("**Total changes**: ", str(sum(CHANGES.values()))),
-                             ("**Total errors**: ", "0"), ("**Total skipped**: ", "0")):
-        if [line for line in lines if line.startswith(prefix)] != [prefix + expected]:
-            raise ValueError("Markdown disagrees with the applied rule report")
     validate_markdown(markdown, ledger)
+
+
+def packaged_dependencies(archive):
+    if archive.namelist().count("fabric.mod.json") != 1:
+        raise ValueError("Expected exactly one packaged Fabric descriptor")
+    descriptor = json.loads(archive.read("fabric.mod.json"), object_pairs_hook=unique_object)
+    deps = descriptor.get("depends") if isinstance(descriptor, dict) else None
+    # The fixture declares a minimum, which must survive even when the build uses a newer Loader.
+    if not isinstance(deps, dict) or deps.get("fabricloader") != ">=0.16.14":
+        raise ValueError("Unexpected packaged Fabric Loader constraint")
+    return deps
 
 
 def receipt_path(work, path):
@@ -183,6 +187,8 @@ def main():
                     "--offline", "--report", report, "--rule-report", ledger], check=True)
     if digest(sdk) != lock_digest:
         raise ValueError("Changed SDK lock during conversion")
+    project_path = receipt_path(work, out)
+    report_path, ledger_path = receipt_path(work, report), receipt_path(work, ledger)
     validate_reports(report.read_text(encoding="utf-8"), ledger.read_bytes())
     evidence = (digest(report), digest(ledger), digest(sdk))
     gradle(out, "remapJar")
@@ -190,18 +196,20 @@ def main():
              if not path.name.endswith(("-sources.jar", "-dev.jar", "-javadoc.jar"))]
     if len(built) != 1 or digest(distribution) != producer:
         raise ValueError("Ambiguous production output or changed producer")
+    built_path = receipt_path(work, built[0])
     with zipfile.ZipFile(built[0]) as archive:
-        metadata = json.loads(archive.read("fabric.mod.json"))
-        if (metadata["depends"]["minecraft"] != "1.16.5" or metadata["depends"]["java"] != ">=8"
+        deps = packaged_dependencies(archive)
+        if (deps["minecraft"] != "1.16.5" or deps["java"] != ">=8"
                 or json.loads(archive.read("pack.mcmeta"))["pack"]["pack_format"] != 6
                 or int.from_bytes(archive.read("example/Probe.class")[6:8], "big") != 52):
             raise ValueError("Wrong platform, pack format or class release in remapped mod")
-    if evidence != (digest(report), digest(ledger), digest(sdk)):
+    if (receipt_path(work, report) != report_path or receipt_path(work, ledger) != ledger_path
+            or evidence != (digest(report), digest(ledger), digest(sdk))):
         raise ValueError("Smoke evidence changed during build")
     result = dict(passed=True, route=ROUTE, producer=producer, sdkLock=evidence[2],
-                  report=receipt_path(work, report), reportSha256=evidence[0],
-                  ruleReport=receipt_path(work, ledger), ruleReportSha256=evidence[1],
-                  project=receipt_path(work, out), built=[receipt_path(work, built[0])])
+                  report=report_path, reportSha256=evidence[0],
+                  ruleReport=ledger_path, ruleReportSha256=evidence[1],
+                  project=project_path, built=[built_path])
     with args.result.open("x", encoding="utf-8") as receipt:
         json.dump(result, receipt)
 

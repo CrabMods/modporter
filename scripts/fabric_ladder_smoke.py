@@ -39,20 +39,37 @@ def validate_markdown(markdown, ledger):
                  r"~[\w.-]*/|\bfile:|(?:\$[{]?|\$env:|%)(?:home|userprofile|homepath|appdata|localappdata)\b|"
                  r"(?:password|secret|token|api[_-]?key)\s*[:=]|\[redacted\]", markdown, re.M):
         raise ValueError("Unsafe path or credential in smoke report")
-    headings = [s.strip() for s in markdown.splitlines() if re.match(r"^\s*##(?:\s|$)", s)]
+    lines = [line.strip() for line in markdown.splitlines()]
+    headings = [line for line in lines if re.match(r"^##(?:\s|$)", line)]
     if headings != ["## Migration path", "## Summary by Pass", "## Observed Rule Outcomes",
                     "## Changes Requiring Automated Validation"]:
         raise ValueError("Missing, repeated or contradictory migration section")
-    summary, rules = [], []
+    total = sum(rule["changes"] for row in ledger["passes"] for rule in row["rules"])
+    for label, value in (("**Mode**", "APPLIED"), ("- Route", f"`{ledger['route']}`"),
+                         ("**Total changes**", str(total)), ("**Total errors**", "0"), ("**Total skipped**", "0")):
+        if [line for line in lines if line.startswith(label)] != [f"{label}: {value}"]:
+            raise ValueError("Missing or inconsistent smoke report field " + label)
+
+    summary = ["| Pass | Changes | High | Medium | Low | Skipped | Errors |",
+               "|------|---------|------|--------|-----|---------|--------|"]
+    rules = ["| Pass | Rule | Registered | Reported changes | Hidden by confidence | Accepted matches | Fallbacks | Unresolved |",
+             "|------|------|------------|------------------|----------------------|------------------|-----------|------------|"]
     for row in ledger["passes"]:
         count = sum(rule["changes"] for rule in row["rules"])
-        summary.append([row["pass"], str(count), str(count), "0", "0", "0", "0"])
+        summary.append(f"| {row['pass']} | {count} | {count} | 0 | 0 | 0 | 0 |")
         for rule in row["rules"]:
-            rules.append([row["pass"], f"`{rule['ruleId']}`", "Yes" if rule["registered"] else "\u2014",
-                          str(rule["changes"]), str(rule["hiddenChanges"]), str(rule["accepted"]),
-                          str(rule["fallbacks"]), str(rule["refused"])])
-    rows = [[cell.strip() for cell in line.strip().split("|")[1:-1]]
-            for line in markdown.splitlines() if line.strip().startswith("|")
-            and not line.startswith(("| Pass |", "|---"))]
-    if rows != summary + rules:
+            registered = "Yes" if rule["registered"] else "\u2014"
+            rules.append(f"| {row['pass']} | `{rule['ruleId']}` | {registered} | {rule['changes']} | "
+                         f"{rule['hiddenChanges']} | {rule['accepted']} | {rule['fallbacks']} | {rule['refused']} |")
+    # Bind every table line, including headers and separators, to its own section.
+    section = None
+    tables = {headings[1]: [], headings[2]: []}
+    for line in lines:
+        if line in headings:
+            section = line
+        if "|" in line:
+            if section not in tables:
+                raise ValueError("Unexpected table outside smoke report sections")
+            tables[section].append(line)
+    if tables[headings[1]] != summary or tables[headings[2]] != rules:
         raise ValueError("Pass or rule rows disagree with the ledger")

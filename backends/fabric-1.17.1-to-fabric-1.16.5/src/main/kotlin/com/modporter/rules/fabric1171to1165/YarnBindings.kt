@@ -2,6 +2,7 @@ package com.modporter.rules.fabric1171to1165
 
 import com.google.gson.JsonParser
 import com.modporter.registry.SdkPair
+import com.modporter.registry.checkMinecraftOwners
 import java.nio.file.Path
 import java.util.jar.JarFile
 
@@ -73,12 +74,6 @@ internal data class YarnBindings(
             return YarnBindings(src.endpoint, dst.endpoint, types, methods)
         }
 
-        private fun rejectManifestClasspath(archive: JarFile) {
-            require(archive.manifest?.mainAttributes?.getValue("Class-Path") == null) {
-                "Unlocked SDK manifest class path"
-            }
-        }
-
         private fun readEndpoint(version: String, sdk: Path, cp: List<Path>): Tiny {
             val yarnPattern = Regex("""yarn-(${Regex.escape(version)}\+build\.[0-9]+)-v2\.jar""")
             val yarn = cp.singleOrNull { yarnPattern.matches(it.fileName.toString()) }
@@ -87,10 +82,7 @@ internal data class YarnBindings(
             val loader = mutableListOf<String>()
             val api = mutableListOf<String>()
             for (jar in cp) JarFile(jar.toFile()).use { archive ->
-                rejectManifestClasspath(archive)
-                require(archive.entries().asSequence().none {
-                    it.name.startsWith("net/minecraft/") && it.name.endsWith(".class")
-                }) { "Ambiguous Minecraft classpath: ${jar.fileName}" }
+                archive.checkMinecraftOwners(game = false)
                 archive.getJarEntry("fabric.mod.json")?.let { entry ->
                     val meta = archive.getInputStream(entry).reader().use { JsonParser.parseReader(it).asJsonObject }
                     when (meta["id"].asString) {
@@ -137,7 +129,7 @@ internal data class YarnBindings(
                 "Missing or ambiguous named Yarn ItemStack or compound for $version"
             }
             JarFile(sdk.toFile()).use { archive ->
-                rejectManifestClasspath(archive)
+                archive.checkMinecraftOwners(game = true)
                 val info = requireNotNull(archive.getJarEntry("version.json")) { "Missing named SDK version.json" }
                 val id = archive.getInputStream(info).reader().use { JsonParser.parseReader(it).asJsonObject["id"].asString }
                 require(id == version && archive.getJarEntry("net/minecraft/item/ItemStack.class") != null) {
