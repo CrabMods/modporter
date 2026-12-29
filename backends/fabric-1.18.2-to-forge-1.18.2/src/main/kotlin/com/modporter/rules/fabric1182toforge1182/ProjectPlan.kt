@@ -1,7 +1,6 @@
 package com.modporter.rules.fabric1182toforge1182
 
 import com.modporter.core.pipeline.Change
-import com.modporter.registry.SdkPair
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.ReportNote
 import java.nio.file.Files
@@ -155,7 +154,7 @@ internal class ProjectPlan(private val root: Path) {
     }
 
     // Include helpers and the generated bridge. Never depend on a workstation classpath.
-    fun attribute(pair: SdkPair) {
+    fun attribute(pair: LockedSdk, yarn: Boolean) {
         rule = "scope"
         file = root
         val before = sources.associateWith { inputs.getValue(projectPath(root, it)).text }
@@ -165,8 +164,8 @@ internal class ProjectPlan(private val root: Path) {
                 after[root.relativize(path).joinToString("/")] = requireNotNull(text)
             }
         }
-        SdkAttribution.check(before, listOf(pair.source) + pair.sourceClasspath, true)
-        SdkAttribution.check(after, listOf(pair.target) + pair.targetClasspath, false)
+        SdkAttribution.check(before, pair, true, yarn)
+        SdkAttribution.check(after, pair, false, false)
     }
 
     fun commit(publication: Publication): List<ReportNote> =

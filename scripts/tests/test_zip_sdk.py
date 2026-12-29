@@ -186,3 +186,60 @@ class PublicSdkTests(unittest.TestCase):
                 "custom --sdk-lock is optional."
             )
             distribution.validate_sdk_route_notes(good_future)
+
+    def test_cross_loader_recipes_and_namespaces(self):
+        import cross_loader_sdk as cross
+
+        def synthetic(route, work, mapping):
+            lock = self.example(route, work)
+            data = json.loads(lock.read_bytes())
+            for side, platform in zip(("source", "target"), route.split("-to-")):
+                namespace = mapping if platform.startswith("fabric-") else "official"
+                jar = work / data[side]["path"]
+                with zipfile.ZipFile(jar, "a") as archive:
+                    archive.writestr(cross.MARKERS[namespace], b"fixture")
+                data[side]["sha256"] = sdk.digest(jar)
+            lock.write_text(json.dumps(data))
+            return lock
+
+        for route in sdk.JDKS.keys() & sdk.CROSS_LOADER:
+            self.assertEqual(sdk.JDKS[route], (17,))
+            recipe = sdk.module(ROOT / "backends" / route / "validation/prepare_sdk.py")
+            self.assertEqual(recipe.ROUTE, route)
+            with tempfile.TemporaryDirectory() as temp, patch.object(sdk, "prepare", side_effect=synthetic) as build:
+                cache = Path(temp).resolve()
+                yarn = sdk.cached_pair(route, False, cache, "pin", "yarn")
+                self.assertEqual(yarn, sdk.cached_pair(route, True, cache, "pin", "yarn"))
+                if route in sdk.CROSS_LOADER_FABRIC_ROUTES:
+                    with self.assertRaisesRegex(ValueError, "online first"):
+                        sdk.cached_pair(route, True, cache, "pin", "official")
+                    official = sdk.cached_pair(route, False, cache, "pin", "official")
+                    self.assertNotEqual(official, yarn)
+                    with self.assertRaisesRegex(ValueError, "namespace"):
+                        sdk.validate(official, route, "yarn")
+                    self.assertEqual(build.call_count, 2)
+                else:
+                    with self.assertRaisesRegex(ValueError, "Yarn"):
+                        sdk.cached_pair(route, False, cache, "pin", "official")
+                    self.assertEqual(build.call_count, 1)
+
+    def test_cross_loader_mapping_selection_requires_proof(self):
+        import cross_loader_sdk as cross
+        for route in sdk.CROSS_LOADER_FABRIC_ROUTES:
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                args = ["port", "--src", str(root)]
+                props, build = root / "gradle.properties", root / "build.gradle"
+                props.write_text("")
+                build.write_text("mappings loom.officialMojangMappings()")
+                self.assertEqual(sdk.source_mappings(route, args), "official")
+                build.write_text('mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"')
+                with self.assertRaises(ValueError):
+                    sdk.source_mappings(route, args)
+                declaration = "yarn_mappings=" + cross.YARN[route.split("-")[1]]
+                props.write_text(declaration)
+                self.assertEqual(sdk.source_mappings(route, args), "yarn")
+                for invalid in [declaration + "0", declaration + "\n" + declaration]:
+                    props.write_text(invalid)
+                    with self.assertRaises(ValueError):
+                        sdk.source_mappings(route, args)

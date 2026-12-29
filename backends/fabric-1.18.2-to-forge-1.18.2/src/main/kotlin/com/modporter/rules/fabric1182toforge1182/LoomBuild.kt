@@ -279,17 +279,18 @@ internal data class LoomBuild(
             val wrapper = plan.read(WRAPPER, "wrapper")
             val dist = properties(wrapper)
             val url = "https\\://services.gradle.org/distributions/gradle-${source.gradleVersion}-bin.zip"
-            require(dist["distributionUrl"] == url && dist.all { (key, value) ->
-                when (key) {
-                    "distributionBase", "zipStoreBase" -> value == "GRADLE_USER_HOME"
-                    "distributionPath", "zipStorePath" -> value == "wrapper/dists"
-                    "distributionUrl" -> value == url
-                    "distributionSha256Sum" -> value == source.gradleDistributionSha256
-                    "networkTimeout" -> value.toIntOrNull()?.let { it > 0 } == true
-                    "validateDistributionUrl" -> value == "true"
-                    else -> false
-                }
-            }) { "Unverified wrapper distribution or wrapper property" }
+            require(dist["distributionUrl"] == url && dist["distributionSha256Sum"] == source.gradleDistributionSha256 &&
+                dist.all { (key, value) ->
+                    when (key) {
+                        "distributionBase", "zipStoreBase" -> value == "GRADLE_USER_HOME"
+                        "distributionPath", "zipStorePath" -> value == "wrapper/dists"
+                        "distributionUrl" -> value == url
+                        "distributionSha256Sum" -> value == source.gradleDistributionSha256
+                        "networkTimeout" -> value.toIntOrNull()?.let { it > 0 } == true
+                        "validateDistributionUrl" -> value == "true"
+                        else -> false
+                    }
+                }) { "Unverified wrapper distribution or wrapper property" }
             val updated = wrapper.lines().filter { it.substringBefore('=').trim() !in setOf("distributionUrl", "distributionSha256Sum") }
                 .joinToString("\n").trimEnd() + "\ndistributionUrl=https\\://services.gradle.org/distributions/" +
                 "gradle-${target.gradleVersion}-bin.zip\ndistributionSha256Sum=${requireNotNull(target.gradleDistributionSha256)}\n"

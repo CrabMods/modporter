@@ -14,6 +14,7 @@ import javax.tools.ToolProvider
 /** Synthetic Fabric and Forge classpaths for JUnit. These are not platform compatibility evidence. */
 internal object FixtureSdks {
     private val game = mapOf(
+        "javax.unbound.Transitive" to "public class Transitive {}",
         "unbound.external.Transitive" to "public class Transitive {}",
         "net.minecraft.resources.ResourceLocation" to "public record ResourceLocation(String namespace, String path) {}",
         "net.minecraft.core.Registry" to """
@@ -85,8 +86,6 @@ internal object FixtureSdks {
             public class FabricItemGroupBuilder {
                 public static net.minecraft.world.item.CreativeModeTab build(net.minecraft.resources.ResourceLocation id,
                     java.util.function.Supplier<net.minecraft.world.item.ItemStack> icon) { return null; }
-                public static net.minecraft.item.ItemGroup build(net.minecraft.util.Identifier id,
-                    java.util.function.Supplier<net.minecraft.item.ItemStack> icon) { return null; }
             }
         """,
         "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to """
@@ -104,6 +103,25 @@ internal object FixtureSdks {
         "net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking" to """
             public class ClientPlayNetworking {
                 public static void send(net.minecraft.resources.ResourceLocation key, net.minecraft.network.FriendlyByteBuf data) {}
+            }
+        """,
+    )
+
+    // Separate named universes. An official SDK never contains the Yarn alternatives.
+    private val yarnFabric = fabric.filterKeys {
+        it.startsWith("net.fabricmc.api.") || it.endsWith(".ItemTooltipCallback") ||
+            it == "unbound.external.Transitive" || it == "javax.unbound.Transitive"
+    } + mapOf(
+        "net.minecraft.client.option.KeyBinding" to "public record KeyBinding(String key, int code, String category) {}",
+        "net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper" to """
+            public class KeyBindingHelper {
+                public static void registerKeyBinding(net.minecraft.client.option.KeyBinding key) {}
+            }
+        """,
+        "net.fabricmc.fabric.api.client.itemgroup.FabricItemGroupBuilder" to """
+            public class FabricItemGroupBuilder {
+                public static net.minecraft.item.ItemGroup build(net.minecraft.util.Identifier id,
+                    java.util.function.Supplier<net.minecraft.item.ItemStack> icon) { return null; }
             }
         """,
         "net.minecraft.util.Identifier" to "public record Identifier(String namespace, String path) {}",
@@ -198,7 +216,7 @@ internal object FixtureSdks {
             "public record ${side}CustomPayloadPacket(net.minecraft.resources.ResourceLocation id, net.minecraft.network.FriendlyByteBuf buf) {}"
     }
 
-    fun create(root: Path, context: MigrationContext, omit: String? = null): SdkPair {
+    fun create(root: Path, context: MigrationContext, omit: String? = null, yarn: Boolean = false): SdkPair {
         fun jar(name: String, entries: Map<String, String>): String {
             val classes = Files.createDirectories(root.resolve("$name-classes"))
             val sources = entries.map { (fqcn, text) ->
@@ -228,7 +246,7 @@ internal object FixtureSdks {
         }
         val lock = Files.writeString(root.resolve("sdk.json"), """
             {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
-             "source":${jar("fabric", fabric)},"target":${jar("forge", forge.filterKeys { it != omit })},
+             "source":${jar("fabric", if (yarn) yarnFabric else fabric)},"target":${jar("forge", forge.filterKeys { it != omit })},
              "sourceClasspath":[],"targetClasspath":[]}
         """.trimIndent())
         return requireNotNull(SdkPair.resolve(lock, context))

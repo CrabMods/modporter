@@ -5,8 +5,6 @@ import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
-import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.attribute.BasicFileAttributes
 
 // A filename, size or timestamp alone cannot distinguish a same-byte replacement.
@@ -43,7 +41,7 @@ internal class FileIdentityOrContentChanged : IOException()
 
 internal class Publication(
     private val beforePublish: (Path) -> Unit = {},
-    private val deleteBackup: (Path) -> Unit = { Files.delete(it) },
+    private val deleteBackup: (Path) -> Unit = {},
 ) {
     fun publish(
         root: Path,
@@ -57,7 +55,8 @@ internal class Publication(
         require(outputs.all { (path, text) -> text != null || path in inputs }) { "Unreviewed retirement" }
         // Exclusive creation is the project lock. Never reuse or clear a pre-existing journal.
         visiting(root)
-        val journal = Files.createDirectory(root.resolve(".modporter-1182.transaction"))
+        val journal = root.resolve(".modporter-1182.transaction")
+        val guard = Journal(journal, inputs.keys + outputs.keys)
         val staged = linkedMapOf<Path, Path>()
         val backups = linkedMapOf<Path, Path>()
         val created = mutableListOf<Path>()
@@ -76,21 +75,20 @@ internal class Publication(
                 val text = outputs[path] ?: continue
                 visiting(path)
                 val tmp = journal.resolve("$index.tmp")
-                Files.newOutputStream(tmp, CREATE_NEW).use { stream ->
-                    staged[path] = tmp
-                    stream.write(text.toByteArray())
-                }
+                guard.stage(tmp, text)
+                staged[path] = tmp
             }
             // Staging may have taken arbitrarily long. Repeat the inventory under the lock.
             verify()
             for ((index, path) in order.withIndex()) {
                 visiting(path)
                 beforePublish(path)
+                guard.verify()
                 checkProjectPath(root, path)
                 if (outputs[path] == null) verifyInventory(published.keys - inputs.keys)
                 if (Files.notExists(path.parent, NOFOLLOW_LINKS)) {
                     check(path.parent.parent.toRealPath() == path.parent.parent)
-                    created.add(Files.createDirectory(path.parent))
+                    created.add(guard.createParent(path.parent))
                 }
                 check(path.parent.toRealPath() == path.parent)
                 val original = inputs[path]
@@ -99,7 +97,7 @@ internal class Publication(
                     // Claim the actual directory entry, then prove which file moved.
                     // Never unlink the live Fabric descriptor by pathname alone.
                     val backup = journal.resolve("$index.bak")
-                    Files.move(path, backup, ATOMIC_MOVE)
+                    guard.claim(path, backup) { original.verify(path) }
                     backups[path] = backup
                     original.verify(backup)
                 }
@@ -108,7 +106,7 @@ internal class Publication(
                     val replacement = ReviewedFile.read(tmp)
                     check(replacement.text == outputs[path])
                     // Atomic create-if-absent, including the gap after an original moved.
-                    Files.createLink(path, tmp)
+                    guard.link(path, tmp)
                     published[path] = replacement
                     replacement.verify(path)
                 } else {
@@ -128,9 +126,11 @@ internal class Publication(
                 visiting(path)
                 check(Files.notExists(path, NOFOLLOW_LINKS))
             }
+            guard.verifyAll()
         } catch (failure: Exception) {
             fun recover(action: () -> Unit) {
                 try {
+                    guard.verify()
                     action()
                 } catch (problem: Exception) {
                     failure.addSuppressed(problem)
@@ -140,27 +140,19 @@ internal class Publication(
                 published[path]?.let { replacement ->
                     replacement.verify(path)
                     val removed = journal.resolve("$index.undo")
-                    Files.move(path, removed, ATOMIC_MOVE)
-                    try {
-                        replacement.verify(removed)
-                    } catch (changed: Exception) {
-                        // An editor won the race. Restore their file without replacing
-                        // anything else and leave our original in the journal.
-                        Files.createLink(path, removed)
-                        Files.delete(removed)
-                        throw changed
-                    }
-                    Files.delete(removed)
+                    guard.claim(path, removed) { replacement.verify(path) }
+                    replacement.verify(removed)
+                    guard.remove(removed)
                 }
                 backups[path]?.let { backup ->
                     checkProjectPath(root, path)
-                    Files.createLink(path, backup)
-                    Files.delete(backup)
+                    guard.link(path, backup)
+                    guard.remove(backup)
                 }
             }
-            for (tmp in staged.values) recover { Files.delete(tmp) }
-            for (dir in created.asReversed()) recover { Files.delete(dir) }
-            recover { Files.delete(journal) }
+            for (tmp in staged.values) recover { guard.remove(tmp) }
+            for (dir in created.asReversed()) recover { guard.removeDirectory(dir) }
+            recover { guard.removeDirectory() }
             throw failure
         }
 
@@ -178,10 +170,10 @@ internal class Publication(
         }
         for ((path, backup) in backups) cleanup(backup, path) {
             inputs.getValue(path).verify(backup)
-            deleteBackup(backup)
+            guard.remove(backup, deleteBackup)
         }
-        for (tmp in staged.values) cleanup(tmp) { Files.delete(tmp) }
-        if (warnings.isEmpty()) cleanup(journal) { Files.delete(journal) }
+        for (tmp in staged.values) cleanup(tmp) { guard.remove(tmp) }
+        if (warnings.isEmpty()) cleanup(journal) { guard.removeDirectory() }
         return warnings
     }
 }

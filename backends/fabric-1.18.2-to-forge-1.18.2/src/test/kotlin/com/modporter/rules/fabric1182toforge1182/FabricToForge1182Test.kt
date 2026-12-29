@@ -22,6 +22,11 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.IOException
+import java.nio.file.attribute.BasicFileAttributes
+import java.util.jar.JarFile
+import java.util.jar.JarEntry
+import java.util.jar.JarOutputStream
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Base64
@@ -85,7 +90,7 @@ class FabricToForge1182Test {
     private fun tree(root: Path) = Files.walk(root).use { files ->
         files.toList().associate { path ->
             val bytes = if (Files.isDirectory(path)) "dir" else Base64.getEncoder().encodeToString(Files.readAllBytes(path))
-            root.relativize(path).toString() to (bytes to Files.getLastModifiedTime(path))
+            root.relativize(path).joinToString("/") to (bytes to Files.getLastModifiedTime(path))
         }
     }
 
@@ -189,7 +194,6 @@ class FabricToForge1182Test {
         val expected = pass().analyze(root)
         val migration = FabricToForgeProject(context, sdk, Publication(deleteBackup = { backup ->
             if (Files.readString(backup) == descriptor) throw IOException("locked $backup")
-            Files.delete(backup)
         }))
         val result = migration.apply(root)
         assertEquals(0, result.errorCount)
@@ -223,7 +227,7 @@ class FabricToForge1182Test {
             assertTrue(result.changes.isEmpty() && result.acceptedMatches.isEmpty())
             assertTrue(target in result.errors.single(), result.errors.toString())
             assertEquals(edited, root.read(target))
-            before[Path.of(target).toString()] = Base64.getEncoder().encodeToString(edited.toByteArray())
+            before[target] = Base64.getEncoder().encodeToString(edited.toByteArray())
             assertEquals(before, tree(root).mapValues { it.value.first })
         }
     }
@@ -445,15 +449,22 @@ class FabricToForge1182Test {
         root.put(client, """
             package org.example;
             import net.fabricmc.api.ClientModInitializer;
+            import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+            import net.minecraft.client.option.KeyBinding;
             import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
             import net.minecraft.text.LiteralText;
             public class ClientHooks implements ClientModInitializer {
                 public void onInitializeClient() {
+                    KeyBindingHelper.registerKeyBinding(new KeyBinding("key.test", 72, "category.test"));
                     ItemTooltipCallback.EVENT.register((stack, flags, lines) -> lines.add(new LiteralText("Message")));
                 }
             }
         """.trimIndent())
-        val result = pass().apply(root)
+        val yarn = FixtureSdks.create(temp.resolve("yarn"), context, yarn = true)
+        refuse(root, "scope", pass(sdk))
+        refuse(project(), "scope", pass(yarn))
+        val result = pass(yarn).apply(root)
+        assertTrue("net.minecraft.client.KeyMapping" in root.read(client))
         assertEquals(0, result.errorCount, result.refusals.toString())
         assertTrue("net.minecraft.world.item.Items.DIAMOND" in root.read(main))
         assertTrue("net.minecraft.resources.ResourceLocation" in root.read(main))
@@ -899,7 +910,7 @@ class FabricToForge1182Test {
         val target = project()
         refuse(target, "scope", pass(broken))
         assertTrue(pass(broken).analyze(target).refusals.single().reason.contains("Forge target"))
-        for (body in listOf("foreign.library.Unknown missing;", "unbound.external.Transitive hidden;",
+        for (body in listOf("foreign.library.Unknown missing;", "unbound.external.Transitive hidden;", "javax.unbound.Transitive hidden;",
             "void f(String s) {} void f(Integer i) {} void ambiguous() { f(null); }")) {
             val root = project()
             root.put("src/main/java/org/example/Helper.java", "package org.example; class Helper { $body }")
@@ -930,5 +941,91 @@ class FabricToForge1182Test {
         assertTrue(result.errors.isNotEmpty() && result.changes.isEmpty() && result.acceptedMatches.isEmpty())
         assertTrue(Files.exists(root.resolve(late)))
         assertEquals(originals, (tree(root) - late).mapValues { it.value.first })
+    }
+
+    @Test fun linkedRootAndIntermediateDirectoryAreRejected(@TempDir sandbox: Path) {
+        val root = project()
+        val alias = Files.createSymbolicLink(sandbox.resolve("root-link"), root)
+        for (result in listOf(pass().analyze(alias), pass().apply(alias))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        val original = root.resolve("src/main/java")
+        val moved = Files.move(original, sandbox.resolve("moved-java"))
+        Files.createSymbolicLink(original, moved)
+        for (result in listOf(pass().analyze(root), pass().apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        assertTrue(Files.isSymbolicLink(original))
+    }
+
+    @Test fun replacementOfJournalOrParentStopsRecovery(@TempDir sandbox: Path) {
+        for (relative in listOf(".modporter-1182.transaction", "src/main/java")) {
+            val root = project()
+            val victim = root.resolve(relative)
+            val evidence = sandbox.resolve(victim.fileName)
+            val worker = FabricToForgeProject(context, sdk, Publication(beforePublish = {
+                if (Files.notExists(evidence)) {
+                    Files.move(victim, evidence)
+                    Files.createDirectory(victim)
+                    Files.writeString(victim.resolve("0.tmp"), "foreign")
+                }
+            }))
+            assertTrue(worker.apply(root).errors.isNotEmpty())
+            assertEquals("foreign", Files.readString(victim.resolve("0.tmp")))
+            assertTrue(Files.list(evidence).use { it.findAny().isPresent })
+        }
+    }
+
+    @Test fun journalRejectsOccupiedBackupAndReplacedStagingFile(@TempDir sandbox: Path) {
+        val root = sandbox.toRealPath()
+        val live = Files.writeString(root.resolve("live"), "original")
+        val dir = root.resolve("private")
+        val guard = Journal(dir, listOf(live))
+        val slot = Files.writeString(dir.resolve("backup"), "foreign")
+        assertFailsWith<IOException> { guard.claim(live, slot) {} }
+        assertEquals("foreign", Files.readString(slot))
+        assertEquals("original", Files.readString(live))
+        val staged = dir.resolve("staged")
+        guard.stage(staged, "same")
+        val other = Files.writeString(root.resolve("other"), "same")
+        val identity = Files.readAttributes(other, BasicFileAttributes::class.java).fileKey()
+        Files.move(other, staged, REPLACE_EXISTING)
+        assertFailsWith<IllegalStateException> { guard.remove(staged) }
+        assertEquals(identity, Files.readAttributes(staged, BasicFileAttributes::class.java).fileKey())
+    }
+
+    @Test fun validJarReplacementsRefuseBeforePublication(@TempDir sandbox: Path) {
+        val pair = FixtureSdks.create(sandbox.resolve("pair"), context)
+        val root = project()
+        val worker = pass(pair)
+        val copy = Files.copy(pair.source, sandbox.resolve("copy.jar"))
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        for (result in listOf(worker.analyze(root), worker.apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+        // Keep every class valid. Only a digest check can detect the extra entry
+        // when the pass first sees the already substituted artifact.
+        JarFile(pair.source.toFile()).use { archive ->
+            JarOutputStream(Files.newOutputStream(copy)).use { output ->
+                for (entry in archive.entries().asSequence()) {
+                    output.putNextEntry(JarEntry(entry.name))
+                    archive.getInputStream(entry).use { it.copyTo(output) }
+                    output.closeEntry()
+                }
+                output.putNextEntry(JarEntry("extra"))
+                output.closeEntry()
+            }
+        }
+        Files.move(copy, pair.source, REPLACE_EXISTING)
+        JarFile(pair.source.toFile()).use { assertTrue(it.getEntry("extra") != null) }
+        for (result in listOf(pass(pair).analyze(root), pass(pair).apply(root))) {
+            assertTrue(result.refusals.isNotEmpty() && result.changes.isEmpty())
+        }
+    }
+
+    @Test fun requirePinnedWrapperChecksum() {
+        val root = project()
+        root.put(wrapper, root.read(wrapper).lines().filterNot { it.startsWith("distributionSha256Sum=") }.joinToString("\n"))
+        refuse(root, "wrapper")
     }
 }

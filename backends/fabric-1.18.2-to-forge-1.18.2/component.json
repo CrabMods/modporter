@@ -2,7 +2,7 @@
   "module": "backend-fabric-to-forge-1182",
   "api": 1,
   "version": "1.0.0",
-  "order": 30,
+  "order": 33,
   "routes": [
     {
       "id": "fabric-1.18.2-to-forge-1.18.2",
@@ -13,7 +13,7 @@
       ],
       "validationProfile": "forge-1.18.2-fabric-port",
       "status": "EXPERIMENTAL",
-      "note": "Experimental single-project Java 17 route. Use --experimental with verified source and target SDKs. Linux JVM and native verification pending."
+      "note": "Experimental single-project Java 17 route. Use --experimental. The ZIP prepares verified SDKs automatically. A custom --sdk-lock is optional. Linux JVM and native verification pending."
     }
   ],
   "packs": [

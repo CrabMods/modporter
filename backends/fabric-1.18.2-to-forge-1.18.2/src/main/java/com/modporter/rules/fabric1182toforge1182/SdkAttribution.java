@@ -36,12 +36,14 @@ final class SdkAttribution {
         @Override public CharSequence getCharContent(boolean ignoreEncodingErrors) { return text; }
     }
 
-    static void check(Map<String, String> sources, List<Path> jars, boolean fabric) throws IOException {
+    static void check(Map<String, String> sources, LockedSdk sdk, boolean fabric, boolean yarn) throws IOException {
         String side = fabric ? "Fabric source" : "Forge target";
         var compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new IllegalArgumentException("A full JDK is required");
         var diagnostics = new DiagnosticCollector<JavaFileObject>();
-        try (var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+        try (var snapshot = sdk.new Snapshot(fabric);
+             var files = compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
+            var jars = snapshot.classpath(fabric && yarn);
             // javac can follow manifest Class-Path entries outside the verified lock.
             for (Path jar : jars) {
                 if (!Files.isRegularFile(jar) || !jar.toRealPath().equals(jar)) {
