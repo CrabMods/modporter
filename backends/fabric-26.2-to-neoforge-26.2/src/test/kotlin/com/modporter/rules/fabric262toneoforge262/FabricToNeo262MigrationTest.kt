@@ -2404,7 +2404,7 @@ class FabricToNeo262MigrationTest {
             ),
         )
         val fmj = root.resolve("src/main/resources/fabric.mod.json")
-        fmj.writeText(fmj.readText().replace(""""description": "Test",""", """"description": "Line one\n\nLine two\n","""))
+        fmj.writeText(fmj.readText().replace(""""description": "Demo Fabric 26.2 mod",""", """"description": "Line one\n\nLine two\n","""))
         val res = stagedPipeline().run(root)
         assertEquals(0, res.totalErrors, res.passResults.flatMap { it.refusals }.toString())
         val javaOut = root.resolve("src/main/java/demo/NestedMod.java").readText()
