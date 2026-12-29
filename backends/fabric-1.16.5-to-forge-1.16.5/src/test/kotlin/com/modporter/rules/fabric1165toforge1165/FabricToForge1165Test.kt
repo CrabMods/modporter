@@ -105,7 +105,7 @@ class FabricToForge1165Test {
         val result = migration.apply(root)
         assertEquals(preview, result)
         assertTrue(result.fallbacks.isEmpty() && result.skipped.isEmpty())
-        assertEquals(migration.registeredRuleIds - setOf("f2f.1165.scope", "f2f.1165.layout", "f2f.1165.keybind"),
+        assertEquals(migration.registeredRuleIds - setOf("f2f.1165.scope", "f2f.1165.layout"),
             result.changes.map { it.ruleId }.toSet())
         val build = root.read("build.gradle")
         assertTrue("net.minecraftforge.gradle" in build && "net.minecraftforge:forge:" in build)
@@ -167,6 +167,7 @@ class FabricToForge1165Test {
         assertTrue("enqueueWork(() -> new ClientHooks().onInitializeClient())" in hooks)
         assertTrue("ClientTickEvent" in hooks && "Phase.START" in hooks && "Minecraft.getInstance()" in hooks)
         assertTrue("ItemTooltipEvent" in hooks && "getToolTip().add(new net.minecraft.util.text.StringTextComponent" in hooks)
+        assertTrue("ClientRegistry.registerKeyBinding(new net.minecraft.client.settings.KeyBinding(\"key.route_fixture.action\", 71, \"key.categories.misc\"))" in hooks)
         assertTrue("getConnection().sendPacket(new net.minecraft.network.play.client.CCustomPayloadPacket(mpChannel, mpData))" in hooks)
         for (body in listOf("frames++", "ticks++", "Extra line", "System.out.println(server)", "Items.DIAMOND")) {
             assertEquals(1, Regex(Regex.escape(body)).findAll(common + hooks).count(), body)
@@ -203,20 +204,32 @@ class FabricToForge1165Test {
         refuse(hidden, "entrypoint")
     }
 
-    @Test fun neitherDisputedKeyOwnerCanActAsItsOwnProof() {
-        for (owner in listOf("option", "options")) {
-            val root = project()
-            root.change(client, "package org.example;", """
-                package org.example;
-                import net.minecraft.client.$owner.KeyBinding;
-                import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
-            """.trimIndent())
-            root.change(client, "void onInitializeClient() {", """
-                void onInitializeClient() {
-                    KeyBindingHelper.registerKeyBinding(new KeyBinding("key.example.test", 71, "key.categories.misc"));
-            """.trimIndent())
-            refuse(root, "keybind")
-            assertTrue("Yarn 1.16.5+build.10" in pass().analyze(root).refusals.single().reason)
+    @Test fun verifiedSingularKeyOwnerConvertsAndDisputedOrUnprovenFormsRefuse() {
+        val plural = project()
+        plural.change(client, "import net.minecraft.client.option.KeyBinding;", "import net.minecraft.client.options.KeyBinding;")
+        refuse(plural, "keybind")
+        assertTrue("net.minecraft.client.option.KeyBinding" in pass().analyze(plural).refusals.single().reason)
+
+        val serverSide = project()
+        serverSide.change(main, "package org.example;", """
+            package org.example;
+            import net.minecraft.client.option.KeyBinding;
+            import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+        """.trimIndent())
+        refuse(serverSide, "keybind")
+
+        for (badCall in listOf(
+            """KeyBindingHelper.registerKeyBinding(new KeyBinding("", 71, "key.categories.misc"));""",
+            """KeyBindingHelper.registerKeyBinding(new KeyBinding("key.route_fixture.action", -1, "key.categories.misc"));""",
+            """KeyBindingHelper.registerKeyBinding(new KeyBinding("key.route_fixture.action", 71, " "));""",
+            """KeyBindingHelper.registerKeyBinding(new KeyBinding(keyName(), 71, "key.categories.misc"));""",
+            """KeyBindingHelper.getBoundKeyOf(new KeyBinding("key.route_fixture.action", 71, "key.categories.misc"));""",
+        )) {
+            val bad = project()
+            bad.change(client,
+                """KeyBindingHelper.registerKeyBinding(new KeyBinding("key.route_fixture.action", 71, "key.categories.misc"));""",
+                badCall)
+            refuse(bad, "keybind")
         }
     }
 

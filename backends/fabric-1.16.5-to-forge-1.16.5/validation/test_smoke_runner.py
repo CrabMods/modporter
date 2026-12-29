@@ -13,8 +13,8 @@ def report():
     counts = {
         "gradle": 2, "properties": 1, "wrapper": 1, "metadata": 2, "pack": 1,
         "entrypoint": 2, "client": 1, "lifecycle": 1, "tick": 2, "registry": 1,
-        "item-group": 2, "networking": 3, "tooltip": 1,
-        "layout": 0, "scope": 0, "keybind": 0,
+        "item-group": 2, "networking": 3, "tooltip": 1, "keybind": 1,
+        "layout": 0, "scope": 0,
     }
     rules = [dict(ruleId="f2f.1165." + name, registered=True, changes=count, accepted=count,
                   hiddenChanges=0, refused=0, fallbacks=0) for name, count in counts.items()]

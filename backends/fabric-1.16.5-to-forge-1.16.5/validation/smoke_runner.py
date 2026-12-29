@@ -7,17 +7,18 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 ROUTE = "fabric-1.16.5-to-forge-1.16.5"
 BACKEND = Path(__file__).resolve().parents[1]
 # Exact edits in the bundled fixture. The common initializer and its dedicated
-# Forge class are separate edits. Key ownership still lacks pinned Yarn proof.
+# Forge class are separate edits. KeyBinding uses verified Yarn 1.16.5+build.10 singular option package.
 FIXTURE_COUNTS = {
     "gradle": 2, "properties": 1, "wrapper": 1, "metadata": 2, "pack": 1,
     "entrypoint": 2, "client": 1, "lifecycle": 1, "tick": 2, "registry": 1,
-    "item-group": 2, "networking": 3, "tooltip": 1,
-    "layout": 0, "scope": 0, "keybind": 0,
+    "item-group": 2, "networking": 3, "tooltip": 1, "keybind": 1,
+    "layout": 0, "scope": 0,
 }
 
 
@@ -59,7 +60,13 @@ def digest(path):
 
 
 def jdk(major):
-    home = Path(os.environ[f"MODPORTER_GATE_JAVA_{major}_HOME"]).resolve(strict=True)
+    for key in (f"MODPORTER_GATE_JAVA_{major}_HOME", f"MODPORTER_JAVA_{major}_HOME"):
+        value = os.environ.get(key, "").strip()
+        if value:
+            home = Path(value).resolve(strict=True)
+            break
+    else:
+        raise KeyError(f"MODPORTER_GATE_JAVA_{major}_HOME")
     version = "1.8" if major == "8" else major
     if not any(line.startswith(f'JAVA_VERSION="{version}.') for line in (home / "release").read_text().splitlines()):
         raise ValueError(f"Expected JDK {major}")
@@ -68,16 +75,19 @@ def jdk(major):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--jar", type=Path, required=True)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", choices=[ROUTE], required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
     args = parser.parse_args()
+    sys.path.insert(0, str(BACKEND.parents[1] / "scripts"))
+    import zip_consumer
     work = args.work.resolve(strict=True)
     result = args.result.resolve()
-    jar = args.jar.resolve(strict=True)
-    producer = digest(jar)
-    cli, target, compiler = jdk("21"), jdk("17"), jdk("8")
+    distribution = args.distribution.resolve(strict=True)
+    producer = digest(distribution)
+    cli = str(zip_consumer.launcher(distribution.parent / "cli"))
+    java21, target, compiler = jdk("21"), jdk("17"), jdk("8")
     home = Path(os.environ["GRADLE_USER_HOME"]).resolve(strict=True)
     source, project, report = work / "source", work / "converted", work / "report.md"
     rules = work / "rules.json"
@@ -86,9 +96,12 @@ def main():
     shutil.copytree(BACKEND / "src/test/resources/loom", source)
     wrapper = Path("gradle/wrapper/gradle-wrapper.jar")
     shutil.copyfile(BACKEND.parents[1] / wrapper, source / wrapper)
-    subprocess.run([cli, "-jar", jar, "port", "--src", source, "--out", project,
+    cli_env = dict(os.environ, JAVA_HOME=str(java21.parents[1]),
+                   PATH=f"{java21.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    subprocess.run([cli, "port", "--src", str(source), "--out", str(project),
                     "--from", "fabric@1.16.5", "--to", "forge@1.16.5", "--experimental",
-                    "--report", report, "--rule-report", rules], check=True, cwd=work, timeout=900)
+                    "--report", str(report), "--rule-report", str(rules)],
+                   check=True, cwd=work, env=cli_env, timeout=900)
     check_rules(rules)
     summary = report.read_text(encoding="utf-8").splitlines()
     if any(f"**Total {field}**: 0" not in [s.removeprefix("- ").strip() for s in summary]
@@ -101,7 +114,7 @@ def main():
                     "jar", "--no-daemon", "--max-workers=3", "--console=plain"],
                    check=True, cwd=project, env=env, timeout=1800)
     artifacts = list((project / "build/libs").glob("*.jar"))
-    if len(artifacts) != 1 or digest(jar) != producer:
+    if len(artifacts) != 1 or digest(distribution) != producer:
         raise ValueError("Missing or ambiguous target artifact, or producer changed")
     with zipfile.ZipFile(artifacts[0]) as built:
         expected = {"org/example/Bootstrap.class", "org/example/BootstrapForgeEntry.class",

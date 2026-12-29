@@ -37,8 +37,12 @@ final class FabricApi {
             API + "event.lifecycle.v1.ServerLifecycleEvents", API + "event.lifecycle.v1.ServerTickEvents",
             API + "networking.v1.ServerPlayNetworking", API + "item.v1.FabricItemSettings",
             API + "client.itemgroup.FabricItemGroupBuilder");
+    private static final String KEY_BINDING = "net.minecraft.client.option.KeyBinding";
+    private static final String KEY_HELPER = API + "client.keybinding.v1.KeyBindingHelper";
     private static final Set<String> CLIENT_ONLY = Set.of(
             "net.minecraft.text.LiteralText",
+            KEY_BINDING,
+            KEY_HELPER,
             API + "client.event.lifecycle.v1.ClientTickEvents", API + "client.item.v1.ItemTooltipCallback",
             API + "client.networking.v1.ClientPlayNetworking");
 
@@ -62,9 +66,13 @@ final class FabricApi {
         this.id = id;
         String initializer = "net.fabricmc.api." + (client ? "ClientModInitializer" : "ModInitializer");
         for (String owner : imports.values()) {
-            if (owner.equals(API + "client.keybinding.v1.KeyBindingHelper") ||
-                    (owner.startsWith("net.minecraft.") && owner.endsWith(".KeyBinding"))) {
-                throw missingKeyProof(clazz);
+            if (owner.startsWith("net.minecraft.") && owner.endsWith(".KeyBinding") && !owner.equals(KEY_BINDING)) {
+                throw new Entrypoints.Refusal("keybind", line(clazz),
+                        "Expected verified Yarn 1.16.5+build.10 owner " + KEY_BINDING);
+            }
+            if (!client && (owner.equals(KEY_HELPER) || owner.equals(KEY_BINDING))) {
+                throw new Entrypoints.Refusal("keybind", line(clazz),
+                        "KeyBinding registration is only valid in a client initializer");
             }
             boolean mapped = BOTH.contains(owner) || (client ? CLIENT_ONLY : COMMON).contains(owner);
             require(owner.equals(initializer) || owner.startsWith("java.") || (mapped && (api || !owner.startsWith(API))),
@@ -80,7 +88,7 @@ final class FabricApi {
             var call = statement.asExpressionStmt().getExpression().asMethodCallExpr();
             require(call.getTypeArguments().isEmpty(), call, "scope", "Explicit generic registration");
             if (on(call, "Registry")) registry(statement, call);
-            else if (on(call, "KeyBindingHelper")) throw missingKeyProof(call);
+            else if (on(call, "KeyBindingHelper")) keybind(statement, call);
             else {
                 require(call.getNameAsString().equals("register") && call.getScope().isPresent(),
                         call, "scope", "Unsupported initializer call");
@@ -237,9 +245,32 @@ final class FabricApi {
                 "new net.minecraft.util.text.StringTextComponent(" + text + ")); });");
     }
 
-    private static Entrypoints.Refusal missingKeyProof(Node node) {
-        return new Entrypoints.Refusal("keybind", line(node),
-                "Missing verified named KeyBinding owner from Yarn 1.16.5+build.10 v2 mappings");
+    private void keybind(Statement statement, MethodCallExpr call) {
+        String rule = "keybind";
+        owner(call, KEY_HELPER, rule);
+        owner(call, KEY_BINDING, rule);
+        require(client && call.getNameAsString().equals("registerKeyBinding") && call.getArguments().size() == 1,
+                call, rule, "Expected a direct client KeyBindingHelper.registerKeyBinding registration");
+        var ctor = creation(call.getArgument(0), "KeyBinding", 3, rule);
+        var translationKey = ctor.getArgument(0);
+        var keyCode = ctor.getArgument(1);
+        var category = ctor.getArgument(2);
+        require(translationKey.isStringLiteralExpr() && !translationKey.asStringLiteralExpr().getValue().isBlank(),
+                translationKey, rule, "Expected non-blank literal keybinding translation key");
+        require(keyCode.isIntegerLiteralExpr(), keyCode, rule, "Expected integer key code literal");
+        int code;
+        try {
+            code = keyCode.asIntegerLiteralExpr().asNumber().intValue();
+        } catch (NumberFormatException e) {
+            throw new Entrypoints.Refusal(rule, line(keyCode), "Unsupported integer key code literal");
+        }
+        require(code >= 0, keyCode, rule, "Expected non-negative GLFW key code");
+        require(category.isStringLiteralExpr() && !category.asStringLiteralExpr().getValue().isBlank(),
+                category, rule, "Expected non-blank literal keybinding category");
+        replace(statement, rule,
+                FORGE + "fml.client.registry.ClientRegistry.registerKeyBinding(" +
+                        "new net.minecraft.client.settings.KeyBinding(" +
+                        translationKey + ", " + code + ", " + category + "));");
     }
 
     private String path(Expression expr, String rule) {
