@@ -33,34 +33,73 @@ internal class Fabric262BuildScript(
         """\$(?:\{(?:project\.)?([\w]+)}|(?:project\.)?(\w+)|\{project\.property\("(\w+)"\)})"""
     )
 
-    // The shared lexer splits '*.' into '*' and '.', and can split '>>>' into '>>' and '>'.
+    // Both scan directions must stop at the same expression boundaries. The lexer can split '>>>' into '>>' and '>'.
+    private fun GradleDslToken.typeArgumentDelta(): Int? = when (text) {
+        "<" -> 1
+        ">", ">>", ">>>" -> -text.length
+        ".", ",", "?", "@", "[", "]" -> 0
+        else -> if (kind == GradleDslTokenKind.IDENTIFIER) 0 else null
+    }
+
     private fun List<GradleDslToken>.isMember(i: Int): Boolean {
         var before = i - 1
         if (getOrNull(before)?.text?.endsWith('>') == true) {
             var depth = 0
             do {
-                val token = getOrNull(before--) ?: return false
-                when (token.text) {
-                    ">", ">>", ">>>" -> depth += token.text.length
-                    "<" -> depth--
-                    // Only cross type syntax, never a statement delimiter or an unrelated expression.
-                    ".", ",", "?", "@", "[", "]" -> Unit
-                    else -> if (token.kind != GradleDslTokenKind.IDENTIFIER) return false
-                }
+                depth -= getOrNull(before--)?.typeArgumentDelta() ?: return false
             } while (depth > 0)
         }
         val kind = getOrNull(before)?.kind
         return kind == GradleDslTokenKind.DOT || kind == GradleDslTokenKind.SAFE_DOT
     }
 
-    private fun List<GradleDslToken>.afterReceiver(i: Int): Int {
+    private fun List<GradleDslToken>.memberAfterDot(dotIndex: Int): Int? {
+        val dot = getOrNull(dotIndex) ?: return null
+        var member = when (dot.text) {
+            ".", "?." -> dotIndex + 1
+            "*" -> {
+                // The shared lexer splits Groovy's spread dot into two tokens.
+                val next = getOrNull(dotIndex + 1) ?: return null
+                if (next.text != "." || dot.endOffset != next.startOffset) return null
+                dotIndex + 2
+            }
+            else -> return null
+        }
+        if (getOrNull(member)?.text == "<") {
+            var depth = 0
+            do {
+                depth += getOrNull(member++)?.typeArgumentDelta() ?: return null
+            } while (depth > 0)
+            if (depth != 0) return null
+        }
+        return member.takeIf { it in indices }
+    }
+
+    private fun Fabric262GradleSource.afterReceiver(i: Int): Int {
+        var left = i - 1
         var after = i + 1
-        while (getOrNull(after)?.text == ")") after++
+        while (code.getOrNull(left)?.text == "(" && code.getOrNull(after)?.text == ")") {
+            // The filtered stream can put a previous statement's closing brace next to '('.
+            val target = code.getOrNull(left - 1)?.takeIf { prev ->
+                (prev.endOffset until code[left].startOffset).none { this.statements[it] in "\r\n" }
+            }
+            when (target?.kind) {
+                GradleDslTokenKind.IDENTIFIER, GradleDslTokenKind.STRING, GradleDslTokenKind.RPAREN,
+                GradleDslTokenKind.RBRACKET, GradleDslTokenKind.RBRACE -> break
+                else -> Unit
+            }
+            left--
+            after++
+        }
         return after
     }
 
-    private fun List<GradleDslToken>.isSubscript(at: Int) =
-        getOrNull(at)?.text == "[" || getOrNull(at)?.text == "?" && getOrNull(at + 1)?.text == "["
+    private fun List<GradleDslToken>.isSubscript(at: Int): Boolean {
+        val tok = getOrNull(at) ?: return false
+        if (tok.text != "?") return tok.text == "["
+        val next = getOrNull(at + 1) ?: return false
+        return next.text == "[" && tok.endOffset == next.startOffset
+    }
 
     private fun Fabric262GradleSource.literalValue(token: GradleDslToken): String? {
         if (token.kind != GradleDslTokenKind.STRING || expressionsIn(token).isNotEmpty() || isSlashy(token)) return null
@@ -111,7 +150,7 @@ internal class Fabric262BuildScript(
                 "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" ->
                     code.isMember(i) || next?.text == "(" || next?.text == "{"
                 ".", "?." -> next?.text == "&"
-                "dependencies" -> code.isSubscript(code.afterReceiver(i)) ||
+                "dependencies" -> code.isSubscript(input.afterReceiver(i)) ||
                     embedded && next?.text in setOf("(", "{")
                 // An interpolation cannot be a standalone, editable declaration.
                 "add", "minecraft" -> embedded &&
@@ -362,9 +401,9 @@ internal class Fabric262BuildScript(
                     "properties" -> require(input === script && offset in taskInputs) { message }
                     "getProperties" -> require(next?.text != "(") { message }
                     "project" -> {
-                        val after = code.afterReceiver(i)
-                        val getAt = code.getOrNull(after)?.text in setOf(".", "?.") &&
-                            input.memberName(code, after + 1) == "getAt"
+                        val after = input.afterReceiver(i)
+                        val memberIndex = code.memberAfterDot(after)
+                        val getAt = memberIndex != null && input.memberName(code, memberIndex) == "getAt"
                         require(!code.isSubscript(after) && !getAt) { message }
                     }
                     "apply" -> require(code.getOrNull(i + if (next?.text == "(") 2 else 1)?.text != "from") { message }

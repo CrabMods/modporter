@@ -1857,9 +1857,17 @@ class Fabric262MigrationTest {
             "def text = \"\${(project)['minecraft_version']}\"",
             "project?['minecraft_version']",
             "(project)?['minecraft_version']",
+            "((project))['minecraft_version']",
+            "foo(a, (project)['minecraft_version'])",
             "project.getAt('minecraft_version')",
             "((project))?.getAt('minecraft_version')",
             "project.'getAt'('minecraft_version')",
+            "def text = project.<Object>getAt('minecraft_version')",
+            "project.<Map<String, Object>>'getAt'('minecraft_version')",
+            "project?.<Object>getAt('minecraft_version')",
+            "project?.<Map<String, Object>>getAt('minecraft_version')",
+            "project*.<Object>getAt('minecraft_version')",
+            "((project))*.<Map<String, List<Object>>>'getAt'('minecraft_version')",
             "def label = flag ? properties : 'ok'",
             "def props = project.properties",
         )
@@ -1875,6 +1883,24 @@ class Fabric262MigrationTest {
                 it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && reason in it.reason
             }, "$snippet $result")
         }
+    }
+
+    @Test
+    fun preservesGroovyTernaryListsAndIndexingOfCallResults() {
+        val root = tempDir.resolve("groovy-receiver-boundaries")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val extra = listOf(
+            "def labels = project ? ['ok'] : []",
+            "def configs = dependencies ? ['ok'] : []",
+            "def first = Collections.singletonList(project)[0]",
+            "def second = Collections.singletonList((project)).<Object>getAt(0)",
+            "def item = labels.<Object>getAt(0)",
+        ).joinToString("\n", postfix = "\n")
+        build.writeText(build.readText() + extra)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue(build.readText().endsWith(extra))
     }
 
     @Test
