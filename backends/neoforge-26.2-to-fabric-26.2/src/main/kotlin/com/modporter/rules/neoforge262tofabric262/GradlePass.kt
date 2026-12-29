@@ -162,7 +162,9 @@ private class Dsl(text: String, private val path: String) {
     }
 
     private fun GradleDslStatement.value(name: String): List<GradleDslToken> {
-        require(assignmentTarget == name && trailingBlock == null)
+        require(assignmentTarget == name && trailingBlock == null &&
+            tokens.takeWhile { it.kind != GradleDslTokenKind.ASSIGN }.joinToString("") { it.text } == name &&
+            tokens.count { it.kind == GradleDslTokenKind.ASSIGN } == 1)
         val span = requireNotNull(assignmentValueSpan)
         return tokens.filter { it.startOffset >= span.startOffset && it.endOffset <= span.endOffset }
     }
@@ -275,7 +277,7 @@ private class Dsl(text: String, private val path: String) {
                 else -> error("Unsupported top-level Gradle declaration")
             }
         }
-        require("neoForge" in seen)
+        require("neoForge" in seen && "version" in seen) { "Missing module version or ModDevGradle owner" }
         return declarations.joinToString("\n            ")
     }
 

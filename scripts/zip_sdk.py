@@ -18,6 +18,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 BIN = "java.exe" if os.name == "nt" else "java"
 JDKS = {
+    "neoforge-26.2-to-fabric-26.2": (25,),
     "forge-1.7.10-to-forge-1.8.9": (8,),
     "forge-1.8.9-to-forge-1.12.2": (8,),
     "forge-1.12.2-to-forge-1.16.5": (8, 17),
@@ -86,6 +87,16 @@ def prepare(route, work):
         "org.gradle.java.installations.paths=" + ",".join(p.as_posix() for p in homes.values()) +
         "\norg.gradle.daemon=false\n", encoding="utf8")
     os.environ["GRADLE_USER_HOME"] = str(gradle)
+    if route == "neoforge-26.2-to-fabric-26.2":
+        recipe = module(backend / "smoke_runner.py")
+        os.environ["MODPORTER_JAVA_25_HOME"] = str(homes[25])
+        lock = work / "sdk.json"
+        data = {"schema": "modporter.sdk-pair.v1", "route": route}
+        for side, profile in (("source", recipe.SOURCE), ("target", recipe.TARGET)):
+            recipe.project(work / side, profile, launchers=False)
+            data.update(recipe.capture(work / side, work, side))
+        recipe.write(lock, json.dumps(data))
+        return lock
     if route.startswith("fabric-"):
         recipe = module(backend / "prepare_sdk.py")
         kwargs = {f"jdk{v}_home": p for v, p in homes.items()}

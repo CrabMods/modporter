@@ -27,6 +27,11 @@ review, but its runtime evidence does not transfer.
 | Items | A private `DeferredRegister.Items` with private simple item holders, one namespace and one direct bus registration as the first constructor statement. Create each key once and register at that statement in field order. Rewrite only direct holder reads in methods. | Public handles, custom factories, duplicate IDs, escaped bus, multiple registrations, qualified access or early reads |
 | Java ownership | Require exact imports, unambiguous declarations and a verified SDK pair. Reparse edited units and check for residual loader references. Check reflective lookups even through repeated parentheses. | Wildcard or static NeoForge imports, shadowed bindings, unproven reflective names, missing SDK classes or members, conflicting generated files or leftover loader APIs |
 
+Event getter rewrites require the exact public instance descriptor on the source
+event or a proven superclass. The callback parameter classes must exist in the
+target SDK. NeoGradle, existing Loom ownership, Mixin configuration, generator
+source sets and unclaimed Gradle scripts are refused before publication.
+
 ## Transaction and verification
 
 The Gradle, metadata, Java, event and registry planners share one invocation-local

@@ -37,7 +37,7 @@ def write(path, text):
         stream.write(text)
 
 
-def project(root, profile, *, early_read=False):
+def project(root, profile, *, early_read=False, launchers=True):
     version = profile["gradleVersion"]
     wrapper = root / "gradle/wrapper"
     write(wrapper / "gradle-wrapper.properties",
@@ -46,8 +46,9 @@ def project(root, profile, *, early_read=False):
           "distributionBase=GRADLE_USER_HOME\ndistributionPath=wrapper/dists\n"
           "zipStoreBase=GRADLE_USER_HOME\nzipStorePath=wrapper/dists\n")
     shutil.copy2(ROOT / "gradle/wrapper/gradle-wrapper.jar", wrapper)
-    for script in ("gradlew", "gradlew.bat"):
-        shutil.copy2(ROOT / script, root)
+    if launchers:
+        for script in ("gradlew", "gradlew.bat"):
+            shutil.copy2(ROOT / script, root)
     maven = "https://maven.neoforged.net/releases" if profile == SOURCE else "https://maven.fabricmc.net/"
     write(root / "settings.gradle", "pluginManagement { repositories {\n"
           f"    maven {{ url = uri('{maven}') }}\n"

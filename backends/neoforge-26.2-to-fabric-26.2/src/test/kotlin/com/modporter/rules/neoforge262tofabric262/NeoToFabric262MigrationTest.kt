@@ -115,6 +115,10 @@ class NeoToFabric262MigrationTest {
         override fun source(owner: String) {
             require(owner.startsWith("net.neoforged.") && owner != missing) { "Missing source $owner" }
         }
+        override fun getter(owner: String, name: String, descriptor: String) {
+            source(owner)
+            require(name != missing && descriptor.startsWith("()L"))
+        }
         override fun target(owner: String, member: String, descriptor: String, static: Boolean) {
             require((owner.startsWith("net.fabricmc.") || owner.startsWith("net.minecraft.")) &&
                 member != missing && owner != missing) { "Missing target $owner.$member" }
@@ -680,5 +684,59 @@ class NeoToFabric262MigrationTest {
         assertEquals("rewritten", root.resolve(main).readText())
         assertFalse(Files.exists(root.resolve(TOML)))
         assertTrue(Files.walk(root).use { paths -> paths.noneMatch { it.fileName.toString().startsWith(".modporter-") } })
+    }
+    @Test fun eventGettersNeedSourceProofAndDistinctSignatures() {
+        for (name in listOf("getDispatcher", "getBuildContext", "getCommandSelection", "getServer")) {
+            val root = project()
+            write(root, events, commands)
+            refuse(root, Rule.SDK, FixtureSymbols(name))
+        }
+        val root = project()
+        write(root, events, commands.replace("public static void", "public static synchronized void"))
+        refuse(root, Rule.EVENT)
+    }
+
+    @Test fun rejectUnownedGradlePluginsGeneratorsAndMixinAliases() {
+        for (id in listOf("net.neoforged.gradle.userdev", "net.fabricmc.fabric-loom", "fabric-loom")) {
+            val root = project()
+            val script = root.resolve("build.gradle")
+            script.writeText(script.readText().replace("net.neoforged.moddev", id))
+            refuse(root, Rule.BUILD)
+        }
+        for (path in listOf("gradle/init.gradle", "src/datagen/java/demo/Data.java", "src/generated/resources/data/a.json")) {
+            val root = project()
+            write(root, path, "{}")
+            refuse(root, Rule.LAYOUT)
+        }
+        for (owner in listOf("net.minecraft.data.DataGenerator", "com.llamalad7.mixinextras.injector.WrapMethod")) {
+            val root = project()
+            write(root, main, mod.replace("package demo;", "package demo; import $owner;"))
+            refuse(root, Rule.SCOPE)
+        }
+        val root = project()
+        write(root, RES + "hooks.json", """{"m\u0069xins":[]}""")
+        refuse(root, Rule.METADATA)
+    }
+
+    @Test fun lateUnplannedFilesRestoreTheWholeProject() {
+        for (extra in listOf("gradle/new.gradle", "${JAVA}demo/Added.java", "${RES}new.bin")) {
+            val root = project()
+            val plan = publication(root)
+            val before = snapshot(root)
+            assertThrows(IOException::class.java) {
+                plan.commit { if (it == root.resolve(TOML)) write(root, extra, "foreign") }
+            }
+            assertEquals(before, snapshot(root) - root.relativize(root.resolve(extra)).toString())
+            assertEquals("foreign", root.resolve(extra).readText())
+        }
+    }
+
+    @Test fun refuseLinkedResourceAndAbsoluteInput() {
+        val root = project()
+        val plan = Plan(root, FixtureSymbols())
+        plan.inspect()
+        assertThrows(IllegalArgumentException::class.java) { plan.read(root.resolve(main).toString()) }
+        Files.createSymbolicLink(root.resolve(RES + "outside"), root.resolve(main))
+        refuse(root, Rule.LAYOUT)
     }
 }

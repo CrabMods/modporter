@@ -109,6 +109,8 @@ internal class Plan(val root: Path, val sdk: Symbols) {
 
     fun at(rule: Rule, path: String, line: Int = 1) {
         this.rule = rule
+        require(!Path.of(path).isAbsolute && path.split('/').none { it == ".." || it == "." || it.isEmpty() } &&
+            path.none { it == '\\' || it == ':' || it.isISOControl() }) { "Invalid project path" }
         this.file = root.resolve(path)
         this.line = line
     }
@@ -125,6 +127,7 @@ internal class Plan(val root: Path, val sdk: Symbols) {
     fun inspect() {
         require(root.toRealPath() == root) { "Aliased project root" }
         inputs.observeDirectory(root)
+        inputs.capture()
         val tree = root.resolve("src")
         require(Files.isDirectory(tree, NOFOLLOW_LINKS)) { "Expected a single src/main project" }
         for (name in listOf("buildSrc", "build-logic", "gradle/libs.versions.toml", "gradle/verification-metadata.xml",
@@ -155,6 +158,11 @@ internal class Plan(val root: Path, val sdk: Symbols) {
                     }
                     if (resource.endsWith(".json")) {
                         val text = read(rel)
+                        val json = kotlinx.serialization.json.Json.parseToJsonElement(text)
+                        if (json is kotlinx.serialization.json.JsonObject) {
+                            require(json.keys.none { it in setOf("mixins", "refmap", "injectors", "compatibilityLevel",
+                                "minVersion", "fabric:load_conditions", "neoforge:conditions") })
+                        }
                         require(!Regex("""["'](?:required|optional)["']\s*:\s*\[|net[./]neoforged|neoforge:|"(?:mixins|refmap|injectors)"\s*:""")
                             .containsMatchIn(text)) { "Unproven loader-specific JSON $rel" }
                     }
@@ -166,7 +174,7 @@ internal class Plan(val root: Path, val sdk: Symbols) {
 
     fun read(path: String): String {
         val p = root.resolve(path)
-        require(p.normalize() == p && p.startsWith(root) && Files.isRegularFile(p, NOFOLLOW_LINKS) &&
+        require(!Path.of(path).isAbsolute && p.normalize() == p && p.startsWith(root) && Files.isRegularFile(p, NOFOLLOW_LINKS) &&
             p.toRealPath() == p) { "Missing or aliased input $path" }
         return inputs.read(p)
     }

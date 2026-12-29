@@ -10,6 +10,7 @@ import java.util.zip.ZipInputStream
 /** Binary names and exact JVM descriptors. Never resolve a missing symbol on the host JVM. */
 internal interface Symbols {
     fun source(owner: String)
+    fun getter(owner: String, name: String, descriptor: String)
     fun target(owner: String, member: String = "", descriptor: String = "", static: Boolean = false)
 }
 
@@ -19,8 +20,19 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
 
     override fun source(owner: String) { source.lookup(owner) }
 
+    override fun getter(owner: String, name: String, descriptor: String) {
+        val seen = mutableSetOf<String>()
+        var current = owner
+        while (current.startsWith("net.neoforged.") && seen.add(current)) {
+            val type = source.lookup(current)
+            if (Member(name, descriptor, false) in type.members) return
+            current = type.parent
+        }
+        error("Missing public event getter")
+    }
+
     override fun target(owner: String, member: String, descriptor: String, static: Boolean) {
-        val members = target.lookup(owner)
+        val members = target.lookup(owner).members
         require(member.isEmpty() || Member(member, descriptor, static) in members) {
             "Missing public target SDK member $owner.$member $descriptor (static=$static)"
         }
@@ -28,8 +40,9 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
 
     private data class Member(val name: String, val descriptor: String, val static: Boolean)
 
+    private data class Definition(val parent: String, val members: Set<Member>)
     private class Index(private val jars: List<Path>) {
-        private val classes = mutableMapOf<String, Set<Member>>()
+        private val classes = mutableMapOf<String, Definition>()
         private val nested by lazy {
             // Fabric API distributes its modules under META-INF/jars.
             buildMap<String, MutableList<ByteArray>> {
@@ -50,11 +63,12 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
             }
         }
 
-        fun lookup(owner: String): Set<Member> = classes.getOrPut(owner) {
+        fun lookup(owner: String): Definition = classes.getOrPut(owner) {
             val internal = owner.replace('.', '/')
             val entry = "$internal.class"
             val hits = jars.mapNotNull { path ->
                 JarFile(path.toFile()).use { jar ->
+                    require(jar.entries().asSequence().count { it.name == entry } <= 1) { "Duplicate SDK class" }
                     jar.getJarEntry(entry)?.let { jar.getInputStream(it).use { stream -> stream.readBytes() } }
                 }
             }.toMutableList()
@@ -66,7 +80,7 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
 
     companion object {
         // Java 25 constant-pool reader, scoped to the public declarations used here.
-        private fun readMembers(owner: String, bytes: ByteArray): Set<Member> {
+        private fun readMembers(owner: String, bytes: ByteArray): Definition {
             val input = DataInputStream(ByteArrayInputStream(bytes))
             require(input.readInt() == 0xCAFEBABE.toInt()) { "Invalid class file for $owner" }
             input.readUnsignedShort()
@@ -89,9 +103,9 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
             }
             require(input.readUnsignedShort() and 1 != 0 &&
                 names[classes[input.readUnsignedShort()]] == owner) { "Non-public or mismatched SDK class $owner" }
-            input.readUnsignedShort()
+            val parent = requireNotNull(names[classes[input.readUnsignedShort()]]).replace('/', '.')
             input.skipNBytes(2L * input.readUnsignedShort())
-            return buildSet {
+            return Definition(parent, buildSet {
                 repeat(2) { // fields, methods
                     repeat(input.readUnsignedShort()) {
                         val flags = input.readUnsignedShort()
@@ -104,7 +118,7 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
                         }
                     }
                 }
-            }
+            })
         }
     }
 }

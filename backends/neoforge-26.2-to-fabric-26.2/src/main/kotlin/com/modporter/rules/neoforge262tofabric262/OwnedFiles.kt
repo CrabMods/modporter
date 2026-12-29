@@ -16,6 +16,49 @@ internal class OwnedFiles(private val root: Path) {
     private val directories = mutableMapOf<Path, Identity>()
     private val originals = linkedMapOf<Path, Snapshot?>()
 
+    private data class Entry(val identity: Identity, val digest: String?)
+    private lateinit var inventory: Map<Path, Entry>
+
+    // Include resources and build inputs even when no rule needs their text.
+    private fun scan(slots: Set<Path> = emptySet()): Map<Path, Entry> {
+        checkDirectory(root)
+        val result = linkedMapOf<Path, Entry>()
+        val names = mutableSetOf<String>()
+        fun collect(path: Path) {
+            if (slots.any { path.startsWith(it) }) return
+            val name = root.relativize(path).joinToString("/")
+            require(name.none { it == '\\' || it == ':' || it.isISOControl() } && names.add(name.lowercase()))
+            val directory = Files.isDirectory(path, NOFOLLOW_LINKS)
+            val id = identity(path, directory)
+            if (name.startsWith("gradle/")) require(name in setOf("gradle/wrapper",
+                "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar"))
+            val hash = if (directory) null else Files.newInputStream(path, NOFOLLOW_LINKS).use {
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                java.security.DigestInputStream(it, digest).transferTo(java.io.OutputStream.nullOutputStream())
+                java.util.HexFormat.of().formatHex(digest.digest())
+            }
+            require(identity(path, directory) == id)
+            result[path] = Entry(id, hash)
+        }
+        Files.list(root).use { children ->
+            children.forEach { path ->
+                val name = path.fileName.toString()
+                if (name in setOf("src", "gradle")) {
+                    Files.walk(path).use { paths -> paths.forEach(::collect) }
+                } else if (name.endsWith(".gradle", true) || name.endsWith(".gradle.kts", true) ||
+                    name in setOf("gradle.properties", "gradle.lockfile", "build-logic", "buildSrc")) {
+                    require(name in setOf("build.gradle", "build.gradle.kts", "settings.gradle",
+                        "settings.gradle.kts", "gradle.properties"))
+                    collect(path)
+                }
+            }
+        }
+        require(result.values.map { it.identity }.distinct().size == result.size) { "Aliased input" }
+        return result
+    }
+
+    fun capture() { inventory = scan() }
+
     private fun identity(path: Path, directory: Boolean): Identity {
         val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         require((if (directory) attrs.isDirectory else attrs.isRegularFile) && path.toRealPath() == path) {
@@ -67,6 +110,7 @@ internal class OwnedFiles(private val root: Path) {
     }
 
     fun verify(locate: (Path) -> Unit) {
+        check(scan() == inventory) { "Project inputs changed" }
         for ((path, old) in originals) {
             locate(path)
             confirm(path, old)
@@ -78,7 +122,7 @@ internal class OwnedFiles(private val root: Path) {
     // displaced inputs in private sibling directories until the last check.
     private inner class Install(val path: Path) {
         private val old = originals.getValue(path)
-        private val slot = Files.createTempDirectory(path.parent, ".modporter-")
+        val slot = Files.createTempDirectory(path.parent, ".modporter-")
         private val original = slot.resolve(path.fileName)
         private val staged = slot.resolve("staged.tmp")
         private val linkProbe = slot.resolve("link.tmp")
@@ -173,6 +217,7 @@ internal class OwnedFiles(private val root: Path) {
     fun publish(outputs: Map<Path, String?>, beforeInstall: (Path) -> Unit) {
         val journal = linkedMapOf<Path, Install>()
         try {
+            check(scan() == inventory)
             for ((path, text) in outputs.entries.sortedBy { it.value == null }) {
                 confirm(path, originals.getValue(path))
                 val install = Install(path)
@@ -183,6 +228,8 @@ internal class OwnedFiles(private val root: Path) {
                 beforeInstall(path)
                 operation.install()
             }
+            val current = scan(journal.values.map { it.slot }.toSet())
+            check(current - outputs.keys == inventory - outputs.keys) { "Unreviewed project input" }
             for ((path, old) in originals) {
                 confirm(path, if (path in journal) journal.getValue(path).next else old)
             }

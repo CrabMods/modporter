@@ -137,6 +137,13 @@ internal class JavaSource(val plan: Plan, val path: String) {
             "Unresolved reflective method reference"
         }
         plan.at(Rule.SCOPE, path)
+        val unsupported = listOf("org.spongepowered.asm.mixin.", "com.llamalad7.mixinextras.",
+            "net.neoforged.neoforge.data.", "net.minecraft.data.", "net.fabricmc.fabric.api.datagen.")
+        require(unit.findAll(Name::class.java).none { name -> unsupported.any { name.asString().startsWith(it) } } &&
+            unit.findAll(ClassOrInterfaceType::class.java).none { type -> unsupported.any { type.nameWithScope.startsWith(it) } } &&
+            unit.findAll(FieldAccessExpr::class.java).none { expr -> unsupported.any { expr.toString().startsWith(it) } }) {
+            "Mixin or data generator needs a separate registration and build contract"
+        }
         require(unit.imports.none { it.nameAsString.startsWith("net.neoforged.") && (it.isAsterisk || it.isStatic) } &&
             (!active || unit.imports.none { it.isAsterisk || it.isStatic })) { "Ambiguous wildcard or static import" }
         require(!pkg.startsWith("net.neoforged") && !pkg.startsWith("net.fabricmc") &&

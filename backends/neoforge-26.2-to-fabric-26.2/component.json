@@ -13,7 +13,7 @@
       ],
       "validationProfile": "fabric-26.2",
       "status": "EXPERIMENTAL",
-      "note": "Unobfuscated Java 25 cross-loader route. Use --experimental and --sdk-lock with unobfuscated neoforge@26.2 and fabric@26.2 SDKs."
+      "note": "Use --experimental with paired unobfuscated 26.2 SDKs. Java 25 native verification pending."
     }
   ],
   "packs": [

@@ -40,7 +40,8 @@ internal class EventPass {
             val marker = annotations.single()
             file.bind(SUBSCRIBE, marker)
             file.locate(Rule.EVENT, method)
-            require(marker is MarkerAnnotationExpr && method.isPublic && method.isStatic) {
+            require(marker is MarkerAnnotationExpr && method.annotations.size == 1 &&
+                method.isPublic && method.isStatic && !method.isSynchronized) {
                 "Subscriber needs an unprioritized public static handler"
             }
             val binding = rewrite(file, method, client)
@@ -90,7 +91,16 @@ internal class EventPass {
         file.locate(binding.rule, param)
         require(client == (binding.rule == Rule.CLIENT)) { "Event and subscriber distribution disagree" }
         file.locate(Rule.SDK, param)
-        if ('.' in param.typeAsString) file.plan.sdk.source(binding.source + "$" + param.typeAsString.substringAfter('.'))
+        val eventType = binding.source + param.typeAsString.substringAfter('.', "").let {
+            if (it.isEmpty()) "" else "$" + it
+        }
+        file.plan.sdk.source(eventType)
+        when (binding.rule) {
+            Rule.CLIENT -> file.plan.sdk.target("net.minecraft.client.Minecraft")
+            Rule.COMMAND -> listOf("CommandSourceStack", "CommandBuildContext", "Commands\$CommandSelection")
+                .forEach { file.plan.sdk.target("net.minecraft.commands.$it") }
+            else -> file.plan.sdk.target(SERVER)
+        }
         file.plan.sdk.target(binding.api, binding.field, EVENT, true)
         file.plan.sdk.target("net.fabricmc.fabric.api.event.Event", "register", "(Ljava/lang/Object;)V")
         val name = param.nameAsString
@@ -130,6 +140,15 @@ internal class EventPass {
             val call = receiver.parentNode.orElse(null) as? MethodCallExpr
             require(call != null && call.scope.orElse(null) === receiver && call.arguments.isEmpty() &&
                 !call.typeArguments.isPresent && call.nameAsString in getters) { "Event escapes its proven getter at $use" }
+            val descriptor = when (call.nameAsString) {
+                "getServer" -> "()Lnet/minecraft/server/MinecraftServer;"
+                "getDispatcher" -> "()Lcom/mojang/brigadier/CommandDispatcher;"
+                "getBuildContext" -> "()Lnet/minecraft/commands/CommandBuildContext;"
+                "getCommandSelection" -> "()Lnet/minecraft/commands/Commands\$CommandSelection;"
+                else -> error("Unowned event getter")
+            }
+            file.locate(Rule.SDK, call)
+            file.plan.sdk.getter(eventType, call.nameAsString, descriptor)
             file.edit(call, getters.getValue(call.nameAsString), binding.rule)
         }
         rewritten.add(method.nameAsString)
