@@ -112,3 +112,6 @@ interface Pass {
      */
     val migratesBuildRoot: Boolean get() = false
 }
+
+/** A standalone pass whose complete plan needs the filtered project copy, but must never publish into it. */
+interface AnalyzeOnPreviewCopy : Pass

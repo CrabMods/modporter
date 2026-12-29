@@ -6,6 +6,7 @@ import com.modporter.platforms.PlatformProfiles
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationContext
+import com.modporter.routes.MigrationEngine
 import com.modporter.routes.MigrationRoutes
 import com.modporter.rules.RulePacks
 import javassist.bytecode.AccessFlag
@@ -99,13 +100,15 @@ class BackportPassTest {
         return """{"path":"${file.fileName}","sha256":"$sha"}"""
     }
 
-    private fun pass(target: Defect? = null, source: Defect? = null): com.modporter.core.pipeline.Pass {
+    private fun options(target: Defect? = null, source: Defect? = null): PipelineOptions {
         val lock = temp.resolve("lock.json")
         Files.writeString(lock, """{"schema":"modporter.sdk-pair.v1","route":"$ROUTE",
             "source":${jar(true, source)},"target":${jar(false, target)},"sourceClasspath":[],"targetClasspath":[]}""")
-        val options = PipelineOptions(sdkPair = SdkPair.resolve(lock, context))
-        return RulePacks.create(PACK, context, options).single()
+        return PipelineOptions(sdkPair = SdkPair.resolve(lock, context))
     }
+
+    private fun pass(target: Defect? = null, source: Defect? = null) =
+        RulePacks.create(PACK, context, options(target, source)).single()
 
     private fun put(root: Path, path: String, content: String) {
         val file = root.resolve(path)
@@ -131,11 +134,7 @@ class BackportPassTest {
     }
 
     private fun faultPass(beforeInstall: (Path) -> Unit): BackportPass {
-        pass() // Create the same fixture SDK pair as the service-loader tests.
-        return BackportPass(
-            requireNotNull(SdkPair.resolve(temp.resolve("lock.json"), context)),
-            beforeInstall
-        )
+        return BackportPass(requireNotNull(options().sdkPair), beforeInstall)
     }
 
     private fun identity(file: Path) =
@@ -394,6 +393,24 @@ class BackportPassTest {
             assertEquals(original, identity(journal.resolve("original-0")))
             assertEquals(build189, Files.readString(journal.resolve("original-0")))
         }
+    }
+
+    @Test fun enginePreviewPlansOnFilteredCopyWithoutPublishingAJournal() {
+        val root = project()
+        val options = options()
+        val expected = RulePacks.create(PACK, context, options).single().analyze(root)
+        assertTrue(expected.changes.isNotEmpty(), expected.refusals.toString())
+        // Direct analysis of the unfiltered source would refuse this generated file.
+        put(root, "build/generated/Generated.java", "class Generated {}")
+        val before = snapshot(temp)
+
+        val preview = MigrationEngine.run(root, context, options, dryRun = true)
+
+        assertTrue(preview.dryRun)
+        assertEquals(0, preview.totalErrors)
+        assertEquals(expected, preview.passResults.single())
+        assertTrue(preview.passResults.single().notes.isEmpty())
+        assertEquals(before, snapshot(temp))
     }
 
     @Test fun serviceLoaderPreviewThenOneAtomicDecision() {

@@ -1,5 +1,6 @@
 package com.modporter.rules.forge189to1710
 
+import com.modporter.core.pipeline.AnalyzeOnPreviewCopy
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -61,7 +62,7 @@ internal inline fun requireInput(valid: Boolean, reason: () -> String) {
 internal class BackportPass(
     private val sdk: SdkPair,
     private val beforeInstall: (Path) -> Unit = {},
-) : Pass {
+) : AnalyzeOnPreviewCopy {
     override val name = "Forge 1.8.9 to 1.7.10 backport"
     override val order = 100
     override val migratesBuildRoot = true

@@ -1,5 +1,6 @@
 package com.modporter.routes
 
+import com.modporter.core.pipeline.AnalyzeOnPreviewCopy
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
@@ -33,7 +34,11 @@ object MigrationEngine {
         val passes = rulePacks.flatMap { RulePacks.create(it, context, options) }
         val name = "${context.source.platform} → ${context.target.platform}"
         if (dryRun && rulePacks.any { RulePacks.descriptor(it).previewOnProjectCopy }) {
-            return previewOnCopy(project, Pipeline(passes, Confidence.LOW, false, name, context), confidence)
+            // Multi-pass previews can depend on earlier writes. A standalone planner
+            // can instead avoid creating recovery journals in disposable scratch.
+            val analyzeOnly = passes.any { it is AnalyzeOnPreviewCopy }
+            require(!analyzeOnly || passes.size == 1) { "Analysis on a preview copy requires a standalone pass" }
+            return previewOnCopy(project, Pipeline(passes, Confidence.LOW, analyzeOnly, name, context), confidence)
         }
         return Pipeline(passes, confidence, dryRun, name, context).run(project)
     }
