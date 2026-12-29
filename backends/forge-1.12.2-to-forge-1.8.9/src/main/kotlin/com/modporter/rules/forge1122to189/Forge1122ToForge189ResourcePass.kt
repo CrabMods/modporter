@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -63,7 +64,7 @@ internal class Forge1122ToForge189ResourcePass(
 
         for (root in roots) {
             // 1. mcmod.info (mcversion, acceptedMinecraftVersions, and case-sensitive Forge 1.8.9 modid "Forge" vs 1.12.2 "forge")
-            val mcmod = root.resolve("mcmod.info")
+            val mcmod = ProjectFileJournal.child(root, "mcmod.info")
             if (Files.isRegularFile(mcmod)) {
                 val before = staging.readUtf8(mcmod)
                 val after = Regex("""("mcversion"\s*:\s*")1\.12(?:\.2)?(")""")
@@ -92,7 +93,7 @@ internal class Forge1122ToForge189ResourcePass(
             }
 
             // 2. pack.mcmeta: pack_format 3 -> 2
-            val mcmeta = root.resolve("pack.mcmeta")
+            val mcmeta = ProjectFileJournal.child(root, "pack.mcmeta")
             if (Files.isRegularFile(mcmeta)) {
                 val before = staging.readUtf8(mcmeta)
                 val after = Regex("""("pack_format"\s*:\s*)3\b""")
@@ -108,10 +109,10 @@ internal class Forge1122ToForge189ResourcePass(
             }
 
             // 3. Assets scan: lang file casing + fail-closed refusals for 1.12.2-only JSON systems
-            val assetsDir = root.resolve("assets")
+            val assetsDir = ProjectFileJournal.child(root, "assets")
             if (Files.isDirectory(assetsDir)) {
                 val files = Files.walk(assetsDir).use { s ->
-                    s.filter { Files.isRegularFile(it) }.sorted().toList()
+                    s.filter { Files.isRegularFile(ProjectFileJournal.checked(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) }.sorted().toList()
                 }
                 for (file in files) {
                     val relAssets = assetsDir.relativize(file).toString().replace('\\', '/')
@@ -146,7 +147,10 @@ internal class Forge1122ToForge189ResourcePass(
                                 if (match != null) {
                                     val targetName = "${match.groupValues[1]}_${match.groupValues[2].uppercase()}.lang"
                                     val targetFile = file.parent.resolve(targetName)
-                                    if (targetName != fileName && !Files.exists(targetFile)) {
+                                    if (targetName != fileName) {
+                                        require(Files.notExists(ProjectFileJournal.checked(targetFile), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                                            "Unverified or occupied language destination"
+                                        }
                                         changes += Change(
                                             relProject, 1,
                                             "Rename 1.12.2 lowercase lang file to 1.8.9 pack_format 2 region casing ($targetName)",
@@ -165,11 +169,11 @@ internal class Forge1122ToForge189ResourcePass(
             val mappings = sdkContext.mappings
             val sourceIndex = sdkContext.sourceIndex
             val targetIndex = sdkContext.targetIndex
-            val atDirs = listOf(root, root.resolve("META-INF")).filter { Files.isDirectory(it) }
+            val atDirs = listOf(root, ProjectFileJournal.child(root, "META-INF")).filter { Files.isDirectory(it) }
             for (atDir in atDirs) {
                 Files.list(atDir).use { stream ->
                     stream.filter {
-                        Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") ||
+                        Files.isRegularFile(ProjectFileJournal.checked(it), java.nio.file.LinkOption.NOFOLLOW_LINKS) && (it.fileName.toString().endsWith("_at.cfg") ||
                             it.fileName.toString() == "accesstransformer.cfg")
                     }
                         .sorted()

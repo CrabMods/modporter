@@ -322,9 +322,19 @@ public class SmokeMod implements IWorldGenerator {
     )
 
 
-def _prepare_189_env(env_dir: Path, raw_cache: Path, repo_root: Path, java8: Path, base_env: dict[str, str]) -> dict:
-    """Bootstrap Forge 1.8.9 SDK + offline Maven repo + Gradle 2.7/2.14 into env_dir."""
-    sys.path.insert(0, str(repo_root / "scripts"))
+def _prepare_189_env(
+    env_dir: Path,
+    raw_cache: Path,
+    repo_root: Path,
+    java8: Path,
+    base_env: dict[str, str],
+    *,
+    sdk_only: bool = False,
+) -> dict:
+    """Bootstrap Forge 1.8.9 SDK + offline Maven repo + Gradle 2.7(/2.14) into env_dir."""
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
     import legacy_forge_standalone as legacy
 
     meta_file = env_dir / "env-1.8.9-meta.json"
@@ -335,17 +345,17 @@ def _prepare_189_env(env_dir: Path, raw_cache: Path, repo_root: Path, java8: Pat
         shutil.rmtree(env_dir)
     env_dir.mkdir(parents=True)
 
-    metadata = json.loads(legacy.PIN_FILE.read_bytes())
-    metadata["inputs"] = {
-        name: row for name, row in metadata["inputs"].items()
-        if "1.7.10" not in name and "/ForgeGradle/1.2-" not in name and name != "fixture.zip"
-    }
-    legacy.fetch(raw_cache, sdk_only=False)
+    metadata = legacy.fetch(raw_cache, sdk_only=sdk_only, include_fixture=False)
+    if not sdk_only:
+        metadata["inputs"] = {
+            name: row for name, row in metadata["inputs"].items()
+            if "1.7.10" not in name and "/ForgeGradle/1.2-" not in name and name != "fixture.zip"
+        }
     for name, record in metadata["inputs"].items():
         target = env_dir / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(raw_cache / record["sha256"], target)
-    for ver in ("2.7", "2.14"):
+    for ver in (("2.7",) if sdk_only else ("2.7", "2.14")):
         legacy.extract(env_dir / f"gradle-{ver}-bin.zip", env_dir)
 
     clean_env = {
@@ -441,10 +451,16 @@ task writeClasspath {
     if not (sdk_jar.is_file() and cp_json.is_file()):
         env = {
             k: v for k, v in base_env.items()
-            if k not in {"_JAVA_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS", "JDK_JAVA_OPTIONS", "CLASSPATH"}
+            if k not in {
+                "_JAVA_OPTIONS", "JAVA_TOOL_OPTIONS", "JAVA_OPTS", "GRADLE_OPTS",
+                "JDK_JAVA_OPTIONS", "CLASSPATH", "GRADLE_RO_DEP_CACHE",
+            }
+            and not k.startswith(("MODPORTER_", "SHOWCASE_"))
         }
         env["JAVA_HOME"] = str(java8.parent.parent)
+        env["PATH"] = f"{java8.parent}{os.pathsep}{env.get('PATH', '')}"
         env["GRADLE_USER_HOME"] = str(gradle_home)
+        env.update(HOME=str(sdk_work), USERPROFILE=str(sdk_work), TEMP=str(sdk_work), TMP=str(sdk_work), TMPDIR=str(sdk_work))
         env = _append_java_tool_options(env, f"-Duser.home={sdk_work}", "-Duser.language=en", "-Duser.country=US")
         launch = str(gradle_dir / "lib" / "*")
         _invoke(
@@ -462,9 +478,17 @@ task writeClasspath {
     return sdk_jar.resolve(strict=True), [p for p in cp_files if p != sdk_jar.resolve()]
 
 
-def _bootstrap_paired_sdk(sdk_work: Path, raw_cache: Path, repo_root: Path, java8: Path, base_env: dict[str, str]) -> tuple[Path, dict]:
+def _bootstrap_paired_sdk(
+    sdk_work: Path,
+    raw_cache: Path,
+    repo_root: Path,
+    java8: Path,
+    base_env: dict[str, str],
+    *,
+    sdk_only: bool = False,
+) -> tuple[Path, dict]:
     sdk_work.mkdir(parents=True, exist_ok=True)
-    env_189 = _prepare_189_env(sdk_work / "env-1.8.9", raw_cache, repo_root, java8, base_env)
+    env_189 = _prepare_189_env(sdk_work / "env-1.8.9", raw_cache, repo_root, java8, base_env, sdk_only=sdk_only)
     src_jar, src_libs = _prepare_1122_sdk(sdk_work, raw_cache, repo_root, java8, base_env)
 
     lock_dir = sdk_work / "lock"
@@ -491,6 +515,19 @@ def _bootstrap_paired_sdk(sdk_work: Path, raw_cache: Path, repo_root: Path, java
     lock_path = lock_dir / "sdk.json"
     lock_path.write_text(json.dumps(lock_body, indent=2) + "\n", encoding="utf-8")
     return lock_path, env_189
+
+
+def bootstrap(work: Path, repo_root: Path, java8: Path, base_env: dict[str, str]) -> Path:
+    """Resolve paired forge@1.12.2 and forge@1.8.9 SDKs from public sources for zip_sdk.py."""
+    lock_path, _ = _bootstrap_paired_sdk(
+        work / "sdk",
+        work / "raw-cache",
+        repo_root,
+        java8,
+        base_env,
+        sdk_only=True,
+    )
+    return lock_path
 
 
 def _build_189_project(project_dir: Path, env_189: dict, java8: Path, base_env: dict[str, str], log_path: Path) -> list[Path]:
@@ -556,13 +593,10 @@ def _build_189_project(project_dir: Path, env_189: dict, java8: Path, base_env: 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    producer_group = parser.add_mutually_exclusive_group(required=True)
-    producer_group.add_argument("--jar", type=Path, default=None)
-    producer_group.add_argument("--component-zip", type=Path, default=None)
+    parser.add_argument("--distribution", type=Path, required=True)
     parser.add_argument("--route", required=True)
     parser.add_argument("--work", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
-    parser.add_argument("--sdk-lock", type=Path, default=None)
     parser.add_argument("--env-189-meta", type=Path, default=None)
     parser.add_argument("--source", type=Path, default=None)
     parser.add_argument("--java-8", type=Path, default=None)
@@ -572,15 +606,18 @@ def main() -> None:
 
     _check(args.route == ROUTE_ID, f"Unexpected route {args.route}")
     repo_root = Path(__file__).resolve().parents[3]
+    scripts_dir = str(repo_root / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import zip_consumer
+
     work = args.work.resolve()
     work.mkdir(parents=True, exist_ok=True)
-    if args.component_zip is not None:
-        producer_artifact = args.component_zip.resolve(strict=True)
-        producer_kind = "components-zip"
-    else:
-        producer_artifact = args.jar.resolve(strict=True)
-        producer_kind = "all-jar"
-    producer_sha = _sha256(producer_artifact)
+    distribution = args.distribution.resolve(strict=True)
+    producer_sha = _sha256(distribution)
+    cli_root = distribution.parent / "cli"
+    cli = str(zip_consumer.launcher(cli_root))
+    sdk_lock = zip_consumer.prepared_lock(distribution, args.route)
 
     java8 = _resolve_java(
         args.java_8, "MODPORTER_GATE_JAVA_8_HOME", "MODPORTER_JAVA_8_HOME", "JAVA_HOME_8_X64", required_major="1.8"
@@ -595,15 +632,6 @@ def main() -> None:
     )
     raw_cache = (args.cache or Path(os.environ.get("MODPORTER_LEGACY_CACHE", str(work / "raw-cache")))).resolve()
 
-    if args.sdk_lock is not None:
-        sdk_lock = args.sdk_lock.resolve(strict=True)
-        if args.env_189_meta is not None and args.env_189_meta.is_file():
-            env_189 = json.loads(args.env_189_meta.read_bytes())
-        else:
-            env_189 = _prepare_189_env(work / "sdk/env-1.8.9", raw_cache, repo_root, java8, dict(os.environ))
-    else:
-        sdk_lock, env_189 = _bootstrap_paired_sdk(work / "sdk", raw_cache, repo_root, java8, dict(os.environ))
-
     if args.source is not None:
         src_dir = args.source.resolve(strict=True)
     else:
@@ -614,42 +642,20 @@ def main() -> None:
     report_md = work / "report.md"
     rule_report = work / "rules.json"
 
-    cli_env = _append_java_tool_options(
-        dict(
-            os.environ,
-            JAVA_HOME=str(java17.parent.parent),
-            PATH=f"{java17.parent}{os.pathsep}{os.environ.get('PATH', '')}",
-        ),
-        f"-Duser.home={work}",
-        "-Duser.language=en",
-        "-Duser.country=US",
-        "-Dfile.encoding=UTF-8",
+    cli_env = dict(
+        os.environ,
+        JAVA_HOME=str(java17.parent.parent),
+        MODPORTER_JAVA_8_HOME=str(java8.parent.parent),
+        PATH=f"{java17.parent}{os.pathsep}{os.environ.get('PATH', '')}",
     )
-    if args.component_zip is not None:
-        dist_dir = work / "component-dist"
-        if dist_dir.exists():
-            shutil.rmtree(dist_dir)
-        dist_dir.mkdir(parents=True)
-        with zipfile.ZipFile(producer_artifact) as zf:
-            zf.extractall(dist_dir)
-        launcher = dist_dir / ("modporter.cmd" if os.name == "nt" else "modporter")
-        _check(launcher.is_file(), f"Missing launcher {launcher.name} inside {producer_artifact}")
-        if os.name != "nt":
-            launcher.chmod(0o755)
-        port_cmd = [
-            launcher, "port", "--offline", "--experimental",
-            "--from", FROM_PLATFORM, "--to", TO_PLATFORM,
-            "--sdk-lock", sdk_lock, "--src", src_dir, "--out", out_dir,
-            "--report", report_md, "--rule-report", rule_report,
-        ]
-    else:
-        port_cmd = [
-            java17, "-Dfile.encoding=UTF-8", "-jar", producer_artifact, "port", "--offline", "--experimental",
-            "--from", FROM_PLATFORM, "--to", TO_PLATFORM,
-            "--sdk-lock", sdk_lock, "--src", src_dir, "--out", out_dir,
-            "--report", report_md, "--rule-report", rule_report,
-        ]
-    _invoke(port_cmd, work, cli_env, work / "port.log", timeout=600)
+    port_cmd = [
+        cli, "port", "--experimental",
+        "--from", FROM_PLATFORM, "--to", TO_PLATFORM,
+        "--src", str(src_dir), "--out", str(out_dir),
+        "--report", str(report_md), "--rule-report", str(rule_report),
+    ]
+    _invoke(port_cmd, work, cli_env, work / "port.log", timeout=1500)
+    _check(sdk_lock.is_file(), f"Public ZIP launcher did not populate expected SDK cache: {sdk_lock}")
 
     rules_data = json.loads(rule_report.read_bytes())
     _check(
@@ -659,11 +665,16 @@ def main() -> None:
         f"Incomplete or refused conversion for {ROUTE_ID}: see {rule_report}",
     )
 
+    if args.env_189_meta is not None and args.env_189_meta.is_file():
+        env_189 = json.loads(args.env_189_meta.read_bytes())
+    else:
+        env_189 = _prepare_189_env(work / "build-env-1.8.9", raw_cache, repo_root, java8, dict(os.environ), sdk_only=False)
+
     built_jars = _build_189_project(out_dir, env_189, java8, dict(os.environ), work / "build-189.log")
     srg_symbols: list[str] = []
     for built in built_jars:
         srg_symbols.extend(_verify_srg_jar(built))
-    _check(_sha256(producer_artifact) == producer_sha, "Producer artifact bytes changed during smoke run")
+    _check(_sha256(distribution) == producer_sha, "Distribution ZIP bytes changed during smoke run")
 
     receipt = {
         "schema": "modporter-component-smoke-v1",
@@ -672,8 +683,8 @@ def main() -> None:
         "to": TO_PLATFORM,
         "passed": True,
         "producer": producer_sha,
-        "producerKind": producer_kind,
-        "sdkLockSha256": _sha256(sdk_lock),
+        "producerKind": "components-zip",
+        "sdkLock": _sha256(sdk_lock),
         "project": out_dir.relative_to(work).as_posix(),
         "report": report_md.relative_to(work).as_posix(),
         "ruleReport": rule_report.relative_to(work).as_posix(),

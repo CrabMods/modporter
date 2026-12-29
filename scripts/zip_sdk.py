@@ -20,6 +20,7 @@ BIN = "java.exe" if os.name == "nt" else "java"
 JDKS = {
     "forge-1.7.10-to-forge-1.8.9": (8,),
     "forge-1.8.9-to-forge-1.12.2": (8,),
+    "forge-1.12.2-to-forge-1.8.9": (8,),
     "forge-1.12.2-to-forge-1.16.5": (8, 17),
     "forge-1.16.5-to-forge-1.18.2": (8, 17),
     "forge-1.18.2-to-forge-1.19.2": (17,),
@@ -98,6 +99,8 @@ def prepare(route, work):
         return Path(data["sdkLock"])
     if route in ("forge-1.7.10-to-forge-1.8.9", "forge-1.8.9-to-forge-1.12.2"):
         return legacy_pair(route, work, java[8])
+    if route == "forge-1.12.2-to-forge-1.8.9":
+        return module(backend / "smoke_runner.py").bootstrap(work, ROOT, java[8], dict(os.environ))
     if route == "forge-1.12.2-to-forge-1.16.5":
         return module(backend / "smoke_runner.py").bootstrap(work, ROOT, java[8], java[17], dict(os.environ))
     if route == "forge-1.16.5-to-forge-1.18.2":

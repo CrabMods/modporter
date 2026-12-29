@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.github.javaparser.ast.CompilationUnit
 import com.github.javaparser.ast.Node
 import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
@@ -290,18 +291,16 @@ internal object Forge1122BackportNameResolution {
                 val openedFields = hashSetOf<Pair<String, String>>()
                 val openedMethods = hashSetOf<Pair<String, String>>()
                 val roots = Forge1122BackportJavaLayout.resourceRoots(projectDir)
-                val dirs = roots.flatMap { root -> listOf(root, root.resolve("META-INF")) }
+                val dirs = roots.flatMap { root -> listOf(root, ProjectFileJournal.child(root, "META-INF")) }
                     .filter { Files.isDirectory(it) }
                 for (dir in dirs) {
                     val files = Files.list(dir).use { s ->
                         s.filter {
-                            Files.isRegularFile(it) && (it.fileName.toString().endsWith("_at.cfg") || it.fileName.toString() == "accesstransformer.cfg")
+                            Files.isRegularFile(ProjectFileJournal.checked(it)) && (it.fileName.toString().endsWith("_at.cfg") || it.fileName.toString() == "accesstransformer.cfg")
                         }.toList()
                     }
                     for (file in files) {
-                        val text = runCatching {
-                            staging?.readUtf8(file) ?: Forge1122BackportJavaLayout.readUtf8(file)
-                        }.getOrDefault("")
+                        val text = staging?.readUtf8(file) ?: Forge1122BackportJavaLayout.readUtf8(file)
                         for (raw in text.lineSequence()) {
                             val stripped = raw.substringBefore('#').trim()
                             if (stripped.isEmpty()) continue

@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
@@ -12,7 +13,6 @@ import com.modporter.registry.SdkPair
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption
 
 /**
  * Shared paired SDK context for one Forge 1.12.2 -> Forge 1.8.9 `--sdk-lock` run.
@@ -43,20 +43,33 @@ internal class Forge1122BackportSdkContext(
      * TypedApiPass -> ValidationPass. Passes 1-3 write and move files ONLY in memory;
      * ValidationPass.apply() flushes to disk once strictly when zero refusals/errors exist.
      */
-    class CrossPassStaging {
-        val writes: LinkedHashMap<Path, String> = linkedMapOf()
-        val moves: LinkedHashMap<Path, Path> = linkedMapOf()
+    class CrossPassStaging(project: Path) {
+        private val inputs = ProjectFileJournal(project)
+        private val utf8Bom = mutableMapOf<Path, Boolean>()
+        private val writes: LinkedHashMap<Path, String> = linkedMapOf()
+        private val moves: LinkedHashMap<Path, Path> = linkedMapOf()
         var blocked: Boolean = false
             private set
 
-        private fun norm(path: Path): Path = path.toAbsolutePath().normalize()
+        private fun norm(path: Path): Path {
+            val full = path.toAbsolutePath()
+            require(full.startsWith(inputs.root) && full != inputs.root) { "Path outside project" }
+            return ProjectFileJournal.checked(full)
+        }
 
         fun stageWrite(path: Path, content: String) {
-            writes[norm(path)] = content
+            val file = norm(path)
+            require(file in utf8Bom && file !in moves) { "Unanalysed or moved write destination" }
+            writes[file] = content
         }
 
         fun stageMove(src: Path, dst: Path) {
-            moves[norm(src)] = norm(dst)
+            val source = norm(src)
+            val destination = norm(dst)
+            require(source !in moves && destination !in moves.values) { "Conflicting resource move" }
+            inputs.readBytes(source)
+            inputs.expectAbsent(destination)
+            moves[source] = destination
         }
 
         fun markBlocked() {
@@ -66,7 +79,11 @@ internal class Forge1122BackportSdkContext(
         fun readUtf8(path: Path): String {
             val n = norm(path)
             writes[n]?.let { return it }
-            return Forge1122BackportJavaLayout.readUtf8(path)
+            val bytes = inputs.readBytes(n)
+            val decoded = Forge1122BackportJavaLayout.decodeUtf8(bytes)
+            utf8Bom[n] = bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() &&
+                bytes[2] == 0xbf.toByte()
+            return decoded
         }
 
         fun exists(path: Path): Boolean {
@@ -77,23 +94,17 @@ internal class Forge1122BackportSdkContext(
             return Files.isRegularFile(path)
         }
 
-        fun flushToDisk() {
+        fun flushToDisk(before: (ProjectFileJournal.Step, Path) -> Unit = { _, _ -> }): Int {
             check(!blocked) { "Refusing to flush blocked Forge 1.12.2 -> 1.8.9 staging transaction" }
-            for ((path, content) in writes) {
-                Files.createDirectories(path.parent)
-                Files.writeString(path, content, UTF_8)
+            val encoded = writes.mapValues { (path, content) ->
+                val output = if (utf8Bom.getValue(path)) "\uFEFF$content" else content
+                output.encodeToByteArray(throwOnInvalidSequence = true)
             }
-            for ((src, dst) in moves) {
-                if (Files.isRegularFile(src)) {
-                    val tmp = Files.createTempFile(src.parent, "modporter-lang-", ".tmp")
-                    Files.move(src, tmp, StandardCopyOption.REPLACE_EXISTING)
-                    Files.move(tmp, dst, StandardCopyOption.REPLACE_EXISTING)
-                }
-            }
-            clear()
+            return inputs.commit(encoded, moves, before)
         }
 
         fun clear() {
+            utf8Bom.clear()
             writes.clear()
             moves.clear()
             blocked = false
@@ -103,10 +114,10 @@ internal class Forge1122BackportSdkContext(
     private val stagingByProject = linkedMapOf<Path, CrossPassStaging>()
 
     fun stagingFor(project: Path): CrossPassStaging =
-        stagingByProject.getOrPut(project.toAbsolutePath().normalize()) { CrossPassStaging() }
+        stagingByProject.getOrPut(project.toAbsolutePath().normalize()) { CrossPassStaging(project) }
 
     fun resetStagingFor(project: Path): CrossPassStaging =
-        CrossPassStaging().also { stagingByProject[project.toAbsolutePath().normalize()] = it }
+        CrossPassStaging(project).also { stagingByProject[project.toAbsolutePath().normalize()] = it }
 
     fun clearStagingFor(project: Path) {
         stagingByProject.remove(project.toAbsolutePath().normalize())?.clear()
@@ -131,7 +142,7 @@ internal class Forge1122BackportSdkContext(
             .setCharacterEncoding(UTF_8)
             .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_8)
         for (rel in Forge1122BackportJavaLayout.sourceRoots(project, includeTests = false, resources = false)) {
-            val dir = project.resolve(rel)
+            val dir = ProjectFileJournal.child(project, rel)
             if (Files.isDirectory(dir)) {
                 solver.add(JavaParserTypeSolver(dir, cfg))
             }

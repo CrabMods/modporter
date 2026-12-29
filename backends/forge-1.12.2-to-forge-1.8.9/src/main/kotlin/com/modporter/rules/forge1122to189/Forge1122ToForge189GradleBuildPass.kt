@@ -1,5 +1,10 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslStatement
+import com.modporter.core.pipeline.GradleDslTextEdit
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.PassResult
@@ -116,9 +121,9 @@ internal class Forge1122ToForge189GradleBuildPass(
         }
 
         val buildRel = Path.of("build.gradle")
-        val buildFile = project.resolve(buildRel)
+        val buildFile = ProjectFileJournal.child(project, "build.gradle")
         if (Files.isRegularFile(buildFile)) {
-            val before = Forge1122BackportJavaLayout.readUtf8(buildFile)
+            val before = staging.readUtf8(buildFile)
             val scriptState = ScriptInspectionState()
             inspectBuildAndAppliedScripts(project, buildFile, before, buildRel, refusals, hashSetOf(), scriptState)
             if (scriptState.hasThirdPartyDependencies) {
@@ -141,12 +146,12 @@ internal class Forge1122ToForge189GradleBuildPass(
         }
 
         val propFiles = Files.list(project).use { stream ->
-            stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".properties") }
+            stream.filter { it.fileName.toString().endsWith(".properties") && Files.isRegularFile(ProjectFileJournal.checked(it)) }
                 .sorted()
                 .toList()
         }
         for (propFile in propFiles) {
-            val before = Forge1122BackportJavaLayout.readUtf8(propFile)
+            val before = staging.readUtf8(propFile)
             val after = rewriteProperties(before)
             if (after != before) {
                 changes += Change(
@@ -158,9 +163,9 @@ internal class Forge1122ToForge189GradleBuildPass(
             }
         }
 
-        val wrapperProps = project.resolve("gradle/wrapper/gradle-wrapper.properties")
+        val wrapperProps = ProjectFileJournal.child(project, "gradle/wrapper/gradle-wrapper.properties")
         if (Files.isRegularFile(wrapperProps)) {
-            val before = Forge1122BackportJavaLayout.readUtf8(wrapperProps)
+            val before = staging.readUtf8(wrapperProps)
             val after = rewriteWrapperProperties(before)
             if (after != before) {
                 changes += Change(
@@ -225,23 +230,22 @@ internal class Forge1122ToForge189GradleBuildPass(
         visited: MutableSet<Path>,
         state: ScriptInspectionState,
     ) {
-        val canonical = runCatching { scriptFile.toRealPath() }.getOrElse { scriptFile.toAbsolutePath().normalize() }
+        val canonical = ProjectFileJournal.checked(scriptFile)
         if (!visited.add(canonical)) return
         inspectUnsupportedDependenciesAndRepos(project, source, relPath, refusals, state)
 
         // Recursively inspect local `apply from: '<relative>.gradle'` scripts inside the project root
         val uncommented = SourceMask.mask(source, literals = false)
-        val projectReal = runCatching { project.toRealPath() }.getOrElse { project.toAbsolutePath().normalize() }
+        val projectReal = ProjectFileJournal.checked(project)
         val localApplyRe = Regex("""(?m)^[ \t]*apply\s+from\s*:\s*['"]([^'"]+\.gradle)['"]""")
         for (m in localApplyRe.findAll(uncommented)) {
             val target = m.groupValues[1]
             if (target.startsWith("http://") || target.startsWith("https://")) continue
-            val resolved = scriptFile.parent.resolve(target).normalize()
-            if (!Files.isRegularFile(resolved)) continue
-            val resolvedReal = runCatching { resolved.toRealPath() }.getOrElse { resolved.toAbsolutePath().normalize() }
-            if (!resolvedReal.startsWith(projectReal)) continue
+            val resolvedReal = ProjectFileJournal.child(canonical.parent, target)
+            require(resolvedReal.startsWith(projectReal)) { "Script outside project" }
+            if (!Files.isRegularFile(resolvedReal)) continue
             val childRel = projectReal.relativize(resolvedReal)
-            val childSrc = Forge1122BackportJavaLayout.readUtf8(resolvedReal)
+            val childSrc = sdkContext.stagingFor(project).readUtf8(resolvedReal)
             inspectBuildAndAppliedScripts(project, resolvedReal, childSrc, childRel, refusals, visited, state)
         }
     }
@@ -354,13 +358,13 @@ internal class Forge1122ToForge189GradleBuildPass(
                     if (dirMatch == null) {
                         true
                     } else {
-                        val dirPath = project.resolve(dirMatch.groupValues[1]).normalize()
+                        val dirPath = ProjectFileJournal.child(project, dirMatch.groupValues[1])
                         if (!Files.isDirectory(dirPath)) {
                             false
                         } else {
                             val archives = Files.walk(dirPath).use { stream ->
                                 stream.filter { p ->
-                                    Files.isRegularFile(p) && (p.fileName.toString().endsWith(".jar") || p.fileName.toString().endsWith(".zip"))
+                                    Files.isRegularFile(ProjectFileJournal.checked(p)) && (p.fileName.toString().endsWith(".jar") || p.fileName.toString().endsWith(".zip"))
                                 }.toList()
                             }
                             val nonSdkArchives = archives.filter { sha256Hex(it) !in sourceSdkJarSha256s }
@@ -675,38 +679,52 @@ internal class Forge1122ToForge189GradleBuildPass(
         return result
     }
 
-    /**
-     * Strips official ForgeGradle 3+/5+ MDK `sourceSets.all { ... output.resourcesDir = ... classesDirs ... }`
-     * and `sourceSets.each { ... layout.buildDirectory ... output.resourcesDir = ... }` IDE-debug merge blocks,
-     * which use Gradle 4+/5+ APIs absent in Gradle 2.14 and are unnecessary under ForgeGradle 2.1.
-     */
-    private fun stripFg3SourceSetMergeBlocks(source: String): String {
-        val masked = SourceMask.mask(source, literals = false)
-        val headerRe = Regex("""(?m)^[ \t]*sourceSets\.(?:all|each)[ \t]*\{""")
-        val removals = mutableListOf<IntRange>()
-        for (m in headerRe.findAll(masked)) {
-            val span = findBlockSpanFromOpen(masked, m.range.last) ?: continue
-            val body = masked.substring(m.range.last + 1, span.last)
-            val isMdkMerge = "output.resourcesDir" in body && ("classesDirs" in body || "layout.buildDirectory" in body)
-            if (isMdkMerge) {
-                var end = span.last + 1
-                while (end < source.length && (source[end] == ' ' || source[end] == '\t')) end++
-                if (end < source.length && source[end] == '\r') end++
-                if (end < source.length && source[end] == '\n') end++
-                removals += m.range.first until end
+    /** Match complete MDK assignments. Never consume a surrounding block or its other declarations. */
+    internal fun stripFg3SourceSetMergeBlocks(source: String): String {
+        val doc = GradleDslParser.parse(source, GradleDslDialect.GROOVY)
+        require(doc.diagnostics.isEmpty()) { "Cannot prove Gradle source set scope" }
+        val edits = mutableListOf<GradleDslTextEdit>()
+        fun remove(stmt: GradleDslStatement) {
+            edits.add(GradleDslTextEdit(stmt.startOffset, stmt.endOffset, ""))
+        }
+        fun GradleDslStatement.matches(target: String, value: String): Boolean =
+            trailingBlock == null && assignmentTarget == target &&
+                tokens.dropWhile { it.text != "=" }.drop(1).joinToString("") { it.text } == value
+
+        for (owner in doc.topLevelBlocks) {
+            if (owner.closureParameters.isNotEmpty()) continue
+            val statements = owner.statements
+            when (owner.qualifiedHeader) {
+                "sourceSets.all", "sourceSets.each" -> {
+                    for (stmt in statements) {
+                        if (stmt.matches("it.output.resourcesDir", "it.output.classesDirs.getFiles().iterator().next()") ||
+                            stmt.matches("output.resourcesDir", "java.outputDir")) remove(stmt)
+                    }
+                    // The three statements share one local. Reject additional uses before removing its definition.
+                    for ((idx, declaration) in statements.withIndex()) {
+                        if (declaration.trailingBlock != null) continue
+                        val tokens = declaration.tokens.map { it.text }
+                        if (tokens.take(9) != listOf("def", "dir", "=", "layout", ".", "buildDirectory", ".", "file", "(")) continue
+                        if (tokens.drop(10) != listOf(")", ".", "get", "(", ")", ".", "asFile")) continue
+                        if (tokens[9] !in setOf("\"sourcesSets/\$it.name\"", "\"sourceSets/\$it.name\"")) continue
+                        if (statements.getOrNull(idx + 1)?.matches("it.output.resourcesDir", "dir") != true ||
+                            statements.getOrNull(idx + 2)?.matches("it.java.outputDir", "dir") != true) continue
+                        require(statements.indices.none { other ->
+                            other !in idx..idx + 2 && Regex("""\bdir\b""").containsMatchIn(statements[other].rawText)
+                        }) { "MDK output directory is also used by another declaration" }
+                        statements.subList(idx, idx + 3).forEach(::remove)
+                    }
+                }
+                "sourceSets", "sourceSets.main" -> {
+                    val main = if (owner.qualifiedHeader == "sourceSets.main") listOf(owner)
+                        else owner.childBlocks.filter { it.qualifiedHeader == "main" && it.closureParameters.isEmpty() }
+                    for (block in main) {
+                        block.statements.filter { it.matches("output.resourcesDir", "java.outputDir") }.forEach(::remove)
+                    }
+                }
             }
         }
-        var result = source
-        for (range in removals.sortedByDescending { it.first }) {
-            result = result.substring(0, range.first) + result.substring(range.last + 1)
-        }
-        // Gradle 4.0+ `output.resourcesDir = java.outputDir` is an IDE merge workaround absent in Gradle 2.14
-        // (pointing resourcesDir at classesDir in Gradle 2.14 duplicates .class entries in jar/reobfJar).
-        result = result.replace(
-            Regex("""(?m)(?:^[ \t]*)?output\.resourcesDir\s*=\s*java\.outputDir[ \t]*;?[ \t]*\r?\n?"""),
-            "",
-        )
-        return result
+        return GradleDslParser.applyEdits(source, edits)
     }
 
     private fun rewriteMinecraftBlock(source: String, nl: String): Pair<String, List<String>> {

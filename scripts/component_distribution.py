@@ -140,7 +140,7 @@ def sdk_files(catalog):
         paths.add(prefix + "component.json")
         if route.startswith("fabric-"):
             paths.add(prefix + "validation/prepare_sdk.py")
-        if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2"}:
+        if route in {"forge-1.12.2-to-forge-1.16.5", "forge-1.16.5-to-forge-1.18.2", "forge-1.12.2-to-forge-1.8.9"}:
             paths.add(prefix + "validation/smoke_runner.py")
     return sorted(paths)
 

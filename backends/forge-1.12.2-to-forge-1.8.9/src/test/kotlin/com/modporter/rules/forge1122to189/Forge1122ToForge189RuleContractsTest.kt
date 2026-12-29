@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ProjectFileJournal.Step
 import com.modporter.platforms.PlatformCoordinate
 import com.modporter.registry.SdkPair
 import com.modporter.routes.MigrationEngine
@@ -3295,5 +3296,103 @@ public class DupCmd extends CommandBase {
         valPass.apply(badAtProj)
         assertEquals(unusedRepoBuild, Files.readString(badAtProj.resolve("build.gradle"), UTF_8))
         assertEquals(badAtText, Files.readString(badAtMeta.resolve("bad_at.cfg"), UTF_8))
+    }
+
+    @Test
+    fun `language publication faults never displace the original or retain earlier edits`(@TempDir tmp: Path) {
+        for (phase in listOf(Step.INSTALL, Step.DELETE)) {
+            val root = Files.createDirectory(tmp.resolve(phase.name))
+            val edited = Files.writeString(root.resolve("pack.mcmeta"), "original")
+            val src = Files.write(root.resolve("en_us.lang"), byteArrayOf(0, -1, 10))
+            val dst = root.resolve("en_US.lang")
+            val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
+            assertEquals("original", staging.readUtf8(edited))
+            staging.stageWrite(edited, "changed")
+            staging.stageMove(src, dst)
+            assertFailsWith<java.io.IOException> {
+                staging.flushToDisk { step, path ->
+                    if (step == phase && path == (if (phase == Step.INSTALL) dst else src)) {
+                        assertEquals("changed", Files.readString(edited))
+                        assertTrue(Files.isRegularFile(src))
+                        if (step == Step.DELETE) assertEquals(-1L, Files.mismatch(src, dst))
+                        throw java.io.IOException("injected move failure")
+                    }
+                }
+            }
+            assertEquals("original", Files.readString(edited))
+            assertTrue(Files.readAllBytes(src).contentEquals(byteArrayOf(0, -1, 10)))
+            assertFalse(Files.exists(dst))
+            assertEquals(2L, Files.list(root).use { it.count() })
+        }
+    }
+
+    @Test
+    fun `source links and a destination ancestor swapped during install are refused`(@TempDir tmp: Path) {
+        val root = Files.createDirectory(tmp.resolve("project"))
+        val outside = Files.createDirectory(tmp.resolve("outside"))
+        val external = Files.writeString(outside.resolve("Example.java"), "class Example {}")
+        val sources = Files.createDirectories(root.resolve("src/main/java"))
+        val alias = Files.createSymbolicLink(sources.resolve("Example.java"), external)
+        assertFailsWith<IllegalArgumentException> { Forge1122BackportJavaLayout.javaFiles(root) }
+        Files.delete(alias)
+        val linked = Files.createSymbolicLink(root.resolve("java"), outside)
+        assertFailsWith<IllegalArgumentException> { Forge1122BackportJavaLayout.javaFiles(root) }
+        Files.delete(linked)
+        val staging = Forge1122BackportSdkContext.CrossPassStaging(root)
+        val src = Files.writeString(root.resolve("en_us.lang"), "key=source")
+        val target = Files.createDirectory(root.resolve("target"))
+        val dst = target.resolve("en_US.lang")
+        assertFailsWith<IllegalArgumentException> { staging.stageMove(src, outside.resolve("unowned.lang")) }
+        staging.stageMove(src, dst)
+        assertFailsWith<IllegalArgumentException> {
+            staging.flushToDisk { step, path ->
+                if (step == Step.INSTALL && path == dst) {
+                    Files.move(target, root.resolve("saved"))
+                    Files.createSymbolicLink(target, outside)
+                }
+            }
+        }
+        assertEquals("key=source", Files.readString(src))
+        assertEquals("class Example {}", Files.readString(external))
+        assertEquals(1L, Files.list(outside).use { it.count() })
+    }
+
+    @Test
+    fun `malformed UTF8 is refused and a valid BOM round trips`(@TempDir tmp: Path) {
+        val file = Files.write(tmp.resolve("Example.java"), byteArrayOf(0xc3.toByte(), 0x28))
+        assertFailsWith<java.nio.charset.CharacterCodingException> { Forge1122BackportJavaLayout.readUtf8(file) }
+        Files.writeString(file, "\uFEFFclass Example {}")
+        val staging = Forge1122BackportSdkContext.CrossPassStaging(tmp)
+        assertEquals("class Example {}", staging.readUtf8(file))
+        staging.stageWrite(file, "class Updated {}")
+        assertEquals(0, staging.flushToDisk())
+        assertEquals("\uFEFFclass Updated {}", Files.readString(file))
+    }
+
+    @Test
+    fun `only exact MDK assignments are removed within their declaring source sets`() {
+        val pass = Forge1122ToForge189GradleBuildPass(Forge1122BackportSdkContext())
+        val direct = "output.resourcesDir = java.outputDir"
+        val merge = "it.output.resourcesDir = it.output.classesDirs.getFiles().iterator().next()"
+        val script = """
+            // $direct
+            def message = '$merge'
+            sourceSets.all { $merge; java.srcDir 'keep'; nested { $direct } }
+            sourceSets { main { $direct; resources.srcDir 'keep' } }
+            sourceSets.each { it.output.resourcesDir = custom(classesDirs) }
+            someTask { $direct }
+        """.trimIndent()
+        val expected = script.replace("$merge; java.srcDir", "; java.srcDir")
+            .replace("$direct; resources.srcDir", "; resources.srcDir")
+        assertEquals(expected, pass.stripFg3SourceSetMergeBlocks(script))
+        val shared = """
+            sourceSets.each {
+                def dir = layout.buildDirectory.file("sourcesSets/${'$'}it.name").get().asFile
+                it.output.resourcesDir = dir
+                it.java.outputDir = dir
+                println dir
+            }
+        """.trimIndent()
+        assertFailsWith<IllegalArgumentException> { pass.stripFg3SourceSetMergeBlocks(shared) }
     }
 }

@@ -1,5 +1,6 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ReportNote
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.CompilationUnit
@@ -105,7 +106,7 @@ internal class Forge1122ToForge189ValidationPass(
 
     override fun analyze(projectDir: Path) = run(projectDir, apply = false)
     override fun apply(projectDir: Path) = run(projectDir, apply = true)
-    override fun finishProject(projectDir: Path) = Unit
+    override fun finishProject(projectDir: Path) = sdkContext.clearStagingFor(projectDir)
 
     private fun run(project: Path, apply: Boolean): PassResult {
         val staging = sdkContext.stagingFor(project)
@@ -249,13 +250,16 @@ internal class Forge1122ToForge189ValidationPass(
             staging.markBlocked()
         }
 
-        // Single atomic commit point across all 4 passes: flush strictly when apply=true AND zero prior/current refusals.
-        if (apply && !staging.blocked && refusals.isEmpty()) {
-            staging.flushToDisk()
+        // Publish only after all four passes agree. Always retire the analysis, including on rollback.
+        val retained = try {
+            if (apply && !staging.blocked) staging.flushToDisk() else 0
+        } finally {
+            sdkContext.clearStagingFor(project)
         }
-        sdkContext.clearStagingFor(project)
-
-        return PassResult(name, emptyList(), refusals = refusals, registeredRuleIds = registeredRuleIds)
+        val notes = if (retained == 0) emptyList() else listOf(
+            ReportNote("Cleanup warning", "Project committed. $retained temporary file(s) retained. See the private log.")
+        )
+        return PassResult(name, emptyList(), notes = notes, refusals = refusals, registeredRuleIds = registeredRuleIds)
     }
 
     private fun validateModMetadataContract(

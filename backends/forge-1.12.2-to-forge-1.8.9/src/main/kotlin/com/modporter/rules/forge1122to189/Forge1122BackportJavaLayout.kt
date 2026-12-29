@@ -1,10 +1,7 @@
 package com.modporter.rules.forge1122to189
 
+import com.modporter.core.pipeline.ProjectFileJournal
 import com.modporter.platforms.SourceMask
-import java.nio.ByteBuffer
-import java.nio.charset.Charset
-import java.nio.charset.CodingErrorAction
-import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
@@ -21,18 +18,13 @@ internal object Forge1122BackportJavaLayout {
     fun javaFiles(project: Path, includeTests: Boolean = false): List<Path> =
         collectFiles(project, sourceRoots(project, includeTests, resources = false), ".java")
 
-    fun resourceRoots(project: Path): List<Path> {
-        val realProject = project.toRealPath()
-        return sourceRoots(project, includeTests = false, resources = true).mapNotNull { name ->
-            val rel = Path.of(name)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) return@mapNotNull null
-            val path = project.resolve(rel)
-            if (Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS) && path.toRealPath().startsWith(realProject)) path else null
-        }
-    }
+    fun resourceRoots(project: Path): List<Path> =
+        sourceRoots(project, includeTests = false, resources = true)
+            .map { ProjectFileJournal.child(project, it) }
+            .filter { Files.isDirectory(it, LinkOption.NOFOLLOW_LINKS) }
 
     fun sourceRoots(project: Path, includeTests: Boolean = false, resources: Boolean = false): List<String> {
-        val build = project.resolve("build.gradle")
+        val build = ProjectFileJournal.child(project, "build.gradle")
         val buildText = if (Files.isRegularFile(build)) readUtf8(build) else ""
         val kind = if (resources) "resources" else "java"
         val mainDefaults = if (resources) listOf("src/main/resources", "resources") else listOf("src/main/java", "java")
@@ -59,7 +51,7 @@ internal object Forge1122BackportJavaLayout {
             val replaced = method == "setSrcDirs" || (rawArgs.startsWith("=") && !isPlusEq)
             val values = rawArgs.removePrefix("+=").removePrefix("=").trim()
                 .removeSurrounding("(", ")").trim().removeSurrounding("[", "]")
-            val paths = sourceNames(values) ?: continue
+            val paths = requireNotNull(sourceNames(values)) { "Unproven Gradle source root" }
             val target = if (isTest) test else configured
             if (replaced) {
                 target.clear()
@@ -71,21 +63,22 @@ internal object Forge1122BackportJavaLayout {
         val ordered = linkedSetOf<String>()
         if (!replacedMain) {
             for (d in mainDefaults) {
-                if (Files.isDirectory(project.resolve(d))) ordered += d
+                if (Files.isDirectory(ProjectFileJournal.child(project, d), LinkOption.NOFOLLOW_LINKS)) ordered += d
             }
         }
         ordered += configured
         for (d in apiDefaults) {
-            if (Files.isDirectory(project.resolve(d))) ordered += d
+            if (Files.isDirectory(ProjectFileJournal.child(project, d), LinkOption.NOFOLLOW_LINKS)) ordered += d
         }
         if (includeTests) {
             for (d in test) {
-                if (Files.isDirectory(project.resolve(d))) ordered += d
+                if (Files.isDirectory(ProjectFileJournal.child(project, d), LinkOption.NOFOLLOW_LINKS)) ordered += d
             }
         }
         if (ordered.isEmpty()) {
             ordered += mainDefaults.first()
         }
+        ordered.forEach { ProjectFileJournal.child(project, it) }
         return ordered.toList()
     }
 
@@ -107,25 +100,18 @@ internal object Forge1122BackportJavaLayout {
     }
 
     private fun sourceNames(raw: String): List<String>? {
-        val out = mutableListOf<String>()
-        for (q in quoted.findAll(raw)) {
-            val cleaned = q.groupValues[2].trim().replace('\\', '/')
-            if (cleaned.isNotEmpty() && !cleaned.startsWith("$")) out += cleaned
-        }
-        return out.takeIf { it.isNotEmpty() }
+        val names = quoted.findAll(raw).map { it.groupValues[2] }.toList()
+        require(quoted.replace(raw, "").all { it.isWhitespace() || it == ',' }) { "Computed Gradle source root" }
+        return names.takeIf { it.isNotEmpty() }
     }
 
     private fun collectFiles(project: Path, roots: List<String>, suffix: String): List<Path> {
-        val realProject = project.toRealPath()
         val found = linkedSetOf<Path>()
         for (relStr in roots) {
-            val rel = Path.of(relStr)
-            if (rel.isAbsolute || rel.any { it.toString() == ".." }) continue
-            val root = project.resolve(rel)
+            val root = ProjectFileJournal.child(project, relStr)
             if (!Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) continue
-            if (!root.toRealPath().startsWith(realProject)) continue
             Files.walk(root).use { stream ->
-                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(suffix) }
+                stream.filter { Files.isRegularFile(ProjectFileJournal.checked(it), LinkOption.NOFOLLOW_LINKS) && it.fileName.toString().endsWith(suffix) }
                     .sorted()
                     .toList()
                     .forEach { found.add(it) }
@@ -134,15 +120,15 @@ internal object Forge1122BackportJavaLayout {
         return found.toList()
     }
 
-    fun readUtf8(path: Path): String {
-        val bytes = Files.readAllBytes(path)
-        for (charset in listOf(StandardCharsets.UTF_8, Charset.forName("windows-1252"), StandardCharsets.ISO_8859_1)) {
-            val decoder = charset.newDecoder()
-                .onMalformedInput(CodingErrorAction.REPORT)
-                .onUnmappableCharacter(CodingErrorAction.REPORT)
-            val decoded = runCatching { decoder.decode(ByteBuffer.wrap(bytes)).toString() }.getOrNull()
-            if (decoded != null) return decoded.removePrefix("\uFEFF")
-        }
-        return String(bytes, StandardCharsets.UTF_8).removePrefix("\uFEFF")
+    /** A UTF-8 BOM is metadata. Preserve it on output, reject undecodable or binary input. */
+    fun decodeUtf8(bytes: ByteArray): String {
+        val text = bytes.decodeToString(throwOnInvalidSequence = true)
+        require('\u0000' !in text) { "Binary or unsupported project encoding" }
+        return text.removePrefix("\uFEFF")
     }
+
+    fun readUtf8(path: Path): String =
+        Files.newInputStream(ProjectFileJournal.checked(path), LinkOption.NOFOLLOW_LINKS).use {
+            decodeUtf8(it.readBytes())
+        }
 }
