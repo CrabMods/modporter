@@ -720,6 +720,149 @@ class Fabric1171MigrationTest {
         }
     }
 
+    private fun checkVerticalFlows(vararg bodies: String) {
+        val original = javaFile.readText()
+        val signature = "int height(World world) { return world.floorOld(); }"
+        for (body in bodies) {
+            val code = "boolean height(World world) { $body }"
+            javaFile.writeText(original.replace(signature, code))
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(original.replace(signature, code.replace("world.floorOld()", "7")))
+            val control = run(preview = true)
+            assertEquals(0, control.totalErrors, "$body\n$control")
+        }
+    }
+
+    @Test fun arrayWritesPrimitiveReadsAndLoopCarriedBindingsCannotHideBounds() {
+        checkVerticalFlows(
+            """
+                Integer[] a = new Integer[1];
+                a[0] = world.floorOld();
+                long h = 32L;
+                h += a[0];
+                return h > 31L;
+            """,
+            """
+                int[] a = { world.floorOld() };
+                return a[0] + 32L > 31L;
+            """,
+            """
+                Integer y = 0;
+                long h = 32L;
+                for (Integer v : new Integer[]{world.floorOld(), 7}) {
+                    h += y;
+                    y = v;
+                }
+                return h > 31L;
+            """
+        )
+    }
+
+    @Test fun descendantReadsRequireProofOnEitherSideOfAnOperator() {
+        checkVerticalFlows(
+            "int[][] a = new int[1][1]; (a[0])[0] = world.floorOld(); return 31L < 32L + a[0][0];",
+            "int[] a = { world.floorOld() }; return -1 < a[0];",
+            "int[] a = { world.floorOld() }; return -a[0] < 1;",
+            "int[] a = { world.floorOld() }; return (long) a[0] + 32L > 31L;",
+            "Integer[] a = { world.floorOld() }; return a[0].longValue() + 32L > 31L;",
+            "int[] a = { world.floorOld() }; a[0] += 32; return a[0] > 31;",
+            "int[][] a = new int[1][1]; int[] row = a[0]; row[0] = world.floorOld(); return a[0][0] > -1;"
+        )
+    }
+
+    @Test fun mutationsReachTheirStorageAndCallbackBindings() {
+        val list = "java.util.List<Integer> a = new java.util.ArrayList<>();"
+        checkVerticalFlows(
+            "$list a.add(world.floorOld()); long h = 32L; for (Integer v : a) h += v; return h > 31L;",
+            "$list a.add(3); a.set(0, world.floorOld()); return a.get(0) + 32L > 31L;",
+            "$list var b = a; b.add(world.floorOld()); return a.get(0) > -1;",
+            "$list a.add(world.floorOld()); return a.stream().anyMatch(v -> v + 32L > 31L);",
+            "$list a.add(world.floorOld()); long[] h = {32L}; a.forEach(v -> h[0] += v); return h[0] > 31L;",
+            """
+                $list
+                java.util.function.Predicate<Integer> test = v -> v + 32L > 31L;
+                var predicate = test;
+                a.add(world.floorOld());
+                return a.stream().anyMatch(predicate);
+            """,
+            """
+                var rows = java.util.List.of(new java.util.ArrayList<Integer>());
+                rows.get(0).add(world.floorOld());
+                return rows.get(0).get(0) > -1;
+            """,
+            """
+                var map = new java.util.HashMap<String, Integer>();
+                map.put("y", world.floorOld());
+                return map.get("y") + 32L > 31L;
+            """,
+            """
+                class Box { int value; void store(int n) { value = n; } int read() { return value; } }
+                Box box = new Box();
+                box.store(world.floorOld());
+                return box.read() + 32L > 31L;
+            """,
+            "int[] a = new int[1]; java.util.Arrays.fill(a, 0, 1, world.floorOld()); return a[0] > -1;",
+            """
+                int[] src = { world.floorOld() }, a = new int[1];
+                System.arraycopy(src, 0, a, 0, 1);
+                return a[0] + 32L > 31L;
+            """
+        )
+    }
+
+    @Test fun fieldsAreTrackedAcrossMethodsAndSourceUnits() {
+        val original = javaFile.readText()
+        val box = javaFile.resolveSibling("Box.java")
+        box.put("package example; class Box { Integer value; boolean check() { return value + 32L > 31L; } }")
+        for (members in listOf(
+            "int y; boolean check() { return y > -1; } void write(World world) { this.y = world.floorOld(); }",
+            "void write(World world, Box box) { box.value = world.floorOld(); }",
+            "int[] a = new int[1]; boolean check() { return a[0] > -1; } " +
+                "void write(World world) { this.a[0] = world.floorOld(); }"
+        )) {
+            val code = original.replace("class Example {", "class Example { $members")
+            javaFile.writeText(code)
+            refused("yarn", "Unresolved vertical bound")
+            javaFile.writeText(code.replace("world.floorOld()", "7"))
+            assertEquals(0, run(preview = true).totalErrors, members)
+        }
+    }
+
+    @Test fun onlyClosedLiteralArraysCanExcludeAnUnrelatedZeroComparison() {
+        val original = javaFile.readText()
+        fun body(code: String) = javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }",
+            "boolean height(World world, int input) { $code }"))
+        body("int[] a = { input }; return a[0] > 0;")
+        refused("yarn", "Fixed vertical bound")
+        body("int[] a = { 3 }; a[0] = input; for (int v : a) if (v > 0) return true; return false;")
+        refused("yarn", "Fixed vertical bound")
+        body("int[] a = { 3, 7 }; for (int v : a) if (v > 0) return a[0] > 0; return false;")
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
+    }
+
+    @Test fun independentArraysIndicesLoopsAndCallbacksRemainUnmarkedInWorldCode() {
+        javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            boolean height(World world) {
+                int i = 0;
+                int[] heights = new int[1], plain = { 3 };
+                heights[i] = world.floorOld();
+                int[] other = plain;
+                other = heights;
+                long h = 32L;
+                h += i;
+                for (int v : plain) h += v;
+                { var list = new java.util.ArrayList<Integer>(); list.add(world.floorOld()); }
+                var list = new java.util.ArrayList<Integer>();
+                list.add(plain[0]);
+                return h > 31L && list.stream().anyMatch(v -> v + 32L > 31L);
+            }
+        """.trimIndent()))
+        val result = run()
+        assertEquals(0, result.totalErrors, result.toString())
+        assertTrue("heights[i] = world.floorNew()" in javaFile.readText())
+    }
+
     @Test fun unrelatedLocalsWithTheSameSpellingStayIndependent() {
         val original = javaFile.readText()
         javaFile.writeText(original.replace("int height(World world) { return world.floorOld(); }", """

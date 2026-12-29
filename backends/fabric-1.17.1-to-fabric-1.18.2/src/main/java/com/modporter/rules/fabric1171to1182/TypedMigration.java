@@ -71,11 +71,13 @@ final class TypedMigration {
                 });
             var files = new LinkedHashMap<Path,String>();
             var proof = new LinkedHashMap<Path,List<String>>();
+            var flow = new Visitor.VerticalFlow(task);
+            flow.scan(parsed, null);
+            flow.resolve();
             for (var unit : parsed) {
                 Path file = Path.of(unit.getSourceFile().toUri());
                 String text = Objects.requireNonNull(input.get(file), "Unexpected source unit");
-                var visitor = new Visitor(task, unit, text, side.names(), destination);
-                visitor.discoverLocals();
+                var visitor = new Visitor(task, unit, text, side.names(), destination, flow);
                 visitor.scan(unit, null);
                 files.put(file, visitor.render());
                 proof.put(file, visitor.bindings);
@@ -96,8 +98,7 @@ final class TypedMigration {
         private final NavigableMap<Integer, Edit> edits = new TreeMap<>();
         private record Edit(int end, String value) {}
         private final Map<Tree, Long> constants = new IdentityHashMap<>();
-        private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
-        private final Set<Tree> verticalDescendants = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final VerticalFlow flow;
         // Each stage is sign * y + offset modulo its Java width. Widening sign-extends
         // the int result, so keep that stage separate even if a later long offset cancels it.
         private record Vertical(int sign, long offset, TypeKind width, Vertical narrow) {
@@ -149,12 +150,12 @@ final class TypedMigration {
 
         // A marked expression without a form has an unproved definition (e.g. a mutable alias).
         private final Map<Tree, Vertical> forms = new IdentityHashMap<>();
-        private final Map<Element, Vertical> verticalAliases = new HashMap<>();
-        private final Set<Tree> literalResults = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final Map<Element, Vertical> aliasForms = new HashMap<>();
         private boolean worldScope;
         private Tree fixedBound;
 
-        Visitor(JavacTask task, CompilationUnitTree unit, String text, YarnNames from, YarnNames to) {
+        Visitor(JavacTask task, CompilationUnitTree unit, String text, YarnNames from, YarnNames to, VerticalFlow flow) {
+            this.flow = flow;
             this.trees = Trees.instance(task);
             this.types = task.getTypes();
             this.elements = task.getElements();
@@ -368,79 +369,225 @@ final class TypedMigration {
             if (worldScope && fixedBound != null) throw reject(fixedBound, "Fixed vertical bound");
         }
 
-        // Index definitions separately from validation: replaying the editing visitor would
-        // duplicate bindings and edits. javac symbols distinguish scopes, including shadowed
-        // locals, while a captured local still refers to the original declaration.
-        private void discoverLocals() {
-            Map<Tree, Element> definitions = new IdentityHashMap<>();
-            Map<Element, List<TreePath>> uses = new HashMap<>();
-            Set<Element> assigned = new HashSet<>();
-            Deque<TreePath> pending = new ArrayDeque<>();
-            new TreePathScanner<Void, Void>() {
-                private void define(Element target, ExpressionTree value, boolean assignment) {
-                    if (value == null || !(target instanceof VariableElement) || target.getKind().isField()) return;
-                    definitions.put(value, target);
-                    if (assignment) assigned.add(target);
-                }
+        // Index all source units before validating any of them. A field may be read before
+        // its declaration or written in a different unit. Never replay edits during discovery.
+        private static final class VerticalFlow extends TreePathScanner<Void, Void> {
+            private final Trees trees;
+            private final Elements elements;
+            private final Map<Tree, Set<Element>> definitions = new IdentityHashMap<>();
+            private final Map<Tree, Set<Element>> mutations = new IdentityHashMap<>();
+            private final Map<Tree, Set<Element>> callbacks = new IdentityHashMap<>();
+            private final Map<Element, Set<Element>> parameters = new HashMap<>();
+            private final Map<Element, Set<Element>> aliases = new HashMap<>();
+            private final Map<Element, List<TreePath>> uses = new HashMap<>();
+            private final Map<Element, TreePath> iterables = new HashMap<>();
+            private final Map<Element, NewArrayTree> localArrays = new HashMap<>();
+            private final Set<Element> assigned = new HashSet<>();
+            private final Set<Tree> literalResults = Collections.newSetFromMap(new IdentityHashMap<>());
+            private final Set<Tree> vertical = Collections.newSetFromMap(new IdentityHashMap<>());
+            private final Set<Element> tainted = new HashSet<>();
+            private final Deque<TreePath> pending = new ArrayDeque<>();
 
-                @Override public Void visitVariable(VariableTree node, Void p) {
-                    define(trees.getElement(getCurrentPath()), node.getInitializer(), false);
-                    return super.visitVariable(node, p);
-                }
+            VerticalFlow(JavacTask task) {
+                trees = Trees.instance(task);
+                elements = task.getElements();
+            }
 
-                @Override public Void visitAssignment(AssignmentTree node, Void p) {
-                    define(trees.getElement(new TreePath(getCurrentPath(), node.getVariable())),
-                        node.getExpression(), true);
-                    return super.visitAssignment(node, p);
-                }
+            private void define(Element target, ExpressionTree value, boolean mutable) {
+                if (value == null || !(target instanceof VariableElement)) return;
+                definitions.computeIfAbsent(value, ignored -> new HashSet<>()).add(target);
+                if (mutable || target.getKind().isField()) assigned.add(target);
+            }
 
-                private void read() {
-                    TreePath path = getCurrentPath();
-                    Element symbol = trees.getElement(path);
-                    if (symbol instanceof VariableElement && !symbol.getKind().isField()) {
-                        uses.computeIfAbsent(symbol, ignored -> new ArrayList<>()).add(path);
-                    } else if (symbol instanceof VariableElement && verticalSource(symbol)) {
-                        pending.add(path);
-                    }
-                }
-
-                @Override public Void visitIdentifier(IdentifierTree node, Void p) {
-                    read();
-                    return super.visitIdentifier(node, p);
-                }
-
-                @Override public Void visitMemberSelect(MemberSelectTree node, Void p) {
-                    read();
-                    return super.visitMemberSelect(node, p);
-                }
-
-                @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
-                    TreePath path = getCurrentPath();
-                    if (trees.getElement(path) instanceof ExecutableElement method) {
-                        if (verticalSource(method) && numericResult(trees.getTypeMirror(path))) pending.add(path);
-                        else if (returnsLiteral(node, method)) literalResults.add(node);
-                    }
-                    return super.visitMethodInvocation(node, p);
-                }
-            }.scan(unit, null);
-
-            // Least fixed point. Each symbol enqueues its uses at most once and each
-            // ancestor is expanded once, even for cyclic assignments in nested loops.
-            Set<Element> tainted = new HashSet<>();
-            Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-            while (!pending.isEmpty()) {
-                for (TreePath path = pending.removeFirst(); path != null; path = path.getParentPath()) {
+            // Subscripts select storage, never the index variable. Stop at the bound field
+            // (including this.x), so writes cannot taint every member of the enclosing class.
+            private TreePath storage(TreePath path) {
+                while (true) {
                     Tree node = path.getLeaf();
-                    if (node instanceof MethodTree || node instanceof ClassTree ||
-                            literalResults.contains(node) || !seen.add(node)) break;
-                    Element target = definitions.get(node);
-                    if (target != null && tainted.add(target)) {
-                        pending.addAll(uses.getOrDefault(target, List.of()));
-                        // Only mutable aliases need seeding before their first read. A declaration
-                        // alone can still supply a proved width and affine form during validation.
-                        if (assigned.contains(target) && target.asType().getKind() != TypeKind.BOOLEAN) {
-                            verticalAliases.put(target, null);
+                    if (node instanceof ParenthesizedTree group) path = new TreePath(path, group.getExpression());
+                    else if (node instanceof TypeCastTree cast) path = new TreePath(path, cast.getExpression());
+                    else if (node instanceof ArrayAccessTree array) path = new TreePath(path, array.getExpression());
+                    else return path;
+                }
+            }
+
+            private Element variable(TreePath path) {
+                Element symbol = trees.getElement(path);
+                if (!(symbol instanceof VariableElement) || symbol.getSimpleName().contentEquals("this") ||
+                        symbol.getSimpleName().contentEquals("super")) return null;
+                return symbol;
+            }
+
+            private void mutate(TreePath destination, ExpressionTree value) {
+                TreePath base = storage(destination);
+                Element target = variable(base);
+                if (target != null) {
+                    mutations.computeIfAbsent(value, ignored -> new HashSet<>()).add(target);
+                }
+                if (base.getLeaf() instanceof MemberSelectTree field && target != null &&
+                        !target.getModifiers().contains(Modifier.STATIC)) {
+                    mutate(new TreePath(base, field.getExpression()), value);
+                } else if (base.getLeaf() instanceof ConditionalExpressionTree choice) {
+                    mutate(new TreePath(base, choice.getTrueExpression()), value);
+                    mutate(new TreePath(base, choice.getFalseExpression()), value);
+                } else if (base.getLeaf() instanceof MethodInvocationTree call &&
+                        call.getMethodSelect() instanceof MemberSelectTree select &&
+                        trees.getElement(base) instanceof ExecutableElement method &&
+                        !method.getModifiers().contains(Modifier.STATIC)) {
+                    // A nested receiver such as rows.get(i).add(y) may expose shared storage.
+                    mutate(new TreePath(new TreePath(base, select), select.getExpression()), value);
+                }
+            }
+
+            // References share writes even when the alias was created before the mutation.
+            // Rebinding an alias alone must not taint the object it used to reference.
+            private void alias(Element target, TreePath value) {
+                if (!(target instanceof VariableElement) || target.asType().getKind().isPrimitive()) return;
+                TreePath base = storage(value);
+                if (base.getLeaf() instanceof ConditionalExpressionTree choice) {
+                    alias(target, new TreePath(base, choice.getTrueExpression()));
+                    alias(target, new TreePath(base, choice.getFalseExpression()));
+                } else if (base.getLeaf() instanceof LambdaExpressionTree lambda) {
+                    for (VariableTree parameter : lambda.getParameters()) {
+                        parameters.computeIfAbsent(target, ignored -> new HashSet<>())
+                            .add(trees.getElement(new TreePath(base, parameter)));
+                    }
+                } else {
+                    Element source = variable(base);
+                    if (source != null) aliases.computeIfAbsent(target, ignored -> new HashSet<>()).add(source);
+                }
+            }
+
+            @Override public Void visitVariable(VariableTree node, Void p) {
+                Element target = trees.getElement(getCurrentPath());
+                define(target, node.getInitializer(), false);
+                if (node.getInitializer() instanceof NewArrayTree array && target != null &&
+                        target.getKind() == ElementKind.LOCAL_VARIABLE) localArrays.put(target, array);
+                if (node.getInitializer() != null) alias(target, new TreePath(getCurrentPath(), node.getInitializer()));
+                return super.visitVariable(node, p);
+            }
+
+            @Override public Void visitAssignment(AssignmentTree node, Void p) {
+                TreePath lhs = new TreePath(getCurrentPath(), node.getVariable());
+                while (lhs.getLeaf() instanceof ParenthesizedTree group) lhs = new TreePath(lhs, group.getExpression());
+                if (lhs.getLeaf() instanceof ArrayAccessTree) {
+                    mutate(lhs, node.getExpression());
+                } else {
+                    Element target = variable(lhs);
+                    define(target, node.getExpression(), true);
+                    alias(target, new TreePath(getCurrentPath(), node.getExpression()));
+                    if (lhs.getLeaf() instanceof MemberSelectTree field && target != null &&
+                            !target.getModifiers().contains(Modifier.STATIC)) {
+                        mutate(new TreePath(lhs, field.getExpression()), node.getExpression());
+                    }
+                }
+                return super.visitAssignment(node, p);
+            }
+
+            @Override public Void visitEnhancedForLoop(EnhancedForLoopTree node, Void p) {
+                Element target = trees.getElement(new TreePath(getCurrentPath(), node.getVariable()));
+                define(target, node.getExpression(), true);
+                TreePath iterable = new TreePath(getCurrentPath(), node.getExpression());
+                iterables.put(target, iterable);
+                alias(target, iterable);
+                return super.visitEnhancedForLoop(node, p);
+            }
+
+            private void read() {
+                TreePath path = getCurrentPath();
+                Element symbol = trees.getElement(path);
+                if (symbol instanceof VariableElement) {
+                    uses.computeIfAbsent(symbol, ignored -> new ArrayList<>()).add(path);
+                    if (verticalSource(symbol, elements)) pending.add(path);
+                }
+            }
+
+            @Override public Void visitIdentifier(IdentifierTree node, Void p) {
+                read();
+                return super.visitIdentifier(node, p);
+            }
+
+            @Override public Void visitMemberSelect(MemberSelectTree node, Void p) {
+                read();
+                return super.visitMemberSelect(node, p);
+            }
+
+            private void bindLambda(TreePath argument, ExpressionTree receiver) {
+                argument = storage(argument);
+                Tree node = argument.getLeaf();
+                if (node instanceof LambdaExpressionTree lambda) {
+                    for (VariableTree parameter : lambda.getParameters()) {
+                        define(trees.getElement(new TreePath(argument, parameter)), receiver, true);
+                    }
+                } else if (node instanceof ConditionalExpressionTree choice) {
+                    bindLambda(new TreePath(argument, choice.getTrueExpression()), receiver);
+                    bindLambda(new TreePath(argument, choice.getFalseExpression()), receiver);
+                } else {
+                    Element symbol = variable(argument);
+                    if (symbol != null) callbacks.computeIfAbsent(receiver, ignored -> new HashSet<>()).add(symbol);
+                }
+            }
+
+            @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
+                TreePath path = getCurrentPath();
+                if (trees.getElement(path) instanceof ExecutableElement method) {
+                    if (verticalSource(method, elements) && numericResult(trees.getTypeMirror(path))) pending.add(path);
+                    else if (returnsLiteral(node, method, trees)) literalResults.add(node);
+                    var args = node.getArguments();
+                    if (method.getModifiers().contains(Modifier.STATIC)) {
+                        String owner = ((TypeElement) method.getEnclosingElement()).getQualifiedName().toString();
+                        switch (owner + "." + method.getSimpleName()) {
+                            case "java.lang.System.arraycopy" -> mutate(new TreePath(path, args.get(2)), args.get(0));
+                            case "java.util.Arrays.fill", "java.util.Arrays.setAll", "java.util.Arrays.parallelSetAll",
+                                 "java.util.Collections.fill", "java.util.Collections.copy" ->
+                                mutate(new TreePath(path, args.get(0)), args.get(args.size() - 1));
+                            case "java.util.Collections.addAll" -> {
+                                for (int i = 1; i < args.size(); i++) mutate(new TreePath(path, args.get(0)), args.get(i));
+                            }
                         }
+                    } else if (node.getMethodSelect() instanceof MemberSelectTree select) {
+                        TreePath receiver = new TreePath(new TreePath(path, select), select.getExpression());
+                        for (ExpressionTree arg : args) {
+                            mutate(receiver, arg);
+                            bindLambda(new TreePath(path, arg), select.getExpression());
+                        }
+                    }
+                }
+                return super.visitMethodInvocation(node, p);
+            }
+
+            private void taint(Element target) {
+                if (tainted.add(target)) pending.addAll(uses.getOrDefault(target, List.of()));
+            }
+
+            private void followAliases(Set<Element> roots, Set<Element> seen, java.util.function.Consumer<Element> visit) {
+                if (roots == null) return;
+                Deque<Element> work = new ArrayDeque<>(roots);
+                while (!work.isEmpty()) {
+                    Element symbol = work.removeFirst();
+                    if (!seen.add(symbol)) continue;
+                    visit.accept(symbol);
+                    work.addAll(aliases.getOrDefault(symbol, Set.of()));
+                }
+            }
+
+            // Each tree and each symbol per edge kind is expanded at most once.
+            // Cycles through assignments, aliases and callbacks require no cutoff.
+            private void resolve() {
+                Set<Element> mutated = new HashSet<>(), invoked = new HashSet<>();
+                while (!pending.isEmpty()) {
+                    for (TreePath path = pending.removeFirst(); path != null; path = path.getParentPath()) {
+                        Tree node = path.getLeaf();
+                        if (node instanceof MethodTree || node instanceof ClassTree ||
+                                literalResults.contains(node) || !vertical.add(node)) break;
+                        followAliases(mutations.get(node), mutated, target -> {
+                            assigned.add(target);
+                            taint(target);
+                        });
+                        // A tainted receiver supplies callback parameters, not every ordinary argument.
+                        followAliases(callbacks.get(node), invoked, callback ->
+                            parameters.getOrDefault(callback, Set.of()).forEach(this::taint));
+                        definitions.getOrDefault(node, Set.of()).forEach(this::taint);
                     }
                 }
             }
@@ -454,7 +601,7 @@ final class TypedMigration {
 
         // Only a statically exact receiver and a single literal return prove that an
         // unrelated local call discards its inputs. A name such as valueOf proves nothing.
-        private boolean returnsLiteral(MethodInvocationTree call, ExecutableElement method) {
+        private static boolean returnsLiteral(MethodInvocationTree call, ExecutableElement method, Trees trees) {
             if (!(call.getMethodSelect() instanceof MemberSelectTree select) ||
                     !(select.getExpression() instanceof NewClassTree receiver) || receiver.getClassBody() != null) {
                 return false;
@@ -466,42 +613,24 @@ final class TypedMigration {
         }
 
         private boolean hasVertical(Tree tree) {
-            return vertical.contains(tree) || verticalDescendants.contains(tree);
+            return flow.vertical.contains(tree);
         }
 
-        // Record attributed operands bottom-up. Only bound symbols can introduce vertical data.
+        // Provenance is complete before this pass. Only an immutable, proved value can
+        // supply an affine form. A container read never inherits the form of an element.
         @Override public Void scan(Tree tree, Void p) {
             TreePath parent = getCurrentPath();
             super.scan(tree, p);
-            if (parent == null || tree == null) return null;
-            TreePath path = new TreePath(parent, tree);
-            recordOperand(path);
-            // Carry evidence through every AST node, including switch cases and yield statements.
-            // An enclosing expression need not itself be a coordinate or have a proved width.
-            if (hasVertical(tree) && !literalResults.contains(parent.getLeaf()) &&
-                    !(tree instanceof MethodTree || tree instanceof ClassTree)) {
-                verticalDescendants.add(parent.getLeaf());
-            }
+            if (parent != null && tree != null) recordOperand(new TreePath(parent, tree));
             return null;
-        }
-
-        private boolean verticalValue(TreePath target, ExpressionTree value) {
-            return vertical.contains(value) ||
-                (verticalDescendants.contains(value) && trees.getTypeMirror(target).getKind() != TypeKind.BOOLEAN);
         }
 
         private void recordOperand(TreePath path) {
             Tree tree = path.getLeaf();
             TreePath parent = path.getParentPath();
-            if (tree instanceof VariableTree variable && verticalValue(path, variable.getInitializer())) {
+            if (tree instanceof VariableTree variable && hasVertical(variable.getInitializer())) {
                 Element target = trees.getElement(path);
-                // Never replace an unproved loop-carried definition with the initializer's form.
-                if (!verticalAliases.containsKey(target)) verticalAliases.put(target, forms.get(variable.getInitializer()));
-            }
-            if (tree instanceof AssignmentTree assignment && verticalValue(path, assignment.getExpression())) {
-                // A mutable alias may have different definitions on distinct control-flow paths.
-                verticalAliases.put(trees.getElement(new TreePath(path, assignment.getVariable())), null);
-                vertical.add(tree);
+                if (!flow.assigned.contains(target)) aliasForms.put(target, forms.get(variable.getInitializer()));
             }
             if (tree instanceof CompoundAssignmentTree update &&
                     (hasVertical(update.getVariable()) || hasVertical(update.getExpression()))) {
@@ -513,12 +642,6 @@ final class TypedMigration {
             TypeKind kind = type.getKind();
             Element element = expr instanceof IdentifierTree || expr instanceof MemberSelectTree ||
                 expr instanceof MethodInvocationTree ? trees.getElement(path) : null;
-            // A wrapper can erase the box type or return a primitive directly. Retain
-            // provenance without assuming that an unknown call preserves the affine form.
-            if (verticalDescendants.contains(expr) && (kind == TypeKind.DECLARED ||
-                    expr instanceof MethodInvocationTree && kind != TypeKind.BOOLEAN)) {
-                vertical.add(expr);
-            }
             if (!kind.isPrimitive()) {
                 kind = type instanceof DeclaredType declared && declared.asElement() instanceof TypeElement owner
                     ? integralKind(owner) : TypeKind.NONE;
@@ -526,7 +649,7 @@ final class TypedMigration {
                     // A reference upcast can hide the box's width, but cannot change its value.
                     // Carry only existing provenance through aliases, casts and parentheses.
                     if (!(expr instanceof TypeCastTree || expr instanceof ParenthesizedTree ||
-                            (element != null && verticalAliases.containsKey(element)))) return;
+                            (element != null && aliasForms.containsKey(element)))) return;
                     kind = TypeKind.DECLARED;
                 }
             }
@@ -537,7 +660,10 @@ final class TypedMigration {
                     case LESS_THAN, GREATER_THAN, LESS_THAN_EQUAL, GREATER_THAN_EQUAL, EQUAL_TO, NOT_EQUAL_TO -> true;
                     default -> false;
                 };
-                boolean leftY = vertical.contains(left), rightY = vertical.contains(right);
+                // Boolean connectives combine already checked predicates, not numeric terms.
+                boolean numeric = kind != TypeKind.BOOLEAN || comparison &&
+                    trees.getTypeMirror(new TreePath(path, left)).getKind() != TypeKind.BOOLEAN;
+                boolean leftY = numeric && hasVertical(left), rightY = numeric && hasVertical(right);
                 if (leftY || rightY) {
                     // Two reads need not denote the same coordinate, even with identical spelling.
                     if (leftY && rightY) throw reject(expr, "Unresolved vertical bound");
@@ -560,16 +686,16 @@ final class TypedMigration {
                         recordForm(expr, result);
                     }
                 }
-                if (value == null && !vertical.contains(left) && !vertical.contains(right) &&
+                if (value == null && !leftY && !rightY &&
                         (limitOperand(left, comparison) || limitOperand(right, comparison)) &&
+                        !(comparison && (literalArrayRead(path, left) || literalArrayRead(path, right))) &&
                         !horizontalRead(path, left) && !horizontalRead(path, right) &&
                         !horizontalArgument(parent, expr)) fixedBound = expr;
             } else if (kind != TypeKind.BOOLEAN && (
                        expr instanceof ParenthesizedTree group && hasVertical(group.getExpression()) ||
                        expr instanceof TypeCastTree cast && hasVertical(cast.getExpression()) ||
-                       expr instanceof UnaryTree unary && vertical.contains(unary.getExpression()))) {
+                       expr instanceof UnaryTree unary && hasVertical(unary.getExpression()))) {
                 if (expr instanceof ParenthesizedTree nested) {
-                    vertical.add(expr);
                     forms.put(expr, forms.get(nested.getExpression()));
                 } else if (expr instanceof TypeCastTree conversion) {
                     ExpressionTree input = conversion.getExpression();
@@ -585,10 +711,9 @@ final class TypedMigration {
                 }
             } else if (expr instanceof ConditionalExpressionTree choice) {
                 ExpressionTree yes = choice.getTrueExpression(), no = choice.getFalseExpression();
-                if (vertical.contains(yes) || vertical.contains(no)) {
+                if (hasVertical(yes) || hasVertical(no)) {
                     checkBound(yes, false);
                     checkBound(no, false);
-                    vertical.add(expr);
                 } else if (value == null && (limitOperand(yes, false) || limitOperand(no, false)) &&
                         !horizontalArgument(parent, expr)) {
                     fixedBound = expr;
@@ -597,8 +722,10 @@ final class TypedMigration {
                 ExpressionTree operand = expr instanceof MethodInvocationTree call ? integralOperand(call, element) : null;
                 if (operand != null && hasVertical(operand)) {
                     recordVertical(expr, forms.get(operand), kind);
-                } else if (verticalAliases.containsKey(element) || verticalSource(element)) {
-                    recordVertical(expr, verticalAliases.getOrDefault(element, new Vertical(1, 0, kind, null)), kind);
+                } else if (aliasForms.containsKey(element)) {
+                    recordVertical(expr, aliasForms.get(element), kind);
+                } else if (verticalSource(element, elements)) {
+                    recordVertical(expr, new Vertical(1, 0, kind, null), kind);
                 }
             }
             if (value != null) {
@@ -639,8 +766,7 @@ final class TypedMigration {
         }
 
         private void recordVertical(ExpressionTree expr, Vertical form, TypeKind kind) {
-            // Preserve the marker even for mutable aliases and unproved narrow conversions.
-            vertical.add(expr);
+            // Unproved narrow conversions retain provenance but have no usable form.
             if (form != null && (kind == TypeKind.INT || kind == TypeKind.LONG)) {
                 forms.put(expr, promote(expr, form, kind));
             } else if (kind == TypeKind.DECLARED) {
@@ -665,13 +791,52 @@ final class TypedMigration {
         private void recordForm(ExpressionTree expr, Vertical form) {
             long delta = form.atZero();
             if (isLimit(delta, false) || isLimit(-delta, false)) throw reject(expr, "Fixed vertical bound");
-            vertical.add(expr);
             forms.put(expr, form);
         }
 
         private boolean limitOperand(Tree operand, boolean comparison) {
             Long value = constants.get(operand);
             return value != null && isLimit(value, comparison);
+        }
+
+        private static boolean written(TreePath path) {
+            while (path.getParentPath().getLeaf() instanceof ParenthesizedTree) path = path.getParentPath();
+            Tree context = path.getParentPath().getLeaf();
+            return context instanceof AssignmentTree write && write.getVariable() == path.getLeaf() ||
+                context instanceof CompoundAssignmentTree update && update.getVariable() == path.getLeaf() ||
+                switch (context.getKind()) {
+                    case PREFIX_INCREMENT, POSTFIX_INCREMENT, PREFIX_DECREMENT, POSTFIX_DECREMENT -> true;
+                    default -> false;
+                };
+        }
+
+        // The world-scope heuristic also treats zero as a possible boundary. Exempt
+        // only direct reads and iteration over a closed, literal array. An escape,
+        // write or unknown input leaves the conservative check in place.
+        private boolean literalArrayRead(TreePath parent, ExpressionTree operand) {
+            TreePath path = new TreePath(parent, operand);
+            if (operand instanceof ArrayAccessTree access) {
+                path = new TreePath(path, access.getExpression());
+            } else if (operand instanceof IdentifierTree) {
+                Element variable = trees.getElement(path);
+                path = flow.iterables.get(variable);
+                if (path == null) return false;
+                if (flow.uses.getOrDefault(variable, List.of()).stream().anyMatch(Visitor::written)) return false;
+            } else return false;
+            Tree array = path.getLeaf();
+            if (array instanceof IdentifierTree) {
+                Element symbol = trees.getElement(path);
+                array = flow.localArrays.get(symbol);
+                if (array == null) return false;
+                for (TreePath use : flow.uses.getOrDefault(symbol, List.of())) {
+                    Tree context = use.getParentPath().getLeaf();
+                    if (context instanceof EnhancedForLoopTree loop && loop.getExpression() == use.getLeaf()) continue;
+                    if (!(context instanceof ArrayAccessTree access) || access.getExpression() != use.getLeaf() ||
+                            written(use.getParentPath())) return false;
+                }
+            }
+            return array instanceof NewArrayTree creation && creation.getInitializers() != null &&
+                creation.getInitializers().stream().allMatch(item -> item.getKind() == Tree.Kind.INT_LITERAL);
         }
 
         private boolean horizontalRead(TreePath parent, ExpressionTree operand) {
@@ -698,10 +863,10 @@ final class TypedMigration {
                 binary(owner).equals("net/minecraft/util/math/BlockPos");
         }
 
-        private boolean verticalSource(Element element) {
+        private static boolean verticalSource(Element element, Elements elements) {
             if (!(element.getEnclosingElement() instanceof TypeElement owner)) return false;
             String name = element.getSimpleName().toString();
-            String type = binary(owner);
+            String type = elements.getBinaryName(owner).toString().replace('.', '/');
             if (type.equals("net/minecraft/util/math/Vec3i") || type.equals("net/minecraft/util/math/BlockPos") ||
                 type.equals("net/minecraft/util/math/ChunkSectionPos")) {
                 return name.equals("getY") || name.equals("y") || name.equals("getSectionY");
@@ -716,7 +881,10 @@ final class TypedMigration {
         }
 
         private void checkBound(ExpressionTree operand, boolean comparison) {
-            if (vertical.contains(operand)) return;
+            if (hasVertical(operand)) {
+                requireForm(operand);
+                return;
+            }
             Long value = constants.get(operand);
             if (value == null) throw reject(operand, "Unresolved vertical bound");
             if (isLimit(value, comparison)) throw reject(operand, "Fixed vertical bound");
