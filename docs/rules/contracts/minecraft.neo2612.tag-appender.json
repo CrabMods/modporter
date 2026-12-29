@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.neo2612.tag-appender",
+  "route": "neoforge-1.21.1-to-neoforge-26.1.2",
+  "table": "api-types.json",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.data.tags.TagsProvider.TagAppender",
+    "net.minecraft.data.tags.IntrinsicHolderTagsProvider.IntrinsicTagAppender"
+  ],
+  "to": "net.minecraft.data.tags.TagAppender",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "shadowed-owner",
+    "missing-target",
+    "ambiguous-target"
+  ]
+}

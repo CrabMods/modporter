@@ -1,0 +1,21 @@
+{
+  "id": "minecraft.forge1122.texture-base",
+  "route": "forge-1.12.2-to-forge-1.16.5",
+  "table": "class-renames.tsv",
+  "kind": "ONE_WAY",
+  "operation": "merge-types",
+  "from": [
+    "net.minecraft.client.renderer.texture.AbstractTexture",
+    "net.minecraft.client.renderer.texture.ITextureObject"
+  ],
+  "to": "net.minecraft.client.renderer.texture.Texture",
+  "requires": [
+    "resolved-owner",
+    "target-sdk"
+  ],
+  "reject": [
+    "ambiguous-target",
+    "missing-target",
+    "shadowed-owner"
+  ]
+}

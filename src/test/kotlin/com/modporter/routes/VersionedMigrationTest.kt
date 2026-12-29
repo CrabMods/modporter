@@ -52,7 +52,13 @@ class VersionedMigrationTest {
         val chain = MigrationRoutes.planner.plan(forge, next)
         assertEquals(2, chain.steps.size)
         assertFailsWith<IllegalArgumentException> { chain.requireExecutable() }
-        assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(next, forge) }
+        val reverseChain = MigrationRoutes.planner.plan(next, forge)
+        assertEquals(2, reverseChain.steps.size)
+        assertFailsWith<IllegalArgumentException> { reverseChain.requireExecutable() }
+        assertFailsWith<IllegalArgumentException> { MigrationEngine.context(reverseChain) }
+        assertFailsWith<IllegalArgumentException> {
+            MigrationRoutes.planner.plan(next, PlatformCoordinate.parse("neoforge@99.99.99"))
+        }
         assertFailsWith<IllegalArgumentException> { MigrationRoutes.planner.plan(neo, neo) }
     }
 
