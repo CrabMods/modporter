@@ -3,6 +3,7 @@ package com.modporter.rules.fabric2612to262
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatementKind
+import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.StagedProject
 import java.nio.file.Files
@@ -16,10 +17,11 @@ internal class Fabric262BuildScript(
     data class Binding(val owner: String, val artifact: String?, val version: String,
                        val key: String?, val range: IntRange)
 
-    private val source = info.buildGradleText.orEmpty()
-    private val dialect = GradleDslDialect.fromFileName(info.buildGradleFile?.fileName?.toString() ?: "build.gradle")
-    private val document = GradleDslParser.parse(source, dialect)
-    private val statements = GradleDslParser.maskCode(source, dialect, maskStrings = false)
+    private val script = info.gradleSource
+    private val dialect = script.dialect
+    private val source = script.text
+    private val statements = script.checkedStatements()
+    private val document = script.document
     private val consumed = StringBuilder(statements)
     val bindings = mutableListOf<Binding>()
     val owners = mutableMapOf<String, String>()
@@ -34,6 +36,14 @@ internal class Fabric262BuildScript(
         """\$(?:\{(?:project\.)?([\w]+)}|(?:project\.)?(\w+)|\{project\.property\("(\w+)"\)})"""
     )
 
+    private fun List<GradleDslToken>.memberName(i: Int): String? {
+        val token = this[i]
+        if (token.kind == GradleDslTokenKind.IDENTIFIER) return token.text.removeSurrounding("`")
+        if (token.kind != GradleDslTokenKind.STRING || getOrNull(i - 1)?.text !in setOf(".", "?.")) return null
+        if (script.isSlashy(token)) return statements.substring(token.startOffset + 1, token.endOffset - 1)
+        return token.unquotedLiteralOrNull(dialect)
+    }
+
     init {
         require(document.isBalanced) { "Unbalanced Gradle build" }
         // Statements omit closure parameters and may split before '='. Keep literals opaque
@@ -42,8 +52,8 @@ internal class Fabric262BuildScript(
         require(code.indices.none { i ->
             val token = code[i]
             val next = code.getOrNull(i + 1)
-            when (token.text.removeSurrounding("`")) {
-                "::", "invokeMethod", "getMetaMethod" -> true
+            when (code.memberName(i) ?: token.text) {
+                "::", "metaClass", "getMetaClass", "invokeMethod", "getMetaMethod" -> true
                 ".", "?." -> next?.text == "&"
                 "dependencies" -> {
                     var after = i + 1
@@ -88,11 +98,7 @@ internal class Fabric262BuildScript(
             // and cannot establish whether a local alias refers to the dependency handler.
             val tokens = parsedStmt.tokens
             val additions = tokens.indices.filter { i ->
-                val qualified = tokens.getOrNull(i - 1)?.text in setOf(".", "?.")
-                val name = tokens[i].text.removeSurrounding("`")
-                if (name != "add" && !(qualified && tokens[i].unquotedLiteralOrNull(dialect) == "add")) {
-                    return@filter false
-                }
+                if (tokens.memberName(i) != "add") return@filter false
                 // A trailing closure's opening brace is outside the statement header.
                 val next = tokens.getOrNull(i + 1)
                 val start = next?.startOffset ?: parsedStmt.trailingBlock?.openBraceOffset ?: return@filter false
@@ -104,7 +110,7 @@ internal class Fabric262BuildScript(
                 when (next.kind) {
                     GradleDslTokenKind.STRING, GradleDslTokenKind.NUMBER -> true
                     GradleDslTokenKind.IDENTIFIER -> next.text !in setOf("as", "in", "instanceof")
-                    GradleDslTokenKind.LBRACKET -> start > tokens[i].endOffset
+                    // Groovy permits whitespace before an indexing suffix, e.g. map.add [0].
                     else -> false
                 }
             }
@@ -116,7 +122,9 @@ internal class Fabric262BuildScript(
                 require(receiver == 0 && call == 2 && tokens[1].text == "." && parsedStmt.callTarget == "dependencies.add" &&
                     chain.isEmpty()) { "Indirect Gradle dependency addition" }
                 val configIndex = if (tokens.getOrNull(3)?.text == "(") 4 else 3
-                val config = tokens.getOrNull(configIndex)?.unquotedLiteralOrNull(dialect)
+                // A placeholder for a slashy string cannot prove a configuration name.
+                val config = tokens.getOrNull(configIndex)?.takeUnless(script::isSlashy)
+                    ?.unquotedLiteralOrNull(dialect)
                 require(config != null && tokens.getOrNull(configIndex + 1)?.text == ",") { "Indirect Gradle configuration" }
                 if (config == "minecraft") {
                     require(parsedStmt.trailingBlock == null && tokens.size == 8 &&
@@ -124,7 +132,7 @@ internal class Fabric262BuildScript(
                         "Opaque Minecraft dependency addition"
                     }
                     val arg = tokens[6]
-                    require(arg.kind == GradleDslTokenKind.STRING && arg.text.first() in "'\"" &&
+                    require(arg.kind == GradleDslTokenKind.STRING && !script.isSlashy(arg) && arg.text.first() in "'\"" &&
                         arg.text.last() == arg.text.first()) { "Indirect Minecraft binding" }
                     bindCoordinate(arg.text.drop(1).dropLast(1), arg.startOffset + 1, arg.text.first(), true)
                 } else require("com.mojang:minecraft:" !in stmt) { "Unproven Minecraft configuration" }
@@ -308,7 +316,7 @@ internal class Fabric262BuildScript(
                     if (Files.isDirectory(path)) visit(path)
                     else if (path.toString().endsWith(".gradle") || path.toString().endsWith(".gradle.kts")) {
                         val otherDialect = GradleDslDialect.fromFileName(path.fileName.toString())
-                        verify(GradleDslParser.maskCode(Files.readString(path), otherDialect, maskStrings = false))
+                        verify(Fabric262GradleSource.scan(Files.readString(path), otherDialect).checkedStatements())
                     }
                 }
             }

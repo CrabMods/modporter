@@ -1,5 +1,6 @@
 package com.modporter.rules.fabric2612to262
 
+import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.Pipeline
 import com.modporter.core.pipeline.PipelineResult
 import com.modporter.core.pipeline.PassResult
@@ -1769,10 +1770,21 @@ class Fabric262MigrationTest {
             "val put = ::other",
             "dependencies.invokeMethod('add', args)",
             "def put = dependencies.metaClass.getMetaMethod('add', types)",
+            "dependencies.metaClass.'invokeMethod'(dependencies, 'add', ['minecraft', 'com.mojang:minecraft:1.21.1'] as Object[])",
+            "dependencies.'invokeMethod'('add', args)",
+            "dependencies?.\"getMetaMethod\"('add', types)",
+            "def mc = dependencies.'metaClass'",
+            "def mc = dependencies?.'getMetaClass'()",
+            "def mc = dependencies.metaClass",
+            "def mc = dependencies.getMetaClass()",
             "def put = project.dependencies /* lookup */\n['add']",
             "def put = (dependencies)['add']",
             "handler.add { config }",
             "handler.add 'minecraft', libs.game",
+            "dependencies.add \\\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
+            "dependencies.add \\\r\n    'minecraft', 'com.mojang:minecraft:1.21.1'",
+            "def text = /prefix \${dependencies.add('minecraft', 'com.mojang:minecraft:1.21.1')}/",
+            "def ratio = total / dependencies.add('minecraft', libs.game) / scale",
         ).withIndex()) {
             val case = tempDir.resolve("dispatch-$i")
             val root = case.resolve("input")
@@ -1785,6 +1797,43 @@ class Fabric262MigrationTest {
                 it.ruleId == Fabric262GradleAndResourcePass.RULE_GRADLE_PROPERTIES && "addition" in it.reason
             }, "$script $result")
         }
+    }
+
+    @Test
+    fun preservesGroovySubscriptsSlashyStringsAndOffsetsAcrossStagedEdits() {
+        val root = tempDir.resolve("groovy-literals")
+        writeProject(root)
+        val build = root.resolve("build.gradle")
+        val reads = """
+            def first = [add: 'ok'].add [0]
+            def text = /dependencies.&add/
+            def escaped = /don't \/ invokeMethod project = {/
+            def label = 'metaClass'
+            def pattern = { return /getMetaMethod ::add/ }
+        """.trimIndent() + "\n"
+        val extra = "dependencies.add(\\\r\n    'minecraft', 'com.mojang:minecraft:26.1.2')\n"
+        val before = build.readText().replace("dependencies {", reads + "dependencies {") + extra
+        build.writeText(before)
+        val result = migrate(root)
+        assertEquals(0, result.totalErrors, result.toString())
+        val after = build.readText()
+        assertTrue(reads in after)
+        assertTrue(after.endsWith(extra.replace("26.1.2", "26.2")))
+        assertTrue("minecraft_version=26.2" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
+    fun groovyNormalizationRespectsValueEndingsAndLiteralBoundaries() {
+        val division = " / dependencies.metaClass / divisor"
+        for (value in listOf("n++", "n--", "this", "{ 1 }", "a[0]", "f()", "\"\$n\"", "null",
+                "'x'", "true", "42", "1.5", "name", "Name", "(name\n", "[name\n", "name /*x*/")) {
+            val source = value + division
+            assertEquals(source, Fabric262GradleSource.scan(source, GradleDslDialect.GROOVY).text)
+        }
+        val inert = "// comment \\\n/* block \\\r\n */\ndef s = '''string \\\ncontinued'''\n"
+        val source = inert + "obj.add \\\n 'x' \\\r\n + y"
+        assertEquals(inert + "obj.add    'x'     + y", Fabric262GradleSource.scan(source, GradleDslDialect.GROOVY).text)
+        assertEquals(source, Fabric262GradleSource.scan(source, GradleDslDialect.KOTLIN).text)
     }
 
     @Test
@@ -1817,6 +1866,8 @@ class Fabric262MigrationTest {
     fun rejectsGradleReceiverShadowsInLaterGroovyDeclarators() {
         for ((i, declaration) in listOf(
             "java.lang.Object n = 0, project\n= [:].withDefault { '1.21.1' }",
+            "java.lang.Object n = 0, project \\\n= [:].withDefault { '1.21.1' }",
+            "java.lang.Object n = 0, project \\\r\n= [:].withDefault { '1.21.1' }",
             "java.lang.Object n = 0, rootProject",
             "java.lang.Object extra, n = 1",
             "dependencies /* assignment */\n= handler",

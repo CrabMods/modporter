@@ -2,7 +2,6 @@ package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
-import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.StagedPass
@@ -122,11 +121,10 @@ internal class Fabric262GradleAndResourcePass(
         val exec = RuleExecution()
 
         val buildFile = info.buildGradleFile
-        val origBuildText = info.buildGradleText.orEmpty()
-        val buildDialect = GradleDslDialect.fromFileName(buildFile?.fileName?.toString() ?: "build.gradle")
+        val origBuildText = info.gradleSource.original
 
         // 0. Fail closed on remapped Loom / Yarn builds (route requires unobfuscated official Mojang names)
-        if (buildFile != null && REMAP_LOOM_RX.containsMatchIn(GradleDslParser.maskCode(origBuildText, buildDialect, maskStrings = false))) {
+        if (buildFile != null && REMAP_LOOM_RX.containsMatchIn(info.gradleSource.statements)) {
             val line = origBuildText.lineSequence().indexOfFirst { REMAP_LOOM_RX.containsMatchIn(it) }.let { if (it >= 0) it + 1 else 1 }
             exec.match(RULE_REMAP_REFUSAL, buildFile, line).refuse(
                 "[UNSUPPORTED_LOADER_API] Project uses 'net.fabricmc.fabric-loom-remap' (remapped/Yarn mode); " +
@@ -284,16 +282,14 @@ internal class Fabric262GradleAndResourcePass(
             }
             if (buildEdits.isNotEmpty()) {
                 val updated = GradleDslParser.applyEdits(origBuildText, buildEdits)
-                require(GradleDslParser.parse(updated, buildDialect).isBalanced) {
-                    "Gradle DSL edits produced unbalanced build script"
-                }
                 project.replace(buildFile, updated)
             }
         }
 
-        // Re-parse the actual overlay. Both route-critical bindings must reach their target versions.
+        // Re-parse and check balance on the actual overlay using the same normalized view as intake.
         val stagedBuild = requireNotNull(buildFile)
-        val staged = Fabric262BuildScript(info.copy(buildGradleText = project.text(stagedBuild)), DEP_MOD_BY_COORD)
+        val stagedSource = Fabric262GradleSource.scan(project.text(stagedBuild), info.gradleSource.dialect)
+        val staged = Fabric262BuildScript(info.copy(gradleSource = stagedSource), DEP_MOD_BY_COORD)
         require(staged.bindings.map { it.owner to it.key } == script.bindings.map { it.owner to it.key }) {
             "Gradle dependency ownership changed during staging"
         }

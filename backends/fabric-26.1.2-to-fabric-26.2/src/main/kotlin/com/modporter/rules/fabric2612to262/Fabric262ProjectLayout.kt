@@ -1,7 +1,6 @@
 package com.modporter.rules.fabric2612to262
 
 import com.modporter.core.pipeline.GradleDslDialect
-import com.modporter.core.pipeline.GradleDslParser
 import com.modporter.core.pipeline.GradleDslStatement
 import com.modporter.core.pipeline.GradleDslStatementKind
 import com.modporter.core.pipeline.GradleDslToken
@@ -139,8 +138,7 @@ internal object Fabric262ProjectLayout {
         val modId: String?,
         val mixinDeclarations: List<MixinDeclaration>,
         val buildGradleFile: Path?,
-        val buildGradleText: String?,
-        val isKotlinDsl: Boolean,
+        val gradleSource: Fabric262GradleSource,
     ) {
         val properties by lazy { parseProperties(root) }
         val allJavaFiles: List<Path>
@@ -170,13 +168,13 @@ internal object Fabric262ProjectLayout {
         return StagedProject.owned(root, target)
     }
 
-    private fun sourceRoots(root: Path, text: String, dialect: GradleDslDialect): Map<String, List<Path>> {
+    private fun sourceRoots(root: Path, script: Fabric262GradleSource): Map<String, List<Path>> {
         val roots = listOf("main", "client").flatMap { scope ->
             listOf("java", "resources").map { kind ->
                 "sourceSets.$scope.$kind" to linkedSetOf(child(root, root, "src/$scope/$kind"))
             }
         }.toMap()
-        val doc = GradleDslParser.parse(text, dialect).requireBalanced()
+        val doc = script.document.requireBalanced()
         require(doc.allStatements.none { shadows(it, "file") || shadows(it, "projectDir") } &&
             doc.allBlocks.none { block -> block.closureParameters.any { it in setOf("file", "projectDir") } }) {
             "Shadowed Gradle source root binding"
@@ -231,8 +229,8 @@ internal object Fabric262ProjectLayout {
                     val file = take("file")
                     if (file) require(take("(")) { message }
                     val tok = requireNotNull(tokens.getOrNull(i++)) { message }
-                    require('\\' !in tok.text) { message }
-                    val literal = requireNotNull(tok.unquotedLiteralOrNull(dialect)) { message }
+                    require(!script.isSlashy(tok) && '\\' !in tok.text) { message }
+                    val literal = requireNotNull(tok.unquotedLiteralOrNull(script.dialect)) { message }
                     values.add(child(root, root, literal))
                     if (file) require(take(")")) { message }
                 } while (take(","))
@@ -282,11 +280,9 @@ internal object Fabric262ProjectLayout {
             ktsFile.isRegularFile() -> ktsFile
             else -> null
         }
-        val buildText = buildFile?.readText()
-        val isKotlinDsl = buildFile?.fileName?.toString() == "build.gradle.kts"
-
-        val roots = sourceRoots(root, buildText.orEmpty(),
-            if (isKotlinDsl) GradleDslDialect.KOTLIN else GradleDslDialect.GROOVY)
+        val dialect = GradleDslDialect.fromFileName(buildFile?.fileName?.toString() ?: "build.gradle")
+        val script = Fabric262GradleSource.scan(buildFile?.readText().orEmpty(), dialect)
+        val roots = sourceRoots(root, script)
         val javaRoots = roots.getValue("java")
         val resRoots = roots.getValue("resources")
         val descriptors = resRoots.map { child(root, it, "fabric.mod.json") }.filter { it.isRegularFile() }
@@ -347,14 +343,13 @@ internal object Fabric262ProjectLayout {
             modId = modId,
             mixinDeclarations = mixins,
             buildGradleFile = buildFile,
-            buildGradleText = buildText,
-            isKotlinDsl = isKotlinDsl,
+            gradleSource = script,
         )
     }
 
     fun isFabricProject(projectDir: Path): Boolean {
         val root = projectDir.toAbsolutePath().normalize()
         val info = inspect(root)
-        return info.buildGradleFile != null && (info.fabricModJson != null || info.buildGradleText?.contains("fabric-loom") == true)
+        return info.buildGradleFile != null && (info.fabricModJson != null || "fabric-loom" in info.gradleSource.original)
     }
 }
