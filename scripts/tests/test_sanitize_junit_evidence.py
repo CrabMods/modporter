@@ -87,18 +87,55 @@ class SanitizeJUnitEvidenceTest(unittest.TestCase):
         self.assertEqual(failure.text, expected)
         self.assertEqual(failure.tail, expected)
 
+    def test_entity_encoded_namespace_is_sanitized_in_serialized_xml(self):
+        path = self.raw / "suite.xml"
+        original = b'<testsuite xmlns:p="file:///mnt/a&amp;b"><p:testcase name="ok"/></testsuite>'
+        path.write_bytes(original)
+        manifest = sanitize_junit_evidence(self.raw, self.output, STAGE_ROOT=["/mnt/a&b"])
+        self.assertEqual(manifest["verifiedXml"], 1)
+        self.assertEqual(path.read_bytes(), original)
+        target = self.output / path.name
+        self.assertEqual([uri for _, (_, uri) in ET.iterparse(target, events=("start-ns",))],
+                         ["file://[STAGE_ROOT]"])
+        case = ET.parse(target).getroot()[0]
+        self.assertEqual(case.tag, "{file://[STAGE_ROOT]}testcase")
+        self.assertEqual(case.attrib, {"name": "ok"})
+
+    def test_default_namespace_and_attribute_only_namespace_use_distinct_roots(self):
+        path = self.raw / "suite.xml"
+        path.write_bytes(b'<testsuite xmlns="file:///mnt/a&amp;b" xmlns:p="file:///mnt/c&amp;d" '
+                         b'p:note="/mnt/a&amp;b"/>')
+        sanitize_junit_evidence(self.raw, self.output, STAGE_ROOT=["/mnt/a&b"], HOST_ROOT=["/mnt/c&d"])
+        suite = ET.parse(self.output / path.name).getroot()
+        self.assertEqual(suite.tag, "{file://[STAGE_ROOT]}testsuite")
+        self.assertEqual(suite.attrib, {"{file://[HOST_ROOT]}note": "[STAGE_ROOT]"})
+
+    def test_namespace_redaction_cannot_merge_attributes(self):
+        path = self.raw / "suite.xml"
+        path.write_bytes(b'<testsuite xmlns:a="/mnt/one" xmlns:b="/mnt/two" a:id="1" b:id="2"/>')
+        with self.assertRaisesRegex(ValueError, "namespace collision"):
+            sanitize_junit_evidence(self.raw, self.output, STAGE_ROOT=["/mnt/one", "/mnt/two"])
+        self.assertFalse((self.output / path.name).exists())
+        self.assertFalse((self.output / "manifest.json").exists())
+
     def test_residual_configured_paths_block_success_even_when_entity_encoded(self):
         (self.raw / "suite.xml").write_bytes(b"<testsuite/>")
         for index, leaked in enumerate((
             b'<testsuite xmlns:p="/mnt/private-stage"><p:test/></testsuite>',
+            b'<testsuite xmlns:p="file:///mnt/a&amp;b"/>',
+            b'<testsuite xmlns:p="file:///mnt/a&amp;b" p:id="1"/>',
+            b'<testsuite xmlns:p="file:///mnt/a&amp;b"><p:testcase/></testsuite>',
             b'<testsuite message="&#47;mnt/private-stage"/>',
             b'<testsuite>&#47;mnt/private-stage</testsuite>',
             b'<testsuite><test/>&#47;mnt/private-stage</testsuite>',
+            b'<testsuite><test/>' + b'x' * 65536 + b'&#47;mnt/private-stage</testsuite>',
+            b'<!--/mnt/private-stage--><testsuite/>',
+            b'<testsuite/><?diagnostic /mnt/private-stage?>',
         )):
             output = self.output.with_name(f"out-{index}")
             with self.subTest(leaked=leaked), patch.object(ET, "tostring", return_value=leaked):
                 with self.assertRaisesRegex(ValueError, "Configured path"):
-                    sanitize_junit_evidence(self.raw, output, STAGE_ROOT=["/mnt/private-stage"])
+                    sanitize_junit_evidence(self.raw, output, STAGE_ROOT=["/mnt/private-stage", "/mnt/a&b"])
                 self.assertFalse((output / "manifest.json").exists())
                 self.assertFalse((output / "suite.xml").exists())
 

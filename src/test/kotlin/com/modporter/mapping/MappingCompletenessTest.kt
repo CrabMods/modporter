@@ -11281,22 +11281,22 @@ class MappingCompletenessTest {
     }
 
     private val forbiddenSurfacePatterns = listOf(
-        "manual" to Regex("""\bmanual\b""", RegexOption.IGNORE_CASE),
-        "manual review" to Regex("""manual\s+review""", RegexOption.IGNORE_CASE),
-        "manual migration" to Regex("""manual\s+migration""", RegexOption.IGNORE_CASE),
-        "manual intervention" to Regex("""manual\s+intervention""", RegexOption.IGNORE_CASE),
-        "manual follow-up" to Regex("""manual\s+follow[- ]up""", RegexOption.IGNORE_CASE),
-        "follow-up" to Regex("""follow[- ]ups?""", RegexOption.IGNORE_CASE),
-        "by hand" to Regex("""\bby\s+hand\b""", RegexOption.IGNORE_CASE),
-        "hand edit" to Regex("""hand[- ]edit""", RegexOption.IGNORE_CASE),
-        "requires human" to Regex("""requires\s+human""", RegexOption.IGNORE_CASE),
-        "needs human" to Regex("""needs\s+human""", RegexOption.IGNORE_CASE),
-        "human verification" to Regex("""human\s+verification""", RegexOption.IGNORE_CASE),
-        "human review" to Regex("""human\s+review""", RegexOption.IGNORE_CASE),
-        "human-in-the-loop" to Regex("""human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
-        "comment out" to Regex("""comment\s+out""", RegexOption.IGNORE_CASE),
-        "commented out" to Regex("""commented\s+out""", RegexOption.IGNORE_CASE),
-        "placeholder" to Regex("""\bplaceholder\b""", RegexOption.IGNORE_CASE)
+        "manual" to Regex("""(?U)\bmanual\b""", RegexOption.IGNORE_CASE),
+        "manual review" to Regex("""(?U)manual\s+review""", RegexOption.IGNORE_CASE),
+        "manual migration" to Regex("""(?U)manual\s+migration""", RegexOption.IGNORE_CASE),
+        "manual intervention" to Regex("""(?U)manual\s+intervention""", RegexOption.IGNORE_CASE),
+        "manual follow-up" to Regex("""(?U)manual\s+follow[- ]up""", RegexOption.IGNORE_CASE),
+        "follow-up" to Regex("""(?U)follow[- ]ups?""", RegexOption.IGNORE_CASE),
+        "by hand" to Regex("""(?U)\bby\s+hand\b""", RegexOption.IGNORE_CASE),
+        "hand edit" to Regex("""(?U)hand[- ]edit""", RegexOption.IGNORE_CASE),
+        "requires human" to Regex("""(?U)requires\s+human""", RegexOption.IGNORE_CASE),
+        "needs human" to Regex("""(?U)needs\s+human""", RegexOption.IGNORE_CASE),
+        "human verification" to Regex("""(?U)human\s+verification""", RegexOption.IGNORE_CASE),
+        "human review" to Regex("""(?U)human\s+review""", RegexOption.IGNORE_CASE),
+        "human-in-the-loop" to Regex("""(?U)human[- ]in[- ]the[- ]loop""", RegexOption.IGNORE_CASE),
+        "comment out" to Regex("""(?U)comment\s+out""", RegexOption.IGNORE_CASE),
+        "commented out" to Regex("""(?U)commented\s+out""", RegexOption.IGNORE_CASE),
+        "placeholder" to Regex("""(?U)\bplaceholder\b""", RegexOption.IGNORE_CASE)
     )
     private val allowedHumanReviewContexts = mapOf(
         "README.md" to listOf(
@@ -11508,6 +11508,8 @@ class MappingCompletenessTest {
         val probes = listOf(
             "\"\\nmanual\"" to "manual",
             "\"human\\treview\"" to "human review",
+            "\"human\\u00a0review\"" to "human review",
+            "\"human\u00a0review\"" to "human review",
             "\"by\\nhand\"" to "by hand"
         ) + forbiddenSurfacePatterns.map { (label, _) -> JsonPrimitive(label.uppercase()).toString() to label }
         for ((literal, label) in probes) {

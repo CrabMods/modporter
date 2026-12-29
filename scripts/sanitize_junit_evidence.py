@@ -6,6 +6,7 @@ Pass the producing machine's --stage-root and any nonstandard --jdk-home,
 import argparse
 from collections import Counter
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -52,6 +53,30 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def verify_configured_paths(data, configured, relative):
+    def check(value):
+        if value and configured.search(value):
+            raise ValueError(f"Configured path remains in sanitized JUnit XML: {relative}")
+
+    events = ET.iterparse(BytesIO(data), events=("start", "start-ns", "comment", "pi"))
+    for event, node in events:
+        if event == "start-ns":
+            _, uri = node
+            check(uri)
+        elif event == "start":
+            check(node.tag)
+            for key, value in node.items():
+                check(key)
+                check(value)
+        else:
+            check(node.text)  # Comment or processing instruction, including outside the root.
+    # A start event can precede the parser receiving the element's text or tail.
+    for node in events.root.iter():
+        check(node.text)
+        check(node.tail)
+    check(data.decode("utf-8"))
+
+
 def sanitize_junit_evidence(source: Path, output: Path, **roots):
     source, output = source.resolve(strict=True), output.resolve()
     if not source.is_dir() or output.is_relative_to(source) or source.is_relative_to(output):
@@ -84,12 +109,25 @@ def sanitize_junit_evidence(source: Path, output: Path, **roots):
             tree = ET.parse(path)
         except ET.ParseError as exc:
             raise ValueError(f"Malformed raw JUnit XML: {relative}: {exc}") from exc
+        # Let ElementTree assign prefixes to the cleaned expanded names locally.
+        # register_namespace would change the process-wide serializer registry.
+        namespaces = {}
+
+        def clean_name(name):
+            if not name.startswith("{"):
+                return name
+            uri, local = name[1:].rsplit("}", 1)
+            sanitized = clean(uri)
+            if namespaces.setdefault(sanitized, uri) != uri:
+                raise ValueError(f"Sanitized namespace collision in JUnit XML: {relative}")
+            return f"{{{sanitized}}}{local}"
+
         for element in tree.iter():
+            element.tag = clean_name(element.tag)
+            attributes = {}
             for key, value in element.items():
-                if key == "hostname" and value:
-                    element.set(key, record(value, "HOST"))
-                else:
-                    element.set(key, clean(value))
+                attributes[clean_name(key)] = record(value, "HOST") if key == "hostname" and value else clean(value)
+            element.attrib = attributes
             element.text = clean(element.text)
             element.tail = clean(element.tail)
         # Check the actual serialization before writing a potentially private
@@ -97,10 +135,7 @@ def sanitize_junit_evidence(source: Path, output: Path, **roots):
         # can expose one outside the parsed attribute values.
         data = ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True)
         if configured:
-            decoded = ET.fromstring(data)
-            fields = (field for node in decoded.iter() for field in (node.text, node.tail, *node.attrib.values()))
-            if configured.search(data.decode("utf-8")) or any(configured.search(field) for field in fields if field):
-                raise ValueError(f"Configured path remains in sanitized JUnit XML: {relative}")
+            verify_configured_paths(data, configured, relative)
         target = output / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)

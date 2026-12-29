@@ -38,6 +38,7 @@ class VerificationSurfacesTest(unittest.TestCase):
     def test_decoded_controls_in_keys_and_values(self):
         path = "docs/verification-new.json"
         for literal, label in ((r'"\nmanual"', "manual"), (r'"human\treview"', "human review"),
+                               (r'"human\u00a0review"', "human review"), ('"human\u00a0review"', "human review"),
                                (r'"by\nhand"', "by hand")):
             for candidate in (literal, '[{"steps":' + literal + '}]', '{"nested":[{' + literal + ':0}]}'):
                 with self.subTest(candidate=candidate), self.assertRaisesRegex(ValueError, label):
@@ -71,7 +72,7 @@ class VerificationSurfacesTest(unittest.TestCase):
         source = (ROOT / "src/test/kotlin/com/modporter/mapping/MappingCompletenessTest.kt").read_text(
             encoding="utf-8")
         patterns = source.split("private val forbiddenSurfacePatterns = listOf(", 1)[1].split("\n    )", 1)[0]
-        self.assertEqual(dict(re.findall(r'"([^"]+)" to Regex\("""(.*?)""", RegexOption.IGNORE_CASE\)', patterns)),
+        self.assertEqual(dict(re.findall(r'"([^"]+)" to Regex\("""\(\?U\)(.*?)""", RegexOption.IGNORE_CASE\)', patterns)),
                          rs.FORBIDDEN_SURFACE_PATTERNS)
         for label in rs.FORBIDDEN_SURFACE_PATTERNS:
             for item in ({"note": label.upper()}, {label.upper(): 1}):
