@@ -2793,6 +2793,25 @@ class NeoForgeToFabric1211Test {
         assertTrue("alpha(xs);" in text && "probe(integers);" in text, text)
     }
 
+    @Test
+    fun rawSuperclassCannotMaskAnInterfaceMethodWithGenericArrayElements() {
+        val root = tempDir.resolve("raw-superclass-generic-array-elements")
+        writeNeoForgeProject(root, mapOf("demo/Both.java" to """
+            package demo;
+            import external.External;
+            import net.minecraft.test.Left;
+            import java.util.List;
+            final class Both extends External implements Left<String> {
+                Integer run(List<String[]> xs) { return probe(xs); }
+            }
+        """.trimIndent()))
+        val sdk = inheritedProbeSdk(
+            "(Ljava/util/List;)Ljava/lang/Number;",
+            "class External { public Integer probe(java.util.List s) { return 1; } }",
+        ) { "interface $it<T> { <U extends T> Number probe(java.util.List<U[]> s); }" }
+        assertAmbiguousWithoutWrites(root, sdk, "method candidates for probe")
+    }
+
     // Keep these declarations on the solver's fixture path, outside projectOwners.
     private fun externalProbeSdk(covariant: Boolean = false): NeoForgeToFabricSdkContext {
         val left = "net.minecraft.test.Left"

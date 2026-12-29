@@ -573,9 +573,9 @@ internal class NeoForgeToFabricMappingsPass(
 
     // For <U extends T>, erasing U exposes T, which can still be bound by the receiver.
     // Keep this comparison separate from the declaration descriptor used for SDK lookup.
-    private fun specializedJvmTypeDescriptor(receiver: ResolvedReferenceType, type: ResolvedType): String {
+    private fun specializedErasure(receiver: ResolvedReferenceType, type: ResolvedType): ResolvedType {
         val seen = hashSetOf<String>()
-        fun descriptor(current: ResolvedType): String {
+        fun erase(current: ResolvedType): ResolvedType {
             var erased = current
             while (erased.isTypeVariable) {
                 val variable = erased.asTypeVariable().asTypeParameter().qualifiedName
@@ -583,10 +583,10 @@ internal class NeoForgeToFabricMappingsPass(
                 val sub = receiver.useThisTypeParametersOnTheGivenType(erased)
                 erased = if (sub != erased) sub else erased.erasure()
             }
-            return if (erased.isArray) "[" + descriptor(erased.asArrayType().componentType)
-                else jvmTypeDescriptor(erased)
+            return if (erased.isArray) ResolvedArrayType(erase(erased.asArrayType().componentType))
+                else erased.erasure()
         }
-        return descriptor(type)
+        return erase(type)
     }
 
     private fun specializedParamDescriptor(
@@ -595,7 +595,7 @@ internal class NeoForgeToFabricMappingsPass(
     ): String = buildString {
         append('(')
         for (i in 0 until declaration.numberOfParams) {
-            append(specializedJvmTypeDescriptor(receiver, declaration.getParam(i).type))
+            append(jvmTypeDescriptor(specializedErasure(receiver, declaration.getParam(i).type)))
         }
         append(')')
     }
@@ -611,12 +611,14 @@ internal class NeoForgeToFabricMappingsPass(
             verifyReceiver(type)
             type
         }
-        val matches = methods.filter { method ->
+        fun applicable(method: ResolvedMethodDeclaration, erased: Boolean): Boolean {
             val last = method.numberOfParams - 1
             val variadic = method.hasVariadicParameter()
             var matchesAll = true
-            for ((index, arg) in args.withIndex()) {
-                val param = specializeType(receiver, method.getParam(minOf(index, last)).type)
+            for ((index, argument) in args.withIndex()) {
+                val type = method.getParam(minOf(index, last)).type
+                val param = if (erased) specializedErasure(receiver, type) else specializeType(receiver, type)
+                val arg = if (erased) argument.erasure() else argument
                 val matched = if (variadic && index >= last) {
                     val component = param.asArrayType().componentType
                     val packed = args.size == last + 1 && param.isAssignableBy(arg)
@@ -626,27 +628,38 @@ internal class NeoForgeToFabricMappingsPass(
                 // invalidates the entire candidate set, never just this overload.
                 if (!matched) matchesAll = false
             }
-            matchesAll
+            return matchesAll
         }
-        // A non-inherited declaration cannot select among the applicable methods.
-        if (selected != null && isInheritedOrDeclared(receiver.typeDeclaration.orElseThrow(), selected.declaringType(), selected)) {
+        val matches = methods.filter { applicable(it, erased = false) }
+        val chosen = if (selected != null &&
+            isInheritedOrDeclared(receiver.typeDeclaration.orElseThrow(), selected.declaringType(), selected)
+        ) {
             val key = projectMethod(selected)
-            require(matches.any { projectMethod(it) == key }) { "Selected declaration is not applicable" }
-            // A selected override can hide its own ancestors. A covariant return
-            // does not distinguish an unrelated owner's signature (JLS 8.4.2).
-            val lineage = hierarchy(selected.declaringType()).map { it.qualifiedName }.toSet()
-            val parameters = key.descriptor.substringBefore(')')
-            // Distinct erasures can still describe the same parameters on this receiver.
-            val specialized = specializedParamDescriptor(receiver, selected)
-            require(matches.none {
-                it.declaringType().qualifiedName !in lineage && (
-                    jvmMethodDescriptor(it).substringBefore(')') == parameters ||
-                    specializedParamDescriptor(receiver, it) == specialized
-                )
-            }) { "Conflicting method owners" }
-            return selected
-        }
-        return matches.single()
+            if (matches.any { projectMethod(it) == key }) selected else {
+                // Receiver specialization can disprove a solver choice only when
+                // no method type parameters still need inference.
+                require(selected.typeParameters.isEmpty()) { "Selected generic declaration applicability is unproven" }
+                matches.single()
+            }
+        } else matches.single()
+
+        val chosenKey = projectMethod(chosen)
+        require(methods.none {
+            it.typeParameters.isNotEmpty() && projectMethod(it) != chosenKey && applicable(it, erased = true)
+        }) { "Competing generic declaration applicability is unproven" }
+
+        // Even a declaration excluded by argument matching can impose an override
+        // obligation. Compare every owner outside the chosen declaration's lineage.
+        val lineage = hierarchy(chosen.declaringType()).map { it.qualifiedName }.toSet()
+        val parameters = chosenKey.descriptor.substringBefore(')')
+        val specialized = specializedParamDescriptor(receiver, chosen)
+        require(methods.none {
+            it.declaringType().qualifiedName !in lineage && (
+                jvmMethodDescriptor(it).substringBefore(')') == parameters ||
+                specializedParamDescriptor(receiver, it) == specialized
+            )
+        }) { "Conflicting method owners" }
+        return chosen
     }
 
     private data class PlannedShadowMethodRename(
