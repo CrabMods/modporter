@@ -1,6 +1,20 @@
 {
   "schema": "modporter.protocol-baseline.v1",
   "routes": {
+    "fabric-1.19.2-to-fabric-1.20.1": {
+      "informational": {
+        "tier": "LEGACY",
+        "formats": [
+          ".kt",
+          ".tsv"
+        ]
+      },
+      "adopted": [
+        "GradleDslParser"
+      ],
+      "missingRegistrations": [],
+      "fallbacks": []
+    },
     "fabric-1.20.1-to-fabric-1.21.1": {
       "informational": {
         "tier": "SHADOW_ONLY",
@@ -60,6 +74,12 @@
       "missingRegistrations": [],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/fabric1211toneoforge1211/Fabric1211ProjectFiles.kt#128c8e6b417d932d4d09547720c711adb6c39e5981afbacf61436a2e44c51701",
+        "early_mutation:kotlin/com/modporter/rules/fabric1211toneoforge1211/Fabric1211ProjectFiles.kt#a0870a8313e84fd0ad85c1aa81c201c82ec7bd04056adb5d7efd6d6e63d6e0c5",
+        "early_mutation:kotlin/com/modporter/rules/fabric1211toneoforge1211/Fabric1211ProjectFiles.kt#ad6e3cb04e59545d0983cef17721a34468e2f77aa7fd2549eee06c9a1d231f20",
+        "early_mutation:kotlin/com/modporter/rules/fabric1211toneoforge1211/Fabric1211ProjectFiles.kt#dc91e981f8025a32b593de23152dc5c2793f110623544c5289cac2529236099f",
+        "silent_fallback:kotlin/com/modporter/rules/fabric1211toneoforge1211/Fabric1211ProjectFiles.kt#34f1cef05a1ceb68d1d24d3e23c1611d3ff3ec307b66d23fc61bc510f64d0980",
+        "silent_fallback:kotlin/com/modporter/rules/fabric1211toneoforge1211/FabricToNeoForge1211ProjectLayout.kt#96e5865c9f2a5ff178bbeb3d90bc73519d1c01fde9ec94d020b4f4541702055f",
         "silent_fallback:kotlin/com/modporter/rules/fabric1211toneoforge1211/FabricToNeoForge1211SdkContext.kt#29a30fb8a524cdb3f3cb5b8ab70febcab5a71530d5419ff4e36209198c8cefdd"
       ]
     },
@@ -91,7 +111,10 @@
         "early_mutation:java/com/modporter/rules/forge1122to1165/NativeLootLiveHost.java#08aedf6c9c1a71c50945017e6e3adacbffb52ebf967b328e41e02d46a1df7faa",
         "early_mutation:java/com/modporter/rules/forge1122to1165/NativeLootLiveHost.java#3b27f4f561b5d299fe375308e5d62a39d147a6fc50a08a0e4d5705cd06ed9652",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122ActionResultConstructorPass.kt#75912e0404c214a1328155f26ac8b36f3871b2e81d419ed4ceaccac071041aca",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122ConfigAndLegacyFmlRewriter.kt#7a30cff884ba7bae8722ec7ed04431f72c1b6b1a0b24393ad6a1e194ea8e01f4",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122ConfigAndLegacyFmlRewriter.kt#8d82c6b988949da58a7fe939c204df7c2f39e4f89db4b9e3cb5d595984f79c5f",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122EntityPositionPass.kt#6c507c47e6fd2152f9e5edbf0b31d4defcb19fb171aba5982e54bbae26ac43a4",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122EntityPositionPass.kt#731d0c901117080e5c25a446c189246950c05d35ae537f737f14bb61b1c371bf",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122EntityPositionPass.kt#9d4cbcdc3aa627c8c1a02e4ea4e89aeee3b9380fbd063b392068bc67f3fcce10",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122EntityPositionPass.kt#a2d69c3ba189c24ae3c45d3c424e036c738d966db8f354c2aac68573269387d1",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122NativeActionbarPass.kt#b572f40a16e2826ffd42d304200e2efe5ab7a823905afa2b866fb55ff4be2c60",
@@ -176,17 +199,39 @@
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122NativeVectorSubtractPass.kt#1e436cf1076ecd1a864ee86ed83c499c00b6ffa360e2882cd287d296ec784e9e",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122NativeWrappedBlockDistancePass.kt#466e907cac2ac4a208bfc252914726df45635ab3699028b01410e238376884ee",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122NativeYawCoordinatePass.kt#94282421576d8bf8af391d1bc3e60733d744a2db35cad6b05d7363c8ae1b7f0f",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122NbtCompoundPass.kt#a25af7f16bca98cef78bb8614b67ec3699310f3d28f5d3c8046fc77fd9a3957c",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122PrivateStringEnumPass.kt#262ed1206eea1a835d50bac001a52dd51c8b0f337adf6b11f56df798d05afb31",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122PrivateStringEnumPass.kt#3e22f5753fc368e8ed7759912785ed76ea3870851943f5090ea02d5b411a9bf9",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122PrivateStringEnumPass.kt#d4151d75e42bd5b7dbc9a55ba449ad48fe64d4b3899a6b45c4029b9ef4ca8536",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122RegistryWiringRewriter.kt#87a399fe331b47d85e9c933f22f9e590d0c443ed63945450c1a6f464ee27efd3",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122ResourceLocationPass.kt#bc96fd97b55af7e21d48c73d977978f124ee65089236bd9543084a323122aa29",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122SharedCartesianForeachPass.kt#087bf80139204b16b09ae5d4aefcee0c4671441e082b69aaa4030890125c634e",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122SharedCartesianForeachPass.kt#942c7dfba7eef5285314d11fc9f6b1186383377589707b18d4bfa7dbecfa6d4b",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122SharedCartesianForeachPass.kt#cfdcebf1e5f4bddac5c60a0ca38fcaf63f83465242b168cb50463423091a2ad9",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122StatePropertiesPass.kt#5356726e919ec614f2d7c34764a847ff59cbab92ff5c60a0594f781f341ba032",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#04c72626b8a0d8945a3699f478af9f94434be44708bf3bd91b8f1de76d8acdab",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#4ffd713e4d55577188c75abbbebac76baea942366487a245519b14a1ddbf7de0",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#7558eda9c20aa56c2bffc3f8a4fda5d641b56a52b9749b6b2515e16fa1626f6d",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#a7cbeed27febf5a99aef1b28609ee890a26a3f30c9ee455e9f316b40848904a5",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#acffabffac27002255e99f2430f39052fac9823370da02f460c17d0434d53c1d",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#bdbf297bf7c278d1b7e4db88ca996f35c752d7bb3becdd6a088f2c949a6d4da8",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#cf84eb0a17b7577f7c397449d4ae6c8e9299a65c1fa568e4d382473454b282fd",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165GradleBuildPass.kt#e73624c3175b6332aa6d32176c6e112e16b259da680ed7ebd76a40d7943778d2",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ModsTomlAndBootstrapPass.kt#36a13b1e0a9f5570506deb905422ee50db95dd455051d49b31bcf2f41709507d",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#06e565d68f0d33156bf8cb12016712d72eeefbcd634fc3402fb228104027fdb5",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#17f03676bf01c18881f9c6cfb78dd8d6dc05ac84e423424b1923ae35524ddf51",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#34335c5fd55cdc2aa4017b96a60c8e7bafa022a39fb94d14f65cff7d89ce51fc",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#3b67e5c2494a29e8f2c1b2b58bc59a3947d44712cb59adc50a6780b7a49448f2",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#85ddd8fcf85164bbfddcbbd85c11ab92a4b8d2a139c68e3f5817c6ae9ba26296",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#9e4a81dcbb2b5ce2b8428705fd2334f9cf8bf7d3ccf4bc60e084c312273fafcf",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#a69edceb5a50655dc4887fcf5bb13302e3bc9637f71a0614403c901cef2d41e6",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#a9c1047e67f021f7b52a276f3a7d1f394a25bd7e638f6fad108b26eb699d58ac",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#baa558ef567d61b27911f9fbe9aed0054f00ccb7ddafb571fd94a69e96fb2f02",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#cd723573d863a6cbca8efeb2725e7080cfa558d12109dea6771aaedeed13dd43",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#df9c9e89bd6c1e72589e3e03539b4535a41d3fc07dc4a889c7e38a0a4851cd92",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165ResourcesAndDatapackPass.kt#e129a20fac48c81ede20a149f6afbb0485c9d93bf0360314a286e67e2c259a0e",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165TypedApiPass.kt#8f11faad55525f550e3e0a83247f8fe5c89663ca29ae049797b6585a404d2ace",
+        "early_mutation:kotlin/com/modporter/rules/forge1122to1165/Forge1122To1165TypedApiPass.kt#e859c3b778800f9c354195b6095b6d87e220746d5c3d7f449ac04c4560fa69e2",
         "early_mutation:kotlin/com/modporter/rules/forge1122to1165/NativeRegistryCompanionProjection.kt#9fd1a4eba4b2299ffe5e15ac830e8302bfed86ce87a7688d02b49dc163849c78",
         "silent_fallback:java/com/modporter/rules/forge1122to1165/NativeVectorNormJavacPair.java#ff9cbe754668a1216009204d98db252d4701db381e06747737bf9d3b47e48642",
         "silent_fallback:kotlin/com/modporter/rules/forge1122to1165/Forge1122ResourceLocationPass.kt#41d86b1956d9489d1b60d8586832c3c6bb63ca04e0c6756b8312e76578d19d42",
@@ -211,6 +256,20 @@
       "missingRegistrations": [],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182FmlValidationPass.kt#5ed6272ff9516086545adaac1fe638babd0e813247c9412d797c10540d596489",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182FmlValidationPass.kt#6a13a420ad4451abad5703857f00c45f00707f5c59054e425c1fa5e5ad7d82cd",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#049231f88ba041db3a4ad3adfee984292083f70293e0a72fd76cc87e7e5858f5",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#4f8def3eae4d4958a1957c3c0f3d087a188ad27609280ffb3425a86547875fbe",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#661cc992f1cbccc344a94840413170a8c3c3626ae667bad4f8a8e145976806a4",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#6a6dc149d4a507924384bc0033cb1a19bd373a2663dd342c3323ba33b4b60176",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#b458195d07a39f7960d463b4a54402e3708e27bdc401de2199ae29e571747bea",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182GradleBuildPass.kt#fd9cb7cab87723b2a3a458b9bff98e7dbfff90b1285078a37b2a4cbade22f571",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182ResourcePass.kt#c644e17360429f98085e206a3139f2fa2e845b51d03c7690faa75d6faeff8c9f",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182ResourcePass.kt#d8bdfb5ebcf16ed4c7aa050f480c2f262b7d1c0bfbfeaafd74c8dc2e5816d057",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182ResourcePass.kt#f571bcd3c077f5ec6fde68e995a259e45bd35b47a5ff02553ed06d845fb757e3",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182TypedApiPass.kt#b40790889eca470071ea63e6d3803733ae0893287be8e7b99bdae55ee3c5c569",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1165To1182TypedApiPass.kt#d6d42626ff9106819285d812d8d2efe3fbfc95d0fcc5dbeea52388aca3fdf523",
+        "early_mutation:kotlin/com/modporter/rules/forge1165to1182/Forge1182RuntimeContracts.kt#4ecf3c6582d41c51b5c60a7756c94b9bcf272e8169f2f4139083882c8d52ce08",
         "hardcoded_target:kotlin/com/modporter/rules/forge1165to1182/Forge1165SemanticRewriters.kt#4f6285d1db6f2ebe6ad955d983b29843a9dcdbf48e319e4b42a98607c5e9a58c",
         "silent_fallback:kotlin/com/modporter/rules/forge1165to1182/Forge1165SemanticRewriters.kt#849ffae803715f1a0e8f210d040ed3f65b364e5872905bc5f58ae4be58f57367"
       ]
@@ -226,7 +285,21 @@
       },
       "adopted": [],
       "missingRegistrations": [],
-      "fallbacks": []
+      "fallbacks": [],
+      "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#42ba7b24f71aef8572b051649a571145b6f545caec9d147c7d45b43b83dc2ed8",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#5bf4339de5747dce67af7e70b5e613c46568e8623d6d5f2ad0bc591fc5c52afe",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#7bc0173c69c5ad040d58d49199b4c7842b1ada278ec63976af6df48f7068a783",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#98426639c7fa6dd01ce6bd019937e1c4ab37c0aff6015185592b6fab7781495b",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#b8b3fce308cb7bf21110e71340f3ee7352c4be2d79b60e229bfffcf70c9362cc",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#c9a0b275358ee39e3d9d813debaeac5af9bac0c4c65b9c28d9e1d7a08a359fcd",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192GradleBuildPass.kt#d5af824cbad8261bebe3accee41ade8591e221940b15587ec3ce8bd3f05cc0c3",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192ResourcePass.kt#a51cb4981dbc36cd023e6d36ba7e0ffca5d3e5b88a86382cc06f4c41d7f6bb8d",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192ResourcePass.kt#dde88079f00c9c83436dc9cdb941eff0b00e268aa9bd0fd767b986d87652ab37",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192TypedApiPass.kt#df1b21c8289e4aa9ee8c506c6ae872b7e61437cb5b7eb3f059c795f5420ed015",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192ValidationPass.kt#3745a617e225fad40f0967dd8ab33ef292bad6600ba36f12dd1917625ae68f99",
+        "early_mutation:kotlin/com/modporter/rules/forge1182to1192/Forge1182ToForge1192ValidationPass.kt#ae7cb1c90cb1fa7b47cdc6ad0d47ac14769797c51fbfa68f90d00605bbc607a8"
+      ]
     },
     "forge-1.19.2-to-forge-1.20.1": {
       "informational": {
@@ -241,6 +314,19 @@
       "missingRegistrations": [],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt#25542dce3bf0c6bce6ee5c496c898ca24b805d6670ecf28ecea2523c7491ac79",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt#7994e279d0a43114a3fa07144c9ca54a02af48087f542aa3ff9598dad52c6e2f",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt#7de37747fe2d1a88366f08aca5cc6b3e6de056a808aa6bc49be7e153b308ef03",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt#e2c06e15c365fe3dcac2870cad49d53ecfc955ddb597b95ff199fdea39b24f28",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201GradleBuildPass.kt#f03c0d82a1f2955349414f19f989824887b6a231d9d86f0481de00595c0f3627",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt#1c49f374e8745cc9fe0f16702f89ed1f493be21a79b81f0dbb43f1c41cd704ef",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt#82562d81575192d8bdda1045633a3cf66f94d1aefa367e090f4580f93536b510",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ResourcePass.kt#f699fe289021c592947872b89929f2850127d0eef4297ea994ad2e534a564ce1",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201TypedApiPass.kt#0974c71f2ae28e31ffa9fcf344638917f2a9ad5015ed52084c0861594794eda0",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ValidationPass.kt#6fa307d88408e815ad3caa632398dbbcb58243e76034276d06d5ae63a9e6a4b3",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ValidationPass.kt#791a36fb5d4cec0a66496d9180a916d0c371afc90ce4cc6e0bd798d64a82bbf4",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ValidationPass.kt#82156de833acb1a12dc20dcf9fa3185324be4259340c68f0574f50f19cb9ab89",
+        "early_mutation:kotlin/com/modporter/rules/forge1192to1201/Forge1192ToForge1201ValidationPass.kt#ebaa4044b22e3eea83b846d39e539b5bc416fc946b9f720ef73d9f33b49bddc8",
         "silent_fallback:kotlin/com/modporter/rules/forge1192to1201/Forge1192EntityAndApiRewriters.kt#4edf0af10ba2f88c7ad424713b73be06d9e10a9884bb343bb0ecf4b80614e485"
       ]
     },
@@ -255,7 +341,20 @@
       },
       "adopted": [],
       "missingRegistrations": [],
-      "fallbacks": []
+      "fallbacks": [],
+      "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt#6e73e680958a85582b561142409482616bf99d7b100ae6e5b5adb7e66ca8c2b4",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt#7567756b8ab63b214d3a95ca96465c1b47a083d6597eb6c47ad8d0afd1bf1558",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt#8c0f374eb461431700f085b0d1f129df6dd1eb3846ed12676e568128b0d31e9b",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt#8e5b2e941727e6341a3ab2be7cfdba312557a8afbc0a678558f66a2ff3e91b1e",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192GradleBuildPass.kt#fc0cbdd3e4c9eca5f633eec22b0048f165ba9d85be34a58ecac7be8ca1b8eec0",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ResourcePass.kt#bc2bfc5c305944a557d16bc824a6640938d4d7eb207b4ad5636e55c5f3691a83",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ResourcePass.kt#c28e301c838ca34878c666e01529af19f35bcdbe56f83fde10303957172e3541",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192TypedApiPass.kt#aed7c43c16417b4d376c9d1cac9184eefbdfb0a6a4c0ac509518c0ff944dfa0f",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ValidationPass.kt#3e5ce300669e6603acac3813b3162b35cd6ffe4079e8cb07a3078c20608510e8",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ValidationPass.kt#563c38cda6462e1d3df06fd3e115ee17b972c364cececb8a9c5deec25bc483e9",
+        "early_mutation:kotlin/com/modporter/rules/forge1201to1192/Forge1201ToForge1192ValidationPass.kt#c463613c3725c6f6845c3e2b2d6d8a0bb4864701ad6ce165ae80852a2ebd94fd"
+      ]
     },
     "forge-1.20.1-to-neoforge-1.21.1": {
       "informational": {
@@ -289,6 +388,9 @@
         "early_mutation:kotlin/com/modporter/core/transforms/build/PotionBrewingApiMigration.kt#fc7d4cec20710a97328eae9881b7b113bfd5c3b6fae3dbeebe64cf8638e1e4c5",
         "early_mutation:kotlin/com/modporter/core/transforms/build/RecipeManagerApiMigration.kt#a25d0114d4afdbff4bad90368b55ff9b791159ffbeb3ad4b33973fd1ea9e8c41",
         "early_mutation:kotlin/com/modporter/core/transforms/build/ThirdPartyReflectionMixinMigration.kt#bf1658fbe86fb9f9f408338668ade1e19bed9e9eb6a18d7fe23b9946cbb01df0",
+        "early_mutation:kotlin/com/modporter/core/transforms/structural/DatagenIngredientValues.kt#2bf0f0cd816a16f5544c98d0138c9f92de46938b4ae74f5843ef2d9ffdafb7e8",
+        "early_mutation:kotlin/com/modporter/core/transforms/structural/DatagenIngredientValues.kt#e8bf064caf8b8aa132c21139116f8bdf676e210dd84443150c5f91291d97179d",
+        "early_mutation:kotlin/com/modporter/core/transforms/structural/JavaFmlActiveBusMigration.kt#912b036b9b9ca04f12020834afec2bc2d594a0244246d30f90c55c051b5c1f15",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/KeyBackedDynamicAttributes.kt#d26077b53b999ff854e8c88468df146161ab42475ff32bb89b91a83c1f1312ea",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyLootingPolicyMigration.kt#be38758708e0af2bb05f7402efccddbf1b7b14f35bb048499797d2187d9b1835",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyLootingPolicyMigration.kt#dfc6f3e59b7f0cf637fd086337028e0211f32172ba8d290ca79be6e9249508d6",
@@ -301,10 +403,18 @@
         "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyPortalMigrationTransaction.kt#5b5c2eb0208c8d14484e4b81957a625c5190d723c30db518d6127fd7796e2407",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyPortalMigrationTransaction.kt#6f463ff8ad106e23d5b326f1e4088f3b45113b8041c8f718f4d1b51e0926e6c5",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyPortalMigrationTransaction.kt#f5a6f06191397ed244e438c2dd340e52ef3107d933a0fd15cf5071c55732b3d0",
+        "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyRecordItems.kt#4cc8a286d32779921413a8aafd933e50e95dd7aea04a61ba59547ece93c61d92",
+        "early_mutation:kotlin/com/modporter/core/transforms/structural/LegacyRecordItems.kt#efa18a79450fd56d38ea63112ac0aed89848d37cc9e6a8d5fdbbc03be4d4826f",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/PackagedLegacyPlantGradle.kt#54fe2d634ae6c3f804c6aaea4cb1a7a895ca31cd63d5994daa396fe20439c296",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/SourceOwnedSavedDataBackups.kt#06319980be70058db2c2ca5265a8273d02fc8af769acf58dd45f515464adb68c",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/SourceOwnedSavedDataBackups.kt#33a4f10290c1646be2c91f87e2c6ae88259265052cd4d64fa00a1d93b2d27c2b",
         "early_mutation:kotlin/com/modporter/core/transforms/structural/SourceOwnedSavedDataBackups.kt#8ceaa3794344cdb94361c8729a09f88992b536a0476531ea95502672dfe29cd2",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#0deb96596e25e6721ebe10de5a8c17e9457a47a76030755620642abf4c0b1e47",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#0f56118ca6d82edf07744335b1cf927d7b0933c5462dcd7b34a3d0e24aea014d",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#a8708136dbeafd66655a83650b3e49bb40b8a5748648ae79d988ac1586d90117",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#bd3897e4d15e97ca6ffd1af79438a5d33bebc9f8855ad71d5984028e66ccafa9",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#d8b7e1e6092e3cca35b462c89bc04b99a022df9fb4c00da3f86ec09535667935",
+        "early_mutation:kotlin/com/modporter/resources/ResourceMigrator.kt#fa0ee3b767a6b27e002ac0204d1d51471992b87341832598a87750eeff0cc9ce",
         "early_mutation:kotlin/com/modporter/resources/TypedNbt.kt#7842dfaa3e080977b60bd35724792553f0bd639acfa6df638df47e884acdba75",
         "silent_fallback:kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt#08152ebfaaaead0e170d680fcad12300af8d18bc2e2a6b8e123a5dc07cfdddaa",
         "silent_fallback:kotlin/com/modporter/core/transforms/build/BuildSystemPass.kt#6defb2ec08da74f6252829e5f3ba1ec24542aeb83e0160a11c5477701263bdc4",
@@ -351,8 +461,23 @@
       ],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710SrgNamesPass.kt#589591d31b6e957d6fe59babffb04e9f469b9855f94793aaca8839e733df2334",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189BlockCallbacksPass.kt#7b54fe698a1fc63e4552fb2227bfe20e63945772aea594f2c4cc9975c6491719",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189BlockMetadataPass.kt#79a7fcd94b5311a4646a7cef8a512e92f796528c46d4ef2e80e7288a83d76579",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189DirectionsPass.kt#36e01f29dcafc76c9d11c9f4e1ab641c507b537547b88525ce0f0a2fdaf8def6",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189FmlPass.kt#6fc99863064011997a8c1145f3a38740b790aaf6c8d0cfdda17434fd0c029025",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189JavaLayout.kt#67a6570d6a6a60e927f905ffadc3cf7a4fc9b6eaf8bcee42e9a8cf56a88df68e",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TileEntitiesPass.kt#c311748a1d9a0c2676d695b78b8aa648c152fdaf6904c18850fefa3b41da3c3c",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#04d61bdfeb7f3bf5d9fe88c535b890a6c011b459bfd8456c0ee845eca8bea0a2",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#0bf072cf0127acbbf38f6f1370ac6b7b879b617096858cc1e3917a8a8a36aa59",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#46f46ae09704bc75e2561308106a53ba8d74b10bd52447f31b443dae6e296c9d",
         "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#5f4db387fa5cc283655ada85aa700f9dd9e50bf827a306cbab605c7e89ae13e6",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#89900e4c5251f25e3cff1007b0a0f938b914e3f2e1d87755a067ae494d70cc01",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189TypedApiPass.kt#a55f67f55538f1927455b803be565f213a8385a52ed1c3159428bd7c72ba6476",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189VanillaMembersPass.kt#ba650bf6c3d182814f6aa9a488a034b394e11122b8b354a19adc3066dd3e97d9",
+        "early_mutation:kotlin/com/modporter/rules/legacy/Forge1710To189WorldPositionsPass.kt#f0a66876638f70689290bdc3aad889fa8cb7dd57a3cb3c35f5bd61f08fcae565",
         "early_mutation:kotlin/com/modporter/rules/legacy/LegacyGradleLibraries.kt#23e3e01d69e270020c6c5e180a8f247c1eb92ff465a4a6d393d8f6c3e4346403",
+        "early_mutation:kotlin/com/modporter/rules/legacy/LegacyGradleLibraries.kt#3766118ba56dccb9f04680c82d399f3560a6d83fec4d48d4a5236104839975df",
         "early_mutation:kotlin/com/modporter/rules/legacy/LegacyGradleLibraries.kt#a28a11c9cc1cff4745cb7a76907064035876bcd169fa1478fc5e7e18cbe9a815",
         "silent_fallback:kotlin/com/modporter/rules/legacy/LegacySdkIndex.kt#2a657810cab901fa277f3f62a00d6cf92649c4b3e06f5f081addd0013ac6b338",
         "silent_fallback:kotlin/com/modporter/rules/legacy/LegacyTypedEngine.kt#06354127e0a7b0251c10012c5ff5aaebad1fff0caafc917161bb60517c5ad51d",
@@ -395,6 +520,24 @@
       ],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189HookContracts.kt#677747858190b9d8c761f5d4d88499acabd2cba04d289694a37dda06f9317fd1",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122AsmRemapPass.kt#b6f27f373743e811c31ac7b4877020fa5883028d05234d3f142b868dfba3a50a",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122FmlPass.kt#133d0f45aa162254de14e8df08bee98375815a6d775ca560f65050554abf2c01",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122GradleBuildPass.kt#12360026f0e20ad7e931917e172430d93e82492800e933977388f9266c62f36c",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#09a7e92af78679c32b9a43f387a255e14fea6505c74761726094bf6d0619659e",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#2d5f97e1cda1e06e4a3a0f1e392e5d17b50c859be7d6220923d1d4c3dc13cf55",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#4cf01077b67c549aee24eda0c7923f4bacabbf94603ed23b31892f0d11324b38",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#535ebd87f1f88257ac5d44e2b431d801f085296a4734f3785866c78552a07a04",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#7879f9a69839af6882748599aabf9ce721d28242ebb9705e7985524960161380",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#7b90162df0ddb577454735c82af5d5ea2c602428aacd17bea0dacade692612f8",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#bc1822ac9973c8b99165441b234e18487189f937586909f64b13d386377d274d",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#bd9879242e62ea5d63826f86dbf4ec5d3df471bf001875fe0686cc11502e6d3f",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#cd8a63ac7bcd23c73082e85fe92da40b17dff1b7f57bc5bbb12105d6f43f9ec9",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#ce6c999149b35c52a9799bc340fe73dc808d54c6038da9fc1416026052b45f8e",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122ResourcePass.kt#cf579f532f66e6306b0a855a62828c48ce2cd40b7415fb4763c4cb4a9f2bd158",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122SrgNamesPass.kt#058fc57b59855339316d72f71e1169d8b2c2fc401917790f79499e3d3d817bcf",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122TypedApiPass.kt#42811c30ffab385321a991348b4da157f98ca5c7f577645343afb96fad32835d",
+        "early_mutation:kotlin/com/modporter/rules/forge189to1122/Forge189To1122TypedApiPass.kt#b6817600112769b7bb0eb95abedb5d860f8546430ce0e41efe504fa997eb8906",
         "silent_fallback:kotlin/com/modporter/rules/forge189to1122/Forge189TypedEngine.kt#07dc990ce5661f0e8408079db040b163759a03351bc8a3f3055e2f734d3ef0d5",
         "silent_fallback:kotlin/com/modporter/rules/forge189to1122/Forge189TypedEngine.kt#c0adff026a0d1cbd36e8825815d37096e9283b156dca90704b71b0334f63f950"
       ]
@@ -420,7 +563,11 @@
         "kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211ToForge1201ResourcesPass.kt#Neo1211ToForge1201ResourcesPass",
         "kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211ToForge1201RulePackProvider.kt#Neo1211SyntaxGate"
       ],
-      "fallbacks": []
+      "fallbacks": [],
+      "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211ToForge1201ResourcesPass.kt#40d20b527b4cbc479f1b58fe248f8861cd0b9375cdf61828574e88d4bab7b394",
+        "early_mutation:kotlin/com/modporter/rules/neoforge1211toforge1201/Neo1211ToForge1201ResourcesPass.kt#709714e57b7fb6802e87595000c08c2a69e78614976d8d30b3ccfc5b98f7d60d"
+      ]
     },
     "neoforge-1.21.1-to-neoforge-26.1.2": {
       "informational": {
@@ -464,6 +611,7 @@
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Coremods.kt#4c9f6255c95243349d9e22371996d81c0bb6b051a587e9357e40d255859988cc",
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Coremods.kt#594a6022973352a29c94c1b09cdb03694786544540054b68ac9e3b786b454b37",
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612Coremods.kt#899c781b82217426d884ce288fde28c4c044d24fdc4cc11aabcc2b85e008ead9",
+        "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612ResourcesPass.kt#33c5be4738777e73fafbdcd6215ec0f90d6b842b2f696dbaa798ddd4882ec118",
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612ResourcesPass.kt#ec894ba88fd72a27a292820e923b5c7056401533922e04bb4d618bd2d8550f71",
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612StaticFieldWrites.kt#2b38367593c061ff3b4bd472239022b2488e1b200b4abba5ce8659b5e15adcf9",
         "early_mutation:kotlin/com/modporter/rules/neoforge1211to2612/Neo2612TargetCompileGate.kt#7a7df4aaee2390ed49c594f81d2e6a68c032f7cf84567045257b362f5398c685",
@@ -551,6 +699,7 @@
       "informational": {
         "tier": "LEGACY",
         "formats": [
+          ".java",
           ".json",
           ".kt"
         ]
@@ -559,6 +708,14 @@
       "missingRegistrations": [],
       "fallbacks": [],
       "reviewedFindings": [
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262ColorBindings.kt#804c30dc2f869345d2da88019e64c68673be4bde681fb0a8dae47a737cb3c3c7",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#2bba09b2129da64120e464a903a570c7d94524fc4451de5eca67b6f23e4336b8",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#6adf1ab65340de9d737e38afbddedcdef8bae21710c1655a76cf297f5c8ae9cb",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#7325e9b18bb29b43b50c08c82bf8a1df7ef55c4ce336a773c61046f2e2b913d6",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#8de3d783e4a246a394ce7adfd84a7344b956a4e83e9bc569a7e328954dce4b3a",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#9d6e24d7ded5740a62a2abf35244488d5ccb79c85c655656b8e0fc4e7d97bd15",
+        "early_mutation:kotlin/com/modporter/rules/neoforge262to2612/Neo262Transaction.kt#f6dfc518c885d8739185a365bc36bc27528b94a5750d3a326e87b79b08eeeafa",
+        "silent_fallback:kotlin/com/modporter/rules/neoforge262to2612/Neo262ColorBindings.kt#4a0c8e06c3ff152342cee94559a7c83e41fade9a5d150ec21171f71f1542f388",
         "silent_fallback:kotlin/com/modporter/rules/neoforge262to2612/Neo262To2612ResourcesPass.kt#585a75016f44f906f4fcec0b6a7675d44d2fd6e88d7f9c084b32dcb293a65c8a"
       ]
     }

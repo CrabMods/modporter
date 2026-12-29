@@ -1,7 +1,7 @@
 # Working on a ModPorter migration rule
 
 Follow [Unified pipeline protocol v1](PROTOCOL_V1.md) for runtime rule
-registration, refactor equivalence and the whole-catalog compliance gate.
+registration, refactor equivalence and the standalone whole-catalog audit.
 
 Start with the expression that changes. Find both version endpoints, its owning
 backend and the corresponding evidence before writing a new rule. For example,

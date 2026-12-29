@@ -114,7 +114,7 @@ block existing and new routes.
 | --- | --- | --- |
 | `silent_fallback` | Empty or logging-only handlers, default or no-op returns in catches and recovery blocks, direct fallback branches and defaults after a failed transformation | Propagate the failure or record a blocking refusal. Keep negative lookup predicates separate from migration outcomes. |
 | `hardcoded_target` | Literal project ID or package comparisons, including reversed operands, membership, Kotlin `when` and Java `switch` | Prove ownership and match the applicable API. Metadata values alone and standard platform package prefixes do not select projects. |
-| `early_mutation` | A file write, move, copy, creation or deletion followed by a validation, acceptance or refusal gate in the same method | Stage the entire change, validate it, then publish atomically. The finding gives the write line and the first later gate line. |
+| `early_mutation` | A write before a later gate, a direct publication loop without recognized recovery, or sequential replacement moves | Stage and validate all edits. Journal destinations and restore them if publication fails. |
 
 The checker resolves simple Kotlin and Java string constants, including
 same-package and imported fields, inside registration sets and set unions.
@@ -125,30 +125,101 @@ can also advertise a direct pass's ID on the same route. The checker counts
 that overlap in `informational.namedSetOverlaps` and compares the full union
 against other routes and tables. `conflictingRegistrations` counts those conflicts.
 
-The checker recognizes a single typed Kotlin `Pass by delegate` wrapper for
-registration only. It still checks each pass and scans the wrapper for writes.
-Private Gradle script tokenizers count as `BESPOKE` even alongside the shared
-parser. SDK package guards for `org.spongepowered`, `cpw.mods` and `org.joml` do
+The checker recognizes a typed Kotlin `Pass by delegate` wrapper and a
+typed pass/plan list whose mapped wrapper directly forwards each step's
+registration. It still checks the underlying passes and scans the wrapper for
+writes. A parameter of type `Pass` alone declares no implementation.
+
+A production parser call can coexist with regexes for version strings or
+coordinates. The scanner checks structural patterns such as comment stripping,
+brace walks, block regexes and script tokenizers even in a file that calls
+the shared parser. One file's parser call cannot qualify a separate private
+scanner. SDK package guards for `org.spongepowered`, `cpw.mods` and `org.joml` do
 not exempt mod ID or resource namespace dispatch.
 
 The checker accounts for argument evaluation, explicitly named temporary
 destinations and separate braced success and refusal arms. Moving a temporary
-file onto an input counts as publication. Only paired stale-input and recovery
-checks on journaled atomic replacements with reverse restoration and rethrow
-are excluded. A later rule refusal still blocks. These patterns cannot prove
+file onto an input counts as publication. A write before a later gate reports
+`gateLine`. Even with no later gate, `Files.write`, `Files.writeString` and
+`Files.move` in a loop can leave partial output. The checker reports
+`unjournaled_loop` for these writes and `sequential_replace` for a pair of replacement moves.
+Two linked moves also qualify when only one uses replacement semantics.
+Recognized recovery includes a preimage recorded before a write and restored
+from the same journal in reverse order, or an isolated move aside followed
+by a guarded install and restoration of that target. Both handlers must
+propagate failure. Per-file rollback alone cannot protect earlier iterations.
+Only paired stale-input and recovery probes are excluded from later gate
+checks. A later rule refusal still blocks. These patterns cannot prove
 that a staging path is private or follow arbitrary aliases and helper calls.
 Verify those properties with the provider's refusal and rollback tests.
 
 The optional `reviewedFindings` list records pre-existing source patterns
-from `e1412b0d2` separately from the format inventory. Some are probes,
+from `e1412b0d2` and `204df36d1` separately from the format inventory. Some are probes,
 transaction checks or match reporting after output. A recorded pattern
 does not establish runtime safety. Each entry binds one check and one
 `src/main`-relative file within its route to the SHA-256 of the matched
 span offsets and source lines, including the preceding line. Offsets are
-relative to that excerpt. Each entry covers one occurrence. A changed
+relative to that excerpt. The new loop and sequential replacement checks
+use the reason, absolute character offsets and a digest of the entire
+decoded source file because recovery may be far from publication. A change
+anywhere in that file invalidates those pins. Each entry covers one occurrence. A changed
 excerpt, another copy, a different file or a new route gets no exemption.
 The original fallback API and registration checks remain independent.
 Review any change to this list separately and remove resolved entries.
+
+### Catalog review at `204df36d1`
+
+The 16-route inventory has 12 shadow tables, four legacy implementations
+and zero live adapters. Fabric 1.19.2 → 1.20.1 passed the new-route audit
+before inclusion. Its Gradle build pass parses both scripts, applies edits
+and reparses the result. Its layout reader also uses the shared parser.
+Its 48 resolved IDs have no static conflicts. The baseline protects that
+parser and adds no exceptions for the route.
+
+The table counts source observations in `reviewedFindings`. The separate
+registration column counts named pass declarations with known gaps.
+The only legacy fallback API entry remains on Forge 1.20.1 → NeoForge
+1.21.1. Counts include recovery code that needs manual review and direct
+publication sites that still need backend work.
+
+| Route | Prior sites | Added | Registration gaps | Review of additions |
+| --- | ---: | ---: | ---: | --- |
+| Fabric 1.19.2 → 1.20.1 | 0 | 0 | 0 | Shared parser protected |
+| Fabric 1.20.1 → 1.21.1 | 12 | 0 | 0 | Unchanged |
+| Fabric 1.21.1 → 26.1.2 | 10 | 0 | 0 | Unchanged |
+| Fabric 1.21.1 → NeoForge 1.21.1 | 1 | 6 | 0 | Missing-file and project probes, install and reverse recovery checks |
+| Forge 1.7.10 → 1.8.9 | 21 | 15 | 11 | Source, generated file and library flushes |
+| Forge 1.8.9 → 1.12.2 | 2 | 18 | 7 | Source and resource loops, case-only rename through a temporary path |
+| Forge 1.12.2 → 1.16.5 | 108 | 25 | 11 | Source, build and resource loops, case-only rename, one backup restoration |
+| Forge 1.16.5 → 1.18.2 | 2 | 14 | 0 | Build, typed API, resource and validation writes |
+| Forge 1.18.2 → 1.19.2 | 0 | 12 | 0 | Build, resource, API and validation writes |
+| Forge 1.19.2 → 1.20.1 | 1 | 13 | 0 | Build, resource, API and validation writes |
+| Forge 1.20.1 → 1.19.2 | 0 | 11 | 0 | Backport build, resource, API and validation writes |
+| Forge 1.20.1 → NeoForge 1.21.1 | 44 | 11 | 7 | Seven source or resource publications and four paired install/restore sites |
+| NeoForge 1.21.1 → Forge 1.20.1 | 0 | 2 | 9 | Resource folder and tag moves |
+| NeoForge 1.21.1 → 26.1.2 | 46 | 1 | 12 | Resource move loop |
+| NeoForge 26.1.2 → 1.21.1 | 26 | 0 | 6 | Unchanged |
+| NeoForge 26.2 → 26.1.2 | 1 | 8 | 0 | Compiler scratch write and negative proof, six transaction preparation, deletion and cleanup checks |
+
+Two replacement sequences require special attention. At this revision,
+`Forge189To1122ResourcePass.kt` lines 151–152 and
+`Forge1122To1165ResourcesAndDatapackPass.kt` lines 626–627 can displace
+the original before the second move succeeds. Test failure at the second
+move when addressing these sites.
+
+The reverse loop in
+`Forge1122EntityPositionPass.kt` restores a prepared backup, and
+`DatagenIngredientValues.kt` and `LegacyRecordItems.kt` journal applied
+outputs and reconstruct prior content in reverse order. Their recovery
+shapes fall outside the automatic recognizer. Keep those observations
+separate from confirmed defects.
+
+Before making this audit mandatory, replay each pending candidate against
+its own catalog, review every new finding, and exercise real publication
+failures and recovery in the owning backend. Include failures after earlier
+files have committed. Check the original tree, restoration of deleted paths,
+retention of recovery data and the reported outcome. A passing comparison
+with this baseline establishes no runtime guarantees.
 
 ### Optional v2 adoption
 
@@ -179,8 +250,9 @@ python -B scripts/check_protocol.py --json --summary summary.json --summary repo
 python -B -m unittest scripts/tests/test_protocol_checker.py
 ```
 
-The component runner invokes the ordinary catalog and protocol checks
-before selected tests. The snapshot option separately checks pinned source
+The component runner invokes the ordinary catalog check before selected
+tests. Run the protocol audit explicitly during candidate review. Its failures
+remain blocking for that command. The snapshot option separately checks pinned source
 objects. The protocol command audits the full catalog and emits one
 `modporter.protocol-scorecard.v1` JSON object. Both entry points preserve
 the compact JSON output by default. Explicit `--json` adds remediation
