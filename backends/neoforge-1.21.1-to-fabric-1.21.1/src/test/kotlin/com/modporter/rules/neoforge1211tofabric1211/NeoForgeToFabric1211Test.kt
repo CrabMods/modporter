@@ -85,12 +85,42 @@ class NeoForgeToFabric1211Test {
             if ('$' in fqn || fqn.substringBeforeLast('.').substringAfterLast('.').first().isUpperCase()) continue
             val simple = fqn.substringAfterLast('.')
             val declaration = when (fqn) {
+                "net.minecraft.test.Owner", "net.minecraft.other.Owner" -> "class Owner { public void probe() {} }"
+                "net.minecraft.world.entity.monster.Slime" ->
+                    "class Slime { public int ID_SIZE; public boolean isDealsDamage() { return true; } }"
+                "net.minecraft.world.item.CreativeModeTab" -> """class CreativeModeTab {
+                    public static Builder builder() { return null; }
+                    public static class Builder {
+                        public Builder title(String text) { return this; }
+                        public CreativeModeTab build() { return null; }
+                    }
+                }"""
+                "net.minecraft.world.level.block.state.BlockBehaviour" ->
+                    "class BlockBehaviour { public static class Properties { public static Properties of() { return null; } } }"
+                "net.minecraft.world.entity.LivingEntity" -> "class LivingEntity { public boolean hasImpulse; }"
+                "net.minecraft.server.level.ServerLevel" -> "class ServerLevel { public java.util.List players() { return null; } }"
+                "net.minecraft.world.phys.shapes.Shapes" ->
+                    "class Shapes { public static VoxelShape or(VoxelShape first, VoxelShape... rest) { return first; } }"
+                "net.minecraft.util.valueproviders.IntProvider" ->
+                    "class IntProvider { public int sample(net.minecraft.util.RandomSource random) { return 1; } }"
+                "net.minecraft.world.level.block.state.BlockState" -> """class BlockState {
+                    public boolean is(net.minecraft.world.level.block.Block b) { return true; }
+                    public boolean is(net.minecraft.tags.TagKey<?> tag) { return true; }
+                }"""
+                "net.minecraft.core.registries.Registries" ->
+                    "class Registries { public static net.minecraft.resources.ResourceKey PLACEMENT_MODIFIER_TYPE; }"
+                "com.mojang.blaze3d.vertex.PoseStack" -> """class PoseStack {
+                    public void scale(float x, float y, float z) {}
+                    public void mulPose(org.joml.Matrix4f matrix) {}
+                    public void mulPose(org.joml.Quaternionf rotation) {}
+                }"""
+                "com.mojang.blaze3d.platform.InputConstants" -> "class InputConstants { public static int KEY_G; }"
                 "net.minecraft.tags.TagKey" -> "class TagKey<T> {}"
                 "net.minecraft.network.protocol.common.custom.CustomPacketPayload" -> "interface CustomPacketPayload {}"
                 "net.minecraft.server.level.ServerPlayer" ->
-                    "class ServerPlayer { public net.minecraft.server.network.ServerGamePacketListenerImpl connection; }"
+                    "class ServerPlayer { public net.minecraft.server.network.ServerGamePacketListenerImpl connection; public float getYRot() { return 0; } public void stopSleepInBed(boolean a, boolean b) {} }"
                 "net.minecraft.core.registries.BuiltInRegistries" ->
-                    "class BuiltInRegistries { public static net.minecraft.core.Registry<net.minecraft.world.level.block.Block> BLOCK; }"
+                    "class BuiltInRegistries { public static net.minecraft.core.Registry<net.minecraft.world.level.block.Block> BLOCK; public static net.minecraft.core.Registry PLACEMENT_MODIFIER_TYPE; }"
                 "net.minecraft.core.Registry" ->
                     "class Registry<T> { public java.util.Optional<T> getOptional(net.minecraft.resources.ResourceLocation id) { return null; } }"
                 "com.mojang.math.Axis" ->
@@ -1005,6 +1035,110 @@ class NeoForgeToFabric1211Test {
 
     @Test
     fun rollsBackFinalDeleteFailure() = checkPublicationRollback(3)
+
+    @Test
+    fun afterEffectFailuresRestoreOriginalEntriesAndDirectories() {
+        for (effect in PublishEffect.values()) {
+            val root = Files.createDirectory(tempDir.resolve(effect.name))
+            val file = root.resolve("existing").apply { writeText("old") }
+            val other = root.resolve("new/sub/file")
+            val key = fileKey(file)
+            val pins = listOf(file, other).associateWith { OriginalFile.capture(root, it) }
+            assertFailsWith<IOException> {
+                publishProject(root, pins, mapOf(file to "new", other to "other"), emptySet(), {},
+                    afterEffect = { step, _ -> if (step == effect) throw IOException("after $effect") })
+            }
+            assertEquals(key, fileKey(file))
+            assertEquals("old", file.readText())
+            assertEquals(listOf(file), Files.list(root).use { it.toList() })
+        }
+    }
+
+    @Test
+    fun substitutedScratchAndPreparedEntriesCannotBeInstalledOrRetired() {
+        for (mode in listOf("scratch", "prepared", "bytes")) {
+            val root = Files.createDirectory(tempDir.resolve(mode))
+            val file = root.resolve("file").apply { writeText("old") }
+            lateinit var foreign: Path
+            assertFailsWith<Exception> {
+                publishProject(root, mapOf(file to OriginalFile.capture(root, file)), mapOf(file to "planned"),
+                    emptySet(), beforePublish = {
+                        val scratch = Files.list(root).use { it.filter { dir -> Files.isDirectory(dir) }.toList().single() }
+                        foreign = scratch.resolve("new-0")
+                        if (mode == "scratch") {
+                            Files.move(scratch, root.resolve("saved"))
+                            Files.createDirectory(scratch)
+                        } else if (mode == "prepared") Files.move(foreign, root.resolve("saved"))
+                        foreign.writeText(if (mode == "prepared") "planned" else "foreign")
+                    })
+            }
+            assertEquals("old", file.readText())
+            assertEquals(if (mode == "prepared") "planned" else "foreign", foreign.readText())
+        }
+    }
+
+    @Test
+    fun backupAndCreatedDirectoryReplacementBlockDestructiveRollback() {
+        for (effect in listOf(PublishEffect.BACKUP, PublishEffect.DIRECTORY)) {
+            val root = Files.createTempDirectory(tempDir, "recovery-")
+            val file = if (effect == PublishEffect.BACKUP) root.resolve("file").apply { writeText("old") }
+                else root.resolve("new/file")
+            lateinit var foreign: Path
+            val failure = assertFailsWith<IOException> {
+                publishProject(root, mapOf(file to OriginalFile.capture(root, file)), mapOf(file to "planned"),
+                    emptySet(), {}, afterEffect = { step, path ->
+                        if (step == effect) {
+                            Files.move(path, root.resolve("saved"))
+                            foreign = path
+                            if (step == PublishEffect.BACKUP) path.writeText("different") else Files.createDirectory(path)
+                            throw IOException("injected")
+                        }
+                    })
+            }
+            assertTrue(failure.suppressed.isNotEmpty())
+            if (effect == PublishEffect.BACKUP) {
+                assertEquals("different", foreign.readText())
+                assertEquals("old", root.resolve("saved").readText())
+                assertFalse(Files.exists(file))
+            } else assertTrue(Files.isDirectory(foreign))
+        }
+    }
+
+    @Test
+    fun changesBetweenInspectionAndStagingInvalidateThePlan() {
+        for (name in listOf("build.gradle", "gradle.properties", "src/main/resources/META-INF/neoforge.mods.toml")) {
+            val root = Files.createTempDirectory(tempDir, "snapshot-")
+            writeNeoForgeProject(root, emptyMap())
+            val sdk = testSdk()
+            val info = sdk.inspectSource(root)
+            val file = root.resolve(name)
+            assertTrue(file.isRegularFile())
+            val source = file.readText()
+            file.writeText("concurrent")
+            assertEquals(source, sdk.readEffectiveText(root, file))
+            assertEquals(info.properties, sdk.inspectSource(root).properties)
+            sdk.stageWrite(root, file, "stale")
+            assertFailsWith<IllegalStateException> { sdk.flushStagedToDisk(root) }
+            assertEquals("concurrent", file.readText())
+        }
+    }
+
+    @Test
+    fun loomBindingUsesOneTopLevelBlockAndRechecksTheAssignment() {
+        val name = "demo.accesswidener"
+        val decoy = "def text = 'loom { accessWidenerPath }'\r\n// loom {\r\n"
+        val output = bindLoomWidener(decoy + "loom /* owner */ {\r\n}\r\n", name)
+        assertTrue(output.startsWith(decoy))
+        assertTrue("accessWidenerPath = file(\"src/main/resources/$name\")" in output)
+        assertEquals(output, bindLoomWidener(output, name))
+        assertTrue("loom {" in bindLoomWidener("plugins {}", name))
+        for (bad in listOf("loom {", "loom {}\nloom {}", "other { loom {} }",
+            "loom { accessWidenerPath = file('different') }", "other { accessWidenerPath = file('x') }")) {
+            assertFailsWith<IllegalArgumentException> { bindLoomWidener(bad, name) }
+        }
+        assertFalse(NeoForgeToFabricProjectLayout.usesHostEnvironment("def environmentVariable = 'fixed'"))
+        assertTrue(NeoForgeToFabricProjectLayout.usesHostEnvironment("providers.environmentVariable('PATH')"))
+    }
 
     @Test
     fun rechecksFullPlanBeforePublishingFirstWrite() {
@@ -1990,6 +2124,52 @@ class NeoForgeToFabric1211Test {
     }
 
     @Test
+    fun inheritedAndBoundedCallsUseTheDeclaringSdkClass() {
+        val owner = "net.minecraft.world.entity.monster.Slime"
+        val target = "net.minecraft.entity.mob.SlimeEntity"
+        val table = NeoForgeToFabricSdkContext.MappingTable(mapOf(owner to target), mapOf(target to owner),
+            mapOf((owner to "isDealsDamage") to listOf(
+                NeoForgeToFabricSdkContext.MappedMethod(owner, "isDealsDamage", "canAttack", "()Z", "()Z")
+            )), emptyMap())
+        val root = tempDir.resolve("subclass")
+        writeNeoForgeProject(root, mapOf("demo/Child.java" to """
+            package demo;
+            import $owner;
+            public class Child extends Slime {
+                boolean check(Child other) { return other.isDealsDamage(); }
+                <T extends Slime> boolean bounded(T value) { return value.isDealsDamage(); }
+                boolean isDealsDamage(int i) { return i > 0; }
+                boolean local(Child other) { return other.isDealsDamage(1); }
+            }
+        """.trimIndent()))
+        val report = NeoForgeToFabricMappingsPass(testSdk(table)).apply(root)
+        assertTrue(report.refusals.isEmpty(), report.refusals.toString())
+        val text = root.resolve("src/main/java/demo/Child.java").readText()
+        assertTrue("other.canAttack()" in text && "value.canAttack()" in text, text)
+        assertTrue("other.isDealsDamage(1)" in text, text)
+    }
+
+    @Test
+    fun methodSelectionRequiresOneDescriptorEvenWithIdenticalTargetNames() {
+        val parent = "net.minecraft.test.Parent"
+        val child = "net.minecraft.test.Child"
+        fun method(owner: String, desc: String) =
+            NeoForgeToFabricSdkContext.MappedMethod(owner, "probe", "mapped", desc, desc)
+        val inherited = method(parent, "(Ljava/lang/String;)V")
+        val local = method(child, "(I)V")
+        val array = method(child, "([I)V")
+        val names = mapOf(parent to parent, child to child)
+        val table = NeoForgeToFabricSdkContext.MappingTable(names, names, mapOf(
+            (child to "probe") to listOf(local, array), (parent to "probe") to listOf(inherited)), emptyMap())
+        assertEquals(inherited, table.resolveUniqueMethod(child, "probe", 1, listOf(parent), listOf("java.lang.String")))
+        assertEquals(array, table.resolveUniqueMethod(child, "probe", 1, descriptor = "([I)V"))
+        assertNull(table.resolveUniqueMethod(child, "probe", 1))
+        assertNull(table.resolveUniqueMethod(child, "probe", 1, descriptor = "(I)Z"))
+        assertNull(table.resolveUniqueMethod(child, "probe", 3))
+        assertNull(table.resolveUniqueMethod(child, "probe", 0))
+    }
+
+    @Test
     fun missingOrConflictingSdkOwnersNeverAuthorizeMemberRewrites() {
         val a = "net.minecraft.test.Owner"
         val b = "net.minecraft.other.Owner"
@@ -2011,6 +2191,8 @@ class NeoForgeToFabric1211Test {
             // Only a mapping descriptor suggests the result of open. It has no source declaration.
             "import $a; class Case { void f() { Owner.open().probe(); } }",
             "import $a; import $b; class Case { void f(Owner o) { o.probe(); } }",
+            "import net.minecraft.test.*; class Case { void f() { Owner.open().probe(); } }",
+            "class Case { void f() { net.minecraft.test.Owner.open().probe(); } }",
             "import net.minecraft.test.*; import net.minecraft.other.*; class Case { Owner o; }",
         ).withIndex()) {
             val project = tempDir.resolve("unbound-$index")

@@ -2,6 +2,9 @@ package com.modporter.rules.neoforge1211tofabric1211
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.modporter.core.pipeline.GradleDslDialect
+import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslTextEdit
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
@@ -22,7 +25,41 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
+
+/** Edit only the single unqualified top-level Loom closure. Reparse even a no-op. */
+internal fun bindLoomWidener(source: String, name: String): String {
+    require(Regex("""[a-z0-9_-]+\.accesswidener""").matches(name))
+    val path = "src/main/resources/$name"
+    val dialect = GradleDslDialect.GROOVY
+    fun parse(text: String) = GradleDslParser.parse(text, dialect).requireBalanced()
+    fun inspect(text: String): Pair<Int?, Boolean> {
+        val doc = parse(text)
+        val blocks = doc.allBlocks.filter { it.name == "loom" }
+        val block = blocks.singleOrNull()
+        require(blocks.isEmpty() || (block != null && block in doc.topLevelBlocks &&
+            block.qualifiedHeader == "loom" && block.closureParameters.isEmpty()))
+        val tokens = doc.tokens.filterNot { it.isTrivia }
+        require(tokens.count { it.text == "loom" } == blocks.size)
+        val uses = tokens.filter { it.text == "accessWidenerPath" }
+        if (uses.isEmpty()) return block?.bodyStartOffset to false
+        val assignment = doc.assignments(listOf("loom"), "accessWidenerPath").singleOrNull()
+        require(block != null && assignment != null && uses.size == 1 && assignment in block.statements)
+        val rhs = requireNotNull(assignment.assignmentValueSpan)
+        val value = tokens.filter { it.startOffset >= rhs.startOffset && it.endOffset <= rhs.endOffset }
+        require(value.size == 4 && value[0].text == "file" && value[1].text == "(" &&
+            value[2].unquotedLiteralOrNull(dialect) == path && value[3].text == ")")
+        return block.bodyStartOffset to true
+    }
+    val (offset, bound) = inspect(source)
+    if (bound) return source
+    val nl = if ("\r\n" in source) "\r\n" else "\n"
+    val line = "    accessWidenerPath = file(\"$path\")"
+    val at = offset ?: source.length
+    val insert = if (offset == null) "${nl}loom {$nl$line$nl}$nl" else "$nl$line$nl"
+    val updated = GradleDslParser.applyEdits(source, listOf(GradleDslTextEdit(at, at, insert)))
+    require(inspect(updated).second)
+    return updated
+}
 
 /**
  * Migrates NeoForge 1.21.1 metadata and resources to Fabric 1.21.1:
@@ -73,7 +110,7 @@ internal class NeoForgeToFabricResourcePass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = NeoForgeToFabricProjectLayout.inspect(root)
+        val info = sdk.inspectSource(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()
@@ -222,18 +259,12 @@ internal class NeoForgeToFabricResourcePass(
                     // Ensure build.gradle wires loom.accessWidenerPath when generated from SDK diff without an explicit AT file
                     val buildGradleFile = root.resolve("build.gradle")
                     val bgTxt = sdk.readEffectiveText(root, buildGradleFile)
-                    if (bgTxt != null) {
-                        val awLine = "    accessWidenerPath = file(\"src/main/resources/$accessWidenerName\")"
-                        if (!bgTxt.contains("accessWidenerPath")) {
-                            val updated = if (bgTxt.contains("loom {\n")) {
-                                bgTxt.replaceFirst("loom {\n", "loom {\n$awLine\n")
-                            } else if (bgTxt.contains("loom {\r\n")) {
-                                bgTxt.replaceFirst("loom {\r\n", "loom {\r\n$awLine\r\n")
-                            } else {
-                                "$bgTxt\nloom {\n$awLine\n}\n"
-                            }
-                            sdk.stageWrite(root, buildGradleFile, updated)
-                        }
+                    try {
+                        val updated = bindLoomWidener(requireNotNull(bgTxt), accessWidenerName)
+                        if (updated != bgTxt) sdk.stageWrite(root, buildGradleFile, updated)
+                    } catch (_: IllegalArgumentException) {
+                        refusals.add(RuleRefusal("neo2fabric.res.refuse-access-transformer", buildGradleFile, 1,
+                            "Cannot prove a unique Loom access widener binding."))
                     }
                 }
             }
@@ -267,7 +298,7 @@ internal class NeoForgeToFabricResourcePass(
             var usesGenStep = false
             val migratedBmFiles = mutableListOf<Path>()
             for (bmFile in biomeModifierFiles.sorted()) {
-                val parsedBm = runCatching { Json.parseToJsonElement(bmFile.readText(UTF_8)).jsonObject }.getOrNull()
+                val parsedBm = runCatching { Json.parseToJsonElement(checkNotNull(sdk.readEffectiveText(root, bmFile))).jsonObject }.getOrNull()
                 val bmType = parsedBm?.get("type")?.let { (it as? JsonPrimitive)?.content }
                 if (parsedBm == null || bmType !in setOf("neoforge:add_spawns", "neoforge:add_features")) {
                     refusals.add(
@@ -746,7 +777,7 @@ internal class NeoForgeToFabricResourcePass(
         if (languages.isEmpty()) return
         val manifest = manifests.first()
         if (manifests.size != 1 || Files.isSymbolicLink(manifest)) return refuse(manifest, "ambiguous pack metadata")
-        val text = manifest.readText()
+        val text = checkNotNull(sdk.readEffectiveText(info.root, manifest))
         val pack = runCatching { Json.parseToJsonElement(text).jsonObject["pack"]?.jsonObject }.getOrNull()
             ?: return refuse(manifest, "invalid pack metadata")
         if (pack["pack_format"] != JsonPrimitive(15)) return
@@ -758,7 +789,7 @@ internal class NeoForgeToFabricResourcePass(
         val shape = Regex("""\s*\{\s*"pack"\s*:\s*\{\s*(?:$desc\s*,\s*$format|$format\s*,\s*$desc)\s*}\s*}\s*""")
         if (!shape.matches(text)) return refuse(manifest, "additional or ambiguous pack fields")
         for (file in languages.values) {
-            val entries = runCatching { Json.parseToJsonElement(file.readText()).jsonObject }.getOrNull()
+            val entries = runCatching { Json.parseToJsonElement(checkNotNull(sdk.readEffectiveText(info.root, file))).jsonObject }.getOrNull()
             if (entries == null || entries.values.any { it !is JsonPrimitive || !it.isString }) {
                 return refuse(file, "expected a flat dictionary of strings")
             }
@@ -824,7 +855,7 @@ internal class NeoForgeToFabricResourcePass(
             } else {
                 val arity = NeoForgeToFabricSdkContext.MappingTable.countDescriptorParams(mojDesc)
                 val pTypes = NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(mojDesc)
-                table.resolveUniqueMethod(ownerMojDot, mojName, arity, emptyList(), pTypes)?.yarnName ?: mojName
+                table.resolveUniqueMethod(ownerMojDot, mojName, arity, emptyList(), pTypes, mojDesc)?.yarnName ?: return null
             }
             return "accessible\tmethod\t$ownerYarnInternal\t$yarnName\t$yarnDesc"
         } else {

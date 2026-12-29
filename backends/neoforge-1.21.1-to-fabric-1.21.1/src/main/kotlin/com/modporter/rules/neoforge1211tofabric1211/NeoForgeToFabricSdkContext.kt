@@ -112,7 +112,7 @@ internal class NeoForgeToFabricSdkContext(
                 } else {
                     val arity = countDescriptorParams(desc)
                     val pTypes = descriptorParamTypes(desc)
-                    resolveUniqueMethod(ownerDot, mName, arity, supertypesLookup(ownerDot), pTypes)?.yarnName ?: return null
+                    resolveUniqueMethod(ownerDot, mName, arity, supertypesLookup(ownerDot), pTypes, desc)?.yarnName ?: return null
                 }
                 return "L$mappedOwner;$mappedName$mappedDesc"
             }
@@ -150,42 +150,31 @@ internal class NeoForgeToFabricSdkContext(
             return out.toString()
         }
 
-        /**
-         * Resolves a unique Yarn method name for `(ownerMojang, mojangName, paramCount)`.
-         * Walks provided supertypes if absent on the declared owner. Returns null if unmapped
-         * or if multiple distinct Yarn target names collide for the same arity (fail closed).
-         */
+        /** Filter by the declaration signature before applying shadowing. Arity
+         * is declaration arity, never a guess about array expansion at a call. */
         fun resolveUniqueMethod(
             ownerMojang: String,
             mojangName: String,
             paramCount: Int?,
             supertypes: List<String> = emptyList(),
             paramTypeFqns: List<String>? = null,
+            descriptor: String? = null,
         ): MappedMethod? {
+            if (paramTypeFqns != null && paramCount != null && paramTypeFqns.size != paramCount) return null
+            val owners = (listOf(ownerMojang) + supertypes).map { it.replace('$', '.') }.distinct()
             val matches = mutableListOf<MappedMethod>()
-            val searchOrder = (listOf(ownerMojang) + supertypes).map { it.replace('$', '.') }.distinct()
-            for (owner in searchOrder) {
-                val candidates = methodsByOwnerAndName[owner to mojangName] ?: continue
-                val exactArity = if (paramCount == null) candidates else candidates.filter { it.paramCount == paramCount }
-                val filtered = if (exactArity.isNotEmpty() || paramCount == null) {
-                    exactArity
-                } else {
-                    candidates.filter { cand ->
-                        val pTypes = descriptorParamTypes(cand.mojangDesc)
-                        pTypes.isNotEmpty() && pTypes.last().endsWith("[]") && paramCount >= cand.paramCount - 1
-                    }
-                }
-                if (filtered.isEmpty()) continue
-                if (mapClass(owner) == null) return null
-                val selected = if (filtered.map { it.yarnName }.distinct().size == 1) filtered else {
-                    if (paramTypeFqns == null || paramTypeFqns.size != paramCount) return null
-                    filtered.filter { descriptorParamTypes(it.mojangDesc) == paramTypeFqns }
-                }
-                if (selected.map { it.yarnName }.distinct().size != 1) return null
-                // A direct declaration shadows inherited declarations. Inherited
-                // candidates must identify a single declaring owner, regardless of order.
-                if (owner == searchOrder.first()) return selected.first()
-                matches.add(selected.first())
+            for (owner in owners) {
+                val candidates = methodsByOwnerAndName[owner to mojangName].orEmpty().filter {
+                    (paramCount == null || it.paramCount == paramCount) &&
+                        (descriptor == null || it.mojangDesc == descriptor) &&
+                        (paramTypeFqns == null || descriptorParamTypes(it.mojangDesc) == paramTypeFqns)
+                }.distinct()
+                if (candidates.isEmpty()) continue
+                if (mapClass(owner) == null || candidates.size != 1) return null
+                val method = candidates.single()
+                if (method.ownerMojang.replace('$', '.') != owner || method.mojangName != mojangName) return null
+                if (owner == owners.first() && (descriptor != null || paramTypeFqns != null)) return method
+                matches.add(method)
             }
             return matches.singleOrNull()
         }
@@ -705,6 +694,14 @@ internal class NeoForgeToFabricSdkContext(
         fun fieldVisibilityRank(ownerInternalOrFqn: String, fieldName: String, jvmDesc: String? = null): Int? =
             fieldModifiers(ownerInternalOrFqn, fieldName, jvmDesc)?.let(::visibilityRank)
 
+        fun declaresMethod(owner: String, name: String, descriptor: String, variadic: Boolean): Boolean {
+            if (!containsSdkClass(owner)) return false
+            val declaration = getClass(owner)?.declaredMethods?.singleOrNull {
+                it.name == name && it.signature == descriptor
+            } ?: return false
+            return ((declaration.modifiers and javassist.bytecode.AccessFlag.VARARGS) != 0) == variadic
+        }
+
         fun methodVisibilityRank(ownerInternalOrFqn: String, methodName: String, jvmDesc: String): Int? {
             if (methodName.startsWith("<")) return null
             val dotFqn = ownerInternalOrFqn.replace('/', '.')
@@ -852,6 +849,11 @@ internal class NeoForgeToFabricSdkContext(
     private fun original(root: Path, file: Path): OriginalFile =
         originals.getOrPut(root) { linkedMapOf() }.getOrPut(file) { OriginalFile.capture(root, file) }
 
+    fun sourceSnapshot(root: Path, file: Path): OriginalFile =
+        synchronized(stagedWrites) { original(root, file) }
+
+    fun inspectSource(root: Path) = NeoForgeToFabricProjectLayout.inspect(root) { sourceSnapshot(root, it) }
+
     fun rememberOriginal(project: Path, input: OriginalFile) {
         synchronized(stagedWrites) {
             val root = project.toAbsolutePath().normalize()
@@ -907,7 +909,7 @@ internal class NeoForgeToFabricSdkContext(
             if (stagedDeletes[root]?.contains(target) == true) return false
             if (stagedWrites[root]?.containsKey(target) == true) return true
         }
-        return target.isRegularFile()
+        return sourceSnapshot(root, target).bytes != null
     }
 
     fun readEffectiveText(project: Path, file: Path): String? {

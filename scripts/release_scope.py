@@ -24,6 +24,7 @@ FORGE1192 = ("forge@1.18.2", "forge@1.19.2")
 FORGE_BACKPORT = ("forge@1.20.1", "forge@1.19.2")
 NEO1211_BACKPORT = ("neoforge@1.21.1", "forge@1.20.1")
 NEOFORGE_BACKPORT = ("neoforge@26.1.2", "neoforge@1.21.1")
+NEO_TO_FABRIC1211 = ("neoforge@1.21.1", "fabric@1.21.1")
 FABRIC_TO_NEO1211 = ("fabric@1.21.1", "neoforge@1.21.1")
 FABRIC1182 = ("fabric@1.18.2", "fabric@1.19.2")
 FABRIC1192 = ("fabric@1.19.2", "fabric@1.20.1")
@@ -724,6 +725,18 @@ def verify_neoforge_262_to_2612_publication(suite, producer, tag):
         seen_reports.add(rrep)
 
 
+def verify_neoforge_to_fabric_1211_publication(suite, producer, tag):
+    verify_fabric_observations(suite, producer, tag, NEO_TO_FABRIC1211,
+                               "modporter.neoforge-to-fabric-1211-observations.v1", "0.18.4", 21)
+    check(suite["componentsZipSha256"] == producer, "Cross-loader observations require the accepted ZIP")
+    rows = suite["cases"] + suite["refusals"]
+    for field in ("id", "source", "reportSha256"):
+        check(len({r[field] for r in rows}) == len(rows), f"Replayed cross-loader {field}")
+    for row in suite["refusals"]:
+        check(type(row["portExit"]) is int and row.get("testedProducer") == producer,
+              "Refusal does not identify the accepted ZIP")
+
+
 def verify_fabric_to_neoforge_1211_publication(suite, producer, tag):
     verify_fabric_observations(suite, producer, tag, FABRIC_TO_NEO1211,
                                "modporter.fabric-to-neoforge-1211-observations.v1", "21.1.230", 21)
@@ -1303,6 +1316,7 @@ def main():
         backport = json.loads(Path(f"docs/verification-{args.tag[1:]}-neo2612-backport.json").read_bytes())
         verify_neo2612_backport_publication(backport, digest, args.tag)
     for pair, suffix, verify in (
+        (NEO_TO_FABRIC1211, "neoforge-to-fabric-1211", verify_neoforge_to_fabric_1211_publication),
         (FABRIC1182, "fabric1182", verify_fabric1182_publication),
         (FABRIC1192, "fabric1192", verify_fabric1192_publication),
     ):

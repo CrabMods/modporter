@@ -11,7 +11,6 @@ import java.nio.file.Path
 import kotlin.io.path.extension
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 import kotlin.io.path.relativeTo
 
 /**
@@ -142,18 +141,16 @@ internal object NeoForgeToFabricProjectLayout {
             path.toAbsolutePath().normalize().relativeTo(root.toAbsolutePath().normalize()).toString().replace('\\', '/')
     }
 
-    fun parseProperties(projectDir: Path): Map<String, String> {
-        val propsFile = projectDir.resolve("gradle.properties")
-        if (!propsFile.isRegularFile()) return emptyMap()
-        val result = linkedMapOf<String, String>()
-        for (raw in propsFile.readText().lineSequence()) {
-            val line = raw.trim()
-            if (line.isEmpty() || line.startsWith("#") || line.startsWith("!")) continue
-            val eq = line.indexOf('=').takeIf { it >= 0 } ?: line.indexOf(':')
-            if (eq <= 0) continue
-            result[line.substring(0, eq).trim()] = line.substring(eq + 1).trim()
+    private fun parseProperties(text: String?): Map<String, String> {
+        if (text == null) return emptyMap()
+        val decoded = object : java.util.Properties() {
+            override fun put(key: Any, value: Any): Any? {
+                require(!containsKey(key)) { "Duplicate project property" }
+                return super.put(key, value)
+            }
         }
-        return result
+        decoded.load(text.reader())
+        return decoded.stringPropertyNames().associateWith { decoded.getProperty(it).trim() }
     }
 
     private fun unquoteToml(raw: String): String {
@@ -380,7 +377,9 @@ internal object NeoForgeToFabricProjectLayout {
     internal fun usesHostEnvironment(text: String): Boolean {
         val tokens = GradleDslParser.parse(text, GradleDslDialect.GROOVY).tokens.filterNot { it.isTrivia }
         return tokens.withIndex().any { (i, token) ->
-            (token.kind == GradleDslTokenKind.IDENTIFIER && environmentLookup.matches(token.text)) ||
+            (token.kind == GradleDslTokenKind.IDENTIFIER && environmentLookup.matches(token.text) &&
+                !(tokens.getOrNull(i - 1)?.text in setOf("def", "var", "final", "String") &&
+                    tokens.getOrNull(i + 1)?.text == "=")) ||
                 (tokens.getOrNull(i - 1)?.kind == GradleDslTokenKind.DOT &&
                     token.unquotedLiteralOrNull(GradleDslDialect.GROOVY)?.let(environmentLookup::matches) == true) ||
                 token.interpolations.any { environmentLookup.containsMatchIn(it.slice(text)) }
@@ -482,29 +481,37 @@ internal object NeoForgeToFabricProjectLayout {
         return cur
     }
 
-    fun inspect(projectDir: Path): ProjectInfo {
+    fun inspect(
+        projectDir: Path,
+        capture: (Path) -> OriginalFile = { OriginalFile.capture(projectDir.toAbsolutePath().normalize(), it) },
+    ): ProjectInfo {
         val root = projectDir.toAbsolutePath().normalize()
-        val groovyBuild = root.resolve("build.gradle")
-        val ktsBuild = root.resolve("build.gradle.kts")
-        val buildGradle = when {
-            groovyBuild.isRegularFile() -> groovyBuild
-            ktsBuild.isRegularFile() -> ktsBuild
-            else -> null
+        fun text(path: Path) = capture(path).bytes?.decodeToString(throwOnInvalidSequence = true)
+        val builds = listOf("build.gradle", "build.gradle.kts").mapNotNull { name ->
+            val file = root.resolve(name)
+            text(file)?.let { file to it }
         }
-        val buildText = buildGradle?.readText()
-        val props = parseProperties(root)
+        require(builds.size <= 1) { "Ambiguous project build scripts" }
+        val buildGradle = builds.singleOrNull()?.first
+        val buildText = builds.singleOrNull()?.second
+        val props = parseProperties(text(root.resolve("gradle.properties")))
 
         val javaRoots = listOf(root.resolve("src/main/java")).filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/java")) }
         val resRoots = listOf(root.resolve("src/main/resources"), root.resolve("src/generated/resources"))
             .filter { it.isDirectory() }
             .ifEmpty { listOf(root.resolve("src/main/resources")) }
-        val metadataSearchRoots = (resRoots + listOf(root.resolve("src/main/templates"))).distinct()
-
-        val modsToml = metadataSearchRoots.map { it.resolve("META-INF/neoforge.mods.toml") }.firstOrNull { it.isRegularFile() }
-        val parsedToml = modsToml?.let { parseModsToml(it.readText(), props) }
-
-        val coremods = metadataSearchRoots.map { it.resolve("META-INF/coremods.json") }.firstOrNull { it.isRegularFile() }
+        val metadataSearchRoots = listOf("src/main/resources", "src/generated/resources", "src/main/templates")
+            .map { root.resolve(it) }
+        val descriptors = metadataSearchRoots.mapNotNull { dir ->
+            val file = dir.resolve("META-INF/neoforge.mods.toml")
+            text(file)?.let { file to it }
+        }
+        require(descriptors.size <= 1) { "Ambiguous NeoForge metadata" }
+        val modsToml = descriptors.singleOrNull()?.first
+        val parsedToml = descriptors.singleOrNull()?.let { parseModsToml(it.second, props) }
+        val coremods = metadataSearchRoots.map { it.resolve("META-INF/coremods.json") }
+            .firstOrNull { capture(it).bytes != null }
 
         return ProjectInfo(
             root = root,

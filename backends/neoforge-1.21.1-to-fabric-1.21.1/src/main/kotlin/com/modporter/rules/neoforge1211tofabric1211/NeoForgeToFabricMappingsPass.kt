@@ -20,12 +20,13 @@ import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.LambdaExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.MethodReferenceExpr
+import com.github.javaparser.ast.expr.TypeExpr
+import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.NormalAnnotationExpr
 import com.github.javaparser.ast.expr.ObjectCreationExpr
 import com.github.javaparser.ast.expr.StringLiteralExpr
 import com.github.javaparser.ast.expr.ThisExpr
-import com.github.javaparser.ast.expr.TypeExpr
 import com.github.javaparser.ast.expr.VariableDeclarationExpr
 import com.github.javaparser.ast.stmt.BlockStmt
 import com.github.javaparser.ast.stmt.ExpressionStmt
@@ -221,7 +222,7 @@ internal class NeoForgeToFabricMappingsPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = NeoForgeToFabricProjectLayout.inspect(root)
+        val info = sdk.inspectSource(root)
         val table = sdk.mappingTable
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
@@ -512,6 +513,67 @@ internal class NeoForgeToFabricMappingsPass(
                 return canonical
             }
 
+            // Names only establish relevance for a refusal. They cannot authorize a rewrite.
+            val visibleOwners = buildSet<String> {
+                addAll(explicitImports.values)
+                addAll(staticImports.values.map { it.first })
+                addAll(cu.imports.filter { it.isStatic && it.isAsterisk }.map { it.nameAsString })
+                for (type in cu.findAll(ClassOrInterfaceType::class.java)) {
+                    val fqn = resolveTypeFqn(type) ?: continue
+                    add(fqn)
+                    if (!isMojangNs(fqn)) {
+                        runCatching { type.resolve().asReferenceType().allAncestors.map { it.qualifiedName } }
+                            .getOrNull()?.let { addAll(it) }
+                    }
+                }
+                for (td in cu.findAll(TypeDeclaration::class.java)) addAll(directParentMojangTypes(td))
+            }.flatMap { listOf(it) + supertypes(it) }.toSet()
+
+            fun relevant(member: String, scope: Expression?, field: Boolean = false): Boolean {
+                val names = if (field) table.fieldsByOwnerAndName.keys else table.methodsByOwnerAndName.keys
+                val direct = scope?.let { resolveStaticTypeChain(it) }
+                val receiver = scope?.let { runCatching { it.calculateResolvedType().erasure().describe() }.getOrNull() }
+                return names.any { (owner, name) ->
+                    name == member && (owner == direct || owner == receiver || owner in visibleOwners ||
+                        owner.substringBeforeLast('.') in wildcardMojangPackages)
+                }
+            }
+
+            fun bindDeclaration(node: Node, member: String, scope: Expression?,
+                                declaration: ResolvedMethodDeclaration?,
+                                arguments: Int?): NeoForgeToFabricSdkContext.MappedMethod? {
+                if (declaration == null) {
+                    if (relevant(member, scope)) ambiguous(node, "Cannot resolve a potential SDK method declaration.")
+                    return null
+                }
+                val declaring = runCatching { declaration.declaringType().qualifiedName }.getOrNull()
+                if (declaring == null) {
+                    if (relevant(member, scope)) ambiguous(node, "Missing declaring type for SDK member.")
+                    return null
+                }
+                // A local overload or project implementation is not the inherited SDK declaration.
+                if (!isMojangNs(declaring)) return null
+                val owner = sdkOwner(declaring)
+                if (owner == null) {
+                    if (relevant(member, scope)) ambiguous(node, "Unverified SDK owner.")
+                    return null
+                }
+                if ((owner to member) !in table.methodsByOwnerAndName) return null
+                val binding = runCatching {
+                    val arity = declaration.numberOfParams
+                    val variadic = declaration.hasVariadicParameter()
+                    if (arguments != null) {
+                        require(if (variadic) arguments >= arity - 1 else arguments == arity)
+                    }
+                    val desc = declaration.toDescriptor()
+                    require(declaration.name == member)
+                    require(srcIndex == null || srcIndex.declaresMethod(owner, member, desc, variadic))
+                    table.resolveUniqueMethod(owner, member, arity, descriptor = desc)
+                }.getOrNull()
+                if (binding == null) ambiguous(node, "Cannot prove a unique SDK declaration and descriptor.")
+                return binding
+            }
+
             // Static type names and checked creative-tab aliases have independent binding
             // evidence. An ordinary receiver has exactly one inference attempt. Never
             // reconstruct a failed binding from a spelling, accessor or guessed return type.
@@ -528,10 +590,9 @@ internal class NeoForgeToFabricMappingsPass(
                         is FieldAccessExpr -> use.nameAsString
                         else -> return null
                     }
-                    if (explicitImports.values.any { owner ->
-                            table.methodsByOwnerAndName[owner to member].orEmpty().any { it.yarnName != member } ||
-                                table.fieldsByOwnerAndName[owner to member].orEmpty().any { it.yarnName != member }
-                        }) ambiguous(expr, "Cannot resolve the receiver of a potential SDK member rewrite.")
+                    if (relevant(member, expr) || relevant(member, expr, field = true)) {
+                        ambiguous(expr, "Cannot resolve the receiver of a potential SDK member rewrite.")
+                    }
                     return null
                 }
                 if (!resolved.isReferenceType) return null
@@ -695,31 +756,8 @@ internal class NeoForgeToFabricMappingsPass(
                         }
                     }
                 }
-                val paramTypeFqns = resolvedDecl?.let { rd ->
-                    runCatching {
-                        (0 until rd.numberOfParams).map { idx -> rd.getParam(idx).type.erasure().describe().substringBefore('<') }
-                    }.getOrNull()
-                } ?: if (call.arguments.isNotEmpty()) {
-                    val inferred = call.arguments.map { arg -> resolveAnyExprFqn(arg) }
-                    if (inferred.all { it != null }) inferred.filterNotNull() else null
-                } else null
-                val owner = if (scopeExpr == null) {
-                    val imported = staticImports[oldName]?.first
-                    if (resolvedDecl == null && imported != null && sdkOwner(imported) != null) {
-                        ambiguous(call, "Cannot resolve an unqualified SDK method call.")
-                    }
-                    resolvedDecl?.declaringType()?.qualifiedName?.let(::sdkOwner)
-                } else {
-                    resolveExprOwner(scopeExpr)
-                } ?: continue
-                val supers = supertypes(owner)
-                val mapped = table.resolveUniqueMethod(owner, oldName, call.arguments.size, supers, paramTypeFqns)
-                if (mapped == null) {
-                    if ((listOf(owner) + supers).any { key ->
-                            table.methodsByOwnerAndName[key to oldName].orEmpty().any { it.paramCount == call.arguments.size }
-                        }) ambiguous(call, "No unique SDK method declaration for receiver and arguments.")
-                    continue
-                }
+                val mapped = bindDeclaration(call, oldName, scopeExpr, resolvedDecl, call.arguments.size) ?: continue
+                val owner = mapped.ownerMojang
                 if (srcIndex != null && sdk.targetIndex != null && !mapped.yarnName.startsWith("<")) {
                     val yarnOwnerInt = table.mapClassInternal(mapped.ownerMojang.replace('.', '/'))
                     if (yarnOwnerInt != null) {
@@ -765,13 +803,17 @@ internal class NeoForgeToFabricMappingsPass(
             for (fa in cu.findAll(FieldAccessExpr::class.java)) {
                 if (resolveStaticTypeChain(fa) != null) continue
                 val oldName = fa.nameAsString
-                val owner = resolveExprOwner(fa.scope) ?: continue
-                val supers = supertypes(owner)
-                val mapped = table.resolveUniqueField(owner, oldName, supers)
+                val resolved = runCatching { fa.resolve() }.getOrNull()
+                if (resolved == null) {
+                    if (relevant(oldName, fa.scope, field = true)) ambiguous(fa, "Cannot resolve an SDK field.")
+                    continue
+                }
+                if (!resolved.isField) continue
+                val declaring = resolved.asField().declaringType().qualifiedName
+                val owner = sdkOwner(declaring) ?: continue
+                val mapped = table.resolveUniqueField(owner, oldName)
                 if (mapped == null) {
-                    if ((listOf(owner) + supers).any { (it to oldName) in table.fieldsByOwnerAndName }) {
-                        ambiguous(fa, "No unique SDK field declaration.")
-                    }
+                    if ((owner to oldName) in table.fieldsByOwnerAndName) ambiguous(fa, "No unique SDK field declaration.")
                     continue
                 }
                 recordSdkWidenedField(mapped)
@@ -780,44 +822,39 @@ internal class NeoForgeToFabricMappingsPass(
                 }
             }
 
-            fun resolveMethodRefSingleArgMojangType(mref: MethodReferenceExpr): String? {
-                val parent = mref.parentNode.orElse(null) as? MethodCallExpr ?: return null
-                if (parent.nameAsString !in setOf("filter", "map", "flatMap", "ifPresent", "anyMatch",
-                        "allMatch", "noneMatch", "forEach", "peek")) return null
-                val scope = parent.scope.orElse(null) ?: return null
-                val argument = runCatching {
-                    scope.calculateResolvedType().asReferenceType().typeParametersValues().singleOrNull()
-                }.getOrNull() ?: return null
-                if (!argument.isReferenceType) return null
-                return sdkOwner(argument.asReferenceType().qualifiedName)
+            // JavaParser can represent a bound local in Optional<T>.filter(local::method)
+            // as a TypeExpr. Resolve the lexical symbol and exact Predicate<T> signature
+            // together. The method must exist on the declaration, including its return type.
+            fun optionalPredicate(ref: MethodReferenceExpr, call: MethodCallExpr): ResolvedMethodDeclaration? {
+                val context = com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+                    .getContext(ref, requireNotNull(solver))
+                val symbol = context.solveSymbol(ref.scope.toString())
+                if (!symbol.isSolved) return null
+                val receiver = symbol.correspondingDeclaration.type.asReferenceType().typeDeclaration.orElseThrow()
+                val optional = call.scope.orElseThrow().calculateResolvedType().asReferenceType()
+                if (optional.qualifiedName != "java.util.Optional") return null
+                val parameter = optional.typeParametersValues().single().erasure().describe()
+                return receiver.allMethods.map { it.declaration }.singleOrNull { method ->
+                    method.name == ref.identifier && !method.isStatic && method.numberOfParams == 1 &&
+                        !method.hasVariadicParameter() && method.returnType.describe() == "boolean" &&
+                        method.getParam(0).type.erasure().describe() == parameter
+                }
             }
 
             val plannedMethodRefs = mutableListOf<PlannedMethodRefRename>()
             for (mref in cu.findAll(MethodReferenceExpr::class.java)) {
                 val oldName = mref.identifier
-                val scopeExpr = mref.scope
-                // JavaParser may represent a bound variable in x::method as a TypeExpr.
-                // Resolve the actual symbol in its lexical context, never a same-named field.
-                val owner = if (scopeExpr is TypeExpr && isShadowedByValue(scopeExpr.type.asString(), mref)) {
-                    val binding = runCatching {
-                        com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
-                            .getContext(mref, requireNotNull(solver)).solveSymbol(scopeExpr.type.asString())
-                    }.getOrNull()
-                    if (binding == null || !binding.isSolved) continue
-                    val type = binding.correspondingDeclaration.type
-                    if (!type.isReferenceType) continue
-                    sdkOwner(type.asReferenceType().qualifiedName)
-                } else resolveExprOwner(scopeExpr)
-                if (owner == null) continue
-                val supers = supertypes(owner)
-                val inferredArg = resolveMethodRefSingleArgMojangType(mref)
-                val mapped = table.resolveUniqueMethod(owner, oldName, if (inferredArg == null) null else 1,
-                    supers, inferredArg?.let { listOf(it) })
-                if (mapped == null && (listOf(owner) + supers).any { (it to oldName) in table.methodsByOwnerAndName }) {
-                    ambiguous(mref, "No unique SDK method reference.")
-                }
-                if (mapped != null && mapped.yarnName != oldName) {
-                    plannedMethodRefs.add(PlannedMethodRefRename(mref, owner, oldName, mapped.yarnName))
+                if (oldName == "new") continue
+                val parent = mref.parentNode.orElse(null) as? MethodCallExpr
+                val declaration = runCatching {
+                    if (parent != null && parent.nameAsString == "filter" && parent.arguments.singleOrNull() === mref &&
+                        mref.scope is TypeExpr && isShadowedByValue(mref.scope.toString(), mref) &&
+                        parent.scope.orElse(null)?.calculateResolvedType()?.asReferenceType()?.qualifiedName == "java.util.Optional"
+                    ) optionalPredicate(mref, parent) else mref.resolve()
+                }.getOrNull()
+                val mapped = bindDeclaration(mref, oldName, mref.scope, declaration, null) ?: continue
+                if (mapped.yarnName != oldName) {
+                    plannedMethodRefs.add(PlannedMethodRefRename(mref, mapped.ownerMojang, oldName, mapped.yarnName))
                 }
             }
 
@@ -1752,7 +1789,7 @@ internal class NeoForgeToFabricMappingsPass(
         }
         val arity = NeoForgeToFabricSdkContext.MappingTable.countDescriptorParams(desc)
         val paramTypes = NeoForgeToFabricSdkContext.MappingTable.descriptorParamTypes(desc)
-        val mapped = table.resolveUniqueMethod(targetPool.first(), methodName, arity, targetPool.drop(1), paramTypes)
+        val mapped = table.resolveUniqueMethod(targetPool.first(), methodName, arity, targetPool.drop(1), paramTypes, desc)
             ?: return null
         val yarnName = mapped.yarnName
         return "$yarnName$yarnDesc"

@@ -315,7 +315,7 @@ internal class NeoForgeToFabricApiPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = NeoForgeToFabricProjectLayout.inspect(root)
+        val info = sdk.inspectSource(root)
         val changes = mutableListOf<Change>()
         val refusals = mutableListOf<RuleRefusal>()
         val notes = mutableListOf<ReportNote>()

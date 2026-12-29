@@ -15,8 +15,6 @@ import com.modporter.routes.MigrationContext
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
-import kotlin.io.path.readText
 
 /**
  * Converts a NeoForge 1.21.1 ModDevGradle build (`net.neoforged.moddev`, Gradle 8.x, Java 21)
@@ -61,7 +59,7 @@ internal class NeoForgeToFabricGradleBuildPass(
 
     private fun execute(projectDir: Path, write: Boolean): PassResult {
         val root = projectDir.toAbsolutePath().normalize()
-        val info = NeoForgeToFabricProjectLayout.inspect(root)
+        val info = sdk.inspectSource(root)
         sdk.markMigratedProject(root)
         sdk.cacheSourceMetadata(root, info.properties, info.parsedToml, hadModsTomlFile = info.modsToml != null)
         val changes = mutableListOf<Change>()
@@ -70,7 +68,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         val accepted = mutableListOf<String>()
 
         val settingsKts = root.resolve("settings.gradle.kts")
-        if (info.isKotlinDsl || settingsKts.isRegularFile()) {
+        if (info.isKotlinDsl || sdk.sourceSnapshot(root, settingsKts).bytes != null) {
             val ktsFile = if (info.isKotlinDsl) (info.buildGradle ?: root.resolve("build.gradle.kts")) else settingsKts
             refusals.add(
                 RuleRefusal(
@@ -85,7 +83,7 @@ internal class NeoForgeToFabricGradleBuildPass(
         val buildText = info.buildGradleText.orEmpty()
         val settingsFile = root.resolve("settings.gradle")
         val settings = try {
-            OriginalFile.capture(root, settingsFile).also { sdk.rememberOriginal(root, it) }
+            sdk.sourceSnapshot(root, settingsFile)
         } catch (failure: Exception) {
             refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", settingsFile, 1,
                 "Cannot verify Gradle settings ownership (${failure.javaClass.simpleName})."))
@@ -157,10 +155,10 @@ internal class NeoForgeToFabricGradleBuildPass(
             )
         }
         val usesJavaxAnnotations = info.allJavaFiles.any { jf ->
-            runCatching { jf.readText().contains("javax.annotation.") }.getOrDefault(false)
+            checkNotNull(sdk.readEffectiveText(root, jf)).contains("javax.annotation.")
         }
         val usesLombok = info.allJavaFiles.any { jf ->
-            runCatching { jf.readText().contains("import lombok.") }.getOrDefault(false)
+            checkNotNull(sdk.readEffectiveText(root, jf)).contains("import lombok.")
         }
         val extraMavenUrls = extractExtraMavenUrls(buildText)
         val extraJavaDeps = extractExtraJavaDeps(buildText, info.properties)
@@ -214,7 +212,6 @@ internal class NeoForgeToFabricGradleBuildPass(
             )
         }
         val transformers = try {
-            info.modsToml?.let { sdk.rememberOriginal(root, OriginalFile.capture(root, it)) }
             info.accessTransformers(info.parsedToml).onEach { sdk.rememberOriginal(root, it) }
         } catch (ex: Exception) {
             refusals.add(RuleRefusal("neo2fabric.gradle.unsupported-build", info.modsToml ?: root, 1,
@@ -244,7 +241,8 @@ internal class NeoForgeToFabricGradleBuildPass(
         val archivesName = info.properties["archives_base_name"]?.takeIf { it.isNotBlank() && !it.contains("\${") } ?: modId
 
         // 1. gradle-wrapper.properties
-        if (Files.notExists(wrapperProps, NOFOLLOW_LINKS)) {
+        val wrapper = sdk.sourceSnapshot(root, wrapperProps)
+        if (wrapper.bytes == null) {
             // This is the target Loom toolchain pin, independent of which
             // Gradle distribution (if any) the source project checked in.
             val targetWrapper = """
@@ -266,9 +264,7 @@ internal class NeoForgeToFabricGradleBuildPass(
             accepted.add("neo2fabric.gradle.wrapper")
             sdk.stageWrite(root, wrapperProps, targetWrapper)
         } else {
-            val input = OriginalFile.capture(root, wrapperProps)
-            sdk.rememberOriginal(root, input)
-            val orig = checkNotNull(input.bytes).decodeToString(throwOnInvalidSequence = true)
+            val orig = wrapper.bytes.decodeToString(throwOnInvalidSequence = true)
             var updated = orig
             val distRx = Regex("""(?m)^(distributionUrl\s*=\s*).*$""")
             updated = if (distRx.containsMatchIn(updated)) {
@@ -369,7 +365,7 @@ rootProject.name = '$archivesName'
                 .any { it.substringBefore('#').isNotBlank() }
         }
         val hasGameTests = info.allJavaFiles.any { jf ->
-            runCatching { jf.readText().contains("@GameTestHolder") }.getOrDefault(false)
+            checkNotNull(sdk.readEffectiveText(root, jf)).contains("@GameTestHolder")
         }
         val loomBlock = buildString {
             if (hasAw || hasMixins || hasGameTests) {

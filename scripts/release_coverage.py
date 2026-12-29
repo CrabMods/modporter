@@ -32,6 +32,7 @@ OBSERVATIONS = {
     "modporter.forge1201-observations.v1": gate.verify_forge1201_publication,
     "modporter.neo1211-backport-observations.v1": gate.verify_neo1211_backport_publication,
     "modporter.neo2612-backport-observations.v1": gate.verify_neo2612_backport_publication,
+    "modporter.neoforge-to-fabric-1211-observations.v1": gate.verify_neoforge_to_fabric_1211_publication,
     "modporter.fabric-to-neoforge-1211-observations.v1": gate.verify_fabric_to_neoforge_1211_publication,
     "modporter.neoforge-262-to-2612-observations.v1": gate.verify_neoforge_262_to_2612_publication,
 }
