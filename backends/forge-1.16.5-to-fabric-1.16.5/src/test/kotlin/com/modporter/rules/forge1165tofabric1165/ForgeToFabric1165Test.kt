@@ -504,6 +504,122 @@ class ForgeToFabric1165Test {
         for (fail in listOf(false, true)) assertEquals(reports(fail), reports(fail))
     }
 
+    @Test fun journalRejectsOccupiedBackupAndWithdrawalNames(@TempDir temp: Path) {
+        for (name in listOf("original-0", "withdraw-0")) {
+            val root = publicationProject(temp)
+            val first = root.resolve("build.gradle")
+            val original = Files.readString(first)
+            val owner = fileKey(first)
+            var foreign: Any? = null
+            var calls = 0
+            val error = assertFailsWith<IOException> {
+                runPublication(root) {
+                    if (++calls == (if (name == "original-0") 1 else 2)) {
+                        val collision = journalDir(root).resolve(name)
+                        Files.writeString(collision, "other writer", java.nio.file.StandardOpenOption.CREATE_NEW)
+                        foreign = fileKey(collision)
+                        if (calls == 2) throw IOException("fail second write")
+                    }
+                }
+            }
+            val dir = journalDir(root)
+            assertEquals("other writer", Files.readString(dir.resolve(name)))
+            assertEquals(foreign, fileKey(dir.resolve(name)))
+            if (name == "original-0") {
+                assertTrue(error.cause is java.nio.file.FileAlreadyExistsException)
+                assertEquals(owner, fileKey(first))
+                assertEquals(original, Files.readString(first))
+            } else {
+                assertTrue(error.suppressed.isNotEmpty())
+                assertEquals(owner, fileKey(dir.resolve("original-0")))
+                assertEquals(original, Files.readString(dir.resolve("original-0")))
+                assertTrue(Files.readString(first) != original)
+            }
+        }
+    }
+
+    @Test fun swappedJournalOrBackupCannotSupplyARestoration(@TempDir temp: Path) {
+        for (attack in listOf("directory", "same-bytes", "edit")) {
+            val root = publicationProject(temp)
+            val first = root.resolve("build.gradle")
+            val owner = fileKey(first)
+            val original = Files.readString(first)
+            var installed: Any? = null
+            var foreign: Any? = null
+            var calls = 0
+            val error = assertFailsWith<IOException> {
+                runPublication(root) {
+                    if (++calls == 2) {
+                        installed = fileKey(first)
+                        val dir = journalDir(root)
+                        val backup = dir.resolve("original-0")
+                        when (attack) {
+                            "directory" -> {
+                                Files.move(dir, root.resolve("saved-journal"))
+                                Files.createDirectory(dir)
+                                Files.writeString(backup, "foreign")
+                            }
+                            "same-bytes" -> {
+                                Files.move(backup, root.resolve("saved-original"))
+                                Files.writeString(backup, original)
+                            }
+                            else -> Files.writeString(backup, "foreign")
+                        }
+                        foreign = fileKey(backup)
+                        throw IOException("fail after substitution")
+                    }
+                }
+            }
+            assertTrue(error.suppressed.any { "Rollback conflict" in it.message.orEmpty() })
+            assertEquals(installed, fileKey(first))
+            val backup = journalDir(root).resolve("original-0")
+            assertEquals(foreign, fileKey(backup))
+            assertEquals(if (attack == "same-bytes") original else "foreign", Files.readString(backup))
+            if (attack != "edit") {
+                val saved = root.resolve(if (attack == "directory") "saved-journal/original-0" else "saved-original")
+                assertEquals(owner, fileKey(saved))
+                assertEquals(original, Files.readString(saved))
+            }
+        }
+    }
+
+    @Test fun cleanupCannotClaimFailedStageOrSubstitutedFile(@TempDir temp: Path) {
+        for (substitute in listOf(false, true)) {
+            val journal = PublicationJournal(temp)
+            val path = journal.dir.resolve("new-0")
+            if (substitute) {
+                journal.stage(0, "external")
+                Files.move(path, journal.dir.resolve("saved"))
+            }
+            Files.writeString(path, "external")
+            val owner = fileKey(path)
+            if (!substitute) assertFailsWith<java.nio.file.FileAlreadyExistsException> {
+                journal.stage(0, "replacement")
+            }
+            assertFailsWith<Exception> { journal.cleanup() }
+            assertEquals(owner, fileKey(path))
+            assertEquals("external", Files.readString(path))
+        }
+    }
+
+    private fun journalDir(root: Path): Path = Files.list(root).use { paths ->
+        paths.filter { it.fileName.toString().startsWith(".modporter-") }.toList().single()
+    }
+
+    private fun fileKey(path: Path): Any =
+        requireNotNull(Files.readAttributes(path, BasicFileAttributes::class.java).fileKey())
+
+    private fun publicationProject(temp: Path): Path {
+        val root = Files.createTempDirectory(temp, "project-").toRealPath()
+        for (name in listOf("build.gradle", "settings.gradle")) Files.writeString(root.resolve(name), "original")
+        return root
+    }
+
+    private fun runPublication(root: Path, hook: () -> Unit) {
+        val edits = linkedMapOf("build.gradle" to "changed", "settings.gradle" to "changed")
+        publish(root, edits.keys.associateWith { review(root.resolve(it)) }, edits) { hook() }
+    }
+
     @Test fun concurrentCreationEditAndReplacementPreserveForeignFiles(@TempDir root: Path) {
         for (key in listOf(JSON, TOML, lamp, "settings.gradle")) {
             val path = project(root)
