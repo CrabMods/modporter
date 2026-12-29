@@ -212,12 +212,52 @@ class BackportPassTest {
             val backup = journalDir(root).resolve("original-0")
             assertEquals(foreign, fileKey(backup))
             assertEquals(if (attack == "same-bytes") original else "foreign", Files.readString(backup))
-            if (attack != "edit") {
+            if (attack == "edit") {
+                val preimage = backup.resolveSibling("preimage-original-0")
+                assertTrue(fileKey(preimage) != fileKey(backup))
+                assertTrue(Files.readAllBytes(preimage).contentEquals(original.toByteArray()))
+            } else {
                 val saved = root.resolve(if (attack == "directory") "saved-journal/original-0" else "saved-original")
                 assertEquals(owner, fileKey(saved))
                 assertEquals(original, Files.readString(saved))
             }
         }
+    }
+
+    @Test fun cleanupDetachesAndRechecksTheWholeJournal() {
+        for (directory in listOf(false, true)) {
+            val journal = PublicationJournal(temp)
+            val staged = journal.stage(0, "same bytes")
+            var foreign: Any? = null
+            assertFailsWith<Exception> {
+                journal.cleanup {
+                    if (directory) {
+                        Files.move(journal.dir, temp.resolve("saved-dir"))
+                        Files.createDirectory(journal.dir)
+                    } else {
+                        Files.move(staged, temp.resolve("saved-stage"))
+                    }
+                    Files.writeString(staged, "same bytes")
+                    foreign = fileKey(staged)
+                }
+            }
+            assertEquals(foreign, fileKey(staged))
+            assertEquals("same bytes", Files.readString(staged))
+        }
+    }
+
+    @Test fun occupiedPreimageCannotBeClaimedOrClobbered() {
+        val root = project()
+        val first = root.resolve("build.gradle")
+        val owner = fileKey(first)
+        val failure = assertFailsWith<IOException> {
+            runPublication(root) {
+                Files.writeString(journalDir(root).resolve("preimage-original-0"), "other writer")
+            }
+        }
+        assertTrue(failure.cause is java.nio.file.FileAlreadyExistsException)
+        assertEquals(owner, fileKey(first))
+        assertEquals("other writer", Files.readString(journalDir(root).resolve("preimage-original-0")))
     }
 
     @Test fun cleanupCannotClaimFailedStageOrSubstitutedFile() {

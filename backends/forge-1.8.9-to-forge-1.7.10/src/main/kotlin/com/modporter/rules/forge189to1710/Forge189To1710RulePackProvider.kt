@@ -13,7 +13,6 @@ import java.io.IOException
 import java.io.UncheckedIOException
 import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.attribute.BasicFileAttributes
 
@@ -246,38 +245,44 @@ internal class Snapshot(val key: Any, val bytes: ByteArray) {
 // occupant before each use, including when unwinding a partially published plan.
 internal class PublicationJournal(root: Path) {
     val dir: Path = Files.createTempDirectory(root, ".modporter-")
-    private val key = directoryKey()
+    private val key = directoryKey(dir)
+    private val preimages = mutableMapOf<Path, Path>()
     private val owned = linkedMapOf<Path, Snapshot>()
     var retain = false
         private set
 
-    private fun directoryKey(): Any {
+    private fun directoryKey(dir: Path): Any {
         val attrs = Files.readAttributes(dir, BasicFileAttributes::class.java, NOFOLLOW_LINKS)
         check(attrs.isDirectory && dir.toRealPath() == dir.toAbsolutePath().normalize())
         return checkNotNull(attrs.fileKey()) { "Cannot verify journal identity" }
     }
 
     fun verify() {
-        check(directoryKey() == key) { "Publication journal replaced" }
+        check(directoryKey(dir) == key) { "Publication journal replaced" }
     }
 
     fun verify(path: Path) {
         verify()
         check(path.parent == dir && owned.getValue(path).matches(path)) { "Journal occupant changed" }
+        preimages[path]?.let { copy ->
+            check(owned.getValue(copy).matches(copy)) { "Recovery preimage changed" }
+        }
         verify()
     }
 
-    fun stage(index: Int, text: String): Path {
+    fun stage(index: Int, text: String): Path = create("new-$index", text.toByteArray())
+
+    private fun create(name: String, bytes: ByteArray): Path {
         verify()
-        val path = dir.resolve("new-$index")
+        val path = dir.resolve(name)
         Files.newOutputStream(path, java.nio.file.StandardOpenOption.CREATE_NEW).use { output ->
             verify()
             val created = Snapshot.capture(path)
-            output.write(text.toByteArray())
+            output.write(bytes)
             output.flush()
             verify()
             val expected = Snapshot.capture(path)
-            check(created.key == expected.key && expected.bytes.contentEquals(text.toByteArray())) { "Staged output changed" }
+            check(created.key == expected.key && expected.bytes.contentEquals(bytes)) { "Staged output changed" }
             owned[path] = expected
         }
         return path
@@ -303,51 +308,111 @@ internal class PublicationJournal(root: Path) {
         check(parent.toRealPath() == parent) { "Project parent changed" }
     }
 
-    // Claim the named backup/withdrawal with link(2), which cannot replace an
-    // existing entry. Never unlink a project path after just a preflight check.
-    // Rename its actual occupant over our own freshly reserved scratch inode
-    // and check it again so a racing replacement remains recoverable.
+    // Move the actual occupant directly to its final name. Never reserve an
+    // empty scratch inode that rename could subsequently overwrite.
     fun capture(path: Path, name: String, expected: Snapshot): Path {
         checkParent(path)
         verify()
         check(expected.matches(path)) { "Project occupant changed" }
-        val link = dir.resolve(name)
-        verify()
-        Files.createLink(link, path)
-        owned[link] = expected
-        verify(link)
-        val slot = Files.createTempFile(dir, "capture-", ".tmp")
-        verify()
-        val empty = Snapshot.capture(slot)
-        check(empty.bytes.isEmpty())
-        owned[slot] = empty
+        val backup = dir.resolve(name)
+        if (name.startsWith("original-")) {
+            // A writer may still hold the original open. Save the reviewed bytes
+            // on a distinct inode before taking it out of the project.
+            val copy = create("preimage-$name", expected.bytes)
+            check(owned.getValue(copy).key != expected.key)
+            preimages[backup] = copy
+        }
         checkParent(path)
-        check(expected.matches(path))
-        verify(link)
-        verify(slot)
-        Files.move(path, slot, ATOMIC_MOVE)
-        owned[slot] = expected
+        check(expected.matches(path)) { "Project occupant changed" }
+        verify()
+        ExclusiveMove.move(path, backup)
+        owned[backup] = expected
         try {
-            verify(slot)
-            verify(link)
+            verify(backup)
         } catch (changed: Exception) {
             retain = true
-            // Keep the displaced occupant in the journal. Never restore an
-            // unverified source even if the project path is now vacant.
             throw IOException("Capture conflict, preserved recovery files in $dir", changed)
         }
-        return link
+        return backup
     }
 
-    fun cleanup() {
-        if (retain) return
-        // Validate the entire inventory before retiring any recovery copy.
-        owned.keys.forEach { verify(it) }
-        for (path in owned.keys) {
-            verify(path)
-            Files.delete(path)
+    private fun inventory(directory: Path) {
+        check(directoryKey(directory) == key) { "Publication journal replaced" }
+        Files.newDirectoryStream(directory).use { entries ->
+            check(entries.map { it.fileName }.toSet() == owned.keys.map { it.fileName }.toSet()) {
+                "Unexpected journal entries"
+            }
         }
-        verify()
-        Files.delete(dir)
+        for ((path, expected) in owned) {
+            check(expected.matches(directory.resolve(path.fileName))) { "Journal occupant changed" }
+        }
+        check(directoryKey(directory) == key)
+    }
+
+    fun cleanup(beforeDetach: () -> Unit = {}) {
+        if (retain) return
+        inventory(dir)
+        // A writer may still have an open handle to the original directory.
+        // Isolate retirement in a fresh private directory, never that handle's
+        // namespace. Check the actual occupants after each exclusive transfer.
+        val vault = Files.createTempDirectory(dir.parent, ".modporter-retired-")
+        val vaultKey = directoryKey(vault)
+        val detached = vault.resolve("journal")
+        fun verifyVault() = check(directoryKey(vault) == vaultKey) { "Retirement directory changed" }
+        var moved = false
+        try {
+            beforeDetach()
+            verifyVault()
+            ExclusiveMove.move(dir, detached)
+            moved = true
+            inventory(detached)
+            Files.newDirectoryStream(vault).use { stream ->
+                verifyVault()
+                if (stream is java.nio.file.SecureDirectoryStream<Path>) {
+                    check(stream.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java)
+                        .readAttributes().fileKey() == vaultKey)
+                }
+                // A backup modified through an open descriptor must not cost
+                // us the separately written recovery bytes.
+                for (path in owned.keys.sortedBy { it in preimages.values }) {
+                    val source = detached.resolve(path.fileName)
+                    val tomb = vault.resolve(java.util.UUID.randomUUID().toString())
+                    verifyVault()
+                    check(directoryKey(detached) == key)
+                    ExclusiveMove.move(source, tomb)
+                    try {
+                        verifyVault()
+                        check(owned.getValue(path).matches(tomb)) { "Journal occupant changed" }
+                        if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteFile(tomb.fileName)
+                        else Files.delete(tomb)
+                    } catch (changed: Exception) {
+                        try {
+                            verifyVault()
+                            check(directoryKey(detached) == key)
+                            ExclusiveMove.move(tomb, source)
+                        } catch (conflict: Exception) {
+                            changed.addSuppressed(IOException("Inspect retained occupant $tomb", conflict))
+                        }
+                        throw changed
+                    }
+                }
+                verifyVault()
+                check(directoryKey(detached) == key)
+                if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteDirectory(detached.fileName)
+                else Files.delete(detached)
+                moved = false
+            }
+            verifyVault()
+            Files.delete(vault)
+        } catch (problem: Exception) {
+            try {
+                verifyVault()
+                if (moved) ExclusiveMove.move(detached, dir)
+                Files.delete(vault)
+            } catch (restore: Exception) {
+                problem.addSuppressed(IOException("Inspect detached journal $vault", restore))
+            }
+            throw problem
+        }
     }
 }
