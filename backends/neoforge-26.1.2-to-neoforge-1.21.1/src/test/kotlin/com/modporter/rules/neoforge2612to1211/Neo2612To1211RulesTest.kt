@@ -362,6 +362,10 @@ class Neo2612To1211RulesTest {
             "project.extra.custom\n{ it }",
             "def meta = (project.ext).metaClass",
             "project.ext.&set",
+            "def key = 'neo_version'\ndef give = project.extensions.&getExtraProperties\ngive().set(key, '26.1.2.76')",
+            "def ref = unrelated.&run",
+            "def text = \"\${unrelated.&run}\"",
+            "def ok = (true && /'\${project.ext.set(\"neo_version\",\"26.1.2.76\")}'/)",
             "project.extra['custom'] { it }",
             "def leak = identity((project.ext))",
             "def leak = other.\"\$method\"(project.ext).label",
@@ -472,12 +476,83 @@ class Neo2612To1211RulesTest {
     }
 
     @Test
+    fun slashyInterpolationIsExecutableAfterOperatorsKeywordsAndNewlines() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n"
+        val slashy = "/'\${project.ext.set(\"neo_version\",\"26.1.2.76\")}'/"
+        for (expression in listOf(
+            "false || $slashy", "x ?: $slashy", "!$slashy", "{ x -> $slashy }", "def x = $slashy",
+            "($slashy)", "[$slashy]", "{ $slashy }", "[0, $slashy]", "x(); $slashy",
+            "x ? $slashy : y", "x ? y : $slashy", "return $slashy", "x in $slashy",
+            "x as $slashy", "x instanceof $slashy", "assert $slashy", "throw $slashy",
+            "switch (x) { case $slashy: break }", "x\n$slashy", "x && /* comment */ $slashy"
+        )) {
+            val script = header + expression + "\nneoForge { version = project.neo_version }"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+            assertTrue(result.passResults.flatMap { it.errors }.any { "Shadowed NeoForge version binding" in it }, expression)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(script, root.resolve("build.gradle").readText())
+        }
+    }
+
+    @Test
+    fun localDeclarationsCannotOwnModDevCallsOrDatagenRewrites() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\n"
+        val header = "plugins {\n    id 'net.neoforged.moddev' version '2.0.140'\n}\n"
+        val names = listOf("neoForge", "version", "runs", "client", "server", "clientData", "serverData",
+            "data", "gameTestServer", "configureEach", "mods", "parchment", "unitTest", "accessTransformers",
+            "interfaceInjectionData", "addModdingDependenciesTo", "ideSyncTask")
+        val declarations = names.map { "def $it = other" } + listOf(
+            "def clientData = { println 'custom' }", "def other, version", "Object other, clientData = action",
+            "Closure version = { v -> println(v) }", "Object clientData = { println 'custom' }",
+            "Object clientData = action", "Closure version = action",
+            "groovy.lang.Closure<Void> version = { v -> println(v) }", "final runs = value",
+            "String[] mods", "var data = value", "def version(v) { println(v) }",
+            "void clientData() {}", "def (other, version) = pair", "(clientData, other) = pair",
+            "version = { v -> println(v) }", "clientData = /* local */\n{ println 'custom' }",
+            "version = ({ it })", "items.each { clientData -> println(clientData) }"
+        )
+        for (declaration in declarations) {
+            val script = header + declaration + "\nneoForge { version(project.neo_version); runs { data { clientData() } } }"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+            assertTrue(result.passResults.flatMap { it.errors }.any { "Shadowed NeoForge version binding" in it }, declaration)
+            assertEquals(script, root.resolve("build.gradle").readText())
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+        }
+    }
+
+    @Test
+    fun projectVersionDivisionAndInertReferencesRemainUnchanged() {
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmod_version=1.0.0\n"
+        val script = """
+            plugins {
+                id 'net.neoforged.moddev' version '2.0.140'
+            }
+            version = '1.0.0'
+            // project.extensions.&getExtraProperties
+            /* def clientData = { other::run } */
+            def example = 'Closure version = { it }; other.&run; other::run'
+            def text = true && /other.&run other::run/
+            def n = 8
+            def copy = [n, version]
+            def ratios = [n / 2, 8 / 2, (8) / 2, [8][0] / 2, n++ / 2, n-- / 2]
+            def paths = ['a' / 'b', /a/ / 'b', n /'2'/ 2]
+            neoForge { version = project.neo_version; runs { data { clientData() } } }
+        """.trimIndent()
+        val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
+        assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
+        assertEquals(script.replace("clientData()", "data()"), root.resolve("build.gradle").readText())
+        assertTrue("neo_version=21.1.230" in root.resolve("gradle.properties").readText())
+    }
+
+    @Test
     fun canonicalModDevDeclarationsMigrateOnlyTheBoundDataCall() {
-        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmod_id=example\n"
+        val pins = "minecraft_version=26.1.2\nneo_version=26.1.2.76\nmod_id=example\nmod_version=1.0.0\n"
         val script = """
             plugins {
                 id 'net.neoforged.moddev' version '2.0.152'
             }
+            version = mod_version
             java.toolchain.languageVersion = JavaLanguageVersion.of(25)
             neoForge {
                 version = project.neo_version
@@ -604,6 +679,14 @@ class Neo2612To1211RulesTest {
         val invalid = listOf("this.run { $infix }", infix, "runs { client { $infix } }",
             "runs { client { ideName = $infix } }", "mods { create(\"example\") { $infix } }")
             .map { "neoForge { $binding\n$it }" } + listOf(
+            "val give = project.extensions::getExtraProperties",
+            "val ref = ::println",
+            "val ref = String?::isNullOrEmpty",
+            "val clientData = { println(\"custom\") }",
+            "var (other, runs) = pair",
+            "fun version(v: String) = println(v)",
+            "fun Target.clientData() = Unit",
+            "val `version`: String = \"custom\"",
             "fun read() = project.extra[\"label\"]",
             "fun read() = bag[\"label\"]\nval bag = project.extra",
             "extra.apply { this[\"neo_version\"] = \"26.1.2.76\" }",
