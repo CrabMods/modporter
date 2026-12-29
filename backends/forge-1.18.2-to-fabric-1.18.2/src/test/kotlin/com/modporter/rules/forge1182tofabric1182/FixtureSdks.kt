@@ -194,7 +194,7 @@ internal object FixtureSdks {
         "net.minecraft.text.LiteralText" to "public class LiteralText { public LiteralText(String text) {} }"
     )
 
-    fun create(root: Path, context: MigrationContext, omit: String? = null): SdkPair {
+    fun create(root: Path, context: MigrationContext, omit: String? = null, extraFabricClass: String? = null): SdkPair {
         fun jar(name: String, entries: Map<String, String>): String {
             val classes = Files.createDirectories(root.resolve("$name-classes"))
             val sources = entries.map { (fqcn, text) ->
@@ -222,9 +222,13 @@ internal object FixtureSdks {
             val hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)))
             return """{"path":"$name.jar","sha256":"$hash"}"""
         }
+        val target = fabric.filterKeys { it != omit }.toMutableMap()
+        if (extraFabricClass != null) {
+            target[extraFabricClass] = "public class ${extraFabricClass.substringAfterLast('.')} {}"
+        }
         val lock = Files.writeString(root.resolve("sdk.json"), """
             {"schema":"modporter.sdk-pair.v1","route":"${context.route.id}",
-             "source":${jar("forge", forge)},"target":${jar("fabric", fabric.filterKeys { it != omit })},
+             "source":${jar("forge", forge)},"target":${jar("fabric", target)},
              "sourceClasspath":[],"targetClasspath":[]}
         """.trimIndent())
         val tables = java.util.Properties()

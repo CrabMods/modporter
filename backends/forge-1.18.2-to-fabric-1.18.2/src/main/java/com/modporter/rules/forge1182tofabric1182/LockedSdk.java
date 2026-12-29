@@ -88,6 +88,7 @@ public final class LockedSdk {
             pins.load(stream);
         }
         var names = new HashSet<String>();
+        var obfMapped = new HashSet<String>();
         if (yarn) {
             var mapped = new HashMap<String, String>();
             for (String line : tiny(pinned(pins, "yarn", "SHA-256"), "intermediary\tnamed")) {
@@ -98,7 +99,9 @@ public final class LockedSdk {
             }
             for (String line : tiny(pinned(pins, "intermediary", "SHA-256"), "official\tintermediary")) {
                 if (!line.startsWith("c\t")) continue;
-                String name = line.split("\t")[2];
+                var columns = line.split("\t");
+                obfMapped.add(columns[1]);
+                String name = columns[2];
                 // A class absent from Yarn retains its intermediary simple name. Its
                 // enclosing class, if mapped, still supplies the named binary prefix.
                 int split = name.length();
@@ -106,14 +109,17 @@ public final class LockedSdk {
                     split = name.lastIndexOf('$', split - 1);
                 names.add(split > 0 ? mapped.get(name.substring(0, split)) + name.substring(split) : name);
             }
-        } else {
-            String table = new String(pinned(pins, "official", "SHA-1"), java.nio.charset.StandardCharsets.UTF_8);
-            for (String line : table.lines().toList()) {
-                if (line.startsWith(" ") || line.startsWith("#") || !line.endsWith(":")) continue;
-                int end = line.indexOf(" -> ");
-                if (end > 0) names.add(line.substring(0, end).replace('.', '/'));
-            }
         }
+        // Tiny may omit unchanged Mojang names. An intermediary mapping takes precedence.
+        String table = new String(pinned(pins, "official", "SHA-1"), java.nio.charset.StandardCharsets.UTF_8);
+        table.lines().forEach(line -> {
+            if (line.startsWith(" ") || line.startsWith("#") || !line.endsWith(":")) return;
+            int end = line.indexOf(" -> ");
+            if (end <= 0) return;
+            String official = line.substring(0, end).replace('.', '/');
+            String obf = line.substring(end + 4, line.length() - 1).replace('.', '/');
+            if (!yarn || (official.equals(obf) && !obfMapped.contains(obf))) names.add(official);
+        });
         if (!names.contains(yarn ? "net/minecraft/item/Item" : "net/minecraft/world/item/Item"))
             throw new IOException("Incomplete mapping namespace proof");
         return names;

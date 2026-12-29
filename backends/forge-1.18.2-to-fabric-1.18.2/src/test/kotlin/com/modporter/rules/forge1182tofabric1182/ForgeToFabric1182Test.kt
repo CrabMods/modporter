@@ -1047,6 +1047,30 @@ class ForgeToFabric1182Test {
         assertFailsWith<IOException> { LockedSdk(pair, route.id) }
     }
 
+    @Test fun yarnAcceptsUnchangedMojangClassOnlyWithPinnedProof(@TempDir sandbox: Path) {
+        val event = "net.minecraft.util.profiling.jfr.event.WorldLoadFinishedEvent"
+        val pair = FixtureSdks.create(sandbox, context, extraFabricClass = event)
+        val binding = LockedSdk(pair, route.id)
+        binding.Snapshot(false).use { snapshot ->
+            JarFile(snapshot.classpath(true).first().toFile()).use { jar ->
+                assertTrue(jar.getEntry(event.replace('.', '/') + ".class") != null)
+            }
+        }
+        Files.writeString(pair.lockPath.resolveSibling("client.txt"), "wrong build")
+        val failure = assertFailsWith<IOException> { binding.Snapshot(false).use { it.classpath(true) } }
+        assertEquals("Changed mapping namespace proof", failure.message)
+    }
+
+    @Test fun yarnRejectsObfuscatedUnknownAndIntermediaryRenamedClasses(@TempDir sandbox: Path) {
+        for (name in listOf("net.minecraft.world.item.Item", "net.minecraft.fake.Unverified",
+                            "net.minecraft.example.Renamed")) {
+            val pair = FixtureSdks.create(sandbox.resolve(name), context, extraFabricClass = name)
+            val binding = LockedSdk(pair, route.id)
+            val failure = assertFailsWith<IOException> { binding.Snapshot(false).use { it.classpath(true) } }
+            assertEquals("Unverified mapping namespace class: ${name.replace('.', '/')}.class", failure.message)
+        }
+    }
+
     @Test fun mappingProofRejectsUnlistedClassesAndChangedTable(@TempDir sandbox: Path) {
         val mixed = sandbox.resolve("mixed.jar")
         JarOutputStream(Files.newOutputStream(mixed)).use { out ->

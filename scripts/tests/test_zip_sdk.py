@@ -1,5 +1,6 @@
 import base64
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -188,6 +189,12 @@ class PublicSdkTests(unittest.TestCase):
             )
             distribution.validate_sdk_route_notes(good_future)
 
+    @staticmethod
+    def mapping_properties(route, kind, filename):
+        path, = (ROOT / "backends" / route / "src" / kind / "resources").rglob(filename)
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()
+                    if line and not line.startswith("#"))
+
     def test_cross_loader_recipes_and_namespaces(self):
         import cross_loader_sdk as cross
 
@@ -209,20 +216,16 @@ class PublicSdkTests(unittest.TestCase):
             self.assertEqual(sdk.JDKS[route], (17,))
             recipe = sdk.module(ROOT / "backends" / route / "validation/prepare_sdk.py")
             self.assertEqual(recipe.ROUTE, route)
-            def properties(kind, filename):
-                path, = (ROOT / "backends" / route / "src" / kind / "resources").rglob(filename)
-                return dict(line.split("=", 1) for line in path.read_text().splitlines()
-                            if line and not line.startswith("#"))
-
-            tables = properties("test", "fixture-tables.properties")
-            production = properties("main", "mapping-pins.properties")
-            fixture = properties("test", "mapping-pins.properties")
+            tables = self.mapping_properties(route, "test", "fixture-tables.properties")
+            production = self.mapping_properties(route, "main", "mapping-pins.properties")
+            fixture = self.mapping_properties(route, "test", "mapping-pins.properties")
             version = route.split("-")[1]
             pins = {}
             for namespace in ("official", "yarn", "intermediary"):
                 name, algorithm, digest = cross.proof_pin(version, namespace)
                 self.assertEqual(production[namespace + ".file"], name)
                 self.assertEqual(production[namespace + ".digest"], digest)
+                self.assertEqual(fixture[namespace + ".file"], name)
                 self.assertNotEqual(fixture[namespace + ".digest"], digest)
                 pins[namespace] = (name, algorithm, fixture[namespace + ".digest"])
 
@@ -231,6 +234,16 @@ class PublicSdkTests(unittest.TestCase):
                 cache = Path(temp).resolve()
                 yarn = sdk.cached_pair(route, False, cache, "pin", "yarn")
                 self.assertEqual(yarn, sdk.cached_pair(route, True, cache, "pin", "yarn"))
+                proof = yarn.parent / "client.txt"
+                self.assertEqual(sdk.validate(yarn, route, "yarn")[Path("client.txt")], sdk.digest(proof))
+                original = proof.read_bytes()
+                proof.unlink()
+                with self.assertRaisesRegex(ValueError, "Missing or indirect mapping namespace proof"):
+                    sdk.cached_pair(route, True, cache, "pin", "yarn")
+                proof.write_bytes(b"wrong build")
+                with self.assertRaisesRegex(ValueError, "Changed mapping namespace proof"):
+                    sdk.cached_pair(route, True, cache, "pin", "yarn")
+                proof.write_bytes(original)
                 if route in sdk.CROSS_LOADER_FABRIC_ROUTES:
                     with self.assertRaisesRegex(ValueError, "online first"):
                         sdk.cached_pair(route, True, cache, "pin", "official")
@@ -257,6 +270,53 @@ class PublicSdkTests(unittest.TestCase):
                 (yarn.parent / pins["yarn"][0]).write_bytes(b"wrong build")
                 with self.assertRaisesRegex(ValueError, "Changed mapping namespace proof"):
                     sdk.validate(yarn, route, "yarn")
+
+    def test_yarn_stages_and_verifies_only_unchanged_mojang_names(self):
+        import cross_loader_sdk as cross
+
+        route = "forge-1.18.2-to-fabric-1.18.2"
+        tables = self.mapping_properties(route, "test", "fixture-tables.properties")
+        pins = self.mapping_properties(route, "test", "mapping-pins.properties")
+        client = io.BytesIO(base64.b64decode(tables["client.txt"]))
+        tiny_pins = {pins[key + ".file"]: pins[key + ".digest"] for key in ("yarn", "intermediary")}
+        event = "net/minecraft/util/profiling/jfr/event/WorldLoadFinishedEvent.class"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            modules = root / "caches/modules-2/files-2.1"
+            modules.mkdir(parents=True)
+            for name in tiny_pins:
+                (modules / name).write_bytes(base64.b64decode(tables[name]))
+            old = self.example(route, root)
+            pair = json.loads(old.read_bytes())
+            with zipfile.ZipFile(root / "source.jar", "a") as jar:
+                jar.writestr(cross.MARKERS["official"], b"forge")
+            pair["source"]["sha256"] = sdk.digest(root / "source.jar")
+            with zipfile.ZipFile(root / "target.jar", "a") as jar:
+                jar.writestr(cross.MARKERS["yarn"], b"fabric")
+                jar.writestr(event, b"unchanged")
+            output = root / "output"
+            with patch.dict(cross.PINS, tiny_pins), patch.dict(cross.OFFICIAL, {"1.18.2": pins["official.digest"]}), \
+                    patch.object(cross.forge, "bootstrap_sdks", return_value=old), \
+                    patch.object(cross.forge, "verify_sdk_lock", return_value=pair), \
+                    patch.object(cross, "loom", return_value=(root / "target.jar", [])), \
+                    patch.object(cross.urllib.request, "urlopen", return_value=client):
+                cross.prepare(route, output, ROOT, gradle_home=root, jdk17_home=root, mappings="yarn")
+                lock = output / "sdk.json"
+                sdk.validate(lock, route, "yarn")
+                data = json.loads(lock.read_bytes())
+                target = output / data["target"]["path"]
+                clean = target.read_bytes()
+                for entry in ("net/minecraft/world/item/Item.class", "net/minecraft/fake/Unverified.class",
+                              "net/minecraft/example/Renamed.class"):
+                    with self.subTest(entry=entry):
+                        target.write_bytes(clean)
+                        with zipfile.ZipFile(target, "a") as jar:
+                            jar.writestr(entry, b"foreign")
+                        data["target"]["sha256"] = sdk.digest(target)
+                        lock.write_text(json.dumps(data))
+                        with self.assertRaises(ValueError) as failure:
+                            sdk.validate(lock, route, "yarn")
+                        self.assertEqual(str(failure.exception), f"Unverified mapping namespace class: {entry}")
 
     def test_cross_loader_mapping_selection_requires_proof(self):
         import cross_loader_sdk as cross
