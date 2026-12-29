@@ -18,6 +18,7 @@ import java.nio.file.Path
 import java.security.MessageDigest
 import java.util.HexFormat
 import java.util.jar.JarEntry
+import java.util.jar.JarFile
 import java.util.jar.JarOutputStream
 import javax.tools.ToolProvider
 import kotlin.io.path.readText
@@ -137,6 +138,15 @@ class Fabric1182MigrationTest {
     }
 
     private fun passes(targetId: String = "method_1", withApi: Boolean = false, files: PublicationFiles? = null): List<Pass> {
+        val pair = if (withApi) lockedPair(targetId, "1.0+1.18.2", "0.9+1.17") else lockedPair(targetId)
+        if (files != null) return backportPasses(files) { YarnSdk.open(pair) }
+        return RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = pair))
+    }
+
+    private fun lockedPair(
+        targetId: String = "method_1", sourceApi: String? = null, targetApi: String? = null,
+        sourceExtra: Path? = null, targetExtra: Path? = null, duplicateGameOwner: Boolean = false
+    ): SdkPair {
         val (source, oldMappings) = endpoint("1.18.2", "newName", 17, "method_1")
         val (target, newMappings) = endpoint("1.17.1", "oldName", 16, targetId)
         val loader = archive("loader.jar", mapOf("fabric.mod.json" to
@@ -148,8 +158,23 @@ class Fabric1182MigrationTest {
             return """{"path":"${file.fileName}","sha256":"$hash"}"""
         }
         val lock = temp.resolve("sdk.json")
-        fun api(version: String): String {
-            if (!withApi) return ""
+        if (duplicateGameOwner) {
+            // JarOutputStream disallows duplicate names. Rename equal-length entries in both ZIP headers.
+            val first = "net/minecraft/item/ItemStack.class"
+            val second = "net/minecraft/item/ItemStacx.class"
+            val entries = JarFile(source.toFile()).use { jar ->
+                jar.entries().asSequence().associate { entry ->
+                    entry.name to jar.getInputStream(entry).use { it.readBytes() }
+                }
+            }
+            archive(source.fileName.toString(), entries + mapOf(first to byteArrayOf(1), second to byteArrayOf(2)))
+            val raw = Files.readAllBytes(source).toString(Charsets.ISO_8859_1)
+            assertEquals(3, raw.split(second).size)
+            Files.write(source, raw.replace(second, first).toByteArray(Charsets.ISO_8859_1))
+        }
+        fun extra(file: Path?) = file?.let { "," + artifact(it) }.orEmpty()
+        fun api(version: String?): String {
+            if (version == null) return ""
             val file = archive("fabric-api-$version.jar", mapOf("fabric.mod.json" to
                 """{"id":"fabric","version":"$version"}""".toByteArray()))
             return "," + artifact(file)
@@ -157,12 +182,10 @@ class Fabric1182MigrationTest {
         put(lock, """
             {"schema":"modporter.sdk-pair.v1","route":"${route.id}",
              "source":${artifact(source)},"target":${artifact(target)},
-             "sourceClasspath":[${artifact(oldMappings)},${artifact(loader)}${api("1.0+1.18.2")}],
-             "targetClasspath":[${artifact(newMappings)},${artifact(targetLoader)}${api("0.9+1.17")}]}
+             "sourceClasspath":[${artifact(oldMappings)},${artifact(loader)}${api(sourceApi)}${extra(sourceExtra)}],
+             "targetClasspath":[${artifact(newMappings)},${artifact(targetLoader)}${api(targetApi)}${extra(targetExtra)}]}
         """.trimIndent())
-        val pair = SdkPair.resolve(lock, context)
-        if (files != null) return backportPasses(files) { YarnSdk.open(requireNotNull(pair)) }
-        return RulePacks.create(route.rulePacks.single(), context, PipelineOptions(sdkPair = pair))
+        return requireNotNull(SdkPair.resolve(lock, context))
     }
 
     private fun snapshot(): Map<String, String> = Files.walk(root).use { paths ->
@@ -182,18 +205,54 @@ class Fabric1182MigrationTest {
         }
     }
 
+    @Test fun sdkRejectsSecondaryMinecraftOwnersAndDuplicateGameEntries() {
+        fun reject(pair: SdkPair, owner: String) {
+            val failure = assertFailsWith<IllegalArgumentException> { YarnSdk.open(pair) }
+            assertEquals("Conflicting SDK owner $owner", failure.message)
+        }
+        val item = "net/minecraft/item/ItemStack.class"
+        val nbt = "net/minecraft/nbt/NbtCompound.class"
+        fun library(entry: String) = archive("library.jar", mapOf(entry to byteArrayOf(1)))
+        reject(lockedPair(sourceExtra = library(item)), item)
+        reject(lockedPair(targetExtra = library(nbt)), nbt)
+        reject(lockedPair(sourceExtra = library("META-INF/versions/17/$item")), item)
+        reject(lockedPair(duplicateGameOwner = true), item)
+        val ordinary = library("example/ItemStack.class")
+        assertTrue(ordinary in YarnSdk.open(lockedPair(targetExtra = ordinary)).target.classpath)
+    }
+
+    @Test fun aggregateMustMatchItsOwnEndpointEvenWhenTheLockHashIsValid() {
+        fun reject(source: String, target: String, expected: String) {
+            val pair = lockedPair(sourceApi = source, targetApi = target)
+            val failure = assertFailsWith<IllegalArgumentException> { YarnSdk.open(pair) }
+            assertEquals("Fabric API version is not bound to Minecraft $expected", failure.message)
+        }
+        reject("0.46.1+1.17", "0.46.1+1.17.1", "1.18.2")
+        reject("0.77.0+1.18.2", "0.77.0+1.18.1", "1.17.1")
+        reject("0.77.0+1.18", "0.46.1+1.17", "1.18.2")
+        reject("0.77.0+1.18.2", "0.46.1+1.17.1-extra", "1.17.1")
+        val valid = YarnSdk.open(lockedPair(sourceApi = "0.77.0+1.18.2", targetApi = "0.46.1+1.17.1"))
+        assertEquals("0.77.0+1.18.2", valid.source.api?.version)
+        assertEquals("0.46.1+1.17.1", valid.target.api?.version)
+    }
+
     @Test fun renameThenThrowRestoresAllFilesAndReportsNoChanges() {
         fixture()
         val before = snapshot()
+        val moved = mutableListOf<Path>()
         val files = object : PublicationFiles() {
             override fun move(from: Path, to: Path) {
                 super.move(from, to)
+                moved.add(to)
                 if (to == pack) throw IOException("after rename")
             }
         }
         val result = Pipeline(passes(files = files)).run(root)
         assertEquals(0, result.totalChanges)
-        assertEquals(COMMIT, result.passResults.last().refusals.single().ruleId)
+        assertEquals(pack, moved.last())
+        val refusal = result.passResults.last().refusals.single()
+        assertEquals(COMMIT, refusal.ruleId)
+        assertEquals("I/O failure during $COMMIT", refusal.reason)
         assertEquals(before, snapshot())
     }
 

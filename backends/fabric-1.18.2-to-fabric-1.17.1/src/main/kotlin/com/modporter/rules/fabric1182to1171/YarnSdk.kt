@@ -24,9 +24,23 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
             endpoint(pair.target, pair.targetClasspath, "1.17.1", "0.16.14")
         )
 
+        private val versionedEntry = Regex("""^META-INF/versions/[0-9]+/""")
+
+        private fun checkMinecraftOwners(jar: JarFile, game: Boolean) {
+            val seen = hashSetOf<String>()
+            for (entry in jar.entries().asSequence()) {
+                if (!entry.name.endsWith(".class")) continue
+                val owner = entry.name.replaceFirst(versionedEntry, "")
+                if (owner.startsWith("net/minecraft/")) {
+                    require(game && owner == entry.name && seen.add(owner)) { "Conflicting SDK owner $owner" }
+                }
+            }
+        }
+
         private fun endpoint(game: Path, libraries: List<Path>, version: String, expectedLoader: String): Endpoint {
             JarFile(game.toFile()).use { jar ->
                 require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) { "Unlocked SDK class path" }
+                checkMinecraftOwners(jar, game = true)
                 val info = requireNotNull(jar.getJarEntry("version.json")) { "Missing SDK version.json" }
                 val json = jar.getInputStream(info).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
                 require(json["id"]?.jsonPrimitive?.content == version &&
@@ -47,8 +61,8 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
             for (file in classpath.drop(1)) {
                 JarFile(file.toFile()).use { jar ->
                     require(jar.manifest?.mainAttributes?.getValue("Class-Path") == null) { "Unlocked class path in $file" }
-                    require(jar.getEntry("net/minecraft/util/math/MathHelper.class") == null &&
-                        jar.getEntry("mappings/mappings.tiny") == null) { "Competing SDK or mappings in $file" }
+                    checkMinecraftOwners(jar, game = false)
+                    require(jar.getEntry("mappings/mappings.tiny") == null) { "Competing mappings in $file" }
                     val entry = jar.getEntry("fabric.mod.json") ?: return@use
                     val mod = jar.getInputStream(entry).bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
                     val id = mod.getValue("id").jsonPrimitive.content
@@ -59,7 +73,15 @@ internal data class YarnSdk(val source: Endpoint, val target: Endpoint) {
             require(loader == expectedLoader) { "Unsupported Fabric Loader $loader" }
             val api = mods.filterKeys { it == "fabric" || it == "fabric-api" }
             require(api.size <= 1) { "Ambiguous Fabric API" }
-            return Endpoint(classpath, yarn, loader, api.entries.singleOrNull()?.let { FabricApi(it.key, it.value) }, mappings)
+            val aggregate = api.entries.singleOrNull()?.let { (id, value) ->
+                val suffix = value.substringAfter('+')
+                require(value.matches(Regex("""[0-9]+\.[0-9]+(?:\.[0-9]+)?\+[0-9]+\.[0-9]+(?:\.[0-9]+)?""")) &&
+                    (suffix == version || (version == "1.17.1" && suffix == "1.17"))) {
+                    "Fabric API version is not bound to Minecraft $version"
+                }
+                FabricApi(id, value)
+            }
+            return Endpoint(classpath, yarn, loader, aggregate, mappings)
         }
     }
 }
