@@ -2,7 +2,23 @@
 
 A full result requires separate evidence from an isolated dedicated server and a native client with an integrated server. A build, a successful login, an inventory screenshot or a previously saved result without both world contracts cannot earn a full pass.
 
-## Running the migration from the packaged CLI
+## First run with the component ZIP
+
+Use the [current release](../README.md#quick-start) with Java 21, Python 3.11+, JDK 8 and curl.
+Extract it into `./modporter-cli`. Start online with a copy of your source project.
+On Windows use `.\modporter-cli\modporter.cmd` in PowerShell.
+
+~~~sh
+./modporter-cli/modporter port --src ./original --out ./converted --from forge@1.7.10 --to forge@1.8.9 --experimental --report ./report.md
+~~~
+
+The launcher prepares the development SDKs and verifies the cache. You can also
+run `./modporter-cli/modporter sdk --from forge@1.7.10 --to forge@1.8.9` before going offline.
+Keep the output outside the original project. Check the report before building.
+
+## Optional custom classpath
+
+Use these developer steps only for a custom SDK pair. The standard ZIP launcher handles the base SDKs automatically.
 
 The experimental route uses a pair of named Forge development SDKs and ordered library lists. Prepare the original project's ForgeGradle workspace with its original mappings, and a target Forge 1.8.9 workspace with Forge 11.15.1.2318 and stable mappings 22. Use their deobfuscated development JARs. A universal Forge installer does not contain the named game classes. Keep the two JARs and all classpath files below the lock file's parent. Use verified upstream archives and retain their hashes before generating a lock.
 
@@ -14,34 +30,9 @@ Extract the [component ZIP](../README.md#quick-start) into `./modporter-cli` fir
 python scripts/prepare_legacy_sdk.py --output "$SDK/sdk.json" \
   --source "$SDK/source/forgeBin.jar" --target "$SDK/target/forgeBin.jar" \
   --source-classpath "$SDK/source/library.jar" --target-classpath "$SDK/target/library.jar"
-./modporter-cli/modporter port --experimental --offline \
-  --from forge@1.7.10 --to forge@1.8.9 --sdk-lock "$SDK/sdk.json" \
-  --src "$ORIGINAL" --out "$OUTPUT" --rule-report "$REPORT"
 ~~~
 
 Use the same lock for `analyze` and `port --dry-run`. The CLI checks the selected route, relative paths, duplicate entries and SHA-256 before copying the project. The lock binds files already available to the caller. It does not grant distribution rights or prove the original provenance of those files. Publish the preparation recipe and hashes with each benchmark.
-
-## Rebuilding the SDK pair without an existing Gradle home
-
-The following standalone check fetches the raw inputs pinned in
-[the input manifest](../scripts/legacy_forge_inputs.json), verifies each SHA-256,
-and creates separate ForgeGradle workspaces. It requires Python 3.11 or newer,
-curl, Java 8 and Java 17. The work directory and receipt must be new. The
-cache can be shared by subsequent invocations. Use the platform's Java
-executables, including the `.exe` suffix on Windows.
-
-~~~sh
-python scripts/legacy_forge_standalone.py --jar "$MODPORTER" \
-  --java8 "$JAVA8_HOME/bin/java" --java17 "$JAVA17_HOME/bin/java" \
-  --cache "$ARCHIVE_CACHE" --work "$WORK" --receipt "$RECEIPT"
-~~~
-
-The working directory includes `sdk.json`, a migrated project and a real
-built mod. The lock resolves paths relative to its parent. Keep that directory
-intact or regenerate the lock after moving dependencies. Other projects may
-require different libraries. An HTTP server bound to loopback supplies
-verified game files to the historical Gradle download tasks and stops at the
-end of the run.
 
 ## Choosing a migration rule
 
