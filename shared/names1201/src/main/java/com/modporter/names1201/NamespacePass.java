@@ -15,8 +15,10 @@ import static com.modporter.names1201.PairedNames.*;
 /** Java 17 attribution on locked classpaths only. No source lookup, processors or class emission. */
 public final class NamespacePass {
     public record Edit(int start, int end, String text) {}
-    private record Binding(Key key, ElementKind kind, boolean isStatic) {}
-    private record Use(int end, Binding binding) {}
+    private sealed interface Reference permits Binding, TypeBinding {}
+    private record Binding(Key key, ElementKind kind, boolean isStatic) implements Reference {}
+    private record TypeBinding(String owner, String spelling, int selectorEnd) implements Reference {}
+    private record Use(int sourceEnd, int end, Reference binding) {}
     private record OverrideEdge(Key declaration, Key base) {}
     public static final class Unit {
         private final String text, mixinClass;
@@ -39,9 +41,41 @@ public final class NamespacePass {
         // A backend may retire an entire proven API operation. Require an exact
         // one-to-one count, so a surviving use cannot share its exemption.
         public Unit consumeStatic(String owner, String name, int count) {
-            var kept = uses.stream().filter(u -> !u.binding.isStatic ||
-                    !u.binding.key.owner().equals(owner) || !u.binding.key.name().equals(name)).toList();
-            require(count > 0 && uses.size() - kept.size() == count, "Ambiguous retired API use " + name);
+            var retired = new HashSet<Integer>();
+            for (var use : uses) {
+                if (use.binding instanceof Binding member && member.isStatic &&
+                        member.key.owner().equals(owner) && member.key.name().equals(name))
+                    retired.add(use.sourceEnd);
+            }
+            require(count > 0 && retired.size() == count, "Ambiguous retired API use " + name);
+            // The qualified receiver disappears with its proven static operation.
+            var kept = uses.stream().filter(u -> !retired.contains(u.sourceEnd) &&
+                    !(u.binding instanceof TypeBinding t && retired.contains(t.selectorEnd))).toList();
+            return new Unit(text, edits, mixinClass, kept, dispatch);
+        }
+
+        // The backend has proved these exact field reads are retired or change
+        // representation. Never exempt other uses of the same field or spelling.
+        public Unit adaptStaticFields(Set<Integer> retired, Map<Integer, String> descriptors) {
+            var pending = new HashSet<>(retired);
+            for (int end : descriptors.keySet()) require(pending.add(end), "Conflicting field edits");
+            var kept = new ArrayList<Use>();
+            for (var use : uses) {
+                if (!pending.remove(use.sourceEnd)) {
+                    kept.add(use);
+                    continue;
+                }
+                require(use.binding instanceof Binding, "Expected a field read");
+                var member = (Binding) use.binding;
+                var key = member.key;
+                require(member.kind == ElementKind.FIELD && member.isStatic && !key.owner().startsWith(MC),
+                        "Expected a static project field");
+                if (!retired.contains(use.sourceEnd)) {
+                    var mapped = new Key(key.owner(), key.name(), Objects.requireNonNull(descriptors.get(use.sourceEnd)));
+                    kept.add(new Use(use.sourceEnd, use.end, new Binding(mapped, member.kind, true)));
+                }
+            }
+            require(pending.isEmpty(), "Unmatched field edits");
             return new Unit(text, edits, mixinClass, kept, dispatch);
         }
     }
@@ -284,11 +318,34 @@ public final class NamespacePass {
             boolean unchanged = plan.text.equals(text.get(path));
             Map<Integer, Binding> expected = new TreeMap<>();
             Set<String> names = new HashSet<>();
+            Map<Integer, String> expectedTypes = new HashMap<>();
+            Map<String, String> spellings = new HashMap<>();
+            Map<String, Integer> required = new HashMap<>();
+            Set<String> typeNames = new HashSet<>();
             for (var use : plan.uses) {
-                expected.put(use.end, use.binding);
-                names.add(use.binding.key.name());
+                if (use.binding instanceof Binding member) {
+                    expected.put(use.end, member);
+                    names.add(member.key.name());
+                } else {
+                    var type = (TypeBinding) use.binding;
+                    if (unchanged) {
+                        expectedTypes.put(use.end, type.owner);
+                    } else {
+                        // API rewrites can qualify a simple type, move it to a callback
+                        // or introduce more qualified uses of the same SDK declaration.
+                        String qualified = javaName(type.owner);
+                        typeNames.add(qualified.substring(qualified.lastIndexOf('.') + 1));
+                        for (String spelling : List.of(type.spelling, qualified)) {
+                            String previous = spellings.put(spelling, type.owner);
+                            if (previous != null && !previous.equals(type.owner))
+                                throw new Problem(path, 1, "Ambiguous target type binding: " + spelling);
+                        }
+                        required.merge(type.owner, 1, Integer::sum);
+                    }
+                }
             }
             Map<Integer, Binding> actual = new TreeMap<>();
+            Set<Integer> checkedTypes = new HashSet<>();
             Set<OverrideEdge> edges = new HashSet<>();
             new TreePathScanner<Void, Void>() {
                 @Override public Void visitImport(ImportTree n, Void p) { return null; }
@@ -297,10 +354,20 @@ public final class NamespacePass {
                     return super.visitMethod(n, p);
                 }
                 private void check(Tree n, String name) {
-                    if (!names.contains(name)) return;
                     int end = Math.toIntExact(trees.getSourcePositions().getEndPosition(unit, n));
-                    if (end < 0 || unchanged && !expected.containsKey(end)) return;
-                    var resolved = binding(task, trees.getElement(getCurrentPath()));
+                    if (end < 0) return;
+                    String owner = unchanged ? expectedTypes.get(end) :
+                            typeNames.contains(name) && !(n instanceof MemberReferenceTree) ? spellings.get(n.toString()) : null;
+                    if (owner == null && !names.contains(name)) return;
+                    var element = trees.getElement(getCurrentPath());
+                    if (owner != null) {
+                        if (!(element instanceof TypeElement t) || !binary(task, t).equals(owner))
+                            throw new Problem(path, unit.getLineMap().getLineNumber(end - 1),
+                                    "Target type binding changed: " + owner);
+                        if (checkedTypes.add(end) && !unchanged) required.merge(owner, -1, Integer::sum);
+                    }
+                    if (!names.contains(name) || unchanged && !expected.containsKey(end)) return;
+                    var resolved = binding(task, element);
                     if (resolved != null) actual.put(end, resolved);
                 }
                 @Override public Void visitIdentifier(IdentifierTree n, Void p) {
@@ -316,6 +383,8 @@ public final class NamespacePass {
                     return super.visitMemberReference(n, p);
                 }
             }.scan(unit, null);
+            if (checkedTypes.size() < expectedTypes.size() || required.values().stream().anyMatch(count -> count > 0))
+                throw new Problem(path, 1, "Missing target type binding");
             // Pretty printing and callback extraction change offsets. Require the
             // same ordered, unambiguous sequence of surviving symbol uses.
             var found = actual.entrySet().iterator();
@@ -349,7 +418,7 @@ public final class NamespacePass {
         private final List<Edit> edits = new ArrayList<>();
         private String mixin, mixinClass;
         private long line = 1;
-        private final Map<Integer, Binding> expected = new TreeMap<>();
+        private final Map<Integer, Reference> expected = new TreeMap<>();
         private final Set<OverrideEdge> edges = new HashSet<>();
 
         @Override public Void scan(Tree n, Void p) {
@@ -359,10 +428,9 @@ public final class NamespacePass {
 
         private String track(Tree node, Element e) {
             String name = renamed(e);
-            // A renamed inherited member can capture an unchanged project use.
-            // Keep its original spelling but verify its owner and mapped descriptor.
+            // The mapping intersection can omit an incoming SDK overload.
+            // Compare every surviving project use against target attribution.
             boolean projectUse = e != null && (e.getKind().isField() || e.getKind() == ElementKind.METHOD) &&
-                    names.canCapture(e.getSimpleName().toString(), e.getKind() == ElementKind.METHOD) &&
                     e.getEnclosingElement() instanceof TypeElement owner && trees.getPath(owner) != null;
             if (name != null || projectUse) {
                 var sourceBinding = binding(source, e);
@@ -397,7 +465,7 @@ public final class NamespacePass {
                     var edit = sorted.get(index++);
                     delta += edit.text.length() - (edit.end - edit.start);
                 }
-                uses.add(new Use(entry.getKey() + delta, entry.getValue()));
+                uses.add(new Use(entry.getKey(), entry.getKey() + delta, entry.getValue()));
             }
             return new Unit(out.append(text, cursor, text.length()).toString(), sorted, mixinClass, uses, edges);
         }
@@ -451,9 +519,16 @@ public final class NamespacePass {
         private boolean reference(Tree node, String spelling) {
             Element e = trees.getElement(getCurrentPath());
             if (e instanceof TypeElement t && binary(source, t).startsWith(MC)) {
-                String mapped = javaName(names.type(binary(source, t)));
+                String owner = names.type(binary(source, t));
+                var parent = getCurrentPath().getParentPath().getLeaf();
+                int selector = parent instanceof MemberSelectTree select && select.getExpression() == node
+                        ? end(select) : -1;
+                String mapped = javaName(owner);
                 if (fromYarn && node instanceof IdentifierTree)
                     mapped = mapped.substring(mapped.lastIndexOf('.') + 1);
+                var type = new TypeBinding(owner, mapped, selector);
+                var previous = expected.put(end(node), type);
+                require(previous == null || previous.equals(type), "Ambiguous type span");
                 String original = text.substring(start(node), end(node));
                 require(!original.contains("<") && !original.contains("@"), "Parameterized or annotated owner");
                 edit(start(node), end(node), mapped);

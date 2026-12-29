@@ -16,11 +16,6 @@ final class PairedNames {
     private final Map<String, String> classes = new HashMap<>();
     private final Map<Key, Key> members = new HashMap<>();
     private final Set<String> sourceClasses, targetClasses;
-    private final Set<String> incomingMethods = new HashSet<>(), incomingFields = new HashSet<>();
-
-    boolean canCapture(String name, boolean method) {
-        return (method ? incomingMethods : incomingFields).contains(name);
-    }
 
     static void require(boolean ok, String reason) {
         if (!ok) throw new IllegalArgumentException(reason);
@@ -108,10 +103,6 @@ final class PairedNames {
         for (var x : pending) {
             var yarn = new Key(x[0], x[3], x[2]);
             var mojang = new Key(classes.get(x[0]), x[4], descriptor(x[2]));
-            if (!yarn.name().equals(mojang.name())) {
-                var incoming = x[2].startsWith("(") ? incomingMethods : incomingFields;
-                incoming.add((forward ? mojang : yarn).name());
-            }
             require(members.put(forward ? yarn : mojang, forward ? mojang : yarn) == null &&
                     destinations.add(forward ? mojang : yarn), "Ambiguous member mapping " + yarn);
         }
