@@ -6,6 +6,7 @@ import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
+import com.modporter.core.pipeline.ReportNote
 import com.modporter.core.pipeline.RuleRefusal
 import com.modporter.registry.PipelineOptions
 import com.modporter.registry.SdkPair
@@ -138,8 +139,12 @@ internal class ForgeToFabricPass(
             // Parser and filesystem exception messages can contain absolute host paths or input text.
             return refused("Unsupported or ambiguous input for $rule")
         }
-        if (write) publish(root, before.files, edits, beforePublish)
-        return PassResult(name, changes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
+        val notes = if (write) {
+            publish(root, before.files, edits, beforePublish)
+            listOf(ReportNote("Publication", "Journal cleanup incomplete. Inspect the retained " +
+                "`.modporter-retired-*` directory in the project root before sharing the project."))
+        } else emptyList()
+        return PassResult(name, changes, notes = notes, acceptedMatches = result.matches(), registeredRuleIds = registeredRuleIds)
     }
 
     private fun inspect(root: Path, inspecting: (String) -> Unit): Inspection {

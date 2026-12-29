@@ -29,6 +29,8 @@ internal class PublicationJournal(root: Path) {
     private val key = directoryKey(dir)
     private val preimages = mutableMapOf<Path, Path>()
     private val owned = linkedMapOf<Path, ReviewedFile>()
+    var retainedAt = dir
+        private set
     var retain = false
         private set
 
@@ -130,71 +132,22 @@ internal class PublicationJournal(root: Path) {
         check(directoryKey(directory) == key)
     }
 
-    fun cleanup(beforeDetach: () -> Unit = {}) {
+    fun cleanup(beforeDelete: (Path) -> Unit = {}, beforeDetach: () -> Unit = {}) {
         if (retain) return
+        verify()
+        beforeDetach()
         inventory(dir)
-        // A writer may still have an open handle to the original directory.
-        // Isolate retirement in a fresh private directory, never that handle's
-        // namespace. Check the actual occupants after each exclusive transfer.
-        val vault = Files.createTempDirectory(dir.parent, ".modporter-retired-")
-        val vaultKey = directoryKey(vault)
-        val detached = vault.resolve("journal")
-        fun verifyVault() = check(directoryKey(vault) == vaultKey) { "Retirement directory changed" }
-        var moved = false
-        try {
-            beforeDetach()
-            verifyVault()
-            ExclusiveMove.move(dir, detached)
-            moved = true
-            inventory(detached)
-            Files.newDirectoryStream(vault).use { stream ->
-                verifyVault()
-                if (stream is java.nio.file.SecureDirectoryStream<Path>) {
-                    check(stream.getFileAttributeView(java.nio.file.attribute.BasicFileAttributeView::class.java)
-                        .readAttributes().fileKey() == vaultKey)
-                }
-                // A backup modified through an open descriptor must not cost
-                // us the separately written recovery bytes.
-                for (path in owned.keys.sortedBy { it in preimages.values }) {
-                    val source = detached.resolve(path.fileName)
-                    val tomb = vault.resolve(java.util.UUID.randomUUID().toString())
-                    verifyVault()
-                    check(directoryKey(detached) == key)
-                    ExclusiveMove.move(source, tomb)
-                    try {
-                        verifyVault()
-                        check(owned.getValue(path).matches(tomb)) { "Journal occupant changed" }
-                        if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteFile(tomb.fileName)
-                        else Files.delete(tomb)
-                    } catch (changed: Exception) {
-                        try {
-                            verifyVault()
-                            check(directoryKey(detached) == key)
-                            ExclusiveMove.move(tomb, source)
-                        } catch (conflict: Exception) {
-                            changed.addSuppressed(IOException("Inspect retained occupant $tomb", conflict))
-                        }
-                        throw changed
-                    }
-                }
-                verifyVault()
-                check(directoryKey(detached) == key)
-                if (stream is java.nio.file.SecureDirectoryStream<Path>) stream.deleteDirectory(detached.fileName)
-                else Files.delete(detached)
-                moved = false
-            }
-            verifyVault()
-            Files.delete(vault)
-        } catch (problem: Exception) {
-            try {
-                verifyVault()
-                if (moved) ExclusiveMove.move(detached, dir)
-                Files.delete(vault)
-            } catch (restore: Exception) {
-                problem.addSuppressed(IOException("Inspect detached journal $vault", restore))
-            }
-            throw problem
-        }
+        val retired = dir.resolveSibling(".modporter-retired-${java.util.UUID.randomUUID()}")
+        ExclusiveMove.move(dir, retired)
+        retainedAt = retired
+        retain = true
+        inventory(retired)
+
+        // This is the former unlink boundary. Even SecureDirectoryStream deletes
+        // the current name, with no expected file key. Keep the entire journal,
+        // including independent preimages. Rechecking only diagnoses interference.
+        beforeDelete(retired)
+        inventory(retired)
     }
 }
 
@@ -251,12 +204,15 @@ internal fun publish(
         }
         throw error
     } finally {
-        if (!keepJournal) {
+        if (!keepJournal && !journal.retain) {
             try {
                 journal.cleanup()
+                val notice = "Journal cleanup incomplete. Inspect ${journal.retainedAt.fileName} in the project root."
+                if (primary != null) primary.addSuppressed(IOException(notice))
+                else System.getLogger(PublicationJournal::class.java.name).log(System.Logger.Level.WARNING, notice)
             } catch (cleanup: Exception) {
-                val failure = primary ?: throw IOException("Published but could not clean journal ${journal.dir}", cleanup)
-                failure.addSuppressed(IOException("Could not clean journal ${journal.dir}", cleanup))
+                val failure = primary ?: throw IOException("Published but could not clean journal ${journal.retainedAt}", cleanup)
+                failure.addSuppressed(IOException("Could not clean journal ${journal.retainedAt}", cleanup))
             }
         }
     }

@@ -250,6 +250,20 @@
     ]
   },
   {
+    "id": "forge1165-fabric1165",
+    "revision": 1,
+    "from": "forge@1.16.5",
+    "to": "fabric@1.16.5",
+    "requiresSdkPair": true,
+    "previewOnProjectCopy": false,
+    "validationPatterns": [
+      "net.minecraftforge.",
+      "net.minecraft.client.settings.KeyBinding",
+      "net.minecraft.command.Commands",
+      "net.minecraft.util.text.StringTextComponent"
+    ]
+  },
+  {
     "id": "neoforge262-neoforge2612",
     "revision": 1,
     "from": "neoforge@26.2",

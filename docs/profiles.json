@@ -184,6 +184,20 @@
     "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
   },
   {
+    "platform": "fabric@1.16.5",
+    "javaRelease": 8,
+    "mappingMode": "yarn",
+    "loaderVersion": "0.16.10",
+    "gradleVersion": "8.10.2",
+    "buildPlugin": "fabric-loom",
+    "buildPluginVersion": "1.8.13",
+    "minecraftRange": "1.16.5",
+    "loaderRange": ">=0.16.10",
+    "dataPackFormat": 6,
+    "resourcePackFormat": 6,
+    "gradleDistributionSha256": "31c55713e40233a8303827ceb42ca48a47267a0ad4bab9177123121e71524c26"
+  },
+  {
     "platform": "neoforge@26.2",
     "javaRelease": 25,
     "mappingMode": "unobfuscated",

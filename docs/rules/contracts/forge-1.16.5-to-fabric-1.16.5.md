@@ -68,6 +68,20 @@ the journal for recovery. The filesystem must support file keys, hard links
 and atomic moves. A process crash can interrupt a multi-file update. The CLI separately owns output
 copying and report creation.
 
+**Journal cleanup is incomplete by design.** After publication or a clean
+rollback, the backend moves the whole journal to a fresh
+`.modporter-retired-*` name in the project root without replacing an entry.
+Even a verified directory handle cannot condition an unlink on the file key.
+The backend therefore leaves the journal intact and reports the directory in
+a warning or a suppressed rollback diagnostic. Check the journal before sharing
+the project. It contains original source bytes and may contain hard links to
+live project files. Do not edit those links. Inspect and remove the journal
+only after excluding other writers and confirming recovery is unnecessary.
+
+**P1-W1 remains open.** Windows JDKs that return a null NIO `fileKey()` for
+files or directories cannot establish publication identity. This backend
+fails closed pending shared Windows identity support.
+
 JUnit uses separate synthetic SDK jars. Negative controls compare the full
 project tree, contents, file identity and modification times after both preview
 and apply. The synthetic SDKs cannot establish real loader compatibility.

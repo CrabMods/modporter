@@ -98,6 +98,9 @@ class ForgeToFabric1165Test {
         val res = pipeline.apply(path)
         assertEquals(0, res.errorCount, res.refusals.toString())
         assertEquals(preview.changes, res.changes)
+        assertTrue(preview.notes.isEmpty())
+        assertTrue("Journal cleanup incomplete" in res.notes.single().text)
+        assertTrue(journalDir(path).fileName.toString().startsWith(".modporter-retired-"))
         assertEquals(JavaMigration.RULES - JavaMigration.SCOPE, res.acceptedMatches.toSet())
         assertTrue(res.fallbacks.isEmpty())
         assertFalse(Files.exists(path.resolve(TOML)))
@@ -587,7 +590,7 @@ class ForgeToFabric1165Test {
         }
     }
 
-    @Test fun cleanupDetachesAndRechecksTheWholeJournal(@TempDir temp: Path) {
+    @Test fun cleanupRejectsSubstitutionBeforeDetachingTheJournal(@TempDir temp: Path) {
         for (directory in listOf(false, true)) {
             val journal = PublicationJournal(temp)
             val staged = journal.stage(0, "same bytes")
@@ -607,6 +610,33 @@ class ForgeToFabric1165Test {
             assertEquals(foreign, fileKey(staged))
             assertEquals("same bytes", Files.readString(staged))
         }
+    }
+
+    @Test fun finalDeleteCannotRemoveASameBytesReplacement(@TempDir temp: Path) {
+        val root = publicationProject(temp)
+        val journal = PublicationJournal(root)
+        val first = root.resolve("build.gradle")
+        val original = review(first)
+        journal.capture(first, "original-0", original)
+        val saved = root.resolve("saved-original")
+        var foreign: Any? = null
+        val failure = assertFailsWith<IllegalStateException> {
+            journal.cleanup(beforeDelete = { retired ->
+                assertTrue(retired != journal.dir && Files.notExists(journal.dir))
+                val victim = retired.resolve("original-0")
+                assertEquals(original, review(victim))
+                Files.move(victim, saved)
+                Files.writeString(victim, original.text, StandardOpenOption.CREATE_NEW)
+                foreign = fileKey(victim)
+            })
+        }
+        assertEquals("Journal occupant changed", failure.message)
+        assertTrue(journal.retain)
+        assertEquals(original, review(saved))
+        val replacement = journal.retainedAt.resolve("original-0")
+        assertEquals(foreign, fileKey(replacement))
+        assertEquals(original.text, Files.readString(replacement))
+        assertEquals(original.text, Files.readString(journal.retainedAt.resolve("preimage-original-0")))
     }
 
     @Test fun occupiedPreimageCannotBeClaimedOrClobbered(@TempDir temp: Path) {
@@ -705,13 +735,16 @@ class ForgeToFabric1165Test {
                     identity = Files.readAttributes(file, BasicFileAttributes::class.java).fileKey()
                 }
             }
-            assertFailsWith<IOException> { pipeline.apply(path) }
+            val failure = assertFailsWith<IOException> { pipeline.apply(path) }
+            val retired = journalDir(path)
+            assertTrue(retired.fileName.toString().startsWith(".modporter-retired-"))
+            assertTrue(failure.suppressed.any { "Journal cleanup incomplete" in it.message.orEmpty() &&
+                retired.fileName.toString() in it.message.orEmpty() })
             assertEquals(identity, Files.readAttributes(file, BasicFileAttributes::class.java).fileKey())
             if (key != lamp) assertEquals("external edit", Files.readString(file))
             fun unchanged(tree: Map<Path, Triple<Any?, FileTime, String?>>) =
-                tree.filterKeys { it != Path.of(key) && !Files.isDirectory(path.resolve(it)) }
+                tree.filterKeys { it != Path.of(key) && !it.startsWith(retired.fileName) && !Files.isDirectory(path.resolve(it)) }
             assertEquals(unchanged(original), unchanged(snapshot(path)))
-            Files.list(path).use { assertFalse(it.anyMatch { p -> p.fileName.toString().startsWith(".modporter-") }) }
         }
     }
 
