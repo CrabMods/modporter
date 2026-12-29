@@ -190,7 +190,7 @@ internal object NeoToFabric2612ProjectLayout {
                 metadata.logoFile?.let { name -> resRoots.forEach { project.resolve(it, name) } }
                 for (cfgName in metadata.mixinConfigs) {
                     val cfgPath = requiredResource(cfgName, "Mixin config")
-                    mixins.add(readMixin(cfgName, cfgPath))
+                    mixins.add(readMixin(cfgName, cfgPath, props))
                 }
             }
         }
@@ -241,57 +241,137 @@ internal object NeoToFabric2612ProjectLayout {
         )
     }
 
-    private fun readMixin(name: String, path: Path): MixinDeclaration {
-        try {
-            val obj = Json.parseToJsonElement(path.readText()).jsonObject
-            require(obj.keys.all { it in MIXIN_CONFIG_FIELDS })
-            val identifier = Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*""")
-            fun qualified(value: JsonPrimitive): String {
-                require(value.isString && identifier.matches(value.content))
-                return value.content
+    private fun readMixin(name: String, path: Path, props: Map<String, String>): MixinDeclaration {
+        val rawText = try {
+            path.readText()
+        } catch (_: Exception) {
+            throw LayoutError("Mixin config '$name': unreadable file or invalid UTF-8")
+        }
+        val obj = try {
+            Json.parseToJsonElement(rawText).jsonObject
+        } catch (_: Exception) {
+            throw LayoutError("Mixin config '$name': malformed JSON object")
+        }
+        val unknownFields = obj.keys.filterNot { it in MIXIN_CONFIG_FIELDS }.sorted()
+        if (unknownFields.isNotEmpty()) {
+            throw LayoutError("Mixin config '$name': unsupported field(s): ${unknownFields.joinToString(", ")}")
+        }
+        val identifier = Regex("""[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*""")
+        fun requireStringPrimitive(element: kotlinx.serialization.json.JsonElement?, field: String): String {
+            val prim = element as? JsonPrimitive
+                ?: throw LayoutError("Mixin config '$name': '$field' must be a JSON string")
+            if (!prim.isString) throw LayoutError("Mixin config '$name': '$field' must be a JSON string")
+            return prim.content
+        }
+        fun requireBooleanPrimitive(element: kotlinx.serialization.json.JsonElement, field: String): Boolean {
+            val prim = element as? JsonPrimitive
+                ?: throw LayoutError("Mixin config '$name': '$field' must be a JSON boolean")
+            if (prim.isString) throw LayoutError("Mixin config '$name': '$field' must be a JSON boolean")
+            return prim.booleanOrNull ?: throw LayoutError("Mixin config '$name': '$field' must be a JSON boolean")
+        }
+        fun requireIntPrimitive(element: kotlinx.serialization.json.JsonElement, field: String): Int {
+            val prim = element as? JsonPrimitive
+                ?: throw LayoutError("Mixin config '$name': '$field' must be a JSON integer")
+            if (prim.isString) throw LayoutError("Mixin config '$name': '$field' must be a JSON integer")
+            return prim.content.toIntOrNull()
+                ?: throw LayoutError("Mixin config '$name': '$field' must be a JSON integer")
+        }
+        fun entries(key: String): List<String> {
+            val raw = obj[key] ?: return emptyList()
+            val list = raw as? JsonArray
+                ?: throw LayoutError("Mixin config '$name': '$key' must be a JSON array")
+            return list.map { elem ->
+                val value = requireStringPrimitive(elem, "$key[]")
+                if (!identifier.matches(value)) {
+                    throw LayoutError("Mixin config '$name': invalid class entry '$value' in '$key'")
+                }
+                value
             }
-            fun entries(key: String): List<String> {
-                val list = obj[key] ?: return emptyList()
-                require(list is JsonArray)
-                return list.map { qualified(it.jsonPrimitive) }
+        }
+
+        val rawPkg = requireStringPrimitive(obj["package"], "package")
+        val pkg = if ("\${" in rawPkg) {
+            val resolved = resolvePropertyTemplate(rawPkg, props)
+            if ("\${" in resolved) {
+                throw LayoutError("Mixin config '$name': unresolved template placeholder in 'package': '$rawPkg'")
             }
-            val pkg = qualified(obj.getValue("package").jsonPrimitive)
-            val required = obj["required"]?.jsonPrimitive?.let {
-                require(!it.isString)
-                requireNotNull(it.booleanOrNull)
-            } ?: true
-            val common = entries("mixins")
-            val client = entries("client")
-            val server = entries("server")
-            val names = common + client + server
-            require(names.isNotEmpty() && names.size == names.distinct().size)
-            obj["injectors"]?.jsonObject?.let { settings ->
-                require(settings.keys.all { it == "defaultRequire" })
-                settings["defaultRequire"]?.jsonPrimitive?.let { value ->
-                    // Every supported hook must have at least one proven site on each target.
-                    require(!value.isString && value.content in setOf("0", "1"))
+            if (!identifier.matches(resolved)) {
+                throw LayoutError("Mixin config '$name': invalid resolved 'package' '$resolved' from template '$rawPkg'")
+            }
+            resolved
+        } else {
+            if (!identifier.matches(rawPkg)) {
+                throw LayoutError("Mixin config '$name': invalid 'package' identifier '$rawPkg'")
+            }
+            rawPkg
+        }
+
+        obj["target"]?.let { targetElem ->
+            val targetVal = requireStringPrimitive(targetElem, "target")
+            if (targetVal != "@env(DEFAULT)") {
+                throw LayoutError(
+                    "Mixin config '$name': unsupported 'target' value '$targetVal' (only '@env(DEFAULT)' is proven portable)",
+                )
+            }
+        }
+
+        val required = obj["required"]?.let { requireBooleanPrimitive(it, "required") } ?: true
+        val common = entries("mixins")
+        val client = entries("client")
+        val server = entries("server")
+        val names = common + client + server
+        if (names.isEmpty()) {
+            throw LayoutError("Mixin config '$name': declares no mixin classes in 'mixins', 'client', or 'server'")
+        }
+        if (names.size != names.distinct().size) {
+            throw LayoutError("Mixin config '$name': declares duplicate mixin class entries")
+        }
+
+        obj["injectors"]?.let { rawInjectors ->
+            val settings = rawInjectors as? JsonObject
+                ?: throw LayoutError("Mixin config '$name': 'injectors' must be a JSON object")
+            val badKeys = settings.keys.filterNot { it == "defaultRequire" }.sorted()
+            if (badKeys.isNotEmpty()) {
+                throw LayoutError("Mixin config '$name': unsupported 'injectors' field(s): ${badKeys.joinToString(", ")}")
+            }
+            settings["defaultRequire"]?.let { value ->
+                val n = requireIntPrimitive(value, "injectors.defaultRequire")
+                if (n !in setOf(0, 1)) {
+                    throw LayoutError(
+                        "Mixin config '$name': unsupported 'injectors.defaultRequire' value '$n' (only integer 0 or 1 is proven)",
+                    )
                 }
             }
-            for (key in listOf("compatibilityLevel", "refmap", "minVersion")) {
-                obj[key]?.let { require(it.jsonPrimitive.isString && it.jsonPrimitive.content.isNotBlank()) }
-            }
-            obj["verbose"]?.jsonPrimitive?.let { require(!it.isString && it.booleanOrNull != null) }
-            for (key in listOf("priority", "mixinPriority")) {
-                obj[key]?.jsonPrimitive?.let { require(!it.isString && it.content.toIntOrNull() != null) }
-            }
-            obj["overwrites"]?.jsonObject?.forEach { (key, value) ->
-                require(key in setOf("conformVisibility", "requireAnnotations"))
-                require(!value.jsonPrimitive.isString && value.jsonPrimitive.booleanOrNull != null)
-            }
-            return MixinDeclaration(name, path, pkg, obj, required, common, client, server)
-        } catch (_: Exception) {
-            throw LayoutError("Unreadable or malformed Mixin config, package or environment member list")
         }
+
+        for (key in listOf("compatibilityLevel", "refmap", "minVersion")) {
+            obj[key]?.let {
+                val value = requireStringPrimitive(it, key)
+                if (value.isBlank()) {
+                    throw LayoutError("Mixin config '$name': '$key' must be a non-blank string")
+                }
+            }
+        }
+        obj["verbose"]?.let { requireBooleanPrimitive(it, "verbose") }
+        for (key in listOf("priority", "mixinPriority")) {
+            obj[key]?.let { requireIntPrimitive(it, key) }
+        }
+        obj["overwrites"]?.let { rawOverwrites ->
+            val overwrites = rawOverwrites as? JsonObject
+                ?: throw LayoutError("Mixin config '$name': 'overwrites' must be a JSON object")
+            overwrites.forEach { (key, value) ->
+                if (key !in setOf("conformVisibility", "requireAnnotations")) {
+                    throw LayoutError("Mixin config '$name': unsupported 'overwrites' field '$key'")
+                }
+                requireBooleanPrimitive(value, "overwrites.$key")
+            }
+        }
+        return MixinDeclaration(name, path, pkg, obj, required, common, client, server)
     }
 
     private val MIXIN_CONFIG_FIELDS = setOf(
         "required", "minVersion", "compatibilityLevel", "package", "mixins", "client", "server",
-        "refmap", "injectors", "overwrites", "verbose", "priority", "mixinPriority",
+        "refmap", "target", "injectors", "overwrites", "verbose", "priority", "mixinPriority",
     )
 
     fun isNeoForgeProject(projectDir: Path): Boolean {

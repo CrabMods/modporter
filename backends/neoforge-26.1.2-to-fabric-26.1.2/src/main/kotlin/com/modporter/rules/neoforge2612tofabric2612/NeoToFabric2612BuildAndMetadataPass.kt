@@ -428,11 +428,15 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             if (updated != orig) state.stageWrite(appliedFile, updated)
         }
 
-        // 7. *.mixins.json -> compatibilityLevel JAVA_25
+        // 7. *.mixins.json -> compatibilityLevel JAVA_25, resolved package, no refmap, materialize template-root configs
         for (decl in info.mixinDeclarations) {
             val cfgPath = state.project.checkFile(decl.configPath)
             val obj = decl.document.toMutableMap()
             var changed = false
+            if (obj["package"]?.jsonPrimitive?.content != decl.packageName) {
+                obj["package"] = JsonPrimitive(decl.packageName)
+                changed = true
+            }
             if (obj["compatibilityLevel"]?.jsonPrimitive?.content != "JAVA_25") {
                 obj["compatibilityLevel"] = JsonPrimitive("JAVA_25")
                 changed = true
@@ -440,21 +444,40 @@ internal class NeoToFabric2612BuildAndMetadataPass(
             if (obj.remove("refmap") != null) {
                 changed = true
             }
-            if (changed) {
+            val inPrimaryResources = cfgPath.startsWith(info.primaryResourceRoot)
+            if (changed || !inPrimaryResources) {
                 val rendered = prettyJson.encodeToString(JsonObject.serializer(), JsonObject(obj)) + "\n"
-                exec.match(NeoToFabric2612RuleIds.METADATA_MIXIN_CONFIG, cfgPath, 1).accept()
+                val destPath = if (inPrimaryResources) {
+                    state.stageWrite(cfgPath, rendered)
+                    cfgPath
+                } else {
+                    val targetPath = state.project.resolve(info.primaryResourceRoot, decl.configName)
+                    val hasCollision = info.resourceRoots.any {
+                        val other = state.project.resolve(it, decl.configName)
+                        other != targetPath && other != cfgPath && !Files.notExists(other)
+                    }
+                    if (hasCollision || !state.stageGenerated(targetPath, rendered)) {
+                        exec.match(NeoToFabric2612RuleIds.METADATA_MIXIN_CONFIG, targetPath, 1).refuse(
+                            RefusalCategory.AMBIGUOUS_TARGET,
+                            "Materialized Mixin config '${decl.configName}' collides with an existing resource.",
+                        )
+                        return finish()
+                    }
+                    state.stageDelete(cfgPath)
+                    targetPath
+                }
+                exec.match(NeoToFabric2612RuleIds.METADATA_MIXIN_CONFIG, destPath, 1).accept()
                 changes.add(
                     Change(
-                        cfgPath,
+                        destPath,
                         1,
-                        "Normalize mixin config '${decl.configName}' for Fabric 26.1.2 (JAVA_25, no refmap)",
+                        "Normalize mixin config '${decl.configName}' for Fabric 26.1.2 (JAVA_25, resolved package, no refmap)",
                         decl.configName,
                         "compatibilityLevel=JAVA_25",
                         Confidence.HIGH,
                         NeoToFabric2612RuleIds.METADATA_MIXIN_CONFIG,
                     )
                 )
-                state.stageWrite(cfgPath, rendered)
             }
         }
 

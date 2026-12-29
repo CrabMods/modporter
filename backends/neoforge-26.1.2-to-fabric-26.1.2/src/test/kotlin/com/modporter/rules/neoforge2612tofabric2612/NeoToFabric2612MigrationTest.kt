@@ -2850,6 +2850,88 @@ class NeoToFabric2612MigrationTest {
     }
 
     @Test
+    fun mixinConfigSupportsDefaultTargetAndResolvedPackageTemplateAndReportsExactErrors() {
+        val sdk = mixinSdk()
+        val sampleMixinBody = """
+            package demo.mixin;
+            import org.spongepowered.asm.mixin.Mixin;
+            import org.spongepowered.asm.mixin.injection.At;
+            import org.spongepowered.asm.mixin.injection.Inject;
+            @Mixin(targets = "demo.First")
+            public abstract class SampleMixin {
+                @Inject(method = "twice()V", at = @At("HEAD"))
+                private void onTwice() {}
+            }
+        """.trimIndent()
+
+        // 1. target = @env(DEFAULT) is provably portable on Fabric SpongeMixin
+        val defaultTargetRoot = tempDir.resolve("mixin-default-target")
+        writeNeoForge2612Project(
+            defaultTargetRoot,
+            extraDepsToml = "[[mixins]]\nconfig = 'default-target.mixins.json'",
+            javaFiles = mapOf("demo/mixin/SampleMixin.java" to sampleMixinBody),
+        )
+        defaultTargetRoot.resolve("src/main/resources/default-target.mixins.json").writeText(
+            """{"required":true,"package":"demo.mixin","compatibilityLevel":"JAVA_21","refmap":"demo.refmap.json","target":"@env(DEFAULT)","client":["SampleMixin"]}"""
+        )
+        val okRefusals = runPipeline(defaultTargetRoot, write = true, sdkPair = sdk).flatMap { it.refusals }
+        assertTrue(okRefusals.isEmpty(), "$okRefusals")
+        val normalized = defaultTargetRoot.resolve("src/main/resources/default-target.mixins.json").readText()
+        assertTrue("\"target\": \"@env(DEFAULT)\"" in normalized, normalized)
+        assertTrue("\"compatibilityLevel\": \"JAVA_25\"" in normalized, normalized)
+        assertFalse("refmap" in normalized, normalized)
+
+        // 2. Non-default target phase is refused with specific target diagnostic (not generic malformed)
+        val preinitRoot = tempDir.resolve("mixin-preinit-target")
+        writeNeoForge2612Project(preinitRoot, extraDepsToml = "[[mixins]]\nconfig = 'preinit.mixins.json'")
+        preinitRoot.resolve("src/main/resources/preinit.mixins.json").writeText(
+            """{"required":true,"package":"demo.mixin","target":"@env(PREINIT)","mixins":["SampleMixin"]}"""
+        )
+        val preinitRefusals = runPipeline(preinitRoot, write = true, sdkPair = sdk).flatMap { it.refusals }
+        assertTrue(preinitRefusals.any { "unsupported 'target' value '@env(PREINIT)'" in it.reason }, "$preinitRefusals")
+        assertTrue(preinitRoot.resolve(neoToml).exists())
+
+        // 3. Unknown field reports exact field name (not generic malformed)
+        val unknownFieldRoot = tempDir.resolve("mixin-unknown-field")
+        writeNeoForge2612Project(unknownFieldRoot, extraDepsToml = "[[mixins]]\nconfig = 'unknown.mixins.json'")
+        unknownFieldRoot.resolve("src/main/resources/unknown.mixins.json").writeText(
+            """{"required":true,"package":"demo.mixin","plugin":"demo.CustomPlugin","mixins":["SampleMixin"]}"""
+        )
+        val unknownRefusals = runPipeline(unknownFieldRoot, write = true, sdkPair = sdk).flatMap { it.refusals }
+        assertTrue(unknownRefusals.any { "unsupported field(s): plugin" in it.reason }, "$unknownRefusals")
+        assertTrue(unknownFieldRoot.resolve(neoToml).exists())
+
+        // 4. Templated package resolved from gradle.properties is materialized into src/main/resources
+        val tplRoot = tempDir.resolve("mixin-template-resolved")
+        writeNeoForge2612Project(
+            tplRoot,
+            extraDepsToml = "[[mixins]]\nconfig = 'tpl.mixins.json'",
+            javaFiles = mapOf("crazywoddman/demo/mixins/SampleMixin.java" to sampleMixinBody.replace("package demo.mixin;", "package crazywoddman.demo.mixins;")),
+        )
+        Files.writeString(tplRoot.resolve("gradle.properties"), "mod_group=crazywoddman.demo\n", java.nio.file.StandardOpenOption.APPEND)
+        val tplDir = Files.createDirectories(tplRoot.resolve("src/main/templates"))
+        tplDir.resolve("tpl.mixins.json").writeText(
+            """{"required":true,"package":"${'$'}{mod_group}.mixins","compatibilityLevel":"JAVA_25","mixins":["SampleMixin"]}"""
+        )
+        val tplRefusals = runPipeline(tplRoot, write = true, sdkPair = sdk).flatMap { it.refusals }
+        assertTrue(tplRefusals.isEmpty(), "$tplRefusals")
+        val materialized = tplRoot.resolve("src/main/resources/tpl.mixins.json")
+        assertTrue(materialized.exists(), "Template mixin config must be materialized into src/main/resources")
+        assertFalse(tplDir.resolve("tpl.mixins.json").exists(), "Template mixin config must be retired after materialization")
+        assertTrue("\"package\": \"crazywoddman.demo.mixins\"" in materialized.readText(), materialized.readText())
+
+        // 5. Unresolved template placeholder in package is refused with specific placeholder diagnostic
+        val unresolvedRoot = tempDir.resolve("mixin-template-unresolved")
+        writeNeoForge2612Project(unresolvedRoot, extraDepsToml = "[[mixins]]\nconfig = 'unresolved.mixins.json'")
+        unresolvedRoot.resolve("src/main/resources/unresolved.mixins.json").writeText(
+            """{"required":true,"package":"${'$'}{missing_group}.mixins","mixins":["SampleMixin"]}"""
+        )
+        val unresolvedRefusals = runPipeline(unresolvedRoot, write = true, sdkPair = sdk).flatMap { it.refusals }
+        assertTrue(unresolvedRefusals.any { "unresolved template placeholder in 'package'" in it.reason }, "$unresolvedRefusals")
+        assertTrue(unresolvedRoot.resolve(neoToml).exists())
+    }
+
+    @Test
     fun configFilenamesRequireSafeLiteralAndBridgeRechecksEverySave() {
         for ((i, name) in listOf("\"../other.toml\"", "\"/root.toml\"", "\"C:drive.toml\"", "dynamic()", "\"safe.toml\"").withIndex()) {
             val root = tempDir.resolve("config-$i")
