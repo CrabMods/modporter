@@ -1514,6 +1514,79 @@ class ProtocolTest(unittest.TestCase):
                       "val sink = " + block + "; sink.append(it) } } }")
             self.fabric_pair(source.replace("RESULT", alias), source.replace("RESULT", buffer), "unjournaled_loop")
 
+    def test_fabric_escaped_writer_parameters(self):
+        source = ("fun flush() { Files.newBufferedWriter(file).use(fun(`sink`: BufferedWriter) = "
+                  "chunks.forEach { sink.append(it) }) }")
+        self.fabric_pair(source, source.replace("sink.append", "StringBuilder().append"), "unjournaled_loop")
+        for body in ["val (`dest`, _) = both; LOOP", "both.let { (`dest`, _) -> LOOP }"]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> val both = Pair(sink, StringBuilder()); "
+                      + body.replace("LOOP", "chunks.forEach { dest.append(it) }") + " } }")
+            self.fabric_pair(source, source.replace("(`dest`, _)", "(_, `dest`)"), "unjournaled_loop")
+
+    writer_scopes = [("sink.let { s ->", "s"), ("sink.run {", "this"), ("with(sink) {", "this")]
+
+    def test_fabric_escaped_buffer_reassignment(self):
+        for call, ref in self.writer_scopes:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val dest = " + call + " var buf: Appendable = StringBuilder(); if (ok) `buf` = VALUE; buf }; "
+                      "dest.append(it) } } }")
+            self.fabric_pair(source.replace("VALUE", ref), source.replace("VALUE", "StringBuilder()"),
+                             "unjournaled_loop")
+
+    def test_fabric_escaped_buffer_result(self):
+        for call, ref in self.writer_scopes:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> chunks.forEach { "
+                      "val dest = " + call + " val x = " + ref + ".toString(); val buf = VALUE; `buf` }; "
+                      "dest.append(it) } } }")
+            self.fabric_pair(source.replace("VALUE", ref), source.replace("VALUE", "StringBuilder(x)"),
+                             "unjournaled_loop")
+
+    def test_fabric_labeled_scope_arguments(self):
+        source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> val both = Pair(sink, StringBuilder()); "
+                  "both.let(block = keep@ { (dest, _) -> chunks.forEach { dest.append(it) } }) } }")
+        self.fabric_pair(source, source.replace("(dest, _)", "(_, dest)"), "unjournaled_loop")
+        for call in ["with(VALUE, block = BODY)", "with(receiver = VALUE, `block` = keep@ (BODY),)",
+                     "with(receiver = VALUE) BODY"]:
+            source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> "
+                      + call.replace("BODY", "{ chunks.forEach { this.append(it) } }") + " } }")
+            self.fabric_pair(source.replace("VALUE", "sink"), source.replace("VALUE", "StringBuilder()"),
+                             "unjournaled_loop")
+
+    def test_fabric_chained_stream_receivers(self):
+        source = ("fun flush() { Files.newBufferedWriter(file).use { sink -> val dest = sink; "
+                  "chunks.forEach { RECEIVER.append(it) } } }")
+        for receiver in ["dest.also { }", "dest.apply(::fn)", "(dest)!!", "(`dest`?.also(fn))!!"]:
+            self.fabric_pair(source.replace("RECEIVER", receiver), source.replace("RECEIVER", "buffer(sink)"),
+                             "unjournaled_loop")
+        for call, ref in self.writer_scopes:
+            label = "with" if call.startswith("with") else call.split(".")[1].split()[0]
+            bad = call + " if (ok) return@" + label + " " + ref + "; StringWriter() }"
+            good = call + " StringBuilder(" + ref + ".toString()) }"
+            self.fabric_pair(source.replace("RECEIVER", bad), source.replace("RECEIVER", good), "unjournaled_loop")
+        for call in ["sink.let({ s -> RESULT })", "sink.run(block = keep@ { RESULT })",
+                     "with(receiver = sink, block = keep@ { RESULT }).also(::println)"]:
+            chain = source.replace("RECEIVER", call)
+            self.fabric_pair(chain.replace("RESULT", "s" if ".let" in call else "this"),
+                             chain.replace("RESULT", "StringBuilder()"), "unjournaled_loop")
+
+    preserving_calls = [
+        "both.also(block = keep@ { })", "both.apply(keep@ { })", "both.also(::println)",
+        "both?.apply(fn)!!", "both?.also(fun(value: Pair<A, B>) { log(value) })!!",
+    ]
+
+    def test_fabric_preserving_call_destinations(self):
+        for result in self.preserving_calls:
+            source = self.fabric_journal("val journal = alias; val both = Pair(live, staged); "
+                                         "val (again, _) = " + result)
+            self.fabric_pair(source, source.replace("Pair(live, staged)", "Pair(staged, live)"),
+                             "unjournaled_loop")
+
+    def test_fabric_preserving_call_regex(self):
+        for result in self.preserving_calls:
+            source = ('fun probe() { val both = Pair("//", "v"); val (sig, _) = ' + result + '; Regex("^$sig") }')
+            self.fabric_pair(source, source.replace('Pair("//", "v")', 'Pair("v", "//")'),
+                             "adopted GradleDslParser regressed")
+
     def test_fabric_renamed_writer_aliases(self):
         for local in ["val dest = VALUE",
                       "val both = Pair(VALUE, OTHER); val (dest, _) = both",

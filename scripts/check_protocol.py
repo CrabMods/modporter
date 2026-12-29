@@ -28,7 +28,7 @@ SCANNER = re.compile(r'\b(?:scan|tokenize|lex|parse)\w*Gradle\w*\s*\('
                      r'\w*(?:Comments?|Braces?|Block(?:End|Range)?)\s*\('
                      r'|\b(?:braceDepth|braceCount|blockDepth|inBlockComment|inLineComment)\b')
 REGEX_OPERAND = re.compile(r'\b(?:Regex|Pattern\s*\.\s*compile)\s*\(\s*(?:pattern\s*=\s*)?'
-                           r'|(?P<receiver>@|\b\w+|\))\s*\.\s*toRegex\s*\(')
+                           r'|(?P<receiver>@|`[^`\n]+`|\b\w+|\))\s*\.\s*toRegex\s*\(')
 TEMPLATE = re.compile(r'\$(?:([^\W\d]\w*)|\{\s*(\w+(?:\s*\+\s*\w+)*)\s*})')
 UNICODE_PROPERTY = re.compile(r'\\+[pP]\{[\w =.-]+\}')
 DSL_STRUCTURE = re.compile(r'(?<!:)//|/\\*\*|(?<!\$)\\+[{}]|\[[^\]]*[{}]|(?<!\\)\{(?!\d+(?:,\d*)?\})')
@@ -148,6 +148,12 @@ class Kotlin:
     def word(self, i):
         return self.words[i] if 0 <= i < len(self.words) else ""
 
+    def ident(self, i):
+        w = self.word(i)
+        if len(w) > 2 and w[0] == w[-1] == "`":
+            return w[1:-1]
+        return w if w.isidentifier() else ""
+
     def unwrap(self, i, end):
         while self.word(i) == "(" and self.close.get(i) == end - 1:
             i, end = i + 1, end - 1
@@ -188,7 +194,7 @@ class Kotlin:
             i = self.close[i] + 1
         else:
             i = self.generics(i + 1)
-            while self.word(i) == "." and self.word(i + 1).isidentifier():
+            while self.word(i) == "." and self.ident(i + 1):
                 i = self.generics(i + 2)
         i += self.word(i) == "?"
         # A receiver type can itself be nullable, generic or parenthesized.
@@ -200,7 +206,7 @@ class Kotlin:
 
     def parameters(self, i, terminator="->"):
         """Read names, including destructured parameters. Never interpret a type as a name."""
-        return {self.word(j) for j in self.parameter_paths(i, terminator)}
+        return {self.ident(j) for j in self.parameter_paths(i, terminator)}
 
     def parameter_paths(self, i, terminator, prefix=()):
         """Map each name token to its component indices, counting discarded slots too."""
@@ -214,7 +220,7 @@ class Kotlin:
                     return {}
                 paths.update(nested)
                 i = self.close[i] + 1
-            elif self.word(i).isidentifier():
+            elif self.ident(i):
                 paths[i] = path
                 i += 1
             else:
@@ -324,7 +330,8 @@ class Kotlin:
                 scopes.pop()
             if scopes and self.word(scopes[-1]) != "{":
                 continue  # Call-site named arguments are not assignments.
-            if not word.isidentifier():
+            name = self.ident(i)
+            if not name:
                 continue
             prev, j = self.word(i - 1), i + 1
             if word in ("val", "var") and self.word(j) == "(" and j in self.close:
@@ -332,7 +339,7 @@ class Kotlin:
                 if self.word(rhs - 1) == "=":
                     end = self.close[scopes[-1]] if scopes else len(self.words)
                     for start, path in self.parameter_paths(j + 1, ")").items():
-                        name = self.word(start)
+                        name = self.ident(start)
                         if name != "_":
                             declared[name].append((start, end))
                             yield start, name, end, rhs, path
@@ -342,12 +349,12 @@ class Kotlin:
                 if self.word(j) == ":":
                     j = self.type_end(j + 1)
                 end = self.close[scopes[-1]] if scopes else len(self.words)
-                declared[word].append((i, end))
-                yield i, word, end, j + 1 if self.word(j) == "=" else None, ()
-            elif self.word(j) == "=" and prev != "." and word in declared:
-                for start, end in reversed(declared[word]):
+                declared[name].append((i, end))
+                yield i, name, end, j + 1 if self.word(j) == "=" else None, ()
+            elif self.word(j) == "=" and prev != "." and name in declared:
+                for start, end in reversed(declared[name]):
                     if i < end:
-                        yield start, word, end, j + 1, ()
+                        yield start, name, end, j + 1, ()
                         break
 
 
@@ -406,8 +413,8 @@ def regex_literals(text, code):
                 return join(result, expression(i, stop))
             elif word == "@" and (literal := literal_at(text, tokens.starts[i])):
                 part = interpolate(literal, i)
-            elif word.isidentifier():
-                part = lookup(word, i)
+            elif name := tokens.ident(i):
+                part = lookup(name, i)
             else:
                 break
             result = join(result, part)
@@ -768,26 +775,30 @@ def connected(links, name):
     return seen
 
 
+def argument_spans(tokens, args):
+    """Split top-level arguments, skipping nested calls, lambdas and type arguments."""
+    end = tokens.close[args]
+    start = i = args + 1
+    while i < end:
+        if tokens.word(i) == ",":
+            yield start, i
+            start = i + 1
+        i = max(tokens.generics(i), tokens.close.get(i, i) + 1)
+    if start < end:
+        yield start, end
+
+
 def tuple_components(tokens, first, end):
     """Split a complete Pair, Triple or infix pair without splitting nested calls."""
     head = first + 2 if tokens.words[first:first + 2] == ["kotlin", "."] else first
-    if tokens.word(head) in ("Pair", "Triple"):
+    if tokens.ident(head) in ("Pair", "Triple"):
         args = tokens.generics(head + 1)
         if tokens.word(args) == "(" and tokens.close.get(args) == end - 1:
-            parts, start = [], args + 1
-            i = start
-            while i < end - 1:
-                if tokens.word(i) == ",":
-                    parts.append((start, i))
-                    start = i + 1
-                i = max(tokens.generics(i), tokens.close.get(i, i) + 1)
-            if start < end - 1:
-                parts.append((start, end - 1))
             slots = {"first": 0, "second": 1, "third": 2}
-            ordered = [None] * (2 if tokens.word(head) == "Pair" else 3)
-            for slot, (start, stop) in enumerate(parts):
-                if tokens.word(start) in slots and tokens.word(start + 1) == "=":
-                    slot = slots[tokens.word(start)]
+            ordered = [None] * (2 if tokens.ident(head) == "Pair" else 3)
+            for slot, (start, stop) in enumerate(argument_spans(tokens, args)):
+                if tokens.ident(start) in slots and tokens.word(start + 1) == "=":
+                    slot = slots[tokens.ident(start)]
                     start += 2
                 if slot >= len(ordered) or ordered[slot] is not None or start >= stop:
                     return []
@@ -805,7 +816,10 @@ def block_argument(tokens, first, end):
     """Unpack a single Kotlin block argument inside the call's parentheses."""
     if tokens.word(end - 1) == ",":
         end -= 1
-    if tokens.word(first).strip("`") == "block" and tokens.word(first + 1) == "=":
+    if tokens.ident(first) == "block" and tokens.word(first + 1) == "=":
+        first += 2
+    first, end = tokens.unwrap(first, end)
+    if tokens.word(first + 1) == "@" and tokens.ident(first):
         first += 2
     return tokens.unwrap(first, end)
 
@@ -824,19 +838,35 @@ def lambda_callee(tokens, before):
 
 
 def lambda_suffix(tokens, end):
-    """Return (callee, block) for a complete trailing or parenthesized lambda call."""
+    """Return the callee, lambda brace and optional with receiver for a complete call."""
     args = tokens.open.get(end - 1)
     if args is None:
         return None
-    if tokens.word(args) == "{":
+    trailing = tokens.word(args) == "{"
+    if trailing:
+        block = args
         before = args - 2 if tokens.word(args - 1) == "@" else args
-        if tokens.words[before - 2:before] == ["(", ")"]:
-            before -= 2
-        return lambda_callee(tokens, before), args
-    if tokens.word(args) == "(":
+        if tokens.word(before - 1) != ")" or before - 1 not in tokens.open:
+            return lambda_callee(tokens, before), block, None
+        args = tokens.open[before - 1]
+    elif tokens.word(args) != "(":
+        return None
+    callee = lambda_callee(tokens, args)
+    receiver = None
+    if tokens.ident(callee) == "with":
+        parts = list(argument_spans(tokens, args))
+        if len(parts) != (1 if trailing else 2):
+            return None
+        first, stop = parts[0]
+        if tokens.ident(first) == "receiver" and tokens.word(first + 1) == "=":
+            first += 2
+        receiver = first, stop
+        if not trailing:
+            block, stop = block_argument(tokens, *parts[1])
+    elif not trailing:
         block, stop = block_argument(tokens, args + 1, end - 1)
-        if tokens.word(block) == "{" and tokens.close.get(block) == stop - 1:
-            return lambda_callee(tokens, args), block
+    if trailing or (tokens.word(block) == "{" and tokens.close.get(block) == stop - 1):
+        return callee, block, receiver
     return None
 
 
@@ -852,10 +882,17 @@ def unwrap_receiver_preserving(tokens, first, end):
         if end - first > 2 and tokens.words[end - 2:end] == ["!", "!"]:
             end -= 2
             continue
-        suffix = lambda_suffix(tokens, end)
-        if (suffix and tokens.word(suffix[0]).strip("`") in ("also", "apply")
-                and tokens.word(suffix[0] - 1) == "." and receiver_end(tokens, suffix[0]) > first):
-            end = receiver_end(tokens, suffix[0])
+        # also/apply preserve their receiver for every block expression, including ::refs.
+        args = tokens.open.get(end - 1)
+        if args is not None and tokens.word(args) == "(":
+            callee = lambda_callee(tokens, args)
+        elif suffix := lambda_suffix(tokens, end):
+            callee = suffix[0]
+        else:
+            return first, end
+        if (tokens.ident(callee) in ("also", "apply") and tokens.word(callee - 1) == "."
+                and receiver_end(tokens, callee) > first):
+            end = receiver_end(tokens, callee)
             continue
         return first, end
 
@@ -867,8 +904,8 @@ def component_arms(tokens, arms, path, expand=None, seen=frozenset()):
         return
     for first, end in arms:
         first, end = unwrap_receiver_preserving(tokens, first, end)
-        if expand and first + 1 == end and tokens.word(first).isidentifier():
-            start, sources = expand(tokens.word(first), first)
+        if expand and first + 1 == end and (name := tokens.ident(first)):
+            start, sources = expand(name, first)
             if sources:
                 if start not in seen:
                     yield from component_arms(tokens, sources, path, expand, seen | {start})
@@ -880,7 +917,7 @@ def component_arms(tokens, arms, path, expand=None, seen=frozenset()):
         else:
             # Unknown componentN implementation: any input binding could escape.
             for i in range(first, end):
-                if tokens.word(i).isidentifier() and tokens.word(i - 1) != "." and tokens.word(i + 1) != "(":
+                if tokens.ident(i) and tokens.word(i - 1) != "." and tokens.word(i + 1) != "(":
                     yield i, i + 1
 
 
@@ -937,14 +974,14 @@ def journal_bindings(tokens, pos, journal):
     limit = tokens.at(pos)
     links, views, initial = defaultdict(set), defaultdict(set), defaultdict(set)
     assignments, resolve = binding_arms(tokens, limit)
-    names = {tokens.word(start) for start in assignments} | {journal}
+    names = {tokens.ident(start) for start in assignments} | {journal}
     for target, sources in assignments.items():
         for first, end in chain.from_iterable(sources.values()):
             root = first
             while tokens.word(root) == "(":
                 root += 1
-            symbol = tokens.word(root)
-            if symbol.isidentifier():
+            symbol = tokens.ident(root)
+            if symbol:
                 names.add(symbol)
                 source = resolve(symbol, root)
                 if first + 1 == end:
@@ -1041,8 +1078,8 @@ def journal_sites(code, pairs, tokens, loops):
         # Only the recognized capture may reference this journal in the try.
         # A second reference could shadow it, leak a mutable view or destroy an entry.
         aliases, values = journal_bindings(tokens, attempt.start(), journal)
-        uses = list(re.compile(r'\b(?:' + '|'.join(aliases) + r')\b').finditer(code, attempt.end(), end))
-        if len(uses) != 1 or failure == journal:
+        uses = sum(tokens.ident(i) in aliases for i in range(tokens.at(attempt.end()), tokens.at(end)))
+        if uses != 1 or failure == journal:
             continue
         if moving:
             save = (r'Files\.copy\(\s*(?P<target>\w+)\s*,\s*(?P<backup>\w+)\s*,\s*'
@@ -1144,29 +1181,29 @@ STREAM_ADAPTER = re.compile(r'\s*(?:(?:!!|\?)\s*)?\.\s*(?:writer|bufferedWriter|
 
 
 def stream_calls(tokens):
-    """Extract the complete simple receiver, peeling only enclosing parentheses."""
-    for i, word in enumerate(tokens.words):
-        if word.strip("`") not in ("write", "append", "appendLine") or tokens.word(i - 1) != ".":
+    """Accept only names and scope results, never an arbitrary call's arguments."""
+    for i in range(len(tokens.words)):
+        if tokens.word(i - 1) != "." or tokens.ident(i) not in ("write", "append", "appendLine"):
             continue
         if tokens.word(i + 1) != "(" or i + 1 not in tokens.close:
             continue
         end = i - 1
         if tokens.word(end - 1) == "?":
             end -= 1
-        while tokens.words[end - 2:end] == ["!", "!"]:
-            end -= 2
-        start = tokens.open.get(end - 1, end - 1)
-        # A call result such as buffer(sink) is not the argument itself.
-        prev = tokens.word(start - 1)
-        if tokens.word(start) == "(" and prev.isidentifier() and prev not in ("return", "else", "do"):
-            if "\n" not in tokens.code[tokens.starts[start - 1]:tokens.starts[start]]:
+        start = receiver_start(tokens, end)
+        first, stop = unwrap_receiver_preserving(tokens, start, end)
+        if first + 1 == stop:
+            if not tokens.ident(first) or tokens.ident(first) == "Files":
                 continue
-        first, end = tokens.unwrap(start, end)
-        while tokens.words[end - 2:end] == ["!", "!"]:
-            first, end = tokens.unwrap(first, end - 2)
-        name = tokens.word(first).strip("`")
-        if first + 1 == end and name.isidentifier() and name != "Files":
-            yield tokens.starts[start], tokens.starts[tokens.close[i + 1]] + 1, name
+        else:
+            suffix = lambda_suffix(tokens, stop)
+            if not suffix:
+                continue
+            callee, _, receiver = suffix
+            if receiver is None and not (tokens.ident(callee) in ("let", "run")
+                                         and tokens.word(callee - 1) == "." and receiver_end(tokens, callee) > first):
+                continue
+        yield tokens.starts[start], tokens.starts[tokens.close[i + 1]] + 1, (first, stop)
 
 
 def receiver_start(tokens, end):
@@ -1177,8 +1214,10 @@ def receiver_start(tokens, end):
             continue
         first = tokens.open.get(end - 1, end - 1)
         if tokens.word(first) in ("(", "{"):
-            callee = lambda_suffix(tokens, end)[0] if tokens.word(first) == "{" else lambda_callee(tokens, first)
-            if tokens.word(callee).strip("`").isidentifier() and tokens.word(callee) not in ("return", "else"):
+            suffix = lambda_suffix(tokens, end) if tokens.word(first) == "{" else None
+            callee = suffix[0] if suffix else lambda_callee(tokens, first)
+            if (tokens.ident(callee) and tokens.word(callee) not in ("return", "else", "do")
+                    and (tokens.word(first) != "(" or not tokens.line_break(first))):
                 first = callee
         if tokens.word(first - 1) != ".":
             return first
@@ -1192,7 +1231,7 @@ def scope_results(tokens, brace, start, labels):
     arms = [(a, b) for a, b in tokens.block_arms(start, end) if tokens.word(a) != "return"]
     for site in return_sites(tokens, brace):
         labeled = tokens.word(site + 1) == "@"
-        target = tokens.word(site + 2).strip("`") if labeled else None
+        target = tokens.ident(site + 2) if labeled else None
         if labeled and any(brace < i < site < tokens.close[i] and label == target
                            for i, label in labels.items()):
             continue  # A nearer lambda owns this label.
@@ -1206,8 +1245,10 @@ def scope_results(tokens, brace, start, labels):
     return arms
 
 
-def writer_shadow(tokens, writers, use, name):
+def writer_shadow(tokens, writers, receiver):
     """Follow the receiver's reachable bindings back to enclosing file writers."""
+    first, stop = receiver
+    use = first if first + 1 == stop else stop
     body = min(writers)
     assignments, resolve = binding_arms(tokens, use)
     word = tokens.word
@@ -1222,24 +1263,28 @@ def writer_shadow(tokens, writers, use, name):
             continue
         paths = tokens.parameter_paths(i + 1, "->")
         # The first index selects the lambda argument, the rest select its components.
-        scopes[i] = {word(j): path[1:] for j, path in paths.items()}
+        scopes[i] = {tokens.ident(j): path[1:] for j, path in paths.items()}
         end = tokens.close[i] + 1
-        callee, _ = lambda_suffix(tokens, end)
-        while word(end) == ")":
-            suffix = lambda_suffix(tokens, end + 1)
+        call = lambda_suffix(tokens, end)
+        while word(end) == ")" or (word(end) == "," and word(end + 1) == ")"):
+            after = end + 1 + (word(end) == ",")
+            suffix = lambda_suffix(tokens, after)
             if not suffix or suffix[1] != i:
                 break
-            callee, end = suffix[0], end + 1
-        args = tokens.open.get(callee)
-        if args is not None and word(args) == "(":
-            callee = lambda_callee(tokens, args)
-        method = word(callee).strip("`")
-        labels[i] = word(i - 2).strip("`") if word(i - 1) == "@" else method
+            call, end = suffix, after
+        if not call:
+            continue
+        callee, _, with_receiver = call
+        method = tokens.ident(callee)
+        label = i
+        while word(label - 1) == "(":
+            label -= 1
+        labels[i] = tokens.ident(label - 2) if word(label - 1) == "@" else method
         if word(callee - 1) == "." and method in ("let", "also", "run", "apply"):
-            stop = receiver_end(tokens, callee)
-            receivers[i] = receiver_start(tokens, stop), stop
-        elif method == "with" and args is not None:
-            receivers[i] = args + 1, tokens.close[args]
+            before = receiver_end(tokens, callee)
+            receivers[i] = receiver_start(tokens, before), before
+        elif with_receiver is not None:
+            receivers[i] = with_receiver
         else:
             if not paths and method in ("forEach", "onEach", "map"):
                 scopes[i] = {"it": ()}
@@ -1282,7 +1327,7 @@ def writer_shadow(tokens, writers, use, name):
 
     def constructor(first, end):
         head = first + (word(first) == "new")
-        while head + 2 < end and word(head + 1) == "." and word(head + 2).isidentifier():
+        while head + 2 < end and word(head + 1) == "." and tokens.ident(head + 2):
             head += 2
         if word(head + 1) == "(" and tokens.close.get(head + 1) == end - 1:
             return head
@@ -1293,19 +1338,20 @@ def writer_shadow(tokens, writers, use, name):
     def buffer_result(first, end, brace, seen=frozenset()):
         first, end = unwrap_receiver_preserving(tokens, first, end)
         if first + 1 == end:
-            start = resolve(word(first), first)
+            name = tokens.ident(first)
+            start = resolve(name, first)
             if (not isinstance(start, int) or start <= brace or start in seen
-                    or (parameter(word(first), first) or 0) > start):
+                    or (parameter(name, first) or 0) > start):
                 return False
             sources = [arms for rhs, arms in assignments[start].items() if rhs < first]
             return bool(sources) and all(arms and all(buffer_result(a, b, brace, seen | {start})
                                                       for a, b in arms) for arms in sources)
         head = constructor(first, end)
-        return head is not None and word(head) in buffers
+        return head is not None and tokens.ident(head) in buffers
 
     def aliases(first, end, seen):
         def reference(i):
-            return refers_to_writer(word(i).strip("`"), i, seen)
+            return refers_to_writer(tokens.ident(i), i, seen)
 
         first, end = unwrap_receiver_preserving(tokens, first, end)
         if first + 1 == end:
@@ -1322,17 +1368,20 @@ def writer_shadow(tokens, writers, use, name):
         # A buffer copies data even when its constructor reads the writer.
         # A stream adapter instead forwards writes to its first argument.
         head = constructor(first, end)
-        if head is not None and word(head) in buffers:
+        if head is not None and tokens.ident(head) in buffers:
             return False
-        if head is not None and word(head) in ("BufferedWriter", "PrintWriter", "OutputStreamWriter"):
+        if head is not None and tokens.ident(head) in ("BufferedWriter", "PrintWriter", "OutputStreamWriter"):
             arms, _ = tokens.value_arms(head + 2, end - 1)
             return any(aliases(a, b, seen) for a, b in arms)
         # An unknown wrapper may still forward the writer.
         return any(reference(i) for i in range(first, end)
-                   if word(i).isidentifier() and word(i - 1) != "." and word(i + 1) != "(")
+                   if tokens.ident(i) and word(i - 1) != "." and word(i + 1) != "(")
 
-    if refers_to_writer(name, use, set()):
+    if aliases(first, stop, set()):
         return None
+    if first + 1 != stop:
+        return body
+    name = tokens.ident(first)
     binding = parameter(name, use) or body
     start = resolve(name, use)
     return max(binding, start) if isinstance(start, int) else binding
@@ -1340,7 +1389,7 @@ def writer_shadow(tokens, writers, use, name):
 
 def use_lambda(tokens, i):
     """Locate the lambda passed to .use, including a grouped or named block argument."""
-    if tokens.word(i) != "." or tokens.word(i + 1).strip("`") != "use":
+    if tokens.word(i) != "." or tokens.ident(i + 1) != "use":
         return None
     i = tokens.generics(i + 2)
     end = None
@@ -1348,7 +1397,7 @@ def use_lambda(tokens, i):
         i += 2  # Empty argument list before a trailing lambda.
     elif tokens.word(i) == "(" and i in tokens.close:
         i, end = block_argument(tokens, i + 1, tokens.close[i])
-    if tokens.word(i + 1) == "@" and (tokens.word(i).isidentifier() or tokens.word(i).startswith("`")):
+    if tokens.word(i + 1) == "@" and tokens.ident(i):
         i += 2
     if tokens.words[i:i + 2] == ["fun", "("] and i + 1 in tokens.close:
         params = tokens.parameters(i + 2, ")")
@@ -1364,7 +1413,7 @@ def use_lambda(tokens, i):
     return None
 
 
-def stream_write(code, pairs, tokens, pos, owner, name):
+def stream_write(code, pairs, tokens, pos, owner, receiver):
     """Distinguish output handles from in-memory buffers and unrelated write methods."""
     prefix = code[owner[0] if owner else 0:pos]
     writers = {}
@@ -1387,17 +1436,22 @@ def stream_write(code, pairs, tokens, pos, owner, name):
             body, end, params = block
             if tokens.starts[body] < pos < tokens.starts[end]:
                 writers[body] = params
+    first, stop = receiver
+    name = tokens.ident(first) if first + 1 == stop else None
     named_writer = any(name in params for params in writers.values())
     if writers:
-        shadow = writer_shadow(tokens, writers, tokens.at(pos), name)
+        shadow = writer_shadow(tokens, writers, receiver)
         if shadow is None:
             return True
         if named_writer:
             prefix = code[tokens.starts[shadow]:pos]
-    if re.search(rf'\b{name}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
+    if name is None:
+        return False
+    symbol = re.escape(name)
+    if re.search(rf'\b{symbol}\s*=\s*(?:Files\s*\.\s*new(?:OutputStream|BufferedWriter)|'
                  rf'(?:new\s+)?File(?:OutputStream|Writer)|\w+\.(?:outputStream|bufferedWriter))\s*\(', prefix):
         return True
-    buffer = (rf'\b(?:val|var|StringBuilder|StringBuffer|StringWriter|ByteArrayOutputStream)\s+{name}\s*=\s*'
+    buffer = (rf'\b(?:val|var|StringBuilder|StringBuffer|StringWriter|ByteArrayOutputStream)\s+{symbol}\s*=\s*'
               r'(?:new\s+)?(?:java\.(?:io|lang)\.)?(?:ByteArrayOutputStream|StringWriter|StringBuilder|StringBuffer)\s*\(')
     return not named_writer and STREAM_NAME.fullmatch(name) and not re.search(buffer, prefix)
 
@@ -1465,10 +1519,10 @@ def publication_risks(text, code, pairs, tokens, scope, journaled):
     if sum(m["file"] == "move" for m in calls) > 1:
         alternatives = list(exclusive_arms(code, pairs, tokens, scope))
     risks, moves = {}, defaultdict(list)
-    for pos, end, name in stream_calls(tokens):
+    for pos, end, receiver in stream_calls(tokens):
         owner = scope(pos)
         if (any(a <= pos < b and scope(a) == owner for a, b in loops)
-                and stream_write(code, pairs, tokens, pos, owner, name)):
+                and stream_write(code, pairs, tokens, pos, owner, receiver)):
             risks[pos] = end, "unjournaled_loop"
     for call in calls:
         pos, close = call.start(), pairs[call.end() - 1]
