@@ -5,6 +5,7 @@ import com.modporter.core.pipeline.Confidence
 import com.modporter.core.pipeline.GradleDslDialect
 import com.modporter.core.pipeline.GradleDslDocument
 import com.modporter.core.pipeline.GradleDslParser
+import com.modporter.core.pipeline.GradleDslToken
 import com.modporter.core.pipeline.GradleDslTokenKind
 import com.modporter.core.pipeline.Pass
 import com.modporter.core.pipeline.PassResult
@@ -258,10 +259,15 @@ internal class Neo2612To1211BuildPass(
                             }.toList()
 
                             val isSettings = script.fileName.toString().startsWith("settings.gradle")
-                            if (!isSettings && script.parent == project) {
-                                verifyLoaderBinding(original, script.fileName.toString(), loaderKey, gameKey)
+                            val doc = bindingDocument(original, GradleDslDialect.fromFileName(script.fileName.toString()))
+                            val rootScript = !isSettings && script.parent == project
+                            require(!hasVersionWrite(doc, setOf(loaderKey, gameKey), rootScript)) {
+                                "Shadowed NeoForge version binding"
+                            }
+                            if (rootScript) {
+                                verifyLoaderBinding(original, doc, loaderKey)
                             } else {
-                                require(!Regex("""\bneoForge\b""").containsMatchIn(syntax)) {
+                                require(doc.bindingNames().none { it.second == "neoForge" }) {
                                     "Additional NeoForge configuration in ${project.relativize(script)}"
                                 }
                             }
@@ -361,87 +367,182 @@ internal class Neo2612To1211BuildPass(
         )
     }
 
-    private fun verifyLoaderBinding(source: String, fileName: String, key: String, gameKey: String) {
-        val dialect = GradleDslDialect.fromFileName(fileName)
-        val doc = GradleDslParser.parse(source, dialect).requireBalanced()
+    // The shared lexer recognizes all four quote styles but treats slashy delimiters as
+    // operators. Fold them only at expression starts, never inside trivia or division.
+    // Keep offsets intact so binding proof still reads the original, unmodified RHS.
+    private fun bindingDocument(source: String, dialect: GradleDslDialect): GradleDslDocument {
+        if (dialect != GradleDslDialect.GROOVY || '/' !in source) {
+            return GradleDslParser.parse(source, dialect).requireBalanced()
+        }
+        val code = source.toCharArray()
+        var previous: String? = null
+        var end = 0
+        val starts = setOf(".", "?.", "[", "(", ",", "=", ":")
+        for (token in GradleDslParser.lex(source, dialect).first) {
+            val start = token.startOffset
+            if (start < end || token.isTrivia || token.kind == GradleDslTokenKind.NEWLINE) continue
+            val dollar = source.startsWith("$/", start)
+            if (previous in starts && (dollar || token.text == "/")) {
+                val open = if (dollar) start + 1 else start
+                val close = source.indexOf(if (dollar) "/$" else "/", open + 1)
+                // Ambiguous escapes or embedded quotes cannot prove a member/key.
+                if (close < 0 || source.substring(open + 1, close).any { it in "\\\"\r\n" }) {
+                    require(previous != "." && previous != "?.") { "Shadowed NeoForge version binding" }
+                } else {
+                    if (dollar) {
+                        code[start] = ' '
+                        code[close + 1] = ' '
+                    }
+                    code[open] = '"'
+                    code[close] = '"'
+                    end = close + if (dollar) 2 else 1
+                }
+            }
+            previous = token.text
+        }
+        return GradleDslParser.parse(code.concatToString(), dialect).requireBalanced()
+    }
+
+    private fun GradleDslDocument.bindingNames(): List<Pair<Int, String>> = buildList {
+        var member = false
+        for (token in tokens) {
+            if (token.isTrivia || token.kind == GradleDslTokenKind.NEWLINE) continue
+            if (member || token.kind == GradleDslTokenKind.IDENTIFIER) {
+                token.staticName(dialect)?.let { add(token.startOffset to it) }
+            }
+            member = token.text == "." || token.text == "?."
+        }
+    }
+
+    private fun verifyLoaderBinding(source: String, doc: GradleDslDocument, key: String) {
         val applied = SourceMask.appliedBuildCode(source)
         val moddev = Regex("""(?m)^[ \t]*id[ \t]*\(?[ \t]*(['"])net\.neoforged\.moddev\1""")
         require(moddev.findAll(applied).count() == 1) { "Unproved root ModDevGradle application" }
         val block = doc.topLevelBlocks.singleOrNull { it.qualifiedHeader == "neoForge" }
-        require(block != null && block.closureParameters.isEmpty() &&
-            doc.tokens.count { it.text == "neoForge" } == 1) {
+        val names = doc.bindingNames()
+        require(block != null && block.closureParameters.isEmpty() && names.count { it.second == "neoForge" } == 1) {
             "Expected one unambiguous top-level neoForge block"
         }
         val assignment = block.statements.singleOrNull { it.assignmentTarget == "version" }
-        val setters = doc.tokens.filter { it.startOffset in block.bodyStartOffset until block.bodyEndOffset &&
-            it.text in setOf("version", "setVersion", "neoFormVersion", "setNeoFormVersion") }
+        val setters = names.filter { (offset, name) -> offset in block.bodyStartOffset until block.bodyEndOffset &&
+            name in setOf("version", "setVersion", "neoFormVersion", "setNeoFormVersion") }
         require(assignment != null && assignment.trailingBlock == null &&
-            assignment.tokens.getOrNull(1)?.text == "=" && setters.singleOrNull()?.startOffset == assignment.startOffset) {
+            assignment.tokens.getOrNull(1)?.text == "=" && setters.singleOrNull()?.first == assignment.startOffset) {
             "Expected one direct neoForge version assignment"
         }
-        val syntax = SourceMask.mask(source)
-        val shadow = Regex("""\b(?:$key|$gameKey|project)\s*(?:[+*/?-]?=(?!=)|\bby\b)|\b(?:def|val|var)\s+(?:$key|$gameKey|project|version)\b""")
-        require(!shadow.containsMatchIn(syntax) && !hasVersionWrite(doc, setOf(key, gameKey))) {
-            "Shadowed NeoForge version binding"
-        }
         val rhs = assignment.assignmentValueSpan?.slice(source)
-        val bound = when (dialect) {
+        val bound = when (doc.dialect) {
             GradleDslDialect.GROOVY -> rhs in setOf(key, "project.$key", "\"\$$key\"", "\"\${$key}\"", "\"\${project.$key}\"")
             GradleDslDialect.KOTLIN -> rhs == "project.property(\"$key\") as String"
         }
         require(bound) { "Unproved neoForge version binding to $key" }
     }
 
-    private fun hasVersionWrite(doc: GradleDslDocument, pins: Set<String>): Boolean {
+    // One name projection for every receiver, property and method segment. A variable
+    // is a static name after a dot, but never proof of a literal subscript or argument.
+    private fun GradleDslToken.staticName(dialect: GradleDslDialect): String? = when {
+        kind == GradleDslTokenKind.IDENTIFIER -> text.removeSurrounding("`")
+        '\\' in text -> null
+        else -> unquotedLiteralOrNull(dialect)
+    }
+
+    private fun hasVersionWrite(doc: GradleDslDocument, pins: Set<String>, rootScript: Boolean): Boolean {
         val dialect = doc.dialect
         val tokens = doc.tokens.filterNot { it.isTrivia || it.kind == GradleDslTokenKind.NEWLINE }
         fun text(i: Int) = tokens.getOrNull(i)?.text
+        fun dot(i: Int) = text(i) == "." || text(i) == "?."
+        fun name(i: Int) = tokens.getOrNull(i)?.staticName(dialect)
+        fun literal(i: Int) = name(i)?.takeIf { tokens[i].kind == GradleDslTokenKind.STRING }
         fun writes(i: Int) = tokens.getOrNull(i)?.kind in
             setOf(GradleDslTokenKind.ASSIGN, GradleDslTokenKind.COMPOUND_ASSIGN) ||
-            (text(i) == "?" && text(i + 1) == "=")
+            text(i) in setOf("++", "--", "by") ||
+            (text(i) in setOf("?", "&", "|", "^", "<<", ">>") && text(i + 1) == "=")
 
-        // Only a single plain literal can prove a computed ext key is unrelated.
-        // Interpolation, escapes and expressions must not hide a version write.
-        fun unsafeKey(i: Int): Boolean {
-            val token = tokens.getOrNull(i) ?: return true
-            val literal = token.unquotedLiteralOrNull(dialect)
-            return literal == null || '\\' in token.text || literal in pins
-        }
-        val owners = setOf("ext", "project")
-        val setters = setOf("set", "setProperty", "putAt")
-        val extBlocks = doc.allBlocks.filter { it.qualifiedHeader.substringAfterLast('.') == "ext" }
+        val bags = setOf("ext", "extra", "properties", "extraProperties")
+        val owners = (bags + setOf("project", "rootProject")).toMutableSet()
+        val setters = setOf("set", "setProperty", "putAt", "put", "putIfAbsent", "remove",
+            "replace", "compute", "computeIfAbsent", "computeIfPresent", "merge")
+        val bulk = setOf("putAll", "setProperties", "replaceAll", "clear", "leftShift", "invokeMethod")
+        val getters = setOf("getExt", "getExtra", "getExtraProperties", "getProperties", "getProject")
+        val ownerEnds = mutableSetOf<Int>()
+        val scopes = ArrayDeque<Boolean>()
         val brackets = ArrayDeque<Int>()
         val parens = ArrayDeque<Int>()
         for (i in tokens.indices) {
             val token = tokens[i]
-            val receiver = (text(i - 1) == "." || text(i - 1) == "?.") && text(i - 2) in owners
+            val member = dot(i - 1)
+            val receiver = member && i - 2 in ownerEnds
+            val segment = name(i)
+            val identifier = token.kind == GradleDslTokenKind.IDENTIFIER
+            val inScope = scopes.lastOrNull() == true
+            for (span in token.interpolations) {
+                val expression = span.slice(doc.source)
+                if (expression.startsWith("\${") &&
+                    hasVersionWrite(bindingDocument(expression.substring(2, expression.length - 1), dialect), pins, false)) {
+                    return true
+                }
+            }
+            if ((identifier || member) && segment in owners) ownerEnds += i
+            if (inScope && identifier && segment in setOf("delegate", "it")) ownerEnds += i
+            if (identifier && text(i + 1) == "=" && tokens.getOrNull(i + 2)?.kind == GradleDslTokenKind.IDENTIFIER) {
+                // Follow direct aliases (def e = project.ext) without treating a property read
+                // such as def v = ext.neo_version as a reference to the container.
+                var last = i + 2
+                while (dot(last + 1)) last += 2
+                if (name(last) in owners && text(last + 1) != "[" && segment != null) owners += segment
+            }
+            if (rootScript && identifier && text(i - 1) in setOf("def", "val", "var") &&
+                (segment in pins || segment == "project" || segment == "version")) return true
             when (token.text) {
+                "{" -> scopes.addLast(inScope || i - 1 in ownerEnds ||
+                    (name(i - 1) in setOf("with", "tap") && dot(i - 2) && i - 3 in ownerEnds))
+                "}" -> requireNotNull(scopes.removeLastOrNull()) { "Unmatched Gradle closure" }
                 "[" -> brackets.addLast(i)
                 "]" -> {
                     val open = requireNotNull(brackets.removeLastOrNull()) { "Unmatched Gradle subscript" }
-                    if (!writes(i + 1)) continue
-                    if (text(open - 1) in owners) {
-                        if (i != open + 2 || unsafeKey(open + 1)) return true
-                    } else if (i == open + 2 && tokens[open + 1].unquotedLiteralOrNull(dialect) in pins) return true
+                    val owner = if (text(open - 1) == "?") open - 2 else open - 1
+                    val key = if (i == open + 2) literal(open + 1) else null
+                    if (writes(i + 1) && (key in pins || (owner in ownerEnds && key == null))) return true
+                    if (owner in ownerEnds && (key == null || key in owners)) ownerEnds += i
                 }
                 "(" -> parens.addLast(i)
                 ")" -> {
                     val open = requireNotNull(parens.removeLastOrNull()) { "Unmatched Gradle parenthesis" }
-                    if (writes(i + 1) && text(open - 1) == "." && text(open - 2) in owners) return true
+                    if (dot(open - 1) && open - 2 in ownerEnds) {
+                        if (writes(i + 1) || text(i + 1) == "(") return true
+                        ownerEnds += i
+                    }
+                    if (i - 1 in ownerEnds || name(open - 1) in getters) ownerEnds += i
                 }
                 else -> {
                     if (receiver && (token.text == "\\" || text(i + 1) == "\\")) return true
-                    if (receiver && writes(i + 1)) {
-                        if (token.kind == GradleDslTokenKind.IDENTIFIER) {
-                            if (token.text.removeSurrounding("`") in pins) return true
-                        } else if (unsafeKey(i)) return true
+                    if (!identifier && !member) continue
+                    if (writes(i + 1) && (segment in pins || segment == "project" ||
+                            segment in bags || (receiver && segment == null))) return true
+                    if (i in ownerEnds && (text(i + 1) == "<<" || text(i - 1) in setOf("++", "--"))) return true
+                    if (segment !in setters && segment !in bulk && !(receiver && segment == null)) continue
+                    val call = text(i + 1) == "("
+                    val next = tokens.getOrNull(i + 1)
+                    val command = dialect == GradleDslDialect.GROOVY && next != null &&
+                        next.kind in setOf(GradleDslTokenKind.STRING, GradleDslTokenKind.IDENTIFIER,
+                            GradleDslTokenKind.NUMBER, GradleDslTokenKind.LBRACKET, GradleDslTokenKind.LBRACE) &&
+                        '\n' !in doc.source.substring(token.endOffset, next.startOffset)
+                    if (receiver && segment == null) {
+                        // A computed member can itself be a property container or a mutator.
+                        if (call || command || text(i + 1) == "/") return true
+                        ownerEnds += i
                     }
-                    val name = token.unquotedLiteralOrNull(dialect) ?: token.text
-                    if (name !in setters || (token.kind == GradleDslTokenKind.STRING && !receiver)) continue
-                    val arg = if (text(i + 1) == "(") i + 2 else i + 1
-                    if (tokens.getOrNull(arg)?.unquotedLiteralOrNull(dialect) in pins) return true
-                    val inExt = extBlocks.any { token.startOffset in it.bodyStartOffset until it.bodyEndOffset }
-                    if ((receiver || inExt) && (unsafeKey(arg) || text(arg + 1) != ",")) return true
+                    val implicit = !member && (inScope || segment == "setProperty")
+                    if (!call && !command && text(i + 1) != "/") continue
+                    if ((receiver || implicit) && segment in bulk) return true
+                    if (segment !in setters) continue
+                    val arg = if (call) i + 2 else i + 1
+                    val key = literal(arg)
+                    if (key in pins && segment in setOf("set", "setProperty", "putAt")) return true
+                    if (receiver || implicit) {
+                        val complete = text(arg + 1) == "," || (segment == "remove" && call && text(arg + 1) == ")")
+                        if (key == null || key in pins || !complete) return true
+                    }
                 }
             }
         }

@@ -290,6 +290,8 @@ class Neo2612To1211RulesTest {
             "neoForge { version = neoForgeVersion }", "neoForge { version = neo_version + '-dev' }",
             "neoForge { version = neo_version; version = '26.1.2.76' }",
             "neoForge { version = neo_version; setVersion('26.1.2.76') }",
+            "neoForge { version = neo_version; delegate./setVersion/('26.1.2.76') }",
+            "$binding\nproject.'neoForge'.\"version\" = '26.1.2.76'",
             "def neo_version = '26.1.2.76'\nneoForge { version = neo_version }",
             "$binding\nneoForge.version = '26.1.2.76'", "$binding\n$binding",
             "// $binding\nneoForge { runs { version = neo_version } }"
@@ -299,7 +301,42 @@ class Neo2612To1211RulesTest {
             assertEquals(pins, root.resolve("gradle.properties").readText())
             assertEquals(header + body, root.resolve("build.gradle").readText())
         }
-        for (write in listOf(
+        val delimiters = listOf("'" to "'", "\"" to "\"", "/" to "/", "\$/" to "/\$",
+            "'''" to "'''", "\"\"\"" to "\"\"\"")
+        val quotedWrites = delimiters.flatMap { (left, right) ->
+            fun quoted(name: String) = "$left$name$right"
+            listOf(
+                "project.${quoted("ext")}.${quoted("neo_version")} = '26.1.2.76'",
+                "ext.${quoted("neo_version")}='26.1.2.76'",
+                "project.${quoted("extra")}[key] = '26.1.2'",
+                "project.${quoted("properties")}.${quoted("put")}(key, '26.1.2')",
+                "project.${quoted("ext")} { set(key, '26.1.2') }",
+            )
+        }
+        for (write in quotedWrites + listOf(
+            "project.'ext'.'neo_version' = '26.1.2.76'",
+            "ext./neo_version/ = '26.1.2.76'",
+            "this./project/?.\"ext\".'''minecraft_version''' += 'x'",
+            "project.\$/ext/\$./set/(\$/minecraft_version/\$, '26.1.2')",
+            "project.'properties'.\"putAt\" /neo_version/, '26.1.2.76'",
+            "project.'extra'[/minecraft_version/] = '26.1.2'",
+            "ext./\$pin/ = '26.1.2.76'",
+            "extra.\$/\${pin}/\$ = '26.1.2.76'",
+            "properties.\"\$method\"(pin, '26.1.2')",
+            "project.'ext'.\"\$method\" pin, '26.1.2'",
+            "def bag = project.'ext'\nbag[pin] = '26.1.2'",
+            "def changed = \"\${ext.set(pin, '26.1.2')}\"",
+            "project.'extra'.with { delegate.set(pin, '26.1.2') }",
+            "++properties[pin]",
+            "project.\"\$owner\".set(pin, '26.1.2')",
+            "project.'e\\170t'.'set'(pin, '26.1.2')",
+            "project['ext'].putAt(pin, '26.1.2')",
+            "(project.'ext')[pin] = '26.1.2'",
+            "project.getProperties().put(pin, '26.1.2')",
+            "extra?.(pin) = '26.1.2'",
+            "properties.putAll(values)",
+            "properties << values",
+            "setProperty(pin, '26.1.2')",
             "project.ext.'neo_version' = '26.1.2.76'",
             "ext.\"neo_version\" = '26.1.2.76'",
             "ext.'minecraft_version' = '26.1.2'",
@@ -323,9 +360,25 @@ class Neo2612To1211RulesTest {
             assertEquals(pins, root.resolve("gradle.properties").readText())
             assertEquals(script, root.resolve("build.gradle").readText())
         }
+        for (path in listOf("settings.gradle", "module/build.gradle", "module/build.gradle.kts")) {
+            val script = header + binding
+            val write = if (path.endsWith(".kts")) "rootProject.extra[key] = \"26.1.2\""
+                else "rootProject.'ext'./set/(key, '26.1.2')"
+            val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script, path to write))
+            assertTrue(result.passResults.flatMap { it.errors }.any { "Shadowed NeoForge version binding" in it }, path)
+            assertEquals(pins, root.resolve("gradle.properties").readText())
+            assertEquals(script, root.resolve("build.gradle").readText())
+            assertEquals(write, root.resolve(path).readText())
+        }
         for (rhs in listOf("neo_version", "project.neo_version", "\"\${neo_version}\"")) {
             val script = header + "// project.ext.'neo_version' = 'ignored'\n" +
                 "ext.'unrelated' = 'ok'\next['other'] = 'ok'\next.set('label', 'ok')\n" +
+                "project.'ext'./label/ = 'ok'\nproject./extra/[\$/other/\$] = 'ok'\n" +
+                "project.\$/properties/\$.'''put'''(/label/, 'ok')\n" +
+                "def read = project.\"ext\"./neo_version/\ndef dynamicRead = extra[key]\n" +
+                "def value = properties.get(key)\ndef methodName = ext.'set'\n" +
+                "def text = 'old'.replace('neo_version', 'new')\n" +
+                "def example = \"ext./neo_version/ = 'ignored'\"\ndef ratio = 8 / 4 / 2\n" +
                 "def seen = ext['neo_version']\n// neoForge.version = 'ignored'\nneoForge { version = $rhs }"
             val (root, result) = runPipeline(mapOf("gradle.properties" to pins, "build.gradle" to script))
             assertEquals(0, result.totalErrors, result.passResults.flatMap { it.errors }.joinToString())
