@@ -451,11 +451,11 @@ class MultiHopCommand : CliktCommand(
                     }
                     resolvedSource = inspection.resolve(expectedFrom)
                 } catch (error: IllegalArgumentException) {
-                    inspectedRoot = sourcePath.toAbsolutePath().normalize()
                     inspectionError = error.message ?: "Source inspection failed"
                 }
             }
-            if (planFile != null && inspectedRoot != null && planFile.startsWith(inspectedRoot.toRealPath())) {
+            // A refused plan is still written. Protect both the selected module and its Gradle root.
+            if (planFile != null && listOfNotNull(inspectedRoot, sourcePath).any { planFile.startsWith(it.toRealPath()) }) {
                 throw UsageError("--plan-out must not be inside the source project.")
             }
             val planReport = MultiHopComposer.planJson(
@@ -464,7 +464,7 @@ class MultiHopCommand : CliktCommand(
                     to = explicitTo,
                     explicitEdgeIds = explicitEdgeIds,
                     allowExperimental = experimental,
-                    sourceDir = inspectedRoot,
+                    sourceDir = inspectedRoot ?: sourcePath,
                     sourceEvidence = inspectedEvidence,
                     sourceInspectionError = inspectionError,
                     sdkLockMapFile = sdkLockMap

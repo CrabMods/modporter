@@ -5,11 +5,19 @@ import com.modporter.platforms.ProjectInspector
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
-import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.name
 import kotlin.io.path.readText
+
+/** Only absence is optional. A linked or non-regular input cannot supply inspection evidence. */
+internal fun Path.isInspectionFile(): Boolean {
+    if (Files.notExists(this, NOFOLLOW_LINKS)) return false
+    require(isRegularFile(NOFOLLOW_LINKS) && toRealPath() == toAbsolutePath().normalize()) {
+        "Expected an unlinked inspection file: $this"
+    }
+    return true
+}
 
 /**
  * Where the Forge mod lives in a Gradle build.
@@ -27,15 +35,31 @@ object GradleModLayout {
     private val loaderBuild = Regex("""net\.minecraftforge\.gradle|net\.minecraftforge:forge:|net\.neoforged\.moddev|net\.neoforged\.gradle|net\.neoforged:neoforge:""")
     private val skippedDirs = setOf("build", "buildSrc", "gradle", ".gradle", ".git", "src", "run", "out")
 
+    /** Discovery skips src. Check each existing directory before resolving anything below it. */
+    internal fun validateSourcePrefixes(module: Path) {
+        fun directory(parent: Path, name: String): Path? {
+            val path = parent.resolve(name)
+            if (Files.notExists(path, NOFOLLOW_LINKS)) return null
+            return ProjectRoot.directory(path)
+        }
+        val src = directory(module, "src") ?: return
+        val main = directory(src, "main") ?: return
+        directory(main, "java")
+        for (name in listOf("resources", "templates")) {
+            directory(main, name)?.let { directory(it, "META-INF") }
+        }
+    }
+
     /** The directory of the Forge mod module of the build rooted at [projectDir]. */
     fun modModule(projectDir: Path): Path {
         ProjectRoot.directory(projectDir)
-        if (projectDir.resolve("src/main/java").isDirectory() || isLoaderBuild(projectDir)) return projectDir
-        val sourceProjects = subprojectDirs(projectDir).filter { it.resolve("src/main/java").isDirectory() }
+        validateSourcePrefixes(projectDir)
+        if (projectDir.resolve("src/main/java").isDirectory(NOFOLLOW_LINKS) || isLoaderBuild(projectDir)) return projectDir
+        val sourceProjects = subprojectDirs(projectDir).filter { it.resolve("src/main/java").isDirectory(NOFOLLOW_LINKS) }
         // Several applied ForgeGradle projects remain ambiguous even if just one
         // checks in a descriptor. Its peers can generate theirs at build time.
         val forgeProjects = sourceProjects.filter { dir ->
-            buildFiles.map { dir.resolve(it) }.filter { it.isRegularFile() }.any { file ->
+            buildFiles.map { dir.resolve(it) }.filter { it.isInspectionFile() }.any { file ->
                 "net.minecraftforge.gradle" in SourceMask.appliedBuildCode(file.readText())
             }
         }
@@ -58,10 +82,10 @@ object GradleModLayout {
 
     private fun hasModDescriptor(dir: Path): Boolean =
         listOf("src/main/resources/META-INF", "src/main/templates/META-INF").any { root ->
-            listOf("neoforge.mods.toml", "mods.toml").any { dir.resolve("$root/$it").isRegularFile() }
+            listOf("neoforge.mods.toml", "mods.toml").any { dir.resolve("$root/$it").isInspectionFile() }
         }
 
-    private fun isLoaderBuild(dir: Path): Boolean = buildFiles.map { dir.resolve(it) }.filter { it.exists() }.any { file ->
+    private fun isLoaderBuild(dir: Path): Boolean = buildFiles.map { dir.resolve(it) }.filter { it.isInspectionFile() }.any { file ->
         loaderBuild.containsMatchIn(SourceMask.appliedBuildCode(file.readText()))
     }
 
@@ -79,6 +103,7 @@ object GradleModLayout {
     /** Directories up to two levels below the root that carry their own build script. */
     private fun subprojectDirs(projectDir: Path): List<Path> =
         moduleCandidates(projectDir, skippedDirs)
-            .filter { dir -> buildFiles.any { dir.resolve(it).exists() } }
+            .onEach(::validateSourcePrefixes)
+            .filter { dir -> buildFiles.any { dir.resolve(it).isInspectionFile() } }
             .sorted()
 }

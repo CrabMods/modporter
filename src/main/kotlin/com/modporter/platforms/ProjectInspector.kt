@@ -2,7 +2,9 @@ package com.modporter.platforms
 
 import com.modporter.core.pipeline.GradleModLayout
 import com.modporter.core.pipeline.ProjectRoot
+import com.modporter.core.pipeline.isInspectionFile
 import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
 import java.util.Properties
 import kotlin.io.path.*
@@ -13,12 +15,15 @@ data class ProjectInspection(val root: Path, val modules: List<ModuleFacts>) {
     val evidence get() = modules.flatMap { it.evidence }
 
     fun resolve(explicit: PlatformCoordinate? = null): PlatformCoordinate {
-        val sourceModules = modules.filter { it.directory.resolve("src/main").isDirectory() }
+        val sourceModules = modules.filter {
+            GradleModLayout.validateSourcePrefixes(it.directory)
+            it.directory.resolve("src/main").isDirectory(NOFOLLOW_LINKS)
+        }
         val active = (sourceModules.ifEmpty { modules }).filter { it.loaders.isNotEmpty() }
         require(active.size <= 1) { "Multiple loader modules detected; select one module with --src before migrating" }
         active.singleOrNull()?.let { module ->
             val hasBuildRoot = module.directory == root ||
-                listOf("settings.gradle", "settings.gradle.kts").any { root.resolve(it).isRegularFile() }
+                listOf("settings.gradle", "settings.gradle.kts").any { root.resolve(it).isInspectionFile() }
             require(hasBuildRoot && GradleModLayout.modModule(root) == module.directory) {
                 "Build root and detected loader module disagree; select ${module.directory} with --src"
             }
@@ -54,15 +59,18 @@ object ProjectInspector {
 
     fun inspect(root: Path): ProjectInspection {
         val project = ProjectRoot.directory(root)
+        GradleModLayout.validateSourcePrefixes(project)
         val discovered = GradleModLayout.moduleCandidates(project, skipped)
         // A nested standalone validation build is not a second module of the source mod.
         // When the root already owns mod sources, only explicitly included projects join it.
-        val rootOwnsSources = project.resolve("src/main/java").isDirectory() && inspectModule(project, project).loaders.isNotEmpty()
+        val rootOwnsSources = project.resolve("src/main/java").isDirectory(NOFOLLOW_LINKS) && inspectModule(project, project).loaders.isNotEmpty()
         val included = includedModules(project)
         // Settings can name deeper modules and may include directories that do not exist yet.
         val directories = listOf(project) + if (rootOwnsSources) included.map(ProjectRoot::destination) else discovered
         val modules = directories.filter { dir ->
-            dir.resolve("src/main").isDirectory() || listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isRegularFile() }
+            if (dir != project) GradleModLayout.validateSourcePrefixes(dir)
+            dir.resolve("src/main").isDirectory(NOFOLLOW_LINKS) ||
+                listOf("build.gradle", "build.gradle.kts").any { dir.resolve(it).isInspectionFile() }
         }.map { inspectModule(project, it) }
         return ProjectInspection(project, modules.ifEmpty { listOf(inspectModule(project, project)) })
     }
@@ -70,7 +78,8 @@ object ProjectInspector {
     /** An explicitly selected loader module still needs its declared Gradle root, siblings, and wrapper. */
     fun inspectMigrationSource(source: Path): ProjectInspection {
         val leaf = ProjectRoot.directory(source)
-        if (!leaf.resolve("settings.gradle").isRegularFile() && !leaf.resolve("settings.gradle.kts").isRegularFile()) {
+        GradleModLayout.validateSourcePrefixes(leaf)
+        if (!leaf.resolve("settings.gradle").isInspectionFile() && !leaf.resolve("settings.gradle.kts").isInspectionFile()) {
             val parent = generateSequence(leaf.parent) { it.parent }.take(2).firstOrNull { root ->
                 leaf in includedModules(root) && GradleModLayout.modModule(root) == leaf
             }
@@ -81,7 +90,7 @@ object ProjectInspector {
 
     internal fun includedModules(project: Path): List<Path> {
         return listOf("settings.gradle", "settings.gradle.kts").map { project.resolve(it) }
-            .filter { it.isRegularFile() }.flatMap { settings ->
+            .filter { it.isInspectionFile() }.flatMap { settings ->
                 val text = SourceMask.mask(settings.readText(), literals = false)
                 val identifiers = SourceMask.mask(settings.readText())
                 Regex("""\binclude\b\s*(\([^)]*\)|[^;\r\n]+)""").findAll(text)
@@ -94,6 +103,7 @@ object ProjectInspector {
     /** Direct file evidence only: a stage may not borrow root props for a child module. */
     internal fun inspectCanonicalStageModule(directory: Path): ModuleFacts {
         require(directory.isAbsolute && directory.toRealPath()==directory)
+        GradleModLayout.validateSourcePrefixes(directory)
         val local=inspectModule(directory, directory, requireAllVersions = true)
         val legacy=legacyForgeStageVersion(directory) ?: return local
         return local.copy(minecraftVersions=local.minecraftVersions+legacy,
@@ -165,18 +175,18 @@ object ProjectInspector {
             }
         }
         val legacySdkVersions = linkedSetOf<String>()
-        val gradlePropertiesFile = dir.resolve("gradle.properties").takeIf { it.isRegularFile() }
-            ?: root.resolve("gradle.properties").takeIf { it.isRegularFile() }
+        val gradlePropertiesFile = dir.resolve("gradle.properties").takeIf { it.isInspectionFile() }
+            ?: root.resolve("gradle.properties").takeIf { it.isInspectionFile() }
         val gradleProperties = gradlePropertiesFile?.readText().orEmpty()
-        for (file in listOf(root.resolve("gradle.properties"), dir.resolve("gradle.properties")).distinct().filter { it.isRegularFile() }) {
+        for (file in listOf(root.resolve("gradle.properties"), dir.resolve("gradle.properties")).distinct().filter { it.isInspectionFile() }) {
             val properties = Properties().apply { file.inputStream().use { load(it) } }
             listOf("minecraft_version", "minecraftVersion", "mc_version", "mcVersion").forEach { key ->
                 properties.getProperty(key)?.trim()?.let { version(it, file) }
             }
         }
-        for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isRegularFile() }) {
+        for (file in listOf("build.gradle", "build.gradle.kts").map { dir.resolve(it) }.filter { it.isInspectionFile() }) {
             val raw = file.readText()
-            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties) { name -> dir.resolve(name).takeIf { it.isRegularFile() }?.readText() }
+            val legacyForge = LegacyForgeGradleEvidence.inspect(raw, gradleProperties) { name -> dir.resolve(name).takeIf { it.isInspectionFile() }?.readText() }
             if (legacyForge.sdk != null) legacySdkVersions += legacyForge.sdk.minecraft
             if (legacyForge.isLegacyForgeBuild) loader("forge", file)
             legacyForge.minecraftVersions.forEach { version(it, file) }
@@ -208,14 +218,14 @@ object ProjectInspector {
                 dir.resolve("src/main/$sourceSet/$descriptor")
             }
         }
-        if (libraryManifest != null && modDescriptors.none { it.isRegularFile() }) {
+        if (libraryManifest != null && modDescriptors.none { it.isInspectionFile() }) {
             return ModuleFacts(dir, emptySet(), versions, evidence.filterNot { ": loader=" in it } +
                 "${root.relativize(libraryManifest)}: FML library archive")
         }
         val java = dir.resolve("src/main/java")
         val buildLoaders = loaders.toSet()
-        if (java.isDirectory()) Files.walk(java).use { files ->
-            files.filter { it.isRegularFile() && it.extension == "java" }.sorted().forEach { file ->
+        if (java.isDirectory(NOFOLLOW_LINKS)) Files.walk(java).use { files ->
+            files.filter { it.extension == "java" && it.isInspectionFile() }.sorted().forEach { file ->
                 val active = SourceMask.mask(file.readText())
                 if (buildLoaders.isEmpty()) {
                     if (Regex("""\bimport\s+(?:static\s+)?(?:net\.minecraftforge\.|cpw\.mods\.fml\.)""").containsMatchIn(active)) {

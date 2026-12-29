@@ -1,5 +1,6 @@
 package com.modporter.routes
 
+import com.github.ajalt.clikt.core.ProgramResult
 import com.github.ajalt.clikt.core.UsageError
 import com.modporter.cli.*
 import com.modporter.core.pipeline.*
@@ -117,6 +118,94 @@ class VersionedMigrationTest {
             reject(Files.createSymbolicLink(temp.resolve("report-link"), existing), "unlinked")
             assertEquals("original", existing.readText())
         }
+    }
+
+    @Test fun `refused plans protect the selected module and retain its discovered Gradle root`() {
+        val module = mod("build-root/loader", "neoforge")
+        val root = module.parent
+        val settings = root.resolve("settings.gradle")
+        settings.writeText("include ':loader'\n")
+        root.resolve("gradle.properties").writeText("minecraft_version=1.21.1\n")
+        module.resolve("build.gradle").writeText("plugins { id 'net.neoforged.moddev' }")
+        val inspection = ProjectInspector.inspectMigrationSource(module)
+        assertEquals(root, inspection.root)
+        assertEquals(neo, inspection.resolve())
+        assertFailsWith<IllegalArgumentException> { inspection.resolve(forge) }
+
+        val before = snapshot(root)
+        fun plan(source: Path, target: Path) {
+            MultiHopCommand().parse(listOf("--plan-json", "--src", "$source", "--from", "$forge",
+                "--to", "$next", "--experimental", "--plan-out", "$target"))
+        }
+        for ((source, target) in listOf(
+            module to settings,
+            module to root.resolve("reports/plan.json"),
+            module to module.resolve("build.gradle"),
+            module.resolve("src/..") to module.resolve("reports/plan.json")
+        )) {
+            val error = assertFailsWith<UsageError> { plan(source, target) }
+            assertContains(error.message.orEmpty(), "--plan-out must not be inside the source project")
+            assertFalse(root.resolve("reports").exists())
+            assertFalse(module.resolve("reports").exists())
+            assertEquals(before, snapshot(root))
+        }
+        val outside = temp.resolve("plan.json")
+        assertEquals(1, assertFailsWith<ProgramResult> { plan(module, outside) }.statusCode)
+        val report = MultiHopComposer.prettyJson.decodeFromString(MultiHopPlanReport.serializer(), outside.readText())
+        assertEquals(root.invariantSeparatorsPathString, report.sourceDir)
+        assertTrue(report.refusals.any { it.code == MultiHopRefusalCode.SOURCE_INSPECTION_CONFLICT })
+        assertEquals(before, snapshot(root))
+    }
+
+    @Test fun `inspection refuses every linked source prefix at the root and in subprojects`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(temp.fileSystem.separator == "/")
+        val external = mod("external")
+        for (set in listOf("resources", "templates")) {
+            external.resolve("src/main/$set/META-INF").createDirectories().resolve("mods.toml").writeText("modLoader='javafml'")
+        }
+        val prefixes = listOf("src", "src/main", "src/main/java", "src/main/resources",
+            "src/main/resources/META-INF", "src/main/templates", "src/main/templates/META-INF")
+        for ((index, prefix) in prefixes.withIndex()) {
+            val root = temp.resolve("project-$index").createDirectories()
+            val module = root.resolve("loader").createDirectories()
+            root.resolve("settings.gradle").writeText("include ':loader'")
+            module.resolve("build.gradle").writeText("plugins { id 'net.minecraftforge.gradle' }")
+            val link = module.resolve(prefix)
+            link.parent.createDirectories()
+            Files.createSymbolicLink(link, external.resolve(prefix))
+            if ("resources" in prefix || "templates" in prefix) module.resolve("src/main/java").createDirectories()
+            for (dir in listOf(module, root)) {
+                assertFailsWith<IllegalArgumentException>(prefix) { GradleModLayout.modModule(dir) }
+                assertFailsWith<IllegalArgumentException>(prefix) { ProjectInspector.inspect(dir) }
+            }
+            assertFailsWith<IllegalArgumentException>(prefix) { ProjectInspector.inspectMigrationSource(module) }
+            assertFailsWith<IllegalArgumentException>(prefix) { ProjectInspector.inspectCanonicalStageModule(module) }
+            assertFailsWith<UsageError>(prefix) { InspectCommand().parse(listOf("--src", "$module")) }
+        }
+    }
+
+    @Test fun `linked files cannot supply build Java or descriptor evidence`() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(temp.fileSystem.separator == "/")
+        val external = mod("external")
+        val build = external.resolve("build.gradle").apply { writeText("plugins { id 'net.minecraftforge.gradle' }") }
+        val project = temp.resolve("project").createDirectories()
+        Files.createSymbolicLink(project.resolve("build.gradle"), build)
+        assertFailsWith<IllegalArgumentException> { GradleModLayout.modModule(project) }
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspectMigrationSource(project) }
+
+        val source = mod("source")
+        val java = "src/main/java/example/Example.java"
+        Files.createSymbolicLink(source.resolve("src/main/java/Linked.java"), external.resolve(java))
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(source) }
+
+        val library = mod("aggregate/library")
+        library.resolve("build.gradle").writeText("""jar { manifest { attributes(
+            "FMLModType": "LIBRARY"
+        ) } }""")
+        val metadata = library.resolve("src/main/templates/META-INF").createDirectories()
+        Files.createSymbolicLink(metadata.resolve("mods.toml"), external.resolve("missing.toml"))
+        assertFailsWith<IllegalArgumentException> { GradleModLayout.modModule(library.parent) }
+        assertFailsWith<IllegalArgumentException> { ProjectInspector.inspect(library) }
     }
 
     @Test fun `standalone inspection rejects traversal and linked roots or module candidates`() {
