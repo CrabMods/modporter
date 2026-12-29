@@ -201,6 +201,24 @@
     ]
   },
   {
+    "id": "fabric1182-fabric1192",
+    "revision": 1,
+    "requiresSdkPair": true,
+    "from": "fabric@1.18.2",
+    "to": "fabric@1.19.2",
+    "previewOnProjectCopy": true,
+    "validationPatterns": [
+      "net.minecraft.text.LiteralText",
+      "net.minecraft.text.TranslatableText",
+      "net.minecraft.text.KeybindText",
+      "net.minecraft.text.SelectorText",
+      "net.minecraft.text.ScoreText",
+      "net.minecraft.text.BaseText",
+      "net.minecraft.text.NbtText",
+      "net.minecraft.util.math.random.Random"
+    ]
+  },
+  {
     "id": "fabric1211-neoforge1211",
     "revision": 1,
     "requiresSdkPair": true,
