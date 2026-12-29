@@ -463,10 +463,35 @@ class BuildSystemPass(
     ): String {
         val codeOnly = maskGradleCommentsAndAllStrings(text)
         val keysPattern = lookups.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
-        val callHeadPattern = Regex("""\b(?:(?:find|has|gradle)?[Pp]roperty\s*\(|(?:properties|ext)\s*\[)""")
-        val exactQuotedKey = Regex("""^[ \t]*(['"])($keysPattern)\1(?=[ \t]*[)\]])""")
+        val callHeadPattern = Regex("""\b((?:find|has|gradle)?[Pp]roperty\s*\(|(?:properties|ext)\s*\[)""")
+        val exactQuotedKey = Regex("""^\s*(['"])($keysPattern)\1(?=\s*[)\]])""")
+        val allowedProjectReceivers = setOf("project", "rootProject", "this", "parent", "it")
         val edits = mutableListOf<Triple<Int, Int, String>>()
         for (head in callHeadPattern.findAll(codeOnly)) {
+            val headText = head.groupValues[1]
+            // Validate receiver ownership before the call/subscript head so unrelated objects
+            // (e.g. `myConfig.property('mc_version')`, `customMap.properties['mc_version']`) are untouched.
+            var before = head.range.first - 1
+            while (before >= 0 && codeOnly[before].isWhitespace()) before--
+            val hasExplicitDot = before >= 0 && codeOnly[before] == '.'
+            if (hasExplicitDot) {
+                var recvEnd = before - 1
+                if (recvEnd >= 0 && codeOnly[recvEnd] == '?') recvEnd--
+                while (recvEnd >= 0 && codeOnly[recvEnd].isWhitespace()) recvEnd--
+                var recvStart = recvEnd
+                while (recvStart >= 0 && (codeOnly[recvStart].isLetterOrDigit() || codeOnly[recvStart] == '_' || codeOnly[recvStart] == '$')) {
+                    recvStart--
+                }
+                val receiver = if (recvEnd >= 0) codeOnly.substring(recvStart + 1, recvEnd + 1) else ""
+                val receiverAllowed = when {
+                    headText.startsWith("gradleProperty") -> receiver == "providers"
+                    else -> receiver in allowedProjectReceivers
+                }
+                if (!receiverAllowed) continue
+            } else if (headText.startsWith("gradleProperty")) {
+                continue
+            }
+
             val afterHead = head.range.last + 1
             if (afterHead >= text.length) continue
             val m = exactQuotedKey.find(text.substring(afterHead)) ?: continue
@@ -621,20 +646,30 @@ class BuildSystemPass(
         data class PreservedNonRegular(val symlinkTarget: Path?) : ManagedFileSnapshot
     }
 
-    private fun managedBuildFilePaths(projectDir: Path, moduleDir: Path): List<Path> = linkedSetOf(
-        moduleDir.resolve("build.gradle"),
-        moduleDir.resolve("build.gradle.kts"),
-        moduleDir.resolve("settings.gradle"),
-        moduleDir.resolve("settings.gradle.kts"),
-        moduleDir.resolve("gradle.properties"),
-        moduleDir.resolve("gradle/wrapper/gradle-wrapper.properties"),
-        projectDir.resolve("build.gradle"),
-        projectDir.resolve("build.gradle.kts"),
-        projectDir.resolve("settings.gradle"),
-        projectDir.resolve("settings.gradle.kts"),
-        projectDir.resolve("gradle.properties"),
-        projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")
-    ).map { it.toAbsolutePath().normalize() }
+    private fun managedBuildFilePaths(projectDir: Path, moduleDir: Path): List<Path> {
+        val paths = linkedSetOf(
+            moduleDir.resolve("build.gradle"),
+            moduleDir.resolve("build.gradle.kts"),
+            moduleDir.resolve("settings.gradle"),
+            moduleDir.resolve("settings.gradle.kts"),
+            moduleDir.resolve("gradle.properties"),
+            moduleDir.resolve("gradle/wrapper/gradle-wrapper.properties"),
+            projectDir.resolve("build.gradle"),
+            projectDir.resolve("build.gradle.kts"),
+            projectDir.resolve("settings.gradle"),
+            projectDir.resolve("settings.gradle.kts"),
+            projectDir.resolve("gradle.properties"),
+            projectDir.resolve("gradle/wrapper/gradle-wrapper.properties")
+        )
+        // P0-1 & P1-6: Include buildSrc build scripts and ALL additional project .gradle/.gradle.kts
+        // scripts touched by GradleJavaVersionMigration in both preflight validation and rollback snapshots.
+        paths.addAll(BuildSrcPlugins.candidateBuildFiles(projectDir))
+        paths.addAll(GradleJavaVersionMigration().collectCandidateBuildScripts(projectDir))
+        if (moduleDir != projectDir) {
+            paths.addAll(GradleJavaVersionMigration().collectCandidateBuildScripts(moduleDir))
+        }
+        return paths.map { it.toAbsolutePath().normalize() }.distinct()
+    }
 
     private fun captureManagedBuildFiles(paths: List<Path>): Map<Path, ManagedFileSnapshot> =
         paths.associateWith { path ->
@@ -647,11 +682,15 @@ class BuildSystemPass(
             }
         }
 
-    private fun rollbackManagedBuildFiles(snapshot: Map<Path, ManagedFileSnapshot>) {
+    private fun rollbackManagedBuildFiles(snapshot: Map<Path, ManagedFileSnapshot>, ownershipRoot: Path) {
+        val normalizedRoot = ownershipRoot.toAbsolutePath().normalize()
+        val canonicalRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull()
         for ((path, entry) in snapshot) {
             when (entry) {
                 ManagedFileSnapshot.Absent -> {
-                    if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    val errs = mutableListOf<String>()
+                    validateManagedBuildPath(path, normalizedRoot, canonicalRoot, errs)
+                    if (errs.isEmpty() && Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                         Files.deleteIfExists(path)
                     }
                 }
@@ -659,8 +698,29 @@ class BuildSystemPass(
                     // Never delete or overwrite a pre-existing symbolic link or non-regular entry on rollback.
                 }
                 is ManagedFileSnapshot.RegularFile -> {
-                    if (Files.isSymbolicLink(path)) continue
-                    path.parent?.createDirectories()
+                    val errs = mutableListOf<String>()
+                    validateManagedBuildPath(path, normalizedRoot, canonicalRoot, errs)
+                    if (errs.isNotEmpty()) continue
+                    val parent = path.parent
+                    if (parent != null && !Files.exists(parent, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        val missing = mutableListOf<Path>()
+                        var cursor: Path? = parent.toAbsolutePath().normalize()
+                        while (cursor != null && cursor.startsWith(normalizedRoot) &&
+                            !Files.exists(cursor, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        ) {
+                            missing.add(cursor)
+                            cursor = cursor.parent
+                        }
+                        for (dir in missing.asReversed()) {
+                            val dirErrs = mutableListOf<String>()
+                            validateManagedBuildPath(dir, normalizedRoot, canonicalRoot, dirErrs)
+                            if (dirErrs.isNotEmpty()) break
+                            Files.createDirectory(dir)
+                        }
+                    }
+                    val recheckErrs = mutableListOf<String>()
+                    validateManagedBuildPath(path, normalizedRoot, canonicalRoot, recheckErrs)
+                    if (recheckErrs.isNotEmpty()) continue
                     val current = if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                         Files.readAllBytes(path)
                     } else null
@@ -694,7 +754,8 @@ class BuildSystemPass(
                 dependencyOnly = dependencyOnly,
                 plannedChanges = plannedChanges,
                 provenResourceRoots = moduleResourceRoots,
-                rollbackSnapshot = rollbackSnapshot
+                rollbackSnapshot = rollbackSnapshot,
+                ownershipRoot = projectDir
             )
         }
         // A multi-project build: the mod module is migrated like a project of its own, the root keeps
@@ -706,13 +767,16 @@ class BuildSystemPass(
             dependencyOnly = dependencyOnly,
             plannedChanges = plannedChanges,
             provenResourceRoots = moduleResourceRoots,
-            rollbackSnapshot = rollbackSnapshot
+            rollbackSnapshot = rollbackSnapshot,
+            ownershipRoot = projectDir
         )
         if (module.errors.any {
-                it.startsWith("Failed to transform ") || it.startsWith("Failed to update gradle-wrapper.properties")
+                it.startsWith("Failed to transform ") ||
+                    it.startsWith("Failed to update gradle-wrapper.properties") ||
+                    it.startsWith("Failed to migrate Java targets in Gradle build scripts")
             }
         ) {
-            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot, projectDir)
             return PassResult(name, emptyList(), module.errors, module.skipped, notes = module.notes)
         }
         val changes = module.changes.toMutableList()
@@ -726,7 +790,7 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform $settingsFile: ${e.message}")
-                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot, projectDir)
                 return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
@@ -734,14 +798,16 @@ class BuildSystemPass(
             updateGradleWrapper(projectDir, dryRun, changes)
         } catch (e: Exception) {
             errors.add("Failed to update gradle-wrapper.properties: ${e.message}")
-            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+            if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot, projectDir)
             return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
         }
         if (dependencyOnly == null) {
             try {
-                changes.addAll(BuildSrcPlugins.migrate(projectDir, dryRun))
+                changes.addAll(BuildSrcPlugins.migrate(projectDir, dryRun, ownershipRoot = projectDir))
             } catch (e: Exception) {
                 errors.add("Failed to migrate buildSrc plugins: ${e.message}")
+                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot, projectDir)
+                return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
         val gradleProperties = projectDir.resolve("gradle.properties")
@@ -752,7 +818,7 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform gradle.properties: ${e.message}")
-                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun) rollbackManagedBuildFiles(rollbackSnapshot, projectDir)
                 return PassResult(name, emptyList(), errors, module.skipped, notes = module.notes)
             }
         }
@@ -766,7 +832,8 @@ class BuildSystemPass(
         dependencyOnly: DependencyOnlyContext?,
         plannedChanges: List<Change>,
         provenResourceRoots: List<String> = listOf("src/main/resources", "src/generated/resources"),
-        rollbackSnapshot: Map<Path, ManagedFileSnapshot> = emptyMap()
+        rollbackSnapshot: Map<Path, ManagedFileSnapshot> = emptyMap(),
+        ownershipRoot: Path = projectDir
     ): PassResult {
         val changes = mutableListOf<Change>()
         val errors = mutableListOf<String>()
@@ -788,7 +855,7 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle: ${e.message}")
-                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                 return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
@@ -801,10 +868,10 @@ class BuildSystemPass(
         if (kotlinModuleModId != null) {
             // a module script of a multi-project build is migrated statement by statement
             try {
-                changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun, projectDir))
+                changes.addAll(ForgeGradleKotlinModule.migrate(buildGradleKts, kotlinModuleModId, targetNeoForgeVersion, dryRun, ownershipRoot))
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle.kts: ${e.message}")
-                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                 return PassResult(name, emptyList(), errors, notes = notes)
             }
         } else if (buildGradleKts.exists()) {
@@ -818,7 +885,7 @@ class BuildSystemPass(
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform build.gradle.kts: ${e.message}")
-                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                 return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
@@ -830,12 +897,12 @@ class BuildSystemPass(
             if (Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 hasSettings = true
                 try {
-                    val result = transformSettingsGradle(path, dryRun, projectDir)
+                    val result = transformSettingsGradle(path, dryRun, ownershipRoot)
                     changes.addAll(result.first)
                     errors.addAll(result.second)
                 } catch (e: Exception) {
                     errors.add("Failed to transform $settingsFile: ${e.message}")
-                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                     return PassResult(name, emptyList(), errors, notes = notes)
                 }
             }
@@ -855,10 +922,10 @@ class BuildSystemPass(
             ))
             if (!dryRun) {
                 try {
-                    writeOwnedBuildFileText(settingsPath, SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName), projectDir)
+                    writeOwnedBuildFileText(settingsPath, SETTINGS_GRADLE.replace("%%PROJECT_NAME%%", projectName), ownershipRoot)
                 } catch (e: Exception) {
                     errors.add("Failed to transform settings.gradle: ${e.message}")
-                    if (rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    if (rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                     return PassResult(name, emptyList(), errors, notes = notes)
                 }
             }
@@ -868,14 +935,16 @@ class BuildSystemPass(
             updateGradleWrapper(projectDir, dryRun, changes)
         } catch (e: Exception) {
             errors.add("Failed to update gradle-wrapper.properties: ${e.message}")
-            if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+            if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
             return PassResult(name, emptyList(), errors, notes = notes)
         }
 
         try {
-            changes.addAll(GradleJavaVersionMigration().migrate(projectDir, dryRun))
+            changes.addAll(GradleJavaVersionMigration().migrate(projectDir, dryRun, ownershipRoot = ownershipRoot))
         } catch (e: Exception) {
             errors.add("Failed to migrate Java targets in Gradle build scripts: ${e.message}")
+            if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
+            return PassResult(name, emptyList(), errors, notes = notes)
         }
 
         if (dependencyOnly != null) {
@@ -899,12 +968,12 @@ class BuildSystemPass(
             val gradleProperties = projectDir.resolve("gradle.properties")
             if (Files.isRegularFile(gradleProperties, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 try {
-                    val result = transformGradleProperties(gradleProperties, dryRun, projectDir)
+                    val result = transformGradleProperties(gradleProperties, dryRun, ownershipRoot)
                     changes.addAll(result.first)
                     errors.addAll(result.second)
                 } catch (e: Exception) {
                     errors.add("Failed to transform gradle.properties: ${e.message}")
-                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                    if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                     return PassResult(name, emptyList(), errors, notes = notes)
                 }
             }
@@ -1213,12 +1282,12 @@ class BuildSystemPass(
         val gradleProperties = projectDir.resolve("gradle.properties")
         if (Files.isRegularFile(gradleProperties, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
             try {
-                val result = transformGradleProperties(gradleProperties, dryRun, projectDir)
+                val result = transformGradleProperties(gradleProperties, dryRun, ownershipRoot)
                 changes.addAll(result.first)
                 errors.addAll(result.second)
             } catch (e: Exception) {
                 errors.add("Failed to transform gradle.properties: ${e.message}")
-                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot)
+                if (!dryRun && rollbackSnapshot.isNotEmpty()) rollbackManagedBuildFiles(rollbackSnapshot, ownershipRoot)
                 return PassResult(name, emptyList(), errors, notes = notes)
             }
         }
@@ -7684,11 +7753,12 @@ $insertion}
             val modsBraceStart = modsMatch?.let { sanitizedBody.indexOf('{', it.range.first) } ?: -1
             val modsEnd = if (modsBraceStart >= 0) findMatchingBrace(sanitizedBody, modsBraceStart) else -1
             val remainder = if (modsMatch != null && modsEnd > modsBraceStart)
-                (sanitizedBody.substring(0, modsMatch.range.first) + sanitizedBody.substring(modsEnd + 1)).trim() else sanitizedBody.trim()
-            val entryPattern = Regex("""(\w+)\s*\{\s*source\s+([^\s{}]+)\s*\}""")
+                (sanitizedBody.substring(0, modsMatch.range.first) + sanitizedBody.substring(modsEnd + 1)).replace(";", "").trim()
+            else sanitizedBody.replace(";", "").trim()
+            val entryPattern = Regex("""(\w+)\s*\{\s*source\s+([^\s{};]+)\s*;?\s*\}""")
             val modsBody = if (modsMatch != null && modsEnd > modsBraceStart) sanitizedBody.substring(modsBraceStart + 1, modsEnd) else ""
             val entries = entryPattern.findAll(modsBody).map { it.groupValues[1] to it.groupValues[2] }.toList()
-            val leftover = entryPattern.replace(modsBody, "").trim()
+            val leftover = entryPattern.replace(modsBody, "").replace(";", "").trim()
             if (modsMatch == null || remainder.isNotEmpty() || entries.isEmpty() || leftover.isNotEmpty()) {
                 errors.add("Unsupported top-level run configuration 'minecraft.runs.$runName' in ${file.fileName}:" +
                     "${result.lineNumberAt(match.range.first)}; only mods { <id> { source <sourceSet> } } entries are migrated")

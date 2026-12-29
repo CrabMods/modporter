@@ -1,6 +1,7 @@
 package com.modporter.rules.legacy
 
 import com.modporter.core.pipeline.Pass
+import com.modporter.core.transforms.DryRunSourceOverlay
 import com.modporter.core.transforms.ast.AstTransformPass
 import com.modporter.core.transforms.build.BuildSystemPass
 import com.modporter.core.transforms.structural.LegacyMigrationInventoryPrepass
@@ -32,18 +33,25 @@ internal class Forge1201ToNeo1211RulePackProvider : MappedRulePackProvider {
             portCandidates = options.portCandidates
         )
         val choices = System.getenv("MODPORTER_BIOME_MUSIC_CHOICES")?.takeIf { it.isNotBlank() }
+        val dryRunOverlay = DryRunSourceOverlay()
+        val resources = ResourceMigrationPass(
+            database,
+            options.addToolCredit,
+            options.toolCreditName,
+            options.toolCreditUrl,
+            targetProfile = context.target
+        ).also { it.dryRunOverlay = dryRunOverlay }
         return listOfNotNull(
-            LegacyMigrationInventoryPrepass(build),
+            LegacyMigrationInventoryPrepass(build, dryRunOverlay, resources::preflightResourceRootSymlinks),
             LegacySourceContractsPass(),
-            TextReplacementPass(database),
-            AstTransformPass(database),
-            StructuralRefactorPass(),
+            TextReplacementPass(database, dryRunOverlay),
+            AstTransformPass(database, dryRunOverlay),
+            StructuralRefactorPass(dryRunOverlay),
             BotanyPotRecipesPass(),
             PatchouliBookDataPass(),
             build,
             choices?.let { BiomeMusicChoicesPass(Path.of(it)) },
-            ResourceMigrationPass(database, options.addToolCredit, options.toolCreditName, options.toolCreditUrl,
-                targetProfile = context.target)
+            resources
         )
     }
 }

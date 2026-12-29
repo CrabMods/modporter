@@ -196,7 +196,7 @@ internal object DataRunInputs {
                                 val lastTok = rhs.lastOrNull()
                                 val nextIdx = nextNonNl(tokens, j + 1)
                                 val nextTok = tokens.getOrNull(nextIdx)
-                                val continues = lastTok in setOf(".", "?", "(", "[") || nextTok == "."
+                                val continues = lastTok in setOf(".", "?", "(", "[") || nextTok == "." || nextTok == "?"
                                 if (!continues) break
                                 j++
                                 continue
@@ -240,6 +240,7 @@ internal object DataRunInputs {
         }
         if (slice.size == 1 && slice[0] in aliases) return true
         if (slice.size >= 2 && slice[slice.lastIndex - 1] == "." && slice.last() in aliases) return true
+        if (slice.size >= 3 && slice[slice.lastIndex - 2] == "?" && slice[slice.lastIndex - 1] == "." && slice.last() in aliases) return true
         if (slice.size >= 4 &&
             slice[slice.lastIndex - 3] == "." &&
             slice[slice.lastIndex - 2] == "getRuns" &&
@@ -374,7 +375,14 @@ internal object DataRunInputs {
                 else -> -1
             }
             if (receiverEndIdx >= 0) {
-                val p1 = advancePastGroupingCloseParens(tokens, i, receiverEndIdx + 1)
+                var p1 = advancePastGroupingCloseParens(tokens, i, receiverEndIdx + 1)
+                // Support Groovy safe-navigation (`?.`) and safe-index (`?[`) operators (P1-1)
+                if (p1 < tokens.size && tokens[p1] == "?") {
+                    val afterQ = nextNonNl(tokens, p1 + 1)
+                    if (afterQ < tokens.size && tokens[afterQ] in setOf(".", "[")) {
+                        p1 = afterQ
+                    }
+                }
                 if (p1 < tokens.size) {
                     when (tokens[p1]) {
                         "." -> {
@@ -471,7 +479,7 @@ internal object DataRunInputs {
             val tok = runsOutsideData[idx]
             if (tok == "data") {
                 val nx = nextNonNl(runsOutsideData, idx + 1)
-                if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf(".", "(")) {
+                if (nx < runsOutsideData.size && runsOutsideData[nx] in setOf(".", "(", "?")) {
                     refuse("indirect data configuration")
                 }
                 if (insideNestedControlFlow && nx < runsOutsideData.size && runsOutsideData[nx] == "{") {
@@ -1000,37 +1008,56 @@ internal object DataRunInputs {
                         break
                     }
                     val body = outsideTokens.subList(p1 + 1, close)
+                    val suspiciousNestedTokens = setOf(
+                        "resources", "main", "named", "getByName", "findByName",
+                        "maybeCreate", "configureEach", "all", "matching",
+                        "srcDir", "srcDirs", "setSrcDirs"
+                    )
                     var j = 0
-                    var bodyDepth = 0
                     while (j < body.size) {
                         val bt = body[j]
-                        if (bt == "{") { bodyDepth++; j++; continue }
-                        if (bt == "}") { if (bodyDepth > 0) bodyDepth--; j++; continue }
-                        if (bodyDepth == 0) {
-                            if (bt == "main") {
-                                val mNext = nextNonNl(body, j + 1)
-                                if (mNext < body.size) {
-                                    if (body[mNext] == "{") {
-                                        val mClose = matchingClose(body, mNext, "{", "}")
-                                        if (mClose < 0) {
-                                            if (strictRefusal) refuse("unbalanced sourceSets.main block")
-                                            break
-                                        }
-                                        parseMainBlockTokens(body.subList(mNext + 1, mClose), dirs, strictRefusal)
-                                        j = mClose + 1
+                        if (bt == "main") {
+                            val mNext = nextNonNl(body, j + 1)
+                            if (mNext < body.size) {
+                                if (body[mNext] == "{") {
+                                    val mClose = matchingClose(body, mNext, "{", "}")
+                                    if (mClose < 0) {
+                                        if (strictRefusal) refuse("unbalanced sourceSets.main block")
+                                        break
+                                    }
+                                    parseMainBlockTokens(body.subList(mNext + 1, mClose), dirs, strictRefusal)
+                                    j = mClose + 1
+                                    continue
+                                } else if (body[mNext] == ".") {
+                                    val m2 = nextNonNl(body, mNext + 1)
+                                    if (m2 < body.size && body[m2] == "resources") {
+                                        j = parseResourcesContinuation(body, m2 + 1, dirs, strictRefusal)
                                         continue
-                                    } else if (body[mNext] == ".") {
-                                        val m2 = nextNonNl(body, mNext + 1)
-                                        if (m2 < body.size && body[m2] == "resources") {
-                                            j = parseResourcesContinuation(body, m2 + 1, dirs, strictRefusal)
-                                            continue
-                                        }
                                     }
                                 }
-                            } else if (bt in setOf("named", "getByName", "findByName", "maybeCreate", "configureEach", "all", "matching")) {
-                                j = handleSourceSetLookup(body, j, dirs, strictRefusal)
-                                continue
                             }
+                        } else if (bt in setOf("named", "getByName", "findByName", "maybeCreate", "configureEach", "all", "matching")) {
+                            j = handleSourceSetLookup(body, j, dirs, strictRefusal)
+                            continue
+                        } else if (bt == "{") {
+                            val nestedClose = matchingClose(body, j, "{", "}")
+                            if (nestedClose < 0) {
+                                if (strictRefusal) refuse("unbalanced nested block inside sourceSets")
+                                break
+                            }
+                            val prevIdx = prevNonNl(body, j - 1)
+                            val prevTok = body.getOrNull(prevIdx)
+                            val isStaticNamedOtherSourceSet = prevTok != null &&
+                                identifier.matches(prevTok) &&
+                                prevTok !in setOf("main", "if", "else", "for", "while", "when", "with", "configure", "tap", "apply", "try", "catch", "finally")
+                            if (strictRefusal && !isStaticNamedOtherSourceSet) {
+                                val nestedBody = body.subList(j + 1, nestedClose)
+                                if (nestedBody.any { it in suspiciousNestedTokens }) {
+                                    refuse("conditional or nested sourceSets configuration")
+                                }
+                            }
+                            j = nestedClose + 1
+                            continue
                         }
                         j++
                     }

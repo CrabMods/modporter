@@ -26,9 +26,12 @@ private val logger = KotlinLogging.logger {}
  * Pass 2: AST-based transformations using JavaParser.
  * Handles structural code changes that require understanding Java syntax.
  */
-class AstTransformPass(
-    private val mappingDb: MappingDatabase
+class AstTransformPass internal constructor(
+    private val mappingDb: MappingDatabase,
+    private val dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay?
 ) : Pass {
+    constructor(mappingDb: MappingDatabase) : this(mappingDb, null)
+
     override val name = "AST Transform"
     override val order = 2
 
@@ -62,7 +65,7 @@ class AstTransformPass(
     }
 
     private fun processFile(file: Path, parser: JavaParser, dryRun: Boolean, skipped: MutableList<String>): List<Change> {
-        val source = file.readText()
+        val source = dryRunOverlay?.readText(file) ?: file.readText()
         val parseResult = parser.parse(source)
         if (!parseResult.isSuccessful) {
             val problems = parseResult.problems.joinToString("; ") { it.verboseMessage }.ifBlank { "unknown parse failure" }
@@ -113,8 +116,12 @@ class AstTransformPass(
             ))
         }
 
-        if (!dryRun && changes.isNotEmpty()) {
-            file.writeText(cu.toString())
+        if (changes.isNotEmpty()) {
+            if (dryRun) {
+                dryRunOverlay?.put(file, cu.toString())
+            } else {
+                file.writeText(cu.toString())
+            }
         }
 
         return changes

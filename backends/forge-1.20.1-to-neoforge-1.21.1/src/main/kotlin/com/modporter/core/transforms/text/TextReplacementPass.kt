@@ -21,9 +21,12 @@ private val logger = KotlinLogging.logger {}
  * Handles package renames, class renames, and other simple substitutions.
  * Order of replacements matters (more specific patterns first).
  */
-class TextReplacementPass(
-    private val mappingDb: MappingDatabase
+class TextReplacementPass internal constructor(
+    private val mappingDb: MappingDatabase,
+    private val dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay?
 ) : Pass {
+    constructor(mappingDb: MappingDatabase) : this(mappingDb, null)
+
     override val name = "Text Replacement"
     override val order = 1
 
@@ -61,14 +64,17 @@ class TextReplacementPass(
         changes.addAll(srgRemap.changes)
         errors.addAll(srgRemap.errors)
         val sourceOverrides = if (dryRun) srgRemap.remappedSources else emptyMap()
+        if (dryRun && dryRunOverlay != null) {
+            sourceOverrides.forEach { (path, remapped) -> dryRunOverlay.put(path, remapped) }
+        }
         val creativeVariants = linkedSetOf<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>()
         val jeiPlugins = mutableListOf<Path>()
         for (file in javaFiles) {
-            val source = sourceOverrides[file] ?: file.readText()
+            val source = sourceOverrides[file] ?: dryRunOverlay?.readText(file) ?: file.readText()
             if (source.contains(".setTag(") || source.contains(".getOrCreateTagElement(")) {
                 com.modporter.core.transforms.structural.LegacyCreativeStackTags.migrate(source, creativeVariants) { owner ->
                     val sibling = file.resolveSibling("$owner.java")
-                    if (sibling in javaFiles) sourceOverrides[sibling] ?: sibling.readText() else null
+                    if (sibling in javaFiles) sourceOverrides[sibling] ?: dryRunOverlay?.readText(sibling) ?: sibling.readText() else null
                 }
             }
             if (source.contains("@JeiPlugin") && source.contains("mezz.jei.api.IModPlugin")) jeiPlugins.add(file)
@@ -159,7 +165,7 @@ class TextReplacementPass(
         creativeVariants: Set<com.modporter.core.transforms.structural.LegacyCreativeStackTags.JeiVariant>,
         initialSource: String? = null
     ): List<Change> {
-        val originalContent = initialSource ?: file.readText()
+        val originalContent = initialSource ?: dryRunOverlay?.readText(file) ?: file.readText()
         var content = postHurt?.source ?: originalContent
         val changes = mutableListOf<Change>()
         if (postHurt != null) changes += Change(file, 1, "Preserve the legacy post-hurt callback as a registered enchantment effect",
@@ -581,8 +587,12 @@ class TextReplacementPass(
         // Post-processing: clean up imports after all replacements
         content = cleanupImports(originalContent, content, changes, file)
 
-        if (!dryRun && content != originalContent) {
-            file.writeText(content)
+        if (content != originalContent) {
+            if (dryRun) {
+                dryRunOverlay?.put(file, content)
+            } else {
+                file.writeText(content)
+            }
         }
 
         return changes

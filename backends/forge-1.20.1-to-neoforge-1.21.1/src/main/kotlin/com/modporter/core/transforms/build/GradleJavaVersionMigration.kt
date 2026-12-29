@@ -3,10 +3,9 @@ package com.modporter.core.transforms.build
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.isRegularFile
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 internal class GradleJavaVersionMigration {
     private data class Rule(val pattern: Regex, val replacement: String)
@@ -20,57 +19,72 @@ internal class GradleJavaVersionMigration {
         Rule(Regex("""\b((?:source|target)Compatibility\s*=\s*)17\b"""), "$1" + "21")
     )
 
-    fun migrate(projectDir: Path, dryRun: Boolean): List<Change> {
-        val changes = mutableListOf<Change>()
+    internal fun collectCandidateBuildScripts(projectDir: Path): List<Path> {
+        val results = mutableListOf<Path>()
+        if (!Files.exists(projectDir, LinkOption.NOFOLLOW_LINKS)) return results
         Files.walk(projectDir).use { paths ->
             paths.filter { path ->
-                path.isRegularFile() &&
-                    (path.fileName.toString().endsWith(".gradle") || path.fileName.toString().endsWith(".gradle.kts")) &&
-                    isProjectBuildScript(projectDir, path)
-            }.sorted().forEach { file ->
-                val original = file.readText()
-                val executable = executableMask(original)
-                val edits = rules.flatMap { rule ->
-                    rule.pattern.findAll(executable).map { match ->
-                        Triple(match.range, match.value, rule.pattern.replace(match.value, rule.replacement))
-                    }.toList()
-                }.toMutableList()
-                val quotedCompatibility = Regex(
-                    """\b((?:source|target)Compatibility\s*=\s*)(["'])17\2"""
-                )
-                quotedCompatibility.findAll(original).forEach { match ->
-                    val executablePrefix = executable.substring(
-                        match.range.first,
-                        match.range.first + match.groupValues[1].length
-                    )
-                    if (executablePrefix.trimEnd() == match.groupValues[1].trimEnd()) {
-                        edits += Triple(
-                            match.range,
-                            match.value,
-                            match.groupValues[1] + match.groupValues[2] + "21" + match.groupValues[2]
-                        )
-                    }
-                }
-                edits.sortByDescending { it.first.first }
-                if (edits.isEmpty()) return@forEach
+                (path.fileName.toString().endsWith(".gradle") || path.fileName.toString().endsWith(".gradle.kts")) &&
+                    isProjectBuildScript(projectDir, path) &&
+                    (Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || Files.isSymbolicLink(path))
+            }.sorted().forEach { results.add(it.toAbsolutePath().normalize()) }
+        }
+        return results
+    }
 
-                var migrated = original
-                for ((range, before, after) in edits) {
-                    migrated = migrated.replaceRange(range, after)
-                    changes.add(
-                        Change(
-                            file = file,
-                            line = original.lineNumberAt(range.first),
-                            description = "Update Gradle Java target from 17 to 21",
-                            before = before,
-                            after = after,
-                            confidence = Confidence.HIGH,
-                            ruleId = "build-java-version"
-                        )
+    fun migrate(projectDir: Path, dryRun: Boolean, ownershipRoot: Path = projectDir): List<Change> {
+        val normalizedRoot = ownershipRoot.toAbsolutePath().normalize()
+        val canonicalRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull()
+        val changes = mutableListOf<Change>()
+        for (file in collectCandidateBuildScripts(projectDir)) {
+            val validationErrors = mutableListOf<String>()
+            BuildSystemPass.validateManagedBuildPath(file, normalizedRoot, canonicalRoot, validationErrors)
+            if (validationErrors.isNotEmpty()) {
+                throw IllegalStateException(validationErrors.first())
+            }
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue
+            val original = file.readText()
+            val executable = executableMask(original)
+            val edits = rules.flatMap { rule ->
+                rule.pattern.findAll(executable).map { match ->
+                    Triple(match.range, match.value, rule.pattern.replace(match.value, rule.replacement))
+                }.toList()
+            }.toMutableList()
+            val quotedCompatibility = Regex(
+                """\b((?:source|target)Compatibility\s*=\s*)(["'])17\2"""
+            )
+            quotedCompatibility.findAll(original).forEach { match ->
+                val executablePrefix = executable.substring(
+                    match.range.first,
+                    match.range.first + match.groupValues[1].length
+                )
+                if (executablePrefix.trimEnd() == match.groupValues[1].trimEnd()) {
+                    edits += Triple(
+                        match.range,
+                        match.value,
+                        match.groupValues[1] + match.groupValues[2] + "21" + match.groupValues[2]
                     )
                 }
-                if (!dryRun) file.writeText(migrated)
             }
+            edits.sortByDescending { it.first.first }
+            if (edits.isEmpty()) continue
+
+            var migrated = original
+            for ((range, before, after) in edits) {
+                migrated = migrated.replaceRange(range, after)
+                changes.add(
+                    Change(
+                        file = file,
+                        line = original.lineNumberAt(range.first),
+                        description = "Update Gradle Java target from 17 to 21",
+                        before = before,
+                        after = after,
+                        confidence = Confidence.HIGH,
+                        ruleId = "build-java-version"
+                    )
+                )
+            }
+            if (!dryRun) BuildSystemPass.writeOwnedBuildFileText(file, migrated, ownershipRoot)
         }
         return changes
     }

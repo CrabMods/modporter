@@ -55,7 +55,9 @@ internal class LegacyMigrationInventoryPrepass(
     private val sourcePreflight: LegacyMigrationSourcePreflight,
     private val sourcePlatform: LegacyMigrationSourcePlatformGate =
         LegacyMigrationSourcePlatformGate { true },
-    private val buildPreflight: ((Path) -> List<String>)? = null
+    private val buildPreflight: ((Path) -> List<String>)? = null,
+    private val dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay? = null,
+    private val resourceRootPreflight: ((Path) -> List<String>)? = null
 ) : ProjectScopedPass {
     override val name = "Legacy migration dependency inventory"
     override val order = -1
@@ -65,13 +67,19 @@ internal class LegacyMigrationInventoryPrepass(
         mutableMapOf<Path, ActiveInventory>()
     }
 
-    constructor(buildSystemPass: BuildSystemPass) : this(
+    constructor(
+        buildSystemPass: BuildSystemPass,
+        dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay? = null,
+        resourceRootPreflight: ((Path) -> List<String>)? = null
+    ) : this(
         detector = ParsedLegacyMigrationSurfaceDetector,
         inventory = ProductionLegacyMigrationInventoryDriver(buildSystemPass),
         sourceBinding = ProjectInputLegacyMigrationSourceBinding,
         sourcePreflight = ProductionLegacyMigrationSourcePreflight,
         sourcePlatform = ReviewedSourceDeclarationGate,
-        buildPreflight = buildSystemPass::preflightDataRunContract
+        buildPreflight = buildSystemPass::preflightDataRunContract,
+        dryRunOverlay = dryRunOverlay,
+        resourceRootPreflight = resourceRootPreflight
     )
 
     override fun analyze(projectDir: Path): PassResult =
@@ -81,10 +89,12 @@ internal class LegacyMigrationInventoryPrepass(
         prepare(projectDir, dryRun = false)
 
     private fun prepare(projectDir: Path, dryRun: Boolean): PassResult {
+        dryRunOverlay?.clear()
         val owner = projectDir.toAbsolutePath().normalize()
-        val dataContractErrors = buildPreflight?.invoke(owner).orEmpty()
-        if (dataContractErrors.isNotEmpty()) {
-            return PassResult(name, emptyList(), errors = dataContractErrors)
+        val preflightErrors = buildPreflight?.invoke(owner).orEmpty() +
+            resourceRootPreflight?.invoke(owner).orEmpty()
+        if (preflightErrors.isNotEmpty()) {
+            return PassResult(name, emptyList(), errors = preflightErrors.distinct())
         }
         val leaf = GradleModLayout.modModule(owner).toAbsolutePath().normalize()
         val surface = try {
@@ -180,6 +190,7 @@ internal class LegacyMigrationInventoryPrepass(
         } catch (caught: Throwable) {
             failure = caught
         } finally {
+            dryRunOverlay?.clear()
             try {
                 inventory.release(owner)
             } catch (caught: Throwable) {

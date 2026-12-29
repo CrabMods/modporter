@@ -1007,7 +1007,9 @@ class ResourceMigratorCollisionSafetyTest {
     }
 
     @Test
-    fun `missing liquid and light block assets have strict dry-run and apply parity (task-9989 P1-3)`() {
+    fun `post-pass ResourceMigrationPass API fixture for missing liquid and light block assets has strict dry-run and apply parity (task-9989 P1-3)`() {
+        // Explicit post-pass ResourceMigrationPass API unit fixture (simulates Java already rewritten
+        // to Registries.BLOCK by preceding TextReplacementPass; see native Forge full-pipeline test below).
         val project = newProject("p1-3-liquid-light-parity")
         writeFile(
             project,
@@ -1046,5 +1048,202 @@ class ResourceMigratorCollisionSafetyTest {
         assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_fluid.json").exists())
         assertTrue(project.resolve("src/main/resources/assets/probe/models/block/probe_fluid.json").exists())
         assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_light.json").exists())
+    }
+
+    @Test
+    fun `phase 8 task-10605 P0-1 P0-2 P1-1 P1-2 P1-3 P1-4 closures in ResourceMigrator`() {
+        // P0-1: source-defined block tag with .. traversal must refuse with 0 writes outside project root!
+        val escapeBase = tempDir.resolve("p8-p0-1-escape-host").createDirectories()
+        val escapeProj = escapeBase.resolve("project").createDirectories()
+        escapeProj.resolve("src/main/resources/data/probe").createDirectories()
+        writeFile(
+            escapeProj,
+            "src/main/java/com/example/EscapeTagMod.java",
+            """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.level.block.Block;
+            @Mod("probe")
+            public class EscapeTagMod {
+                public static final TagKey<Block> ESC =
+                    BlockTags.create(ResourceLocation.fromNamespaceAndPath("probe", "../../../../../../escaped_tag"));
+            }
+            """.trimIndent() + "\n"
+        )
+        val escDry = runViaRulePackProvider(escapeProj, dryRun = true)
+        val escApply = runViaRulePackProvider(escapeProj, dryRun = false)
+        assertTrue(escDry.errors.any { "unsafe path segments" in it || "escapes project root" in it }, "${escDry.errors}")
+        assertDryRunApplyParity(escDry, escApply)
+        assertFalse(escapeBase.resolve("escaped_tag.json").exists(), "Must NEVER create file outside project root!")
+
+        // P0-2: post-publish ancestor swap inside afterTempPublishHook must refuse before Files.deleteIfExists(temp)!
+        val extTempDir = tempDir.resolve("p8-p0-2-external-temp").createDirectories()
+        val p02Proj = newProject("p8-p0-2-after-publish-ancestor-swap")
+        writeFile(p02Proj, "src/main/resources/data/forge/tags/items/ore_probe.json", """{"values":["probe:a"]}""" + "\n")
+        val targetTag = p02Proj.resolve("src/main/resources/data/c/tags/item/ore_probe.json").toAbsolutePath().normalize()
+        val p02Pass = ResourceMigrationPass(db)
+        p02Pass.afterTempPublishHook = { published ->
+            if (published.toAbsolutePath().normalize() == targetTag) {
+                val parent = targetTag.parent
+                Files.walk(parent).sorted(Comparator.reverseOrder()).forEach(Files::delete)
+                Files.createSymbolicLink(parent, extTempDir)
+            }
+        }
+        val p02Thrown = runCatching { p02Pass.apply(p02Proj) }
+        assertTrue(
+            p02Thrown.isFailure || p02Thrown.getOrNull()?.errors?.isNotEmpty() == true,
+            "Post-publish ancestor symlink swap must fail loudly before temp cleanup!"
+        )
+        assertTrue(treeManifest(extTempDir).isEmpty(), "External directory must remain untouched!")
+
+        // P1-1: Invalid UTF-8 data JSON must refuse pre-write identically in dry-run and apply!
+        val utf8Proj = newProjectNoLayoutOp("p8-p1-1-invalid-utf8")
+        val badUtf8File = utf8Proj.resolve("src/main/resources/data/c/tags/item/bad_utf8.json")
+        badUtf8File.parent.createDirectories()
+        Files.write(badUtf8File, byteArrayOf(0x7B, 0xFF.toByte(), 0xFE.toByte(), 0x7D))
+        val beforeUtf8 = treeManifest(utf8Proj)
+        val utf8Dry = runViaRulePackProvider(utf8Proj, dryRun = true)
+        val utf8Apply = runViaRulePackProvider(utf8Proj, dryRun = false)
+        assertTrue(utf8Dry.errors.any { "malformed UTF-8" in it }, "${utf8Dry.errors}")
+        assertDryRunApplyParity(utf8Dry, utf8Apply)
+        assertEquals(beforeUtf8, treeManifest(utf8Proj))
+
+        // P1-2: Signed \u+041 JSON escape must refuse pre-write!
+        val signedEscProj = newProjectNoLayoutOp("p8-p1-2-signed-unicode")
+        writeFile(signedEscProj, "src/main/resources/data/c/tags/item/signed.json", """{"\u+041":["probe:a"]}""" + "\n")
+        val beforeSigned = treeManifest(signedEscProj)
+        val signedDry = runViaRulePackProvider(signedEscProj, dryRun = true)
+        val signedApply = runViaRulePackProvider(signedEscProj, dryRun = false)
+        assertTrue(signedDry.errors.any { "invalid \\u escape" in it }, "${signedDry.errors}")
+        assertDryRunApplyParity(signedDry, signedApply)
+        assertEquals(beforeSigned, treeManifest(signedEscProj))
+
+        // P1-3a: Global loot modifier with both conditions & neoforge:conditions refuses pre-write!
+        val glmProj = newProjectNoLayoutOp("p8-p1-3-glm-dup-key")
+        writeFile(
+            glmProj,
+            "src/main/resources/data/probe/loot_modifiers/add_drop.json",
+            """{"type":"probe:add","conditions":[{"condition":"minecraft:survives_explosion"}],"neoforge:conditions":[{"condition":"minecraft:killed_by_player"}]}""" + "\n"
+        )
+        val beforeGlm = treeManifest(glmProj)
+        val glmDry = runViaRulePackProvider(glmProj, dryRun = true)
+        val glmApply = runViaRulePackProvider(glmProj, dryRun = false)
+        assertTrue(glmDry.errors.any { "duplicate key 'conditions' after global loot modifier rename" in it }, "${glmDry.errors}")
+        assertDryRunApplyParity(glmDry, glmApply)
+        assertEquals(beforeGlm, treeManifest(glmProj))
+
+        // P1-3b: Nested advancement trigger with both conditions & neoforge:conditions refuses pre-write!
+        val advProj = newProjectNoLayoutOp("p8-p1-3-adv-dup-key")
+        writeFile(
+            advProj,
+            "src/main/resources/data/probe/advancement/root.json",
+            """{"criteria":{"c":{"trigger":"minecraft:impossible","conditions":{},"neoforge:conditions":{}}}}""" + "\n"
+        )
+        val beforeAdv = treeManifest(advProj)
+        val advDry = runViaRulePackProvider(advProj, dryRun = true)
+        val advApply = runViaRulePackProvider(advProj, dryRun = false)
+        assertTrue(advDry.errors.any { "duplicate key 'conditions' after advancement condition rename" in it }, "${advDry.errors}")
+        assertDryRunApplyParity(advDry, advApply)
+        assertEquals(beforeAdv, treeManifest(advProj))
+
+        // P1-4: Existing tags/blocks/custom_blocks.json scheduled to become tags/block/custom_blocks.json
+        // must NOT produce a spurious dry-run-only res-source-defined-block-tag change!
+        val tagParityProj = newProject("p8-p1-4-plural-block-tag-dry-parity")
+        writeFile(tagParityProj, "src/main/resources/data/probe/tags/blocks/custom_blocks.json", """{"values":["minecraft:stone"]}""" + "\n")
+        writeFile(
+            tagParityProj,
+            "src/main/java/com/example/TagParityMod.java",
+            """
+            package com.example;
+            import net.minecraft.resources.ResourceLocation;
+            import net.minecraft.tags.BlockTags;
+            import net.minecraft.tags.TagKey;
+            import net.minecraft.world.level.block.Block;
+            @Mod("probe")
+            public class TagParityMod {
+                public static final TagKey<Block> CUSTOM =
+                    BlockTags.create(ResourceLocation.fromNamespaceAndPath("probe", "custom_blocks"));
+            }
+            """.trimIndent() + "\n"
+        )
+        val tagDry = runViaRulePackProvider(tagParityProj, dryRun = true)
+        val tagApply = runViaRulePackProvider(tagParityProj, dryRun = false)
+        assertTrue(tagDry.errors.isEmpty(), "${tagDry.errors}")
+        assertFalse(tagDry.changes.any { it.ruleId == "res-source-defined-block-tag" }, "Dry-run must see planned plural->singular move!")
+        assertDryRunApplyParity(tagDry, tagApply)
+    }
+
+    @Test
+    fun `phase 8 unmodified native Forge 1201 DeferredRegister ForgeRegistries BLOCKS and MOD_ID full pipeline parity and negative controls`() {
+        // Exact unmodified native Forge 1.20.1 registration shape (preserved verbatim from p7v2,
+        // NEVER reshaped!) PLUS unrelated same-name register negative controls.
+        val nativeJava = """
+            package com.example;
+            import net.minecraft.world.level.block.Block;
+            import net.minecraft.world.level.block.LightBlock;
+            import net.minecraft.world.level.block.LiquidBlock;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.registries.DeferredRegister;
+            import net.minecraftforge.registries.ForgeRegistries;
+            import net.minecraftforge.registries.RegistryObject;
+            @Mod("probe")
+            public class ProbeBlocks {
+                public static final String MOD_ID = "probe";
+                public static final DeferredRegister<Block> BLOCKS =
+                    DeferredRegister.create(ForgeRegistries.BLOCKS, MOD_ID);
+                public static final RegistryObject<LiquidBlock> PROBE_FLUID =
+                    BLOCKS.register("probe_fluid", () -> new LiquidBlock(null, null));
+                public static final RegistryObject<LightBlock> PROBE_LIGHT =
+                    BLOCKS.register("probe_light", () -> new LightBlock(null));
+                public static void unrelatedNegativeControls(Helper helper, OtherRegistry OTHER) {
+                    helper.BLOCKS.register("unrelated_fluid", () -> new LiquidBlock(null, null));
+                    OTHER.register("unrelated_light", () -> new LightBlock(null));
+                }
+            }
+        """.trimIndent() + "\n"
+
+        val project = newProject("p8-native-forge-full-pipeline-parity")
+        writeFile(project, "src/main/java/com/example/ProbeBlocks.java", nativeJava)
+        val before = treeManifest(project)
+
+        val provider = Forge1201ToNeo1211RulePackProvider()
+        val route = requireNotNull(MigrationRoutes.get("forge-1.20.1-to-neoforge-1.21.1"))
+        val ctx = MigrationContext(route, PlatformProfiles.get(route.source), PlatformProfiles.get(route.target))
+        val dryRes = Pipeline(provider.create(ctx, PipelineOptions(offline = true), db), dryRun = true, migrationContext = ctx).run(project)
+        assertEquals(before, treeManifest(project), "Full-pipeline dry-run must perform 0 writes on disk!")
+        assertTrue(dryRes.passResults.all { it.errors.isEmpty() }, "${dryRes.passResults}")
+
+        val applyRes = Pipeline(provider.create(ctx, PipelineOptions(offline = true), db), dryRun = false, migrationContext = ctx).run(project)
+        assertTrue(applyRes.passResults.all { it.errors.isEmpty() }, "${applyRes.passResults}")
+
+        val dryPassSummary = dryRes.passResults.map { Triple(it.passName, it.changes.mapNotNull { c -> c.ruleId }.sorted(), it.errors) }
+        val applyPassSummary = applyRes.passResults.map { Triple(it.passName, it.changes.mapNotNull { c -> c.ruleId }.sorted(), it.errors) }
+        assertEquals(dryPassSummary, applyPassSummary, "Full pipeline must have 100% ALL-PASS dry-run == apply parity on native Forge 1.20.1!")
+
+        val resRuleIds = applyRes.passResults.first { it.passName == "Resource Migration" }.changes.mapNotNull { it.ruleId }.toSet()
+        assertTrue("res-liquid-blockstate-level-variants" in resRuleIds, "$resRuleIds")
+        assertTrue("res-liquid-block-model" in resRuleIds, "$resRuleIds")
+        assertTrue("res-light-blockstate-level-variants" in resRuleIds, "$resRuleIds")
+
+        assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_fluid.json").exists())
+        assertTrue(project.resolve("src/main/resources/assets/probe/models/block/probe_fluid.json").exists())
+        assertTrue(project.resolve("src/main/resources/assets/probe/blockstates/probe_light.json").exists())
+        assertFalse(project.resolve("src/main/resources/assets/probe/blockstates/unrelated_fluid.json").exists(), "helper.BLOCKS.register must NOT match!")
+        assertFalse(project.resolve("src/main/resources/assets/probe/blockstates/unrelated_light.json").exists(), "OTHER.register must NOT match!")
+
+        // Existing custom complete liquid blockstate/model must NOT be overwritten!
+        val keepProj = newProject("p8-native-forge-existing-resource-non-overwrite")
+        writeFile(keepProj, "src/main/java/com/example/ProbeBlocks.java", nativeJava)
+        val customModel = """{"textures":{"particle":"probe:block/custom_fluid_still"}}""" + "\n"
+        val fullLevels = (0..15).joinToString(",") { "\"level=$it\":{\"model\":\"probe:block/custom_fluid\"}" }
+        val customBlockstate = """{"variants":{$fullLevels}}""" + "\n"
+        writeFile(keepProj, "src/main/resources/assets/probe/models/block/probe_fluid.json", customModel)
+        writeFile(keepProj, "src/main/resources/assets/probe/blockstates/probe_fluid.json", customBlockstate)
+        val keepApply = Pipeline(provider.create(ctx, PipelineOptions(offline = true), db), dryRun = false, migrationContext = ctx).run(keepProj)
+        assertTrue(keepApply.passResults.all { it.errors.isEmpty() }, "${keepApply.passResults}")
+        assertEquals(customModel, keepProj.resolve("src/main/resources/assets/probe/models/block/probe_fluid.json").readText())
+        assertEquals(customBlockstate, keepProj.resolve("src/main/resources/assets/probe/blockstates/probe_fluid.json").readText())
     }
 }

@@ -1223,4 +1223,243 @@ class DataRunInputsTest {
         assertFalse("src/minecraft_version/out" in propOut, propOut)
         assertValidGroovyAst(propOut, "p6_p1_5_quoted_property")
     }
+
+    @Test
+    fun `phase 8 task-10224 P0-1 and P1-6 reject symlinked extra gradle and buildSrc scripts and roll back completely`() {
+        // P0-1a: extra .gradle script symlink -> external file must refuse pre-write with external untouched!
+        val externalDir = root.resolve("p8_external_target").createDirectories()
+        val extExtraGradle = externalDir.resolve("evil-java.gradle").apply {
+            writeText("java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }\n")
+        }
+        val extraSymlinkProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/generated/resources')"),
+            includeSettings = true
+        )
+        val gradleSub = extraSymlinkProj.resolve("gradle").createDirectories()
+        Files.createSymbolicLink(gradleSub.resolve("java.gradle"), extExtraGradle)
+        val beforeExtraProj = snapshotProject(extraSymlinkProj)
+        val extraDry = runFullForgePipeline(extraSymlinkProj, dryRun = true)
+        val extraApply = runFullForgePipeline(extraSymlinkProj, dryRun = false)
+        assertTrue(extraDry.passResults.flatMap { it.errors }.any { "symbolic link" in it }, "${extraDry.passResults}")
+        assertTrue(extraApply.passResults.flatMap { it.errors }.any { "symbolic link" in it }, "${extraApply.passResults}")
+        assertEquals(beforeExtraProj, snapshotProject(extraSymlinkProj))
+        assertEquals("java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }\n", extExtraGradle.readText())
+
+        // P0-1b: buildSrc/build.gradle.kts symlink -> external file must refuse pre-write!
+        val extBuildSrc = externalDir.resolve("evil-buildsrc.gradle.kts").apply {
+            writeText("dependencies { implementation(\"net.minecraftforge.gradle:ForgeGradle:6.0.24\") }\n")
+        }
+        val buildSrcProj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/generated/resources')"),
+            includeSettings = true
+        )
+        val buildSrcDir = buildSrcProj.resolve("buildSrc").createDirectories()
+        Files.createSymbolicLink(buildSrcDir.resolve("build.gradle.kts"), extBuildSrc)
+        val beforeBuildSrcProj = snapshotProject(buildSrcProj)
+        val buildSrcRes = runFullForgePipeline(buildSrcProj, dryRun = false)
+        assertTrue(buildSrcRes.passResults.flatMap { it.errors }.any { "symbolic link" in it }, "${buildSrcRes.passResults}")
+        assertEquals(beforeBuildSrcProj, snapshotProject(buildSrcProj))
+        assertEquals("dependencies { implementation(\"net.minecraftforge.gradle:ForgeGradle:6.0.24\") }\n", extBuildSrc.readText())
+
+        // P1-6: root gradle.properties write failure must roll back BOTH buildSrc/build.gradle.kts AND extra gradle/java.gradle!
+        val rollbackProj = root.resolve("p8_p1_6_rollback_buildsrc_and_extra").createDirectories()
+        rollbackProj.resolve("settings.gradle").writeText("rootProject.name = 'multi'\ninclude('forge')\n")
+        rollbackProj.resolve("gradle.properties").writeText("mod_id=sample\nmc_version=1.20.1\nforge_version=47.2.0\n")
+        val bsDir = rollbackProj.resolve("buildSrc").createDirectories()
+        val origBuildSrc = "repositories {\n    mavenCentral()\n}\ndependencies {\n    implementation(\"net.minecraftforge.gradle:ForgeGradle:6.0.24\")\n}\n"
+        bsDir.resolve("build.gradle.kts").writeText(origBuildSrc)
+        val extraDir = rollbackProj.resolve("forge/gradle").createDirectories()
+        val origExtra = "java { toolchain { languageVersion = JavaLanguageVersion.of(17) } }\n"
+        extraDir.resolve("java.gradle").writeText(origExtra)
+        val modDir = rollbackProj.resolve("forge")
+        modDir.resolve("build.gradle").writeText(
+            script("args '--mod', mod_id, '--server', '--output', file('src/generated/resources')")
+        )
+        val beforeRollback = snapshotProject(rollbackProj)
+        val rootProps = rollbackProj.resolve("gradle.properties")
+        val isPosix = rootProps.fileSystem.supportedFileAttributeViews().contains("posix")
+        if (isPosix) {
+            Files.setPosixFilePermissions(
+                rootProps,
+                java.nio.file.attribute.PosixFilePermissions.fromString("r--r--r--")
+            )
+            try {
+                val rbRes = BuildSystemPass().apply(rollbackProj)
+                assertTrue(rbRes.errors.any { "Failed to transform gradle.properties" in it }, "${rbRes.errors}")
+                assertTrue(rbRes.changes.isEmpty(), "Failed pass must report 0 changes after rollback: ${rbRes.changes}")
+                assertEquals(origBuildSrc, bsDir.resolve("build.gradle.kts").readText(), "buildSrc/build.gradle.kts must roll back!")
+                assertEquals(origExtra, extraDir.resolve("java.gradle").readText(), "forge/gradle/java.gradle must roll back!")
+                assertEquals(beforeRollback, snapshotProject(rollbackProj), "Complete multi-project tree must roll back cleanly!")
+            } finally {
+                Files.setPosixFilePermissions(
+                    rootProps,
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-r--r--")
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `phase 8 task-10224 P1-1 through P1-5 parser, Kotlin Action, semicolon mods, conditional sourceSets, and multiline property`() {
+        // P1-1: Groovy safe-navigation `minecraft.runs?.getByName('data').args '--all'` refuses pre-write!
+        val safeNavProj = createMultiFileProject("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft { mappings channel: 'official', version: '1.20.1' }
+            minecraft.runs?.getByName('data').args '--all'
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent(), includeSettings = true)
+        val beforeSafeNav = snapshotProject(safeNavProj)
+        val safeNavRes = runFullForgePipeline(safeNavProj, dryRun = false)
+        assertTrue(safeNavRes.passResults.flatMap { it.errors }.any { "Cannot prove data run inputs" in it }, "${safeNavRes.passResults}")
+        assertEquals(beforeSafeNav, snapshotProject(safeNavProj))
+
+        // P1-2: Kotlin Action with one-line `args(...); property(...)` AND separately declared top-level Action!
+        val ktProj = root.resolve("p8_p1_2_kotlin_oneline_and_toplevel_action").createDirectories()
+        val ktMod = ktProj.resolve("forge").createDirectories()
+        ktProj.resolve("settings.gradle.kts").writeText("rootProject.name = \"multi\"\ninclude(\"forge\")\n")
+        ktMod.resolve("src/main/resources/META-INF").createDirectories()
+        ktMod.resolve("src/main/resources/META-INF/mods.toml").writeText("modLoader=\"javafml\"\n[[mods]]\nmodId=\"sample\"\n")
+        ktMod.resolve("src/main/java/com/example/sample").createDirectories()
+        ktMod.resolve("src/main/java/com/example/sample/SampleMod.java").writeText(
+            "package com.example.sample;\nimport net.minecraftforge.fml.common.Mod;\n@Mod(\"sample\")\npublic class SampleMod {}\n"
+        )
+        ktMod.resolve("build.gradle.kts").writeText("""
+            import net.minecraftforge.gradle.userdev.UserDevExtension
+            import net.minecraftforge.gradle.common.util.RunConfig
+            import org.gradle.api.Action
+            plugins { id("net.minecraftforge.gradle") }
+            val topLevelClientConfig = Action<RunConfig> {
+                args("--username", "dev"); property("k", "v")
+            }
+            configure<UserDevExtension>() {
+                runs {
+                    create("client", topLevelClientConfig)
+                }
+            }
+            dependencies { "minecraft"("net.minecraftforge:forge:1.20.1-47.2.0") }
+        """.trimIndent() + "\n")
+        val ktRes = BuildSystemPass().apply(ktProj)
+        assertTrue(ktRes.errors.isEmpty(), "Kotlin one-line & top-level Action must migrate cleanly: ${ktRes.errors}")
+        val ktOut = ktMod.resolve("build.gradle.kts").readText()
+        assertContains(ktOut, """programArguments.addAll("--username", "dev")""")
+        assertContains(ktOut, """systemProperty("k", "v")""")
+        assertFalse("topLevelClientConfig" in ktOut, "Consumed top-level Action<RunConfig> should be removed: $ktOut")
+
+        // P1-3: Semicolons surrounding mods block in `minecraft.runs.data { mods { ... }; }` admit AND migrate cleanly!
+        val semiProj = root.resolve("p8_p1_3_semicolon_mods").createDirectories()
+        semiProj.resolve("build.gradle").writeText("""
+            plugins { id 'net.minecraftforge.gradle' version '[6.0,6.2)' }
+            minecraft { mappings channel: 'official', version: '1.20.1' }
+            minecraft.runs.data { mods { sample { source sourceSets.main } }; }
+            dependencies { minecraft 'net.minecraftforge:forge:1.20.1-47.2.0' }
+        """.trimIndent() + "\n")
+        val semiRes = BuildSystemPass().apply(semiProj)
+        assertTrue(semiRes.errors.isEmpty(), "Semicolon after mods block must migrate cleanly: ${semiRes.errors}")
+        assertContains(semiProj.resolve("build.gradle").readText(), "sourceSet(sourceSets.main)")
+
+        // P1-4: Conditional `if (true) { named('main', { resources.setSrcDirs(['wrong']) }) }` inside sourceSets refuses pre-write!
+        val condSsProj = createMultiFileProject(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/datagen/generated')",
+                extra = "sourceSets { if (true) { named('main', { resources.setSrcDirs(['wrong']) }) } }"
+            ),
+            includeSettings = true
+        )
+        val beforeCondSs = snapshotProject(condSsProj)
+        val condSsRes = runFullForgePipeline(condSsProj, dryRun = false)
+        assertTrue(
+            condSsRes.passResults.flatMap { it.errors }.any { "conditional or nested sourceSets configuration" in it },
+            "Conditional sourceSets block must refuse pre-write: ${condSsRes.passResults.flatMap { it.errors }}"
+        )
+        assertEquals(beforeCondSs, snapshotProject(condSsProj))
+
+        // P1-5: Multiline `project.property(\n 'mc_version'\n)` migrates, while unrelated `myConfig.property('mc_version')` is untouched!
+        val mlPropProj = root.resolve("p8_p1_5_multiline_and_receiver").createDirectories()
+        mlPropProj.resolve("gradle.properties").writeText("mod_id=sample\nmc_version=1.20.1\nforge_version=47.2.0\n")
+        mlPropProj.resolve("build.gradle").writeText(
+            script(
+                "args '--mod', mod_id, '--server', '--output', file('src/mc_version/out')",
+                extra = """
+                    def ml = project.property(
+                        'mc_version'
+                    )
+                    def foreign1 = myConfig.property('mc_version')
+                    def foreign2 = customMap.properties['mc_version']
+                """.trimIndent()
+            )
+        )
+        val mlRes = BuildSystemPass().apply(mlPropProj)
+        assertTrue(mlRes.errors.isEmpty(), mlRes.errors.joinToString())
+        val mlOut = mlPropProj.resolve("build.gradle").readText()
+        assertContains(mlOut, "def ml = project.property(\n    'minecraft_version'\n)")
+        assertContains(mlOut, "def foreign1 = myConfig.property('mc_version')")
+        assertContains(mlOut, "def foreign2 = customMap.properties['mc_version']")
+        assertValidGroovyAst(mlOut, "p8_p1_5_multiline_and_receiver")
+    }
+
+    @Test
+    fun `phase 8 P2-1 DryRunSourceOverlay achieves exact all-pass dry-run and apply parity without touching Pipeline`() {
+        val proj = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/generated/resources')"),
+            includeSettings = true
+        )
+        // Forge 1.20.1 @Mod class with MinecraftForge.EVENT_BUS.register(this) + mod-bus @SubscribeEvent
+        // Previously caused Structural Refactor dry=3 vs apply=1 mismatch!
+        val javaDir = proj.resolve("src/main/java/com/example").createDirectories()
+        javaDir.resolve("SampleMod.java").writeText("""
+            package com.example;
+            import net.minecraftforge.common.MinecraftForge;
+            import net.minecraftforge.eventbus.api.SubscribeEvent;
+            import net.minecraftforge.fml.common.Mod;
+            import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent;
+            @Mod("sample")
+            public class SampleMod {
+                public SampleMod() {
+                    MinecraftForge.EVENT_BUS.register(this);
+                }
+                @SubscribeEvent
+                public void onSetup(FMLCommonSetupEvent event) {}
+            }
+        """.trimIndent() + "\n")
+        val before = snapshotProject(proj)
+
+        val dry = runFullForgePipeline(proj, dryRun = true)
+        assertEquals(before, snapshotProject(proj), "dry-run must perform 0 writes on disk!")
+        assertTrue(dry.passResults.all { it.errors.isEmpty() }, "${dry.passResults}")
+
+        val apply = runFullForgePipeline(proj, dryRun = false)
+        assertTrue(apply.passResults.all { it.errors.isEmpty() }, "${apply.passResults}")
+
+        val drySummary = dry.passResults.map { r ->
+            Triple(r.passName, r.changes.mapNotNull { it.ruleId }.sorted(), r.errors)
+        }
+        val applySummary = apply.passResults.map { r ->
+            Triple(r.passName, r.changes.mapNotNull { it.ruleId }.sorted(), r.errors)
+        }
+        assertEquals(drySummary, applySummary, "ALL passes must have exact dry-run == apply parity via DryRunSourceOverlay!")
+        val structDry = dry.passResults.first { it.passName == "Structural Refactor" }
+        val structApply = apply.passResults.first { it.passName == "Structural Refactor" }
+        assertEquals(structApply.changeCount, structDry.changeCount, "Structural Refactor change count must match exactly")
+        assertEquals(1, structApply.changes.count { it.ruleId == "struct-remove-empty-eventbus-register" })
+    }
+
+    @Test
+    fun `phase 8 pre-existing non-empty independent output directory refuses copy with sentinel untouched`() {
+        val src = createMultiFileProject(
+            script("args '--mod', mod_id, '--server', '--output', file('src/generated/resources')"),
+            includeSettings = true
+        )
+        val nonEmptyOut = root.resolve("p8_nonempty_output").createDirectories()
+        val sentinel = nonEmptyOut.resolve("SENTINEL_DO_NOT_TOUCH.txt")
+        sentinel.writeText("precious-existing-user-data\n")
+        val beforeOut = snapshotProject(nonEmptyOut)
+        val beforeSrc = snapshotProject(src)
+
+        val ex = assertFailsWith<IllegalArgumentException> {
+            com.modporter.core.pipeline.ProjectCopy.copy(src, nonEmptyOut)
+        }
+        assertContains(ex.message.orEmpty(), "Output directory must be empty")
+        assertEquals(beforeOut, snapshotProject(nonEmptyOut), "Non-empty output dir & sentinel must be completely untouched!")
+        assertEquals(beforeSrc, snapshotProject(src), "Source project must be untouched!")
+    }
 }

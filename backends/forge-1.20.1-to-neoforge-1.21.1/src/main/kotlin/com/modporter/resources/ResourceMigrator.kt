@@ -197,6 +197,49 @@ class ResourceMigrationPass(
 
     internal var layoutMutationHook: ((Path) -> Unit)? = null
     internal var afterTempPublishHook: ((Path) -> Unit)? = null
+    internal var dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay? = null
+
+    private fun Path.readText(): String = dryRunOverlay?.readText(this) ?: Files.readString(this)
+
+    private fun readJavaSourceText(file: Path): String = dryRunOverlay?.readText(file) ?: Files.readString(file)
+
+    /**
+     * Project-level pre-write gate for symlinked resource roots and escaping ancestors (called by
+     * `LegacyMigrationInventoryPrepass` at order = -1 so no earlier Java/build pass mutates files
+     * when a resource root symlink is present).
+     */
+    internal fun preflightResourceRootSymlinks(projectDir: Path): List<String> {
+        val blockers = mutableListOf<String>()
+        val moduleDir = com.modporter.core.pipeline.GradleModLayout.modModule(projectDir)
+        val roots = linkedSetOf(projectDir, moduleDir)
+        for (root in roots) {
+            val normalizedProjectRoot = root.toAbsolutePath().normalize()
+            val canonicalProjectRoot = runCatching { normalizedProjectRoot.toRealPath() }.getOrNull()
+            for (rawResourceDir in findResourceDirs(root)) {
+                val normalizedResourceDir = rawResourceDir.toAbsolutePath().normalize()
+                validateAncestorChain(
+                    normalizedResourceDir,
+                    normalizedProjectRoot,
+                    canonicalProjectRoot,
+                    normalizedResourceDir.toString(),
+                    blockers
+                )
+                if (Files.isSymbolicLink(normalizedResourceDir)) {
+                    blockers.add("Resource migration refused: resource root $normalizedResourceDir is a symbolic link")
+                } else if (Files.exists(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS) &&
+                    !Files.isDirectory(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS)
+                ) {
+                    blockers.add("Resource migration refused: resource root $normalizedResourceDir is not a directory")
+                } else if (canonicalProjectRoot != null && Files.exists(normalizedResourceDir, LinkOption.NOFOLLOW_LINKS)) {
+                    val realRoot = runCatching { normalizedResourceDir.toRealPath() }.getOrNull()
+                    if (realRoot == null || !realRoot.startsWith(canonicalProjectRoot)) {
+                        blockers.add("Resource migration refused: resource root $normalizedResourceDir resolves outside project root")
+                    }
+                }
+            }
+        }
+        return blockers.distinct()
+    }
 
     override fun analyze(projectDir: Path): PassResult = processResources(projectDir, dryRun = true)
     override fun apply(projectDir: Path): PassResult = processResources(projectDir, dryRun = false)
@@ -252,7 +295,14 @@ class ResourceMigrationPass(
                 } else null
                 transformDataJsonFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
                 transformDataFunctionFiles(dataDir, projectDir, changes, errors, dryRun = dryRun, virtualDataFiles = virtualData)
-                generateMissingSourceDefinedBlockTags(projectDir, resourceDir, changes, errors, dryRun)
+                generateMissingSourceDefinedBlockTags(
+                    projectDir,
+                    resourceDir,
+                    changes,
+                    errors,
+                    dryRun,
+                    postLayoutDataFiles = if (dryRun) layoutPlan.postLayoutDataFiles else null
+                )
                 migrateBannerPatternDataResources(projectDir, dataDir, changes, errors, dryRun)
                 migrateMuseumExhibits(projectDir, dataDir, changes, errors, dryRun) { item -> museumItemRegistry.blockEntityType(item) }
             }
@@ -520,6 +570,12 @@ class ResourceMigrationPass(
     ) {
         val normalizedRoot = projectRoot.toAbsolutePath().normalize()
         val normalizedPath = path.toAbsolutePath().normalize()
+        // P0-1 (task-10605): Unconditionally reject any path escaping the normalized project root
+        // (e.g. via `..` segments in generated resource paths) BEFORE walking ancestors.
+        if (!normalizedPath.startsWith(normalizedRoot)) {
+            blockers.add("Resource migration refused: path $normalizedPath of $label escapes project root")
+            return
+        }
         var cursor: Path? = normalizedPath.parent
         var nearestExisting: Path? = null
         while (cursor != null) {
@@ -537,7 +593,7 @@ class ResourceMigrationPass(
             if (cursor == normalizedRoot) break
             cursor = cursor.parent
         }
-        if (canonicalProjectRoot != null && nearestExisting != null && normalizedPath.startsWith(normalizedRoot)) {
+        if (canonicalProjectRoot != null && nearestExisting != null) {
             val realNearest = runCatching { nearestExisting.toRealPath() }.getOrNull()
             if (realNearest == null || !realNearest.startsWith(canonicalProjectRoot)) {
                 blockers.add(
@@ -773,12 +829,18 @@ class ResourceMigrationPass(
                 }
                 postLayoutDataFiles[dataDir] = sortedPostLayout
 
-                // P1-1: Strict RFC-8259 validation across ALL data/*.json files pre-write:
-                // rejects leading UTF-8 BOM, trailing garbage after root JSON value, duplicate object keys,
-                // AND post-rename key collisions (e.g. distinct "conditions" + "neoforge:conditions" colliding after rename).
+                // P1-1 & P1-3 (task-10605): Strict UTF-8 + RFC-8259 validation across ALL data/*.json files pre-write:
+                // rejects invalid UTF-8, leading UTF-8 BOM, trailing garbage after root JSON value, duplicate object keys,
+                // AND post-rename key collisions (recipes/conditions, loot tables, global loot modifiers, AND nested advancements).
                 for ((path, bytes) in sortedPostLayout) {
                     if (!path.toString().endsWith(".json")) continue
-                    val text = decodeUtf8Strict(bytes) ?: continue
+                    val text = decodeUtf8Strict(bytes)
+                    if (text == null) {
+                        blockers.add(
+                            "Resource migration refused [res-json-strict] $path: malformed UTF-8 in JSON $path"
+                        )
+                        continue
+                    }
                     val strictErr = validateStrictRfc8259Json(text)
                     if (strictErr != null) {
                         if (blockers.none { path.toString() in it && strictErr in it }) {
@@ -792,6 +854,26 @@ class ResourceMigrationPass(
                     val isAdv = fp.contains("/advancement/")
                     val isLt = fp.contains("/loot_table/") || fp.contains("/loot_tables/")
                     val isLm = fp.contains("/loot_modifiers/") && !fp.endsWith("/global_loot_modifiers.json")
+                    if (isLm && text.contains("\"neoforge:conditions\"") && text.contains("\"conditions\"")) {
+                        val parsed = parseResourceJson(text)
+                        val collision = parsed?.let { findPostRenameAdvancementOrGlmCollision(it, isAdvancement = false) }
+                        if (collision != null) {
+                            blockers.add(
+                                "Resource migration refused [res-json-post-rename-duplicate-key] $path: $collision in $path"
+                            )
+                            continue
+                        }
+                    }
+                    if (isAdv && text.contains("\"neoforge:conditions\"") && text.contains("\"conditions\"")) {
+                        val parsed = parseResourceJson(text)
+                        val collision = parsed?.let { findPostRenameAdvancementOrGlmCollision(it, isAdvancement = true) }
+                        if (collision != null) {
+                            blockers.add(
+                                "Resource migration refused [res-json-post-rename-duplicate-key] $path: $collision in $path"
+                            )
+                            continue
+                        }
+                    }
                     if (isLt && text.contains("\"neoforge:conditions\"")) {
                         val renamed = text.replace("\"neoforge:conditions\"", "\"conditions\"")
                         val postErr = validateStrictRfc8259Json(renamed)
@@ -1156,8 +1238,11 @@ class ResourceMigrationPass(
                             't' -> sb.append('\t')
                             'u' -> {
                                 if (pos + 4 > len) return null to "truncated \\u escape in JSON string"
-                                val code = text.substring(pos, pos + 4).toIntOrNull(16)
-                                    ?: return null to "invalid \\u escape in JSON string"
+                                val hex = text.substring(pos, pos + 4)
+                                if (!hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                                    return null to "invalid \\u escape in JSON string"
+                                }
+                                val code = hex.toInt(16)
                                 sb.append(code.toChar())
                                 pos += 4
                             }
@@ -1604,6 +1689,9 @@ class ResourceMigrationPass(
             onPublished?.invoke()
             afterTempPublishHook?.invoke(target)
         } finally {
+            // P0-2 (task-10605): Revalidate owned ancestor chain right before deleting temp file so
+            // post-publish ancestor replacement can never redirect Files.deleteIfExists(temp) outside root.
+            prePublishCheck?.invoke()
             Files.deleteIfExists(temp)
         }
     }
@@ -1640,6 +1728,8 @@ class ResourceMigrationPass(
             onPublished?.invoke(currentBytes)
             afterTempPublishHook?.invoke(target)
         } finally {
+            // P0-2 (task-10605): Revalidate owned ancestor chain right before temp cleanup.
+            prePublishCheck?.invoke()
             Files.deleteIfExists(temp)
         }
     }
@@ -1894,7 +1984,7 @@ class ResourceMigrationPass(
 
         val javaSources = srcDir.toFile().walkTopDown()
             .filter { it.isFile && it.extension == "java" }
-            .map { it.toPath() to it.readText() }
+            .map { it.toPath() to readJavaSourceText(it.toPath()) }
             .toList()
         if (javaSources.isEmpty()) return
 
@@ -1956,12 +2046,21 @@ class ResourceMigrationPass(
             projectDir.resolve("src/generated/resources")
         ).any { root -> root.resolve("data/${key.modId}/enchantment/${key.name}.json").exists() }
 
+    private fun isSafeResourcePathSegmentSequence(namespace: String, path: String): Boolean {
+        if (namespace.isBlank() || namespace in setOf(".", "..") || namespace.contains('/') || namespace.contains('\\')) {
+            return false
+        }
+        val segments = path.split('/')
+        return segments.isNotEmpty() && segments.all { it.isNotBlank() && it != "." && it != ".." && !it.contains('\\') }
+    }
+
     private fun generateMissingSourceDefinedBlockTags(
         projectDir: Path,
         resourceDir: Path,
         changes: MutableList<Change>,
         errors: MutableList<String>,
-        dryRun: Boolean
+        dryRun: Boolean,
+        postLayoutDataFiles: Map<Path, Map<Path, ByteArray>>? = null
     ) {
         try {
             val lexicalProjectRoot = projectDir.toAbsolutePath().normalize()
@@ -1977,8 +2076,21 @@ class ResourceMigrationPass(
                 .filter { it.namespace in ownedNamespaces }
                 .toSet()
             for (tag in blockTags) {
-                if (sourceDefinedBlockTagExists(projectDir, tag)) continue
+                if (!isSafeResourcePathSegmentSequence(tag.namespace, tag.path)) {
+                    errors.add(
+                        "Resource migration refused [res-source-defined-block-tag]: unsafe path segments in " +
+                            "source-defined block tag '${tag.namespace}:${tag.path}'"
+                    )
+                    continue
+                }
+                if (sourceDefinedBlockTagExists(projectDir, tag, postLayoutDataFiles)) continue
                 val target = resourceDir.resolve("data/${tag.namespace}/tags/block/${tag.path}.json")
+                val pathBlockers = mutableListOf<String>()
+                validateAncestorChain(target, lexicalProjectRoot, canonicalProjectRoot, target.toString(), pathBlockers)
+                if (pathBlockers.isNotEmpty()) {
+                    errors.addAll(pathBlockers)
+                    continue
+                }
                 changes.add(Change(
                     file = target,
                     line = 0,
@@ -2029,11 +2141,24 @@ class ResourceMigrationPass(
         return tags
     }
 
-    private fun sourceDefinedBlockTagExists(projectDir: Path, tag: SourceDefinedBlockTag): Boolean =
+    private fun sourceDefinedBlockTagExists(
+        projectDir: Path,
+        tag: SourceDefinedBlockTag,
+        postLayoutDataFiles: Map<Path, Map<Path, ByteArray>>? = null
+    ): Boolean =
         listOf(
             projectDir.resolve("src/main/resources"),
             projectDir.resolve("src/generated/resources")
-        ).any { root -> root.resolve("data/${tag.namespace}/tags/block/${tag.path}.json").exists() }
+        ).any { root ->
+            val dataRoot = root.resolve("data").toAbsolutePath().normalize()
+            val target = root.resolve("data/${tag.namespace}/tags/block/${tag.path}.json").toAbsolutePath().normalize()
+            val planned = postLayoutDataFiles?.get(dataRoot)
+            if (planned != null) {
+                target in planned
+            } else {
+                Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+            }
+        }
 
     private fun emptyTagJson(): String = "{\n    \"values\": []\n}\n"
 
@@ -2056,6 +2181,13 @@ class ResourceMigrationPass(
             val targetRoot = resourceDirs.firstOrNull { Files.isDirectory(it.resolve("assets"), LinkOption.NOFOLLOW_LINKS) }
                 ?: resourceDirs.first()
             for (block in liquidBlocks) {
+                if (!isSafeResourcePathSegmentSequence(block.namespace, block.path)) {
+                    errors.add(
+                        "Resource migration refused [res-liquid-blockstate-level-variants]: unsafe path segments in " +
+                            "registered LiquidBlock '${block.namespace}:${block.path}'"
+                    )
+                    continue
+                }
                 val blockstateRelative = "assets/${block.namespace}/blockstates/${block.path}.json"
                 val modelRelative = "assets/${block.namespace}/models/block/${block.path}.json"
                 val existingBlockstate = resourceDirs
@@ -2140,7 +2272,7 @@ class ResourceMigrationPass(
         val deferredRegisterPattern = Regex(
             """\b([A-Za-z_$][\w$]*)\s*=\s*(?:(?:[A-Za-z_$][\w$]*\.)*)DeferredRegister\.create\s*\("""
         )
-        val registerPattern = Regex("""\b([A-Za-z_$][\w$]*)\.register\s*\(\s*"([a-z0-9_./-]+)"\s*,""")
+        val registerPattern = Regex("""(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\.register\s*\(\s*"([a-z0-9_./-]+)"\s*,""")
 
         for (source in javaSources) {
             if (!source.executableCode.contains("DeferredRegister") ||
@@ -2263,6 +2395,13 @@ class ResourceMigrationPass(
             val targetRoot = resourceDirs.firstOrNull { Files.isDirectory(it.resolve("assets"), LinkOption.NOFOLLOW_LINKS) }
                 ?: resourceDirs.first()
             for (block in lightBlocks) {
+                if (!isSafeResourcePathSegmentSequence(block.namespace, block.path)) {
+                    errors.add(
+                        "Resource migration refused [res-light-blockstate-level-variants]: unsafe path segments in " +
+                            "registered LightBlock '${block.namespace}:${block.path}'"
+                    )
+                    continue
+                }
                 val blockstateRelative = "assets/${block.namespace}/blockstates/${block.path}.json"
                 val existingBlockstate = resourceDirs
                     .map { it.resolve(blockstateRelative) }
@@ -2323,7 +2462,7 @@ class ResourceMigrationPass(
             """\b([A-Za-z_$][\w$]*)\s*=\s*(?:(?:[A-Za-z_$][\w$]*\.)*)DeferredRegister\.create\s*\("""
         )
         val registerPattern = Regex(
-            """\b([A-Za-z_$][\w$]*)\.register\s*\(\s*"([a-z0-9_./-]+)"\s*,\s*(?:(?:\(\)\s*->\s*new\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?))|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)::new)"""
+            """(?<![A-Za-z0-9_$.])([A-Za-z_$][\w$]*)\.register\s*\(\s*"([a-z0-9_./-]+)"\s*,\s*(?:(?:\(\)\s*->\s*new\s+([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?))|([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)::new)"""
         )
 
         for (source in javaSources) {
@@ -3015,11 +3154,11 @@ class ResourceMigrationPass(
         }
         val codeAwardedAdvancements = detectCodeAwardedAdvancements(projectDir)
         val recipeCodecHints = collectRecipeDataCodecHints(projectDir)
-        val jsonEntries: List<Pair<Path, () -> String>> = if (virtualDataFiles != null) {
+        val jsonEntries: List<Pair<Path, () -> ByteArray>> = if (virtualDataFiles != null) {
             virtualDataFiles.entries
                 .filter { it.key.toString().endsWith(".json") }
                 .sortedBy { it.key.toString() }
-                .map { (path, bytes) -> path to { bytes.toString(Charsets.UTF_8) } }
+                .map { (path, bytes) -> path to { bytes } }
         } else {
             Files.walk(dataDir).use { stream ->
                 stream.filter { it.toString().endsWith(".json") }
@@ -3039,15 +3178,19 @@ class ResourceMigrationPass(
                                 errors.addAll(pathBlockers)
                                 null
                             } else {
-                                normalized to { normalized.readText() }
+                                normalized to { Files.readAllBytes(normalized) }
                             }
                         }
                     }
             }
         }
-        jsonEntries.forEach { (file, readContent) ->
+        jsonEntries.forEach { (file, readBytes) ->
                 try {
-                    var content = readContent()
+                    val rawBytes = readBytes()
+                    var content = decodeUtf8Strict(rawBytes) ?: run {
+                        errors.add("Resource migration refused [res-json-strict] $file: malformed UTF-8 in JSON $file")
+                        return@forEach
+                    }
                     validateStrictRfc8259Json(content)?.let { reason ->
                         errors.add("Resource migration refused [res-json-strict] $file: $reason in JSON $file")
                         return@forEach
@@ -4186,7 +4329,7 @@ class ResourceMigrationPass(
     }
 
     private fun javaSourceInfo(file: Path): JavaSourceInfo? {
-        val content = file.readText()
+        val content = readJavaSourceText(file)
         val code = maskJavaComments(content)
         val executableCode = maskJavaCommentsAndLiterals(content)
         val packageName = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""")
@@ -5069,10 +5212,46 @@ class ResourceMigrationPass(
         return element
     }
 
+    private fun findPostRenameAdvancementOrGlmCollision(
+        element: JsonElement,
+        isAdvancement: Boolean,
+        depth: Int = 0
+    ): String? {
+        return when (element) {
+            is JsonObject -> {
+                if (!isAdvancement && depth == 0) {
+                    if (element.containsKey("neoforge:conditions") && element.containsKey("conditions")) {
+                        return "duplicate key 'conditions' after global loot modifier rename"
+                    }
+                    return null
+                }
+                if (isAdvancement && depth > 0 && element.containsKey("neoforge:conditions") && element.containsKey("conditions")) {
+                    return "duplicate key 'conditions' after advancement condition rename"
+                }
+                for (value in element.values) {
+                    findPostRenameAdvancementOrGlmCollision(value, isAdvancement, depth + 1)?.let { return it }
+                }
+                null
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    findPostRenameAdvancementOrGlmCollision(child, isAdvancement, depth + 1)?.let { return it }
+                }
+                null
+            }
+            else -> null
+        }
+    }
+
     private fun migrateGlobalLootModifierJson(content: String): String {
         val root = parseResourceJson(content) as? JsonObject ?: return content
         if (!root.containsKey("type")) return content
 
+        if (root.containsKey("neoforge:conditions") && root.containsKey("conditions")) {
+            throw IllegalStateException(
+                "Resource migration refused [res-json-post-rename-duplicate-key]: duplicate key 'conditions' after global loot modifier rename"
+            )
+        }
         val conditions = root["neoforge:conditions"] ?: root["conditions"] ?: return content
         val migratedConditions = migrateGlobalLootConditions(conditions)
         val hadNeoForgeConditions = root.containsKey("neoforge:conditions")
@@ -5262,6 +5441,11 @@ class ResourceMigrationPass(
                         "conditions"
                     } else {
                         key
+                    }
+                    if (migratedKey in entries) {
+                        throw IllegalStateException(
+                            "Resource migration refused [res-json-post-rename-duplicate-key]: duplicate key '$migratedKey' after advancement condition rename"
+                        )
                     }
                     entries[migratedKey] = result.element
                     changed = changed || result.changed
@@ -6082,6 +6266,10 @@ class ResourceMigrationPass(
                         if (!Files.isDirectory(textureDir, LinkOption.NOFOLLOW_LINKS)) return@forEach
 
                         for (item in itemRegistrations) {
+                            if (!isSafeResourcePathSegmentSequence(modId, item.id)) {
+                                errors.add("Resource migration refused [res-create-missing-item-model]: unsafe path segments in item '${modId}:${item.id}'")
+                                continue
+                            }
                             val modelFile = modelDir.resolve("${item.id}.json")
                             val modelRelativePath = "assets/$modId/models/item/${item.id}.json"
                             if (resourceRoots.any { Files.exists(it.resolve(modelRelativePath), LinkOption.NOFOLLOW_LINKS) }) continue
@@ -6254,7 +6442,7 @@ class ResourceMigrationPass(
         }
         if (javaSources.isEmpty()) return emptySet()
 
-        val sourceTexts = javaSources.associateWith { it.readText() }
+        val sourceTexts = javaSources.associateWith { readJavaSourceText(it) }
         val commentMaskedSources = sourceTexts.mapValues { (_, source) -> maskJavaComments(source) }
         val executableMaskedSources = sourceTexts.mapValues { (_, source) -> maskJavaCommentsAndLiterals(source) }
         val stringConstants = collectJavaStringConstants(commentMaskedSources.values)
@@ -6579,7 +6767,7 @@ class ResourceMigrationPass(
             Files.walk(sourceDir)
                 .filter { Files.isRegularFile(it) && (it.toString().endsWith(".java") || it.toString().endsWith(".kt")) }
                 .forEach { file ->
-                    val content = file.readText()
+                    val content = readJavaSourceText(file)
                     val code = maskJavaComments(content)
                     val executableCode = maskJavaCommentsAndLiterals(content)
                     val packageName = Regex("""(?m)^\s*package\s+([\w.]+)\s*;""")

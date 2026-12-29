@@ -29,9 +29,53 @@ internal val STRUCTURAL_RESOURCE_JSON = Json {
  * Pass 3: Structural refactoring for complex API migrations.
  * Handles capability system, networking, and other multi-node transformations.
  */
-class StructuralRefactorPass : Pass {
+class StructuralRefactorPass internal constructor(
+    internal val dryRunOverlay: com.modporter.core.transforms.DryRunSourceOverlay?
+) : Pass {
+    constructor() : this(null)
+
     override val name = "Structural Refactor"
     override val order = 3
+
+    internal var overlayWriteRedirect: Boolean = false
+
+    internal fun Path.readText(): String = dryRunOverlay?.readText(this) ?: Files.readString(this)
+
+    internal fun java.io.File.readText(): String = dryRunOverlay?.readText(this.toPath()) ?: Files.readString(this.toPath())
+
+    internal fun Path.writeText(text: String) {
+        if (overlayWriteRedirect) {
+            requireNotNull(dryRunOverlay) { "overlayWriteRedirect requires dryRunOverlay" }.put(this, text)
+        } else {
+            Files.writeString(this, text)
+        }
+    }
+
+    internal fun java.io.File.writeText(text: String) {
+        if (overlayWriteRedirect) {
+            requireNotNull(dryRunOverlay) { "overlayWriteRedirect requires dryRunOverlay" }.put(this.toPath(), text)
+        } else {
+            Files.writeString(this.toPath(), text)
+        }
+    }
+
+    private inline fun <T> withOverlayWrites(dryRun: Boolean, block: (Boolean) -> T): T {
+        if (!dryRun || dryRunOverlay == null) return block(dryRun)
+        overlayWriteRedirect = true
+        return try {
+            block(false)
+        } finally {
+            overlayWriteRedirect = false
+        }
+    }
+
+    internal fun writeSourceText(file: Path, content: String, dryRun: Boolean) {
+        if (dryRun) {
+            dryRunOverlay?.put(file, content)
+        } else {
+            Files.writeString(file, content)
+        }
+    }
 
     /**
      * The project's own classes whose NBT round-trips take a HolderLookup.Provider on 1.21.1:
@@ -182,8 +226,8 @@ class StructuralRefactorPass : Pass {
                         "Could not parse $file for structural transforms " +
                             "(languageLevel=${parserLanguageLevel(parser)}): ${parseProblems(parseResult)}"
                     )
-                    if (!dryRun && distSource != source) {
-                        file.writeText(distSource)
+                    if (distSource != source) {
+                        writeSourceText(file, distSource, dryRun)
                     }
                     continue
                 }
@@ -197,8 +241,8 @@ class StructuralRefactorPass : Pass {
                         "Could not parse $file after pre-AST structural rewrites " +
                             "(languageLevel=${parserLanguageLevel(parser)}): ${parseProblems(migratedParseResult)}"
                     )
-                    if (!dryRun && preAstSource != source) {
-                        file.writeText(preAstSource)
+                    if (preAstSource != source) {
+                        writeSourceText(file, preAstSource, dryRun)
                     }
                     continue
                 }
@@ -218,8 +262,8 @@ class StructuralRefactorPass : Pass {
 
                 changes.addAll(fileChanges)
 
-                if (!dryRun && fileChanges.isNotEmpty()) {
-                    file.writeText(migratedCu.toString())
+                if (fileChanges.isNotEmpty()) {
+                    writeSourceText(file, migratedCu.toString(), dryRun)
                 }
             } catch (e: Exception) {
                 errors.add("Structural analysis error in $file: ${e.message}")
@@ -1095,7 +1139,9 @@ class StructuralRefactorPass : Pass {
 
         // Extract client-only @SubscribeEvent methods into @EventBusSubscriber(Dist.CLIENT) inner class
         try {
-            val clientEventChanges = extractClientOnlyEventMethods(projectDir, dryRun)
+            val clientEventChanges = withOverlayWrites(dryRun) { effDry ->
+                extractClientOnlyEventMethods(projectDir, effDry)
+            }
             changes.addAll(clientEventChanges)
         } catch (e: Exception) {
             errors.add("Client event extraction error: ${e.message}")
@@ -1112,7 +1158,9 @@ class StructuralRefactorPass : Pass {
 
         // Remove empty @EventBusSubscriber inner classes left over after extraction/cleanup
         try {
-            val emptyClassChanges = removeEmptySubscriberClasses(projectDir, dryRun)
+            val emptyClassChanges = withOverlayWrites(dryRun) { effDry ->
+                removeEmptySubscriberClasses(projectDir, effDry)
+            }
             changes.addAll(emptyClassChanges)
         } catch (e: Exception) {
             errors.add("Empty subscriber class removal error: ${e.message}")

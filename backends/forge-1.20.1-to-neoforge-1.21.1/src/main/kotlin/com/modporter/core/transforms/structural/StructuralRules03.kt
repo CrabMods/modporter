@@ -880,18 +880,20 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
                 text = mapEntryValueMigrated
             }
 
-            val fluidHolderConstructorMigrated = migrateFluidHolderConstructorArgumentsSource(
-                text,
-                fluidDeferredHolderFields,
-                fluidTupleDeferredHolderFields
+            val fluidHolderConstructorMigrated = migrateLiquidBlockSupplierLambdaArguments(
+                migrateFluidHolderConstructorArgumentsSource(
+                    text,
+                    fluidDeferredHolderFields,
+                    fluidTupleDeferredHolderFields
+                )
             )
             if (fluidHolderConstructorMigrated != text) {
                 changes.add(Change(
                     file = javaFile,
                     line = 0,
-                    description = "Unwrap proven DeferredHolder fluid arguments for constructors that require Fluid values",
-                    before = "new BucketItem(DeferredHolder<Fluid, ...>) / new LiquidBlock(DeferredHolder<Fluid, ...>)",
-                    after = "new BucketItem(holder.get()) / new LiquidBlock(holder.get())",
+                    description = "Unwrap proven DeferredHolder / Supplier lambda fluid arguments for constructors that require Fluid values",
+                    before = "new BucketItem(DeferredHolder<Fluid, ...>) / new LiquidBlock(DeferredHolder/Supplier<Fluid>)",
+                    after = "new BucketItem(holder.get()) / new LiquidBlock(fluid)",
                     confidence = Confidence.HIGH,
                     ruleId = "struct-fluid-holder-constructor-args"
                 ))
@@ -954,8 +956,8 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
                 text = finalContainerScopeMigrated
             }
 
-            if (text != original && !dryRun) {
-                javaFile.writeText(text)
+            if (text != original) {
+                writeSourceText(javaFile, text, dryRun)
             }
     }
 
@@ -988,13 +990,56 @@ internal fun StructuralRefactorPass.migrateCommonNeoForge121Apis(
                     confidence = Confidence.HIGH,
                     ruleId = "struct-loot-table-resourcekey-reference"
                 ))
-                if (!dryRun) {
-                    javaFile.writeText(migrated)
-                }
+                writeSourceText(javaFile, migrated, dryRun)
             }
         }
 
     return changes
+}
+
+internal fun StructuralRefactorPass.migrateLiquidBlockSupplierLambdaArguments(source: String): String {
+    if (!source.contains("LiquidBlock") || !source.contains("->")) return source
+    val executable = maskJavaCommentsAndLiterals(source)
+    val hasVanillaLiquidBlockImport =
+        Regex("""(?m)^\s*import\s+net\.minecraft\.world\.level\.block\.(?:LiquidBlock|\*)\s*;""").containsMatchIn(executable) ||
+            executable.contains("net.minecraft.world.level.block.LiquidBlock")
+    if (!hasVanillaLiquidBlockImport) return source
+
+    val ctorPattern = Regex("""\bnew\s+(?:net\.minecraft\.world\.level\.block\.)?LiquidBlock\s*\(""")
+    val edits = mutableListOf<Triple<Int, Int, String>>()
+    for (match in ctorPattern.findAll(executable)) {
+        val openParen = match.range.last
+        var depth = 0
+        var firstComma = -1
+        var closeParen = -1
+        var i = openParen
+        while (i < executable.length) {
+            when (executable[i]) {
+                '(' -> depth++
+                ')' -> {
+                    depth--
+                    if (depth == 0) {
+                        closeParen = i
+                        break
+                    }
+                }
+                ',' -> if (depth == 1 && firstComma < 0) firstComma = i
+            }
+            i++
+        }
+        if (firstComma <= openParen || closeParen <= firstComma) continue
+        val argStart = openParen + 1
+        val argRaw = source.substring(argStart, firstComma)
+        val lambdaMatch = Regex("""^(\s*)\(\s*\)\s*->\s*([^;{}]+?)(\s*)$""").find(argRaw) ?: continue
+        val unwrapped = lambdaMatch.groupValues[1] + lambdaMatch.groupValues[2].trim() + lambdaMatch.groupValues[3]
+        edits += Triple(argStart, firstComma, unwrapped)
+    }
+    if (edits.isEmpty()) return source
+    val sb = StringBuilder(source)
+    for ((start, end, replacement) in edits.sortedByDescending { it.first }) {
+        sb.replace(start, end, replacement)
+    }
+    return sb.toString()
 }
 
 internal fun StructuralRefactorPass.collectResourceKeyLootTableFieldOwners(srcDir: Path): Set<String> {
@@ -5178,6 +5223,7 @@ internal fun StructuralRefactorPass.collectDeferredHolderRegistryBaseHints(srcDi
         "HorizontalDirectionalBlock" to "Block",
         "LadderBlock" to "Block",
         "LeavesBlock" to "Block",
+        "LightBlock" to "Block",
         "PipeBlock" to "Block",
         "PressurePlateBlock" to "Block",
         "LiquidBlock" to "Block",

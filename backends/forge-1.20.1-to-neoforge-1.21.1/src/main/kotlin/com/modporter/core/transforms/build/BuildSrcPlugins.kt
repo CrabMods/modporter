@@ -2,10 +2,10 @@ package com.modporter.core.transforms.build
 
 import com.modporter.core.pipeline.Change
 import com.modporter.core.pipeline.Confidence
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.Path
-import kotlin.io.path.exists
 import kotlin.io.path.readText
-import kotlin.io.path.writeText
 
 /**
  * A multi-project build that applies its loader plugin by id from convention code puts the plugin
@@ -21,11 +21,24 @@ internal object BuildSrcPlugins {
     private val forgeGradle = Regex("""(["'])net\.minecraftforge\.gradle:ForgeGradle:[^"']+\1""")
     private val mixinGradle = Regex("""(?m)^[ \t]*(?:implementation|api|classpath)\s*\(?\s*["']org\.spongepowered:mixingradle:[^"']+["']\s*\)?[ \t]*\r?\n""")
 
-    fun migrate(projectDir: Path, dryRun: Boolean): List<Change> {
+    internal fun candidateBuildFiles(projectDir: Path): List<Path> =
+        listOf("build.gradle.kts", "build.gradle")
+            .map { projectDir.resolve("buildSrc").resolve(it).toAbsolutePath().normalize() }
+
+    fun migrate(projectDir: Path, dryRun: Boolean, ownershipRoot: Path = projectDir): List<Change> {
+        val normalizedRoot = ownershipRoot.toAbsolutePath().normalize()
+        val canonicalRoot = runCatching { normalizedRoot.toRealPath() }.getOrNull()
         val changes = mutableListOf<Change>()
-        for (name in listOf("build.gradle.kts", "build.gradle")) {
-            val file = projectDir.resolve("buildSrc").resolve(name)
-            if (!file.exists()) continue
+        for (file in candidateBuildFiles(projectDir)) {
+            val buildSrcDir = projectDir.resolve("buildSrc").toAbsolutePath().normalize()
+            if (!Files.exists(buildSrcDir, LinkOption.NOFOLLOW_LINKS) && !Files.exists(file, LinkOption.NOFOLLOW_LINKS)) continue
+            val validationErrors = mutableListOf<String>()
+            BuildSystemPass.validateManagedBuildPath(file, normalizedRoot, canonicalRoot, validationErrors)
+            if (validationErrors.isNotEmpty()) {
+                throw IllegalStateException(validationErrors.first())
+            }
+            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) continue
+            val name = file.fileName.toString()
             val original = file.readText()
             var text = forgeGradle.replace(original) { "${it.groupValues[1]}net.neoforged:moddev-gradle:$MODDEV_VERSION${it.groupValues[1]}" }
             text = mixinGradle.replace(text, "")
@@ -45,7 +58,7 @@ internal object BuildSrcPlugins {
             changes += Change(file, 0, "buildSrc puts ModDevGradle instead of ForgeGradle/MixinGradle on the plugin classpath",
                 "net.minecraftforge.gradle:ForgeGradle / org.spongepowered:mixingradle", "net.neoforged:moddev-gradle:$MODDEV_VERSION",
                 Confidence.HIGH, "build-buildsrc-moddev")
-            if (!dryRun) file.writeText(text)
+            if (!dryRun) BuildSystemPass.writeOwnedBuildFileText(file, text, ownershipRoot)
         }
         return changes
     }

@@ -549,8 +549,8 @@ internal fun StructuralRefactorPass.fixStaticEventBusRegistration(projectDir: Pa
             }
             // If hasOuterInstanceSubscribeEvent, keep register(this) as-is
 
-            if (modified != text && !dryRun) {
-                javaFile.toFile().writeText(modified)
+            if (modified != text) {
+                writeSourceText(javaFile, modified, dryRun)
             }
         }
 
@@ -5523,9 +5523,7 @@ internal fun StructuralRefactorPass.removeEmptyEventBusRegistration(projectDir: 
             )
 
             if (modified != text) {
-                if (!dryRun) {
-                    javaFile.toFile().writeText(modified)
-                }
+                writeSourceText(javaFile, modified, dryRun)
                 changes.add(Change(
                     file = javaFile,
                     line = 0,

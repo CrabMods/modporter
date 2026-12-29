@@ -49,9 +49,11 @@ internal object ForgeGradleKotlinModule {
         val reobfVariants = statements.any { Regex("""addVariantsFromConfiguration\s*\(\s*reobf""").containsMatchIn(it) }
         val skippedDefaults = Regex("""withVariantsFromConfiguration\s*\(\s*configurations\s*\[\s*"(?:apiElements|runtimeElements)"\s*]\s*\)\s*\{\s*skip\(\)\s*}""")
         val runClasspathParents = runClasspathParents(statements)
+        val consumedTopLevelRunConfigs = collectConsumedTopLevelRunConfigVars(statements)
         val migrated = statements
             .filterNot { reobfVariants && skippedDefaults.containsMatchIn(it) }
-            .mapNotNull { statement -> migrateStatement(statement, modId, neoForgeVersion, newline, runClasspathParents, dataPlan) }
+            .filterNot { isConsumedTopLevelRunConfigDecl(it, consumedTopLevelRunConfigs) }
+            .mapNotNull { statement -> migrateStatement(statement, statements, modId, neoForgeVersion, newline, runClasspathParents, dataPlan) }
             // the resource migration renames the mod metadata the build expands
             .map { it.replace("\"META-INF/mods.toml\"", "\"META-INF/neoforge.mods.toml\"") }
         val result = migrated.joinToString("").replace(Regex("""(\r?\n){3,}"""), "$newline$newline")
@@ -79,6 +81,7 @@ internal object ForgeGradleKotlinModule {
 
     private fun migrateStatement(
         statement: String,
+        allStatements: List<String>,
         modId: String,
         neoForgeVersion: String,
         newline: String,
@@ -92,7 +95,7 @@ internal object ForgeGradleKotlinModule {
                 .replace(Regex("""id\s*\(\s*"net\.minecraftforge\.gradle"\s*\)"""), "id(\"net.neoforged.moddev\")")
                 .replace(Regex("""(?m)^[ \t]*id\s*\(\s*"org\.spongepowered\.mixin"\s*\)[^\r\n]*\r?\n"""), "")
             DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn("\n$code") ->
-                neoForgeBlock(statement, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
+                neoForgeBlock(statement, allStatements, modId, neoForgeVersion, newline, runClasspathParents, dataPlan)
             Regex("""^configure\s*<\s*(?:[\w.]+\.)?MixinExtension\s*>""").containsMatchIn(code) -> null
             Regex("""\breobf|RenameJarInPlace""").containsMatchIn(code) -> null
             code.startsWith("repositories") && code.contains("maven.minecraftforge.net") && !hasOtherRepository(code) -> null
@@ -116,23 +119,128 @@ internal object ForgeGradleKotlinModule {
     private fun hasOtherRepository(code: String): Boolean =
         Regex("""\bmaven\s*\{""").findAll(code).count() > 1 || Regex("""\b(?:mavenCentral|mavenLocal|google)\s*\(""").containsMatchIn(code)
 
+    private fun collectConsumedTopLevelRunConfigVars(allStatements: List<String>): Set<String> {
+        val userDevStmt = allStatements.firstOrNull {
+            DataRunInputs.USER_DEV_BLOCK_HEADER_REGEX.containsMatchIn("\n${it.trim()}")
+        } ?: return emptySet()
+        val vars = linkedSetOf<String>()
+        for (runName in listOf("client", "server")) {
+            val refMatch = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"$runName"\s*,\s*(\w+)\s*\)""").find(userDevStmt)
+                ?: continue
+            val varName = refMatch.groupValues[1]
+            if (Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(userDevStmt)) {
+                continue
+            }
+            if (allStatements.any { stmt ->
+                    stmt !== userDevStmt &&
+                        Regex("""^\s*val\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(stmt)
+                }
+            ) {
+                vars += varName
+            }
+        }
+        return vars
+    }
+
+    private fun isConsumedTopLevelRunConfigDecl(statement: String, consumedVars: Set<String>): Boolean {
+        if (consumedVars.isEmpty()) return false
+        val code = statement.trim()
+        return consumedVars.any { varName ->
+            Regex("""^val\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").containsMatchIn(code)
+        }
+    }
+
+    private fun splitActionBodyStatements(body: String): List<String> {
+        val parts = mutableListOf<String>()
+        val current = StringBuilder()
+        var parenDepth = 0
+        var braceDepth = 0
+        var bracketDepth = 0
+        var inString = false
+        var lineComment = false
+        var blockComment = false
+        var i = 0
+        while (i < body.length) {
+            val ch = body[i]
+            val next = body.getOrNull(i + 1)
+            when {
+                lineComment -> {
+                    if (ch == '\n') {
+                        lineComment = false
+                        if (parenDepth == 0 && braceDepth == 0 && bracketDepth == 0) {
+                            parts += current.toString()
+                            current.clear()
+                        }
+                    }
+                }
+                blockComment -> {
+                    if (ch == '*' && next == '/') {
+                        blockComment = false
+                        i += 2
+                        continue
+                    }
+                }
+                inString -> {
+                    current.append(ch)
+                    if (ch == '\\' && next != null) {
+                        current.append(next)
+                        i += 2
+                        continue
+                    }
+                    if (ch == '"') inString = false
+                }
+                ch == '/' && next == '/' -> {
+                    lineComment = true
+                    i += 2
+                    continue
+                }
+                ch == '/' && next == '*' -> {
+                    blockComment = true
+                    i += 2
+                    continue
+                }
+                ch == '"' -> {
+                    inString = true
+                    current.append(ch)
+                }
+                ch == '(' -> { parenDepth++; current.append(ch) }
+                ch == ')' -> { if (parenDepth > 0) parenDepth--; current.append(ch) }
+                ch == '{' -> { braceDepth++; current.append(ch) }
+                ch == '}' -> { if (braceDepth > 0) braceDepth--; current.append(ch) }
+                ch == '[' -> { bracketDepth++; current.append(ch) }
+                ch == ']' -> { if (bracketDepth > 0) bracketDepth--; current.append(ch) }
+                (ch == ';' || ch == '\n') && parenDepth == 0 && braceDepth == 0 && bracketDepth == 0 -> {
+                    parts += current.toString()
+                    current.clear()
+                }
+                else -> current.append(ch)
+            }
+            i++
+        }
+        if (current.isNotEmpty()) parts += current.toString()
+        return parts.map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
     /**
-     * Extract static `args(...)`, `arg(...)`, `property(k, v)`, `jvmArg(...)`, `jvmArgs(...)` lines
-     * from a named Kotlin `val <varName> = Action<RunConfig> { ... }` (or `Action { ... }`) block so
-     * `create("client", runConfig)` / `create("server", runConfig)` preserve their non-ForgeGradle config.
+     * Extract static `args(...)`, `arg(...)`, `property(k, v)`, `jvmArg(...)`, `jvmArgs(...)`
+     * statements from a named Kotlin `val <varName> = Action<RunConfig> { ... }` (or `Action { ... }`)
+     * block — whether declared inside `configure<UserDevExtension>` OR as a separate top-level
+     * statement, and supporting both multi-line and single-line semicolon-separated statements (P1-2).
      */
-    private fun extractRunConfigStatements(statement: String, runName: String): List<String> {
+    private fun extractRunConfigStatements(statement: String, allStatements: List<String>, runName: String): List<String> {
         val refMatch = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"$runName"\s*,\s*(\w+)\s*\)""").find(statement)
             ?: return emptyList()
         val varName = refMatch.groupValues[1]
-        val declMatch = Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""").find(statement)
+        val declRegex = Regex("""\bval\s+${Regex.escape(varName)}\s*=\s*Action(?:\s*<[^>]+>)?\s*\{""")
+        val (containerText, declMatch) = declRegex.find(statement)?.let { statement to it }
+            ?: allStatements.firstNotNullOfOrNull { stmt -> declRegex.find(stmt)?.let { stmt to it } }
             ?: return emptyList()
         val openBrace = declMatch.range.last
         var depth = 0
         var closeBrace = -1
-        for (i in openBrace until statement.length) {
-            if (statement[i] == '{') depth++
-            else if (statement[i] == '}') {
+        for (i in openBrace until containerText.length) {
+            if (containerText[i] == '{') depth++
+            else if (containerText[i] == '}') {
                 depth--
                 if (depth == 0) {
                     closeBrace = i
@@ -141,28 +249,41 @@ internal object ForgeGradleKotlinModule {
             }
         }
         if (closeBrace <= openBrace) return emptyList()
-        val body = statement.substring(openBrace + 1, closeBrace)
+        val body = containerText.substring(openBrace + 1, closeBrace)
         val out = mutableListOf<String>()
-        Regex("""(?m)^\s*args\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
-            out += "programArguments.addAll(${m.groupValues[1].trim()})"
-        }
-        Regex("""(?m)^\s*arg\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
-            out += "programArgument(${m.groupValues[1].trim()})"
-        }
-        Regex("""(?m)^\s*jvmArgs\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
-            out += "jvmArguments.addAll(${m.groupValues[1].trim()})"
-        }
-        Regex("""(?m)^\s*jvmArg\s*\(([^)\r\n]+)\)""").findAll(body).forEach { m ->
-            out += "jvmArgument(${m.groupValues[1].trim()})"
-        }
-        Regex("""(?m)^\s*property\s*\(\s*("[^"]+")\s*,\s*("[^"]+")\s*\)""").findAll(body).forEach { m ->
-            out += "systemProperty(${m.groupValues[1]}, ${m.groupValues[2]})"
+        for (stmt in splitActionBodyStatements(body)) {
+            val argsMatch = Regex("""^args\s*\(([^)]+)\)$""").find(stmt)
+            if (argsMatch != null) {
+                out += "programArguments.addAll(${argsMatch.groupValues[1].trim()})"
+                continue
+            }
+            val argMatch = Regex("""^arg\s*\(([^)]+)\)$""").find(stmt)
+            if (argMatch != null) {
+                out += "programArgument(${argMatch.groupValues[1].trim()})"
+                continue
+            }
+            val jvmArgsMatch = Regex("""^jvmArgs\s*\(([^)]+)\)$""").find(stmt)
+            if (jvmArgsMatch != null) {
+                out += "jvmArguments.addAll(${jvmArgsMatch.groupValues[1].trim()})"
+                continue
+            }
+            val jvmArgMatch = Regex("""^jvmArg\s*\(([^)]+)\)$""").find(stmt)
+            if (jvmArgMatch != null) {
+                out += "jvmArgument(${jvmArgMatch.groupValues[1].trim()})"
+                continue
+            }
+            val propMatch = Regex("""^property\s*\(\s*("[^"]+")\s*,\s*("[^"]+")\s*\)$""").find(stmt)
+            if (propMatch != null) {
+                out += "systemProperty(${propMatch.groupValues[1]}, ${propMatch.groupValues[2]})"
+                continue
+            }
         }
         return out
     }
 
     private fun neoForgeBlock(
         statement: String,
+        allStatements: List<String>,
         modId: String,
         neoForgeVersion: String,
         newline: String,
@@ -172,8 +293,8 @@ internal object ForgeGradleKotlinModule {
         val accessTransformers = Regex("""accessTransformer\s*\(\s*(file\s*\(\s*"[^"]+"\s*\)|"[^"]+")\s*\)""").findAll(statement)
             .map { it.groupValues[1] }.toList()
         val runNames = Regex("""\b(?:create|register|named|maybeCreate)\s*\(\s*"(\w+)"""").findAll(statement).map { it.groupValues[1] }.toSet()
-        val clientRunConfigExtras = extractRunConfigStatements(statement, "client")
-        val serverRunConfigExtras = extractRunConfigStatements(statement, "server")
+        val clientRunConfigExtras = extractRunConfigStatements(statement, allStatements, "client")
+        val serverRunConfigExtras = extractRunConfigStatements(statement, allStatements, "server")
         val lines = mutableListOf("neoForge {", "    version = \"$neoForgeVersion\"")
         if (accessTransformers.isNotEmpty()) {
             lines += ""
