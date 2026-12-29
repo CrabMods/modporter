@@ -1078,14 +1078,14 @@ class Fabric1171MigrationTest {
         assertEquals(0, result.totalErrors, result.toString())
     }
 
-    private val forward = """
+    private val forwardCall = """
         class Forward {
             static void call(Object f, int x) {
                 ((java.util.function.IntConsumer) f).accept(x);
             }
         }
-        long[] h = {32L};
     """
+    private val forward = "$forwardCall long[] h = {32L};"
 
     @Test fun erasedAndInlineCallbacksReceiveVerticalArguments() {
         val lambda = "(java.util.function.IntConsumer) (v -> h[0] += v)"
@@ -1269,6 +1269,53 @@ class Fabric1171MigrationTest {
             "$forward $holderFactory Object alias = Factory.build().get(); $call",
             "$forward $holderFactory var box = Factory.build(); Object alias = box.get(); $call"
         )
+    }
+
+    @Test fun directWrapperFieldsRetainCallbacksAfterErasure() {
+        val consumer = "java.util.function.IntConsumer"
+        val sink = "v -> { long n = 32L; n += v; }"
+        val call = "Forward.call(alias, world.floorOld()); return true;"
+        // Keep the lambda out of the field initializer so only its producer exposes it.
+        javaFile.writeText(javaFile.readText().replace("class Example {", """
+            class Example {
+                static class Holder<T> {
+                    final T value;
+                    Holder(T value) { this.value = value; }
+                }
+                static class Factory {
+                    static Holder<$consumer> build() { return new Holder<>($sink); }
+                }
+                static class StaticHolder extends Holder<$consumer> {
+                    StaticHolder() { super($sink); }
+                }
+        """.trimIndent()))
+        checkVerticalFlows(
+            "$forwardCall Object alias = Factory.build().value; $call",
+            "$forwardCall Holder<$consumer> h = Factory.build(); Object alias = h.value; $call",
+            "$forwardCall Object alias = new StaticHolder().value; $call",
+            "$forwardCall StaticHolder h = new StaticHolder(); Object alias = h.value; $call"
+        )
+    }
+
+    @Test fun pureWrapperFieldsDoNotGuardUnrelatedArithmetic() {
+        javaFile.writeText(javaFile.readText().replace("int height(World world) { return world.floorOld(); }", """
+            static class Plain {
+                final Object value = new Object();
+                static Plain build() { return new Plain(); }
+            }
+            static void consume(Object value, int y) {}
+            boolean height(World world) {
+                Object first = Plain.build().value;
+                Object second = new Plain().value;
+                consume(first, world.floorOld());
+                consume(second, world.floorOld());
+                long n = 32L;
+                n += 1;
+                return true;
+            }
+        """.trimIndent()))
+        val result = run(preview = true)
+        assertEquals(0, result.totalErrors, result.toString())
     }
 
     @Test fun opaqueAlternativeGuardsPreviouslyVisitedFactoryScopes() {

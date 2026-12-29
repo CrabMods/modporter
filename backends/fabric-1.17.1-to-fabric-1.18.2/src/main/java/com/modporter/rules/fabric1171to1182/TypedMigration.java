@@ -524,6 +524,8 @@ final class TypedMigration {
                 final Deque<TreePath> work = new ArrayDeque<>();
                 boolean opaque;
 
+                boolean mayCarryCallback() { return !parameters.isEmpty() || opaque; }
+
                 Closure(TreePath root) {
                     Set<Tree> seen = Collections.newSetFromMap(new IdentityHashMap<>());
                     work.add(root);
@@ -607,6 +609,11 @@ final class TypedMigration {
                     scan(node.getEnclosingExpression(), p);
                     return scan(node.getArguments(), p);
                 }
+            }
+
+            private TreePath constructedClass(TreePath path) {
+                return trees.getElement(path) instanceof ExecutableElement ctor &&
+                    ctor.getEnclosingElement() instanceof TypeElement owner ? declarations.get(owner) : null;
             }
 
             private TreePath implementation(TreePath path) {
@@ -710,6 +717,18 @@ final class TypedMigration {
                     super.callback(path);
                 }
 
+                private void include(TreePath target) {
+                    Closure body = closure(target);
+                    symbols.addAll(body.references);
+                    if (body.mayCarryCallback()) inline = true;
+                }
+
+                @Override public Void visitNewClass(NewClassTree node, Void p) {
+                    TreePath owner = constructedClass(getCurrentPath());
+                    if (owner != null) include(owner);
+                    return super.visitNewClass(node, p);
+                }
+
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     // The invocation can produce a callable even if its owner is external
                     // and the result is immediately widened to Object.
@@ -717,8 +736,8 @@ final class TypedMigration {
                     if (possibleCallable(result)) inline = true;
                     if (!result.getKind().isPrimitive() && result.getKind() != TypeKind.VOID &&
                             trees.getElement(getCurrentPath()) instanceof ExecutableElement method && !query(method)) {
-                        // A direct helper can return captured storage without returning a callback.
-                        for (TreePath target : dispatchTargets(method)) symbols.addAll(closure(target).references);
+                        // A non-functional wrapper can expose a callback through a field.
+                        for (TreePath target : dispatchTargets(method)) include(target);
                     }
                     return super.visitMethodInvocation(node, p);
                 }
@@ -1001,6 +1020,18 @@ final class TypedMigration {
                 private final Set<Tree> targetScopes = Collections.newSetFromMap(new IdentityHashMap<>());
                 private boolean resolved, opaque;
 
+                private TreePath wrapperTarget(TreePath path) {
+                    if (implementation(path) != null) return null; // Inputs already follows these.
+                    TreePath owner = constructedClass(path);
+                    return owner != null && closure(owner).mayCarryCallback() ? owner : null;
+                }
+
+                @Override public Void visitNewClass(NewClassTree node, Void p) {
+                    TreePath target = wrapperTarget(getCurrentPath());
+                    if (target != null) callback(target);
+                    return super.visitNewClass(node, p);
+                }
+
                 @Override public Void visitMethodInvocation(MethodInvocationTree node, Void p) {
                     // A source factory can wrap a callback in a non-functional receiver.
                     TypeMirror result = trees.getTypeMirror(getCurrentPath());
@@ -1080,6 +1111,8 @@ final class TypedMigration {
                         } else if (node instanceof LambdaExpressionTree || node instanceof MemberReferenceTree ||
                                 node instanceof NewClassTree && implementation(path) != null) {
                             callback(path);
+                        } else if (node instanceof NewClassTree && wrapperTarget(path) != null) {
+                            scan(path, null);
                         } else {
                             opaque = true;
                             scan(path, null);
