@@ -1,5 +1,6 @@
 package com.modporter.rules.neoforge262tofabric262
 
+import com.modporter.core.pipeline.ReportNote
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
@@ -214,7 +215,8 @@ internal class OwnedFiles(private val root: Path) {
         }
     }
 
-    fun publish(outputs: Map<Path, String?>, beforeInstall: (Path) -> Unit) {
+    fun publish(outputs: Map<Path, String?>, beforeInstall: (Path) -> Unit,
+                beforeCleanup: (Path) -> Unit): List<ReportNote> {
         val journal = linkedMapOf<Path, Install>()
         try {
             check(scan() == inventory)
@@ -248,14 +250,17 @@ internal class OwnedFiles(private val root: Path) {
             throw error
         }
         // A cleanup error after successful publication is not a failed install.
-        val cleanup = IOException("Migration committed but recovery file cleanup was incomplete")
+        val warnings = mutableListOf<ReportNote>()
         for (install in journal.values) {
             try {
+                beforeCleanup(install.slot)
                 install.cleanup()
             } catch (failure: Exception) {
-                cleanup.addSuppressed(IOException("Retained recovery directory (${failure.javaClass.simpleName})"))
+                val location = root.relativize(install.slot).joinToString("/")
+                warnings += ReportNote("Cleanup warning",
+                    "Migration committed. Inspect retained recovery files in $location (${failure.javaClass.simpleName}).")
             }
         }
-        if (cleanup.suppressed.isNotEmpty()) throw cleanup
+        return warnings
     }
 }

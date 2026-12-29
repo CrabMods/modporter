@@ -6,6 +6,11 @@ import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.expr.*
 import com.github.javaparser.ast.stmt.Statement
+import com.github.javaparser.ast.stmt.ExpressionStmt
+import com.github.javaparser.ast.stmt.ForStmt
+import com.github.javaparser.ast.body.Parameter
+import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 
 private const val LIFE = "net.fabricmc.fabric.api.event.lifecycle.v1"
 private const val COMMAND = "net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback"
@@ -29,7 +34,8 @@ private val bindings = mapOf(
 )
 
 internal class EventPass {
-    private val rewritten = mutableSetOf<String>()
+    private data class Callback(val owner: String, val name: String, val parameter: String)
+    private val rewritten = mutableSetOf<Callback>()
     private val listenerRefs = mutableListOf<MethodReferenceExpr>()
 
     fun subscriber(file: JavaSource, client: Boolean): List<String> {
@@ -103,6 +109,25 @@ internal class EventPass {
         }
         file.plan.sdk.target(binding.api, binding.field, EVENT, true)
         file.plan.sdk.target("net.fabricmc.fabric.api.event.Event", "register", "(Ljava/lang/Object;)V")
+        val listener = when (binding.field) {
+            "SERVER_STARTING" -> "ServerStarting"
+            "SERVER_STARTED" -> "ServerStarted"
+            "SERVER_STOPPING" -> "ServerStopping"
+            "SERVER_STOPPED" -> "ServerStopped"
+            "START_CLIENT_TICK", "START_SERVER_TICK" -> "StartTick"
+            "END_CLIENT_TICK", "END_SERVER_TICK" -> "EndTick"
+            "EVENT" -> null
+            else -> error("Unreviewed listener")
+        }
+        if (listener == null) {
+            val dispatcher = "Lcom/mojang/brigadier/CommandDispatcher"
+            val tail = "Lnet/minecraft/commands/CommandBuildContext;Lnet/minecraft/commands/Commands\$CommandSelection;)V"
+            file.plan.sdk.callback(binding.api, binding.field, COMMAND, "register", "($dispatcher;$tail",
+                "($dispatcher<Lnet/minecraft/commands/CommandSourceStack;>;$tail")
+        } else {
+            val argument = if (binding.rule == Rule.CLIENT) "net/minecraft/client/Minecraft" else "net/minecraft/server/MinecraftServer"
+            file.plan.sdk.callback(binding.api, binding.field, "${binding.api}\$$listener", "on$listener", "(L$argument;)V", null)
+        }
         val name = param.nameAsString
         file.unshadowed(name, param, param)
         val getters: Map<String, String>
@@ -140,6 +165,13 @@ internal class EventPass {
             val call = receiver.parentNode.orElse(null) as? MethodCallExpr
             require(call != null && call.scope.orElse(null) === receiver && call.arguments.isEmpty() &&
                 !call.typeArguments.isPresent && call.nameAsString in getters) { "Event escapes its proven getter at $use" }
+            var value: Node = call
+            while (value.parentNode.orElse(null) is EnclosedExpr) value = value.parentNode.get()
+            val parent = value.parentNode.orElse(null)
+            require(parent !is ExpressionStmt && !(parent is ForStmt &&
+                (parent.initialization.any { it === value } || parent.update.any { it === value }))) {
+                "Getter cannot become a bare statement or expression lambda"
+            }
             val descriptor = when (call.nameAsString) {
                 "getServer" -> "()Lnet/minecraft/server/MinecraftServer;"
                 "getDispatcher" -> "()Lcom/mojang/brigadier/CommandDispatcher;"
@@ -151,15 +183,66 @@ internal class EventPass {
             file.plan.sdk.getter(eventType, call.nameAsString, descriptor)
             file.edit(call, getters.getValue(call.nameAsString), binding.rule)
         }
-        rewritten.add(method.nameAsString)
+        rewritten.add(Callback("${file.pkg}.${file.owner.nameAsString}", method.nameAsString, eventType))
         return binding
     }
 
-    fun checkReferences(file: JavaSource) {
-        // A direct caller, even in a different compilation unit, may rely on the old signature.
-        require(file.unit.findAll(MethodCallExpr::class.java).none { it.nameAsString in rewritten } &&
-            file.unit.findAll(MethodReferenceExpr::class.java).none { ref ->
-                ref.identifier in rewritten && listenerRefs.none { it === ref }
-            }) { "External or ambiguous call to rewritten callback" }
+    fun checkReferences(file: JavaSource, sources: List<JavaSource>) {
+        // Only a proven, unrelated project class can disambiguate a same-arity
+        // call or method reference. No guessing through inheritance or imports.
+        fun unrelated(scope: Expression?, name: String, candidates: List<Callback>): Boolean {
+            if (scope == null || file.unit.imports.any { it.isAsterisk || it.isStatic }) return false
+            if (file.unit.findAll(TypeDeclaration::class.java).size != 1 ||
+                file.unit.findAll(ObjectCreationExpr::class.java).any { it.anonymousClassBody.isPresent }) return false
+            val receiver = scope.unwrap()
+            val type = when (receiver) {
+                is NameExpr -> {
+                    val id = receiver.nameAsString
+                    val variables = file.unit.findAll(VariableDeclarator::class.java).filter { it.nameAsString == id }
+                    val params = file.unit.findAll(Parameter::class.java).filter { it.nameAsString == id }
+                    if (variables.size + params.size != 1 ||
+                        file.unit.findAll(TypePatternExpr::class.java).any { it.nameAsString == id }) return false
+                    val declaration: Node = variables.singleOrNull() ?: params.single()
+                    val callable = declaration.findAncestor(com.github.javaparser.ast.body.CallableDeclaration::class.java)
+                    if (callable.isPresent && !callable.get().isAncestorOf(receiver)) return false
+                    if (declaration is Parameter && declaration.parentNode.orElse(null) !is MethodDeclaration) return false
+                    if (declaration is VariableDeclarator) {
+                        val parent = declaration.parentNode.orElse(null)
+                        if (parent !is com.github.javaparser.ast.body.FieldDeclaration &&
+                            (parent !is VariableDeclarationExpr || parent.parentNode.orElse(null) !is ExpressionStmt ||
+                             parent.parentNode.get().parentNode.orElse(null)?.isAncestorOf(receiver) != true ||
+                             !declaration.range.get().end.isBefore(receiver.range.get().begin))) return false
+                    }
+                    variables.singleOrNull()?.typeAsString ?: params.single().typeAsString
+                }
+                is ObjectCreationExpr -> if (receiver.scope.isPresent) return false else receiver.type.nameWithScope
+                is TypeExpr -> receiver.type.asString()
+                else -> return false
+            }
+            if ('.' in type || file.unit.findAll(com.github.javaparser.ast.type.TypeParameter::class.java)
+                    .any { it.nameAsString == type }) return false
+            val imports = file.imports[type].orEmpty()
+            if (imports.size > 1) return false
+            val owner = if (imports.isEmpty()) "${file.pkg}.$type" else imports.single().nameAsString
+            if (candidates.any { it.owner == owner }) return false
+            val declared = sources.flatMap { source ->
+                source.unit.types.filter { "${source.pkg}.${it.nameAsString}" == owner }
+            }.singleOrNull() as? ClassOrInterfaceDeclaration ?: return false
+            return declared.extendedTypes.isEmpty() && declared.implementedTypes.isEmpty() &&
+                declared.methods.any { it.nameAsString == name }
+        }
+        for (call in file.unit.findAll(MethodCallExpr::class.java)) {
+            val candidates = rewritten.filter { it.name == call.nameAsString && call.arguments.size == 1 }
+            require(candidates.isEmpty() || unrelated(call.scope.orElse(null), call.nameAsString, candidates)) {
+                "External or ambiguous call to rewritten callback $candidates"
+            }
+        }
+        for (ref in file.unit.findAll(MethodReferenceExpr::class.java)) {
+            if (listenerRefs.any { it === ref }) continue
+            val candidates = rewritten.filter { it.name == ref.identifier }
+            require(candidates.isEmpty() || unrelated(ref.scope, ref.identifier, candidates)) {
+                "External or ambiguous reference to rewritten callback $candidates"
+            }
+        }
     }
 }

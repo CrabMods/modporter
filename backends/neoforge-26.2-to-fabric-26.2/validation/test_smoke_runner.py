@@ -100,5 +100,93 @@ class SmokeChecks(unittest.TestCase):
                 path.write_text(original, encoding="utf-8")
 
 
+class DistributionContractTest(unittest.TestCase):
+    def test_public_zip_cold_port_offline_reuse_and_receipt(self):
+        import hashlib
+        import json
+        import os
+        import sys
+        import zipfile
+        from contextlib import ExitStack
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            root = Path(tmp).resolve()
+            archive, work = root / "components.zip", root / "work"
+            work.mkdir()
+            result = work / "result.json"
+            files = {key: key.encode() for key in ("modporter", "modporter.cmd", "core/modporter.jar",
+                                                  "sdk/scripts/zip_sdk.py", "components/route.jar")}
+            lock = dict(format=1, api=1, version="test",
+                        components={"route": dict(jar="components/route.jar", routes=[smoke.ROUTE])},
+                        files={k: hashlib.sha256(v).hexdigest() for k, v in files.items()})
+
+            def write_zip():
+                with zipfile.ZipFile(archive, "w") as out:
+                    for name, content in files.items():
+                        out.writestr(name, content)
+                    out.writestr("components.lock.json", json.dumps(lock))
+
+            write_zip()
+            argv = ["runner", "--distribution", str(archive), "--route", smoke.ROUTE,
+                    "--work", str(work), "--result", str(result)]
+            stack.enter_context(patch.object(sys, "argv", argv))
+            stack.enter_context(patch.dict(os.environ, dict(MODPORTER_SDK_CACHE=str(root / "cache"),
+                                MODPORTER_GATE_JAVA_17_HOME=str(root), GRADLE_USER_HOME=str(root))))
+            calls = []
+
+            def run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd[1] == "port" and "--offline" not in cmd:
+                    self.assertEqual(cmd[0].parent, work / "dist")
+                    self.assertNotIn("--sdk-lock", cmd)
+                    key = hashlib.sha256(json.dumps(lock).encode()).hexdigest()[:16]
+                    sdk = root / "cache" / (smoke.ROUTE + "-" + key) / "sdk.json"
+                    sdk.parent.mkdir(parents=True)
+                    sdk.write_text("{}")
+                    Path(cmd[cmd.index("--report") + 1]).write_text("REPORT")
+                    Path(cmd[cmd.index("--rule-report") + 1]).write_text("{}")
+                    project = Path(cmd[cmd.index("--out") + 1])
+                    jars = project / "build/libs"
+                    jars.mkdir(parents=True)
+                    with zipfile.ZipFile(jars / "target.jar", "w") as jar:
+                        jar.writestr("fabric.mod.json", json.dumps({"entrypoints": {
+                            "main": ["probe.ProbeFabricModInitializer", "probe.CommandsHookFabricSubscriber"],
+                            "client": ["probe.ClientFabricSubscriber"]}}))
+                        for name in smoke.EXPECTED_SOURCES:
+                            jar.writestr("probe/" + name + ".class", b"x")
+                elif cmd[1] == "port":
+                    self.assertIn("--offline", cmd)
+                    Path(cmd[cmd.index("--rule-report") + 1]).write_text("{}")
+                    return smoke.subprocess.CompletedProcess(cmd, 1)
+                return smoke.subprocess.CompletedProcess(cmd, 0)
+
+            stack.enter_context(patch.object(smoke.subprocess, "run", side_effect=run))
+            for name in ("verify_ledger", "verify_sources", "build"):
+                stack.enter_context(patch.object(smoke, name))
+            smoke.main()
+            self.assertEqual(["port", "sdk"], [cmd[1] for cmd in calls[:2]])
+            self.assertEqual("--offline", calls[1][-1])
+            proof = json.loads(result.read_bytes())
+            self.assertTrue(proof["passed"])
+            self.assertEqual(hashlib.sha256(archive.read_bytes()).hexdigest(), proof["producer"])
+            self.assertTrue((work / proof["project"]).is_dir())
+            self.assertTrue((work / proof["report"]).is_file())
+            self.assertTrue(zipfile.is_zipfile(work / proof["built"][0]))
+            warm = root / "warm"
+            warm.mkdir()
+            argv[-3] = str(warm)
+            argv[-1] = str(warm / "proof.json")
+            with self.assertRaisesRegex(ValueError, "cold route"):
+                smoke.distribution_args()
+            self.assertFalse((warm / "proof.json").exists())
+            files["core/modporter.jar"] = b"tampered"
+            write_zip()
+            argv[-3] = str(root)
+            argv[-1] = str(root / "proof.json")
+            with self.assertRaisesRegex(ValueError, "Changed ZIP entry"):
+                smoke.distribution_args()
+
+
 if __name__ == "__main__":
     unittest.main()

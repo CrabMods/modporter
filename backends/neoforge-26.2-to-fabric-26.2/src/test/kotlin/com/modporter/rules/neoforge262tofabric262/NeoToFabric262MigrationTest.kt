@@ -112,6 +112,10 @@ class NeoToFabric262MigrationTest {
 
     // Unit controls supply symbols explicitly. The standalone smoke uses actual locked SDKs.
     private class FixtureSymbols(private val missing: String? = null) : Symbols {
+        override fun callback(api: String, field: String, listener: String, method: String,
+                              descriptor: String, signature: String?) {
+            require(listener != missing && method != missing && descriptor.endsWith(")V"))
+        }
         override fun source(owner: String) {
             require(owner.startsWith("net.neoforged.") && owner != missing) { "Missing source $owner" }
         }
@@ -685,6 +689,104 @@ class NeoToFabric262MigrationTest {
         assertFalse(Files.exists(root.resolve(TOML)))
         assertTrue(Files.walk(root).use { paths -> paths.noneMatch { it.fileName.toString().startsWith(".modporter-") } })
     }
+    @Test fun getterRewritesCannotLeaveBareStatementsOrVoidLambdas() {
+        for (statement in listOf("e.getServer();", "Runnable probe = () -> e.getServer();",
+            "for (; false; e.getServer()) {}", "Runnable probe = () -> { e.getServer(); };")) {
+            val root = project()
+            write(root, main, mod.replace("// e.getServer() in a comment", statement))
+            refuse(root, Rule.EVENT)
+        }
+    }
+
+    @Test fun unrelatedCallsAndReferencesDoNotVetoTheCallback() {
+        val root = project()
+        write(root, client, clientHook)
+        write(root, "${JAVA}demo/Clock.java", """
+            package demo;
+            class Clock { void tick() {} void tick(int n) {} }
+        """.trimIndent())
+        write(root, "${JAVA}demo/Use.java", """
+            package demo;
+            class Use { void run(Clock clock) {
+                clock.tick(); clock.tick(1); Runnable r = clock::tick;
+            } }
+        """.trimIndent())
+        accept(root)
+        val other = project()
+        write(other, client, clientHook)
+        write(other, "${JAVA}demo/Use.java", "package demo; class Use { void run() { unknown.tick(null); } }")
+        refuse(other, Rule.SCOPE)
+    }
+
+    @Test fun bothRegistryFieldsAreMandatory() {
+        for (field in listOf("Registries", "BuiltInRegistries")) {
+            val root = project()
+            write(root, main, items)
+            refuse(root, Rule.SDK, FixtureSymbols("net.minecraft.core.registries.$field"))
+        }
+    }
+
+    @Test fun realClassFilesRequireTheGenericEventAndExactSingleAbstractMethod() {
+        fun symbols(listener: String, body: String, register: String = "T"): SdkSymbols {
+            val dir = Files.createTempDirectory(temp, "events")
+            val base = Files.writeString(dir.resolve("Event.java"), """
+                package net.fabricmc.fabric.api.event;
+                public abstract class Event<T> { public abstract void register($register listener); }
+            """.trimIndent())
+            val api = Files.writeString(dir.resolve("Events.java"), """
+                package sample;
+                import net.fabricmc.fabric.api.event.Event;
+                public class Events {
+                    public static Event<$listener> START;
+                    public interface Start { $body }
+                }
+            """.trimIndent())
+            val compiler = requireNotNull(javax.tools.ToolProvider.getSystemJavaCompiler())
+            assertEquals(0, compiler.run(null, null, null, "--release", "17", "-proc:none",
+                "-d", dir.toString(), base.toString(), api.toString()))
+            val jar = dir.resolve("fixture.jar")
+            java.util.jar.JarOutputStream(Files.newOutputStream(jar)).use { out ->
+                Files.walk(dir).use { paths ->
+                    paths.filter { it.toString().endsWith(".class") }.forEach {
+                        out.putNextEntry(java.util.jar.JarEntry(dir.relativize(it).joinToString("/")))
+                        Files.copy(it, out)
+                        out.closeEntry()
+                    }
+                }
+            }
+            return SdkSymbols(emptyList(), listOf(jar))
+        }
+        fun verify(sdk: Symbols) = sdk.callback("sample.Events", "START", "sample.Events\$Start",
+            "run", "(Ljava/util/List;)V", "(Ljava/util/List<Ljava/lang/String;>;)V")
+        val correct = "void run(java.util.List<String> value);"
+        verify(symbols("Start", correct))
+        for (sdk in listOf(symbols("String", correct), symbols("Start", "void run();"),
+            symbols("Start", correct.replace("String", "Integer")), symbols("Start", "$correct void extra();"),
+            symbols("Start", correct, "Object"))) {
+            assertThrows(RuntimeException::class.java) { verify(sdk) }
+        }
+    }
+
+    @Test fun postCommitCleanupFailurePreservesTheCommittedResult() {
+        val root = project()
+        var retained: Path? = null
+        val pass = AtomicMigration(FixtureSymbols()) { slot ->
+            if (retained == null) {
+                retained = slot
+                throw IOException("busy")
+            }
+        }
+        val preview = pass.analyze(root)
+        val result = pass.apply(root)
+        assertEquals(0, result.errorCount)
+        assertEquals(preview.changes, result.changes)
+        val slot = requireNotNull(retained)
+        assertTrue(Files.isDirectory(slot))
+        assertTrue(slot.fileName.toString() in result.notes.single().text)
+        assertFalse(root.toString() in result.notes.single().text)
+        assertTrue(Files.notExists(root.resolve(TOML)) && Files.exists(root.resolve("${RES}fabric.mod.json")))
+    }
+
     @Test fun eventGettersNeedSourceProofAndDistinctSignatures() {
         for (name in listOf("getDispatcher", "getBuildContext", "getCommandSelection", "getServer")) {
             val root = project()

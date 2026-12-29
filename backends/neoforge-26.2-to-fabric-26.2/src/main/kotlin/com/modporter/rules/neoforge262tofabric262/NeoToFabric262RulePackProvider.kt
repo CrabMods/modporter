@@ -64,7 +64,10 @@ private data class ReportPath(val relative: Path) : Path by relative {
 
 // One engine pass owns the entire transaction. No earlier PassResult can report
 // a successful change when a later planner rejects the same source tree.
-internal class AtomicMigration(private val sdk: Symbols) : Pass {
+internal class AtomicMigration(
+    private val sdk: Symbols,
+    private val beforeCleanup: (Path) -> Unit = {}
+) : Pass {
     override val name = "NeoForge 26.2 to Fabric 26.2"
     override val order = 10
     override val migratesBuildRoot = true
@@ -88,8 +91,8 @@ internal class AtomicMigration(private val sdk: Symbols) : Pass {
                 refusals = listOf(RuleRefusal(plan.rule.id, plan.reportFile(), plan.line, plan.rule.reason(failure))))
         }
         // I/O failure is a transaction failure, never a successful rule or a semantic refusal.
-        if (apply) plan.commit()
-        return PassResult(name, plan.changes, acceptedMatches = plan.changes.map { it.ruleId },
+        val notes = if (apply) plan.commit(beforeCleanup = beforeCleanup) else emptyList()
+        return PassResult(name, plan.changes, notes = notes, acceptedMatches = plan.changes.map { it.ruleId },
             registeredRuleIds = registeredRuleIds)
     }
 }
@@ -203,5 +206,6 @@ internal class Plan(val root: Path, val sdk: Symbols) {
         inputs.verify { at(Rule.VALIDATE, root.relativize(it).invariantSeparatorsPathString) }
     }
 
-    fun commit(beforeInstall: (Path) -> Unit = {}) = inputs.publish(outputs, beforeInstall)
+    fun commit(beforeCleanup: (Path) -> Unit = {}, beforeInstall: (Path) -> Unit = {}) =
+        inputs.publish(outputs, beforeInstall, beforeCleanup)
 }

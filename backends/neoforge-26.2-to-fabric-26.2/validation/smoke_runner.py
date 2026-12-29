@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -285,44 +286,67 @@ def capture(root, work, key):
     return {key: main[0], key + "Classpath": libs}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("jar", "work", "result"):
+def distribution_args():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    for name in ("distribution", "work", "result"):
         parser.add_argument("--" + name, required=True, type=Path)
     parser.add_argument("--route", required=True, choices=[ROUTE])
     args = parser.parse_args()
-    jar = args.jar.resolve(strict=True)
-    digest = sha(jar)
-    work = args.work.resolve()
-    source, target, out = work / "source", work / "target-sdk", work / "ported"
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts"))
+    import zip_consumer
+    archive = args.distribution.resolve(strict=True)
+    work = args.work.resolve(strict=True)
+    if args.result.resolve().parent != work or args.result.exists():
+        raise ValueError("Expected a fresh receipt inside the gate workspace")
+    producer = zip_consumer.digest(archive)
+    dist = work / "dist"
+    cli = zip_consumer.extract(archive, dist, producer)
+    zip_consumer.backend(dist, ROUTE)
+    cache = Path(os.environ["MODPORTER_SDK_CACHE"]).resolve()
+    key = zip_consumer.digest(dist / "components.lock.json")[:16]
+    lock = cache / (ROUTE + "-" + key) / "sdk.json"
+    if lock.parent.exists() or lock.parent.is_symlink():
+        raise ValueError("Expected a cold route SDK cache")
+    start, end = (part.replace("-", "@", 1) for part in ROUTE.split("-to-"))
+    command = [cli, "port", "--experimental", "--from", start, "--to", end]
+    return args, archive, producer, work, command, lock
+
+
+def offline(command, lock, work):
+    import zip_consumer
+    checksum = zip_consumer.digest(lock)
+    subprocess.run([command[0], "sdk", *command[3:], "--offline"], cwd=work, check=True)
+    if zip_consumer.digest(lock) != checksum:
+        raise ValueError("Offline reuse changed the prepared SDK")
+    return checksum
+
+
+def main():
+    args, archive_path, producer, work, command, lock = distribution_args()
+    source, out = work / "source", work / "ported"
     negative, negative_rules = work / "pre-event", work / "pre-event.json"
-    if any(p.exists() for p in (source, target, out, negative, negative_rules, args.result)):
+    if any(p.exists() for p in (source, out, negative, negative_rules, args.result)):
         raise FileExistsError("Smoke requires fresh output directories")
     project(source, SOURCE)
-    project(target, TARGET)
-    lock = work / "sdk-lock.json"
-    write(lock, json.dumps({"schema": "modporter.sdk-pair.v1", "route": ROUTE,
-                            **capture(source, work, "source"), **capture(target, work, "target")}))
     report, rules = work / "report.md", work / "rules.json"
-    port = [jdk(21), "-jar", jar, "port", "--experimental", "--offline", "--sdk-lock", lock,
-            "--from", SOURCE["platform"], "--to", TARGET["platform"]]
+    subprocess.run([*command, "--src", source, "--out", out,
+                    "--report", report, "--rule-report", rules], cwd=work, check=True)
+    lock_hash = offline(command, lock, work)
     project(negative, SOURCE, early_read=True)
 
     def snapshot():
         return {p.relative_to(negative): sha(p) if p.is_file() else None for p in negative.rglob("*")}
 
     before = snapshot()
-    refused = subprocess.run([*port, "--src", negative, "--out", negative, "--rule-report", negative_rules])
+    refused = subprocess.run([*command, "--offline", "--src", negative, "--out", negative, "--rule-report", negative_rules], cwd=work)
     if refused.returncode <= 0 or before != snapshot():
         raise ValueError("Pre-event holder read must be refused without writing")
     verify_ledger(json.loads(negative_rules.read_bytes()), early_read=True)
-    subprocess.run([*port, "--src", source, "--out", out,
-                    "--report", report, "--rule-report", rules], check=True)
     verify_ledger(json.loads(rules.read_bytes()))
     verify_sources(out)
     build(out, "jar")
     built = [p for p in (out / "build/libs").glob("*.jar") if not p.name.endswith(("-sources.jar", "-javadoc.jar"))]
-    if len(built) != 1 or sha(jar) != digest:
+    if len(built) != 1 or sha(archive_path) != producer or sha(lock) != lock_hash:
         raise ValueError("Ambiguous smoke build or changed producer")
     with zipfile.ZipFile(built[0]) as archive:
         names = set(archive.namelist())
@@ -332,7 +356,7 @@ def main():
         if metadata["entrypoints"] != expected or "META-INF/neoforge.mods.toml" in names or any(
                 "probe/" + name + ".class" not in names for name in EXPECTED_SOURCES):
             raise ValueError("Unexpected Fabric entrypoints or residual NeoForge descriptor")
-    write(args.result, json.dumps({"passed": True, "producer": digest, "sdkLock": sha(lock),
+    write(args.result, json.dumps({"passed": True, "producer": producer, "sdkLock": lock_hash,
           "report": report.name, "ruleReport": rules.name, "preEventReport": negative_rules.name, "project": out.name,
           "built": [built[0].relative_to(work).as_posix()]}, indent=2) + "\n")
 

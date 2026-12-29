@@ -277,7 +277,7 @@ internal class JavaPass(private val plan: Plan, private val mod: ModInfo) {
                 } &&
                 file.unit.findAll(MethodReferenceExpr::class.java).none { it.identifier == "new" &&
                     it.scope.toString().substringAfterLast('.') in constructors }) { "External caller of rewritten constructor" }
-            events.checkReferences(file)
+            events.checkReferences(file, sources)
             file.finish()
         }
         return entries

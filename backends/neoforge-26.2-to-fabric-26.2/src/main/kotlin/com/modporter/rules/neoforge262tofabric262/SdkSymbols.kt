@@ -10,13 +10,15 @@ import java.util.zip.ZipInputStream
 /** Binary names and exact JVM descriptors. Never resolve a missing symbol on the host JVM. */
 internal interface Symbols {
     fun source(owner: String)
+    fun callback(api: String, field: String, listener: String, method: String, descriptor: String, signature: String?)
     fun getter(owner: String, name: String, descriptor: String)
     fun target(owner: String, member: String = "", descriptor: String = "", static: Boolean = false)
 }
 
-internal class SdkSymbols(pair: SdkPair) : Symbols {
-    private val source = Index(listOf(pair.source) + pair.sourceClasspath)
-    private val target = Index(listOf(pair.target) + pair.targetClasspath)
+internal class SdkSymbols(sourceJars: List<Path>, targetJars: List<Path>) : Symbols {
+    constructor(pair: SdkPair) : this(listOf(pair.source) + pair.sourceClasspath, listOf(pair.target) + pair.targetClasspath)
+    private val source = Index(sourceJars)
+    private val target = Index(targetJars)
 
     override fun source(owner: String) { source.lookup(owner) }
 
@@ -38,9 +40,26 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
         }
     }
 
+    override fun callback(api: String, field: String, listener: String, method: String, descriptor: String, signature: String?) {
+        val event = "net.fabricmc.fabric.api.event.Event"
+        val erased = "Lnet/fabricmc/fabric/api/event/Event"
+        val type = target.lookup(api)
+        val binding = Member(field, "$erased;", true)
+        require(type.members[binding]?.signature == "$erased<L${listener.replace('.', '/')};>;")
+        val base = target.lookup(event)
+        require(base.signature == "<T:Ljava/lang/Object;>Ljava/lang/Object;" &&
+            base.members[Member("register", "(Ljava/lang/Object;)V", false)]?.signature == "(TT;)V")
+        val callback = target.lookup(listener)
+        require(callback.isInterface && callback.interfaces == 0 && callback.signature == null)
+        val sam = callback.members.entries.single { it.value.isAbstract && !it.key.static }
+        require(sam.key == Member(method, descriptor, false) && sam.value.signature == signature)
+    }
+
     private data class Member(val name: String, val descriptor: String, val static: Boolean)
 
-    private data class Definition(val parent: String, val members: Set<Member>)
+    private data class Attributes(val signature: String?, val isAbstract: Boolean)
+    private data class Definition(val parent: String, val members: Map<Member, Attributes>,
+                                  val isInterface: Boolean, val interfaces: Int, val signature: String?)
     private class Index(private val jars: List<Path>) {
         private val classes = mutableMapOf<String, Definition>()
         private val nested by lazy {
@@ -101,24 +120,37 @@ internal class SdkSymbols(pair: SdkPair) : Symbols {
                 }
                 slot++
             }
-            require(input.readUnsignedShort() and 1 != 0 &&
+            val access = input.readUnsignedShort()
+            require(access and 1 != 0 &&
                 names[classes[input.readUnsignedShort()]] == owner) { "Non-public or mismatched SDK class $owner" }
             val parent = requireNotNull(names[classes[input.readUnsignedShort()]]).replace('/', '.')
-            input.skipNBytes(2L * input.readUnsignedShort())
-            return Definition(parent, buildSet {
-                repeat(2) { // fields, methods
-                    repeat(input.readUnsignedShort()) {
-                        val flags = input.readUnsignedShort()
-                        val name = requireNotNull(names[input.readUnsignedShort()])
-                        val desc = requireNotNull(names[input.readUnsignedShort()])
-                        if (flags and 1 != 0) add(Member(name, desc, flags and 8 != 0))
-                        repeat(input.readUnsignedShort()) {
-                            input.readUnsignedShort()
-                            input.skipNBytes(input.readInt().toLong() and 0xffffffffL)
-                        }
+            val interfaces = input.readUnsignedShort()
+            input.skipNBytes(2L * interfaces)
+            fun signature(): String? {
+                var result: String? = null
+                repeat(input.readUnsignedShort()) {
+                    val name = requireNotNull(names[input.readUnsignedShort()])
+                    val size = input.readInt().toLong() and 0xffffffffL
+                    if (name == "Signature") {
+                        require(size == 2L && result == null)
+                        result = requireNotNull(names[input.readUnsignedShort()])
+                    } else input.skipNBytes(size)
+                }
+                return result
+            }
+            val members = mutableMapOf<Member, Attributes>()
+            repeat(2) { // fields, methods
+                repeat(input.readUnsignedShort()) {
+                    val flags = input.readUnsignedShort()
+                    val name = requireNotNull(names[input.readUnsignedShort()])
+                    val desc = requireNotNull(names[input.readUnsignedShort()])
+                    val attributes = Attributes(signature(), flags and 0x400 != 0)
+                    if (flags and 1 != 0) {
+                        require(members.put(Member(name, desc, flags and 8 != 0), attributes) == null)
                     }
                 }
-            })
+            }
+            return Definition(parent, members, access and 0x200 != 0, interfaces, signature())
         }
     }
 }

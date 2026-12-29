@@ -112,6 +112,9 @@ internal class RegistryPass(private val file: JavaSource, private val mod: ModIn
         file.locate(Rule.SDK, group)
         val sdk = file.plan.sdk
         sdk.source("$REGISTRIES.DeferredRegister\$Items")
+        sdk.target("net.minecraft.core.registries.Registries", "ITEM", "Lnet/minecraft/resources/ResourceKey;", true)
+        sdk.target("net.minecraft.core.registries.BuiltInRegistries", "ITEM", "Lnet/minecraft/core/DefaultedRegistry;", true)
+        sdk.target("$ITEM\$Properties", "<init>", "()V")
         sdk.target(IDENTIFIER, "fromNamespaceAndPath", "(Ljava/lang/String;Ljava/lang/String;)Lnet/minecraft/resources/Identifier;", true)
         sdk.target(KEY, "create", "(Lnet/minecraft/resources/ResourceKey;Lnet/minecraft/resources/Identifier;)Lnet/minecraft/resources/ResourceKey;", true)
         sdk.target("net.minecraft.core.Registry", "register",
